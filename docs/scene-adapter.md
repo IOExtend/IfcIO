@@ -61,6 +61,13 @@ dates are absent. The [buildingSMART construction scheduling example](https://gi
 provides eight dated tasks and five physical element assignments in the scene. Its seven sequence dependencies are
 available on the native IfcIO tasks through `Predecessors` and `Successors`; IOScene has no dependency field.
 
+The optional `ReadBuildingSmartConstructionSchedule` test checks both the native model and the scene adapter against
+the linked revision of the model. Download the raw IFC file, set `IFCIO_BUILDINGSMART_SCHEDULE_FILE` to its path, and run:
+
+```sh
+dotnet test tests/IfcIO.Scene.Tests -c Release --filter FullyQualifiedName~ReadBuildingSmartConstructionSchedule
+```
+
 ### Values
 
 When a `SceneValue` has a `Number`, its `Unit` is authoritative and a null `Unit` means dimensionless. The adapter

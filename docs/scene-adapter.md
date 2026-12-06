@@ -56,6 +56,11 @@ elements inside them).
 covered by a golden identity test (`tests/IfcIO.Scene.Tests/Fixtures/placement.identity.txt`); changing any of them
 is a breaking release.
 
+IfcIO reads work schedule times in IFC4 and IFC4X3, using early start and finish when the corresponding scheduled
+dates are absent. The [buildingSMART construction scheduling example](https://github.com/buildingSMART/IFC4.x-specification-models/blob/6ccd7b3991ae44255e82dd6f73b150389ca55637/models/construction-scheduling/construction-scheduling-task/construction-scheduling-task.ifc)
+provides eight dated tasks and five physical element assignments in the scene. Its seven sequence dependencies are
+available on the native IfcIO tasks through `Predecessors` and `Successors`; IOScene has no dependency field.
+
 ### Values
 
 When a `SceneValue` has a `Number`, its `Unit` is authoritative and a null `Unit` means dimensionless. The adapter
@@ -98,7 +103,7 @@ rebases them, for example on `ComputeBounds().Center`, before narrowing them to 
 - Colours and transparency from IFC surface styles are read separately from physical materials. The imported mesh
   still uses one colour per element: the first readable styled item takes precedence over an associated material or
   the material of a single layer/profile.
-- Tasks without planned start and finish are left out (IfcIO reads task times from IFC4 files only); their subtasks
+- Tasks without planned start and finish are left out; their subtasks
   are kept. Task costs and progress are not converted. Openings, ports, grids, zones, systems and cost schedules are
   not converted.
 - The application, author and creation date of the file are not read by IfcIO, so the scene model leaves them empty.

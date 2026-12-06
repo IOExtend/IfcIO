@@ -2047,97 +2047,7 @@ public sealed partial class IfcModel
             }
         }
 
-        // 9b. Parse 4D Construction Work Schedules (IFCWORKSCHEDULE, IFCTASK, IFCTASKTIME, IFCSCHEDULETIMECONTROL, IFCRELASSIGNSTOPROCESS, IFCRELSEQUENCE)
-        var taskMap = new Dictionary<int, Model.Sequence.IfcTask>();
-        foreach (var tEnt in step.IndexedOfType("IFCTASK"))
-        {
-            string tGuid = tEnt.GetString(0) ?? IfcGuid.NewGuid();
-            string tName = tEnt.GetString(2) ?? "Task";
-            string? tDesc = tEnt.GetString(3);
-            string? tIdent = tEnt.GetString(5);
-            string? tStatus = tEnt.GetString(6);
-            int? priority = tEnt.GetInt(9);
-
-            var task = new Model.Sequence.IfcTask(tName, tIdent)
-            {
-                GlobalId = tGuid,
-                Description = tDesc,
-                Status = tStatus,
-                Priority = priority
-            };
-
-            var timeRef = tEnt.GetRef(10);
-            if (timeRef.HasValue)
-            {
-                var timeEnt = step.Find(timeRef.Value);
-                if (timeEnt is not null)
-                {
-                    task.Time = new Model.Sequence.IfcTaskTime();
-                    if (DateTime.TryParse(timeEnt.GetString(10), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var pStart))
-                        task.Time.PlannedStartDate = pStart;
-                    if (DateTime.TryParse(timeEnt.GetString(11), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var pFin))
-                        task.Time.PlannedFinishDate = pFin;
-                    if (DateTime.TryParse(timeEnt.GetString(12), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var aStart))
-                        task.Time.ActualStartDate = aStart;
-                    if (DateTime.TryParse(timeEnt.GetString(13), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var aFin))
-                        task.Time.ActualFinishDate = aFin;
-                    task.Time.Completion = timeEnt.GetReal(14);
-                }
-            }
-
-            taskMap[tEnt.Id] = task;
-        }
-
-        foreach (var wsEnt in step.IndexedOfType("IFCWORKSCHEDULE"))
-        {
-            string wsGuid = wsEnt.GetString(0) ?? IfcGuid.NewGuid();
-            string wsName = wsEnt.GetString(2) ?? "Schedule";
-            string? wsDesc = wsEnt.GetString(3);
-            var ws = new Model.Sequence.IfcWorkSchedule(wsName, wsDesc)
-            {
-                GlobalId = wsGuid
-            };
-            if (DateTime.TryParse(wsEnt.GetString(10), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var wsStart))
-                ws.StartTime = wsStart;
-            if (DateTime.TryParse(wsEnt.GetString(11), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var wsFin))
-                ws.FinishTime = wsFin;
-
-            model.WorkSchedules.Add(ws);
-        }
-
-        // Connect tasks to elements via IFCRELASSIGNSTOPROCESS
-        foreach (var relProc in step.IndexedOfType("IFCRELASSIGNSTOPROCESS"))
-        {
-            var procRef = relProc.GetRef(6);
-            if (procRef.HasValue && taskMap.TryGetValue(procRef.Value, out var task))
-            {
-                foreach (var elId in relProc.GetRefList(4))
-                {
-                    if (allElementsMap.TryGetValue(elId, out var el))
-                    {
-                        task.AssignElement(el);
-                    }
-                }
-            }
-        }
-
-        // Connect sequence dependencies via IFCRELSEQUENCE
-        foreach (var relSeq in step.IndexedOfType("IFCRELSEQUENCE"))
-        {
-            var relProcRef = relSeq.GetRef(4);
-            var relSuccRef = relSeq.GetRef(5);
-            if (relProcRef.HasValue && relSuccRef.HasValue &&
-                taskMap.TryGetValue(relProcRef.Value, out var pred) &&
-                taskMap.TryGetValue(relSuccRef.Value, out var succ))
-            {
-                string? seqTypeStr = relSeq.GetString(7);
-                var seqType = seqTypeStr?.Contains("START_START", StringComparison.OrdinalIgnoreCase) == true ? Model.Sequence.IfcSequenceType.StartToStart :
-                              seqTypeStr?.Contains("START_FINISH", StringComparison.OrdinalIgnoreCase) == true ? Model.Sequence.IfcSequenceType.StartToFinish :
-                              seqTypeStr?.Contains("FINISH_FINISH", StringComparison.OrdinalIgnoreCase) == true ? Model.Sequence.IfcSequenceType.FinishToFinish :
-                              Model.Sequence.IfcSequenceType.FinishToStart;
-                pred.AddSuccessor(succ, seqType);
-            }
-        }
+        model.ReadWorkSchedules(step, allElementsMap);
 
         // 9c. Parse 5D Cost Schedules & Cost Items (IFCCOSTSCHEDULE, IFCCOSTITEM, IFCAPPLIEDVALUE, IFCRELASSIGNSTOCONTROL, IFCRELNESTING)
         var costItemMap = new Dictionary<int, Model.Cost.IfcCostItem>();
@@ -2248,20 +2158,6 @@ public sealed partial class IfcModel
             if (!ctrlRef.HasValue) continue;
 
             string? ctrlGuid = step.Find(ctrlRef.Value)?.GetString(0);
-
-            // Connect to work schedule
-            var ws = model.WorkSchedules.Find(s => s.GlobalId == ctrlGuid);
-            if (ws is not null)
-            {
-                foreach (var rId in relCtrl.GetRefList(4))
-                {
-                    if (taskMap.TryGetValue(rId, out var task) && !ws.RootTasks.Contains(task))
-                    {
-                        ws.RootTasks.Add(task);
-                    }
-                }
-                continue;
-            }
 
             // Connect to cost schedule
             var cs = model.CostSchedules.Find(s => s.GlobalId == ctrlGuid);

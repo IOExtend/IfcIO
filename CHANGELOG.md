@@ -4,6 +4,14 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
+### Added
+
+- Read IFC4 and IFC4X3 construction schedules with task dates, nested tasks,
+  sequence dependencies, and task outputs assigned to physical elements.
+  The scene adapter retains the task hierarchy and element assignments.
+
 ### Fixed
 - Import reports missing or unreadable shape representation items, including items in partially readable
   and mapped bodies, through the model, validation, CLI and scene adapter.

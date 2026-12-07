@@ -148,7 +148,7 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 ## Limitations
 
-- Version 0.11.1 is a preview. The API can evolve before 1.0.
+- Version 0.12.0 is a preview. The API can evolve before 1.0.
 - IFC5 (USD/JSON) is not yet supported.
 - Boolean mesh cutting evaluates planar CSG half-spaces; non-planar curved intersections are tessellated.
 

@@ -73,6 +73,60 @@ public class SequenceTests
     }
 
     [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void OpenReadsStandardTaskTimesNestingAndOutputAssignments(string schema)
+    {
+        string input = $$"""
+            HEADER; FILE_SCHEMA(('{{schema}}')); ENDSEC;
+            DATA;
+            #1=IFCWALL('0000000000000000000001',$,'Wall',$,$,$,$,$,.STANDARD.);
+            #2=IFCTASK('0000000000000000000002',$,'Floor',$,$,'A','Long description','ready',$,.F.,3,#11,.CONSTRUCTION.);
+            #3=IFCTASK('0000000000000000000003',$,'Build',$,$,'A.1',$,$,$,.F.,$,#12,.INSTALLATION.);
+            #4=IFCTASK('0000000000000000000004',$,'Inspect',$,$,'A.2',$,$,$,.F.,$,$,.NOTDEFINED.);
+            #5=IFCRELNESTS('0000000000000000000005',$,$,$,#2,(#3,#4));
+            #6=IFCRELNESTS('0000000000000000000006',$,$,$,#3,(#2,#3));
+            #7=IFCWORKSCHEDULE('0000000000000000000007',$,'Work schedule',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00','2026-04-04T16:00:00',.PLANNED.);
+            #8=IFCRELASSIGNSTOCONTROL('0000000000000000000008',$,$,$,(#2,#3),$,#7);
+            #9=IFCRELASSIGNSTOPRODUCT('0000000000000000000009',$,$,$,(#3),$,#1);
+            #10=IFCRELSEQUENCE('0000000000000000000010',$,$,'Inspect after build',#3,#4,$,.FINISH_START.,$);
+            #11=IFCTASKTIME($,.PREDICTED.,$,.WORKTIME.,'P1M','2026-04-02T08:00:00','2026-04-04T16:00:00',$,$,$,$,$,$,$,$,$,$,$,$,$);
+            #12=IFCTASKTIME($,.PREDICTED.,$,.WORKTIME.,'P0Y0M0DT8H0M0S',$,$,'2026-04-02T08:00:00','2026-04-02T16:00:00','2026-04-03T08:00:00','2026-04-03T16:00:00',$,$,.F.,$,$,'2026-04-02T09:00:00Z','2026-04-02T16:00:00Z',$,0.75);
+            ENDSEC;
+            """;
+
+        var model = IfcModel.Open(new StringReader(input));
+
+        var schedule = Assert.Single(model.WorkSchedules);
+        Assert.Equal(new DateTime(2026, 4, 2, 8, 0, 0), schedule.StartTime);
+        Assert.Equal(new DateTime(2026, 4, 4, 16, 0, 0), schedule.FinishTime);
+        var floor = Assert.Single(schedule.RootTasks);
+        Assert.Equal("ready", floor.Status);
+        Assert.Equal(3, floor.Priority);
+        Assert.Equal("P1M", floor.Time!.ScheduleDuration);
+        Assert.Null(floor.Time.Duration);
+        Assert.Equal(3, schedule.AllTasks.Count());
+
+        Assert.Collection(floor.SubTasks, task => Assert.Equal("Build", task.Name),
+            task => Assert.Equal("Inspect", task.Name));
+        var build = floor.SubTasks[0];
+        var inspect = floor.SubTasks[1];
+        Assert.Equal(IfcTaskType.Installation, build.TaskType);
+        Assert.Same(Assert.Single(model.AllElements), Assert.Single(build.AssignedElements));
+        var link = Assert.Single(build.Successors);
+        Assert.Same(inspect, link.RelatedProcess);
+        Assert.Same(link, Assert.Single(inspect.Predecessors));
+        Assert.Equal("Inspect after build", link.Description);
+        Assert.Equal(IfcSequenceType.FinishToStart, link.SequenceType);
+        Assert.Equal(new DateTime(2026, 4, 2, 8, 0, 0), build.Time!.PlannedStartDate);
+        Assert.Equal(new DateTime(2026, 4, 2, 16, 0, 0), build.Time.PlannedFinishDate);
+        Assert.Equal(new DateTime(2026, 4, 3, 16, 0, 0), build.Time.LateFinishDate);
+        Assert.Equal(new DateTime(2026, 4, 2, 9, 0, 0, DateTimeKind.Utc), build.Time.ActualStartDate);
+        Assert.Equal(TimeSpan.FromHours(8), build.Time.Duration);
+        Assert.Equal(0.75, build.Time.Completion);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4)]
     [InlineData(IfcSchema.Ifc2x3)]
     public void WorkSchedule_StepRoundtrip_PreservesScheduleAndTasks(IfcSchema schema)
@@ -107,6 +161,11 @@ public class SequenceTests
         Assert.NotNull(loadedTaskB);
         Assert.Equal("Foundation Work", loadedTaskA.Name);
         Assert.Equal("Wall Framing", loadedTaskB.Name);
+        if (schema == IfcSchema.Ifc4)
+        {
+            Assert.Equal(taskA.Time!.PlannedStartDate, loadedTaskA.Time!.PlannedStartDate);
+            Assert.Equal(taskA.Time.PlannedFinishDate, loadedTaskA.Time.PlannedFinishDate);
+        }
         Assert.Single(loadedTaskB.AssignedElements);
         Assert.Equal(wall.Name, loadedTaskB.AssignedElements[0].Name);
         Assert.Single(loadedTaskA.Successors);

@@ -3050,7 +3050,7 @@ public sealed partial class IfcModel
     private static IfcTransform? ResolveObjectPlacement(GeometryReadContext ctx, int? placementId)
     {
         // Walk up to a resolved or root placement, then compose downwards (iterative: chains may be deep).
-        var chain = new List<StepEntity>();
+        var chain = new List<(int PlacementId, int? AxisId)>();
         var visited = new HashSet<int>();
         var world = ctx.Root;
         for (int? id = placementId; id.HasValue;)
@@ -3062,9 +3062,25 @@ public sealed partial class IfcModel
             }
 
             var ent = ctx.Step.Find(id.Value);
-            if (ent is null || !ent.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase))
+            int? axisId;
+            if (ent is not null && ent.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase))
             {
-                // A linear or grid placement cannot be reduced to a local origin.
+                axisId = ent.GetRef(1);
+            }
+            else if (ctx.Schema == IfcSchema.Ifc4x3 && ent is not null &&
+                ent.Type.Equals("IFCLINEARPLACEMENT", StringComparison.OrdinalIgnoreCase) &&
+                ctx.Step.Find(ent.GetRef(2)) is { } cartesian &&
+                cartesian.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase) &&
+                ctx.Step.Find(cartesian.GetRef(0)) is { } location &&
+                location.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase))
+            {
+                // IFC4X3 CartesianPosition is the optional local-coordinate fallback for RelativePlacement.
+                // Compose this axis with PlacementRelTo just as for IfcLocalPlacement.
+                axisId = cartesian.Id;
+            }
+            else
+            {
+                // Curve-only linear and grid placements are still unsupported.
                 if (ctx.OmitUnsupportedPlacements) return null;
                 break;
             }
@@ -3073,14 +3089,14 @@ public sealed partial class IfcModel
                 throw new InvalidDataException($"IFC placement #{id.Value} is relative to itself (PlacementRelTo cycle).");
             }
 
-            chain.Add(ent);
+            chain.Add((ent.Id, axisId));
             id = ent.GetRef(0);
         }
 
         for (int i = chain.Count - 1; i >= 0; i--)
         {
-            world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].GetRef(1)));
-            ctx.Placements[chain[i].Id] = world;
+            world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].AxisId));
+            ctx.Placements[chain[i].PlacementId] = world;
         }
         return world;
     }

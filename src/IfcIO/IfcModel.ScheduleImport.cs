@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Xml;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Model.Sequence;
@@ -98,7 +97,11 @@ public sealed partial class IfcModel
                 ".NOTDEFINED." => IfcSequenceType.NotDefined,
                 _ => IfcSequenceType.FinishToStart,
             };
-            predecessor.AddSuccessor(successor, sequenceType).Description = relation.GetString(3);
+            var link = predecessor.AddSuccessor(successor, sequenceType);
+            link.Description = relation.GetString(3);
+            if (Schema != IfcSchema.Ifc2x3 && step.Find(relation.GetRef(6)) is { } lag &&
+                lag.Type.Equals("IFCLAGTIME", StringComparison.OrdinalIgnoreCase))
+                link.Lag = ReadIfcLagTime(lag);
         }
 
         var assignments = step.IndexedOfType("IFCRELASSIGNSTOCONTROL")
@@ -122,6 +125,27 @@ public sealed partial class IfcModel
     {
         while (taskId != candidate && parents.TryGetValue(taskId, out int parentId)) taskId = parentId;
         return taskId == candidate;
+    }
+
+    private static IfcLagTime? ReadIfcLagTime(StepEntity entity)
+    {
+        var type = entity.GetRaw(4)?.ToUpperInvariant() switch
+        {
+            ".ELAPSEDTIME." => IfcLagDurationType.ElapsedTime,
+            ".WORKTIME." => IfcLagDurationType.WorkTime,
+            _ => IfcLagDurationType.NotDefined,
+        };
+        if (entity.GetRaw(3) is not { } value) return null;
+        int open = value.IndexOf('(');
+        if (open <= 0 || !value.EndsWith(')')) return null;
+        var selected = value[(open + 1)..^1].Trim();
+        if (value[..open].Trim().Equals("IFCDURATION", StringComparison.OrdinalIgnoreCase) &&
+            StepEntity.DecodeString(selected) is { } duration && !string.IsNullOrWhiteSpace(duration))
+            return new IfcLagTime(duration, type);
+        if (value[..open].Trim().Equals("IFCRATIOMEASURE", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(selected, NumberStyles.Float, CultureInfo.InvariantCulture, out double ratio) && double.IsFinite(ratio))
+            return new IfcLagTime(ratio, type);
+        return null;
     }
 
     private static IfcTaskTime ReadIfcTaskTime(StepEntity entity)
@@ -151,34 +175,8 @@ public sealed partial class IfcModel
             ActualFinishDate = ReadScheduleDate(entity, 17),
         };
         if (time.ScheduleDuration is { } duration)
-            time.Duration = ReadFixedDuration(duration);
+            time.Duration = IfcLagTime.ReadFixedDuration(duration);
         return time;
-    }
-
-    private static TimeSpan? ReadFixedDuration(string text)
-    {
-        try
-        {
-            TimeSpan duration = XmlConvert.ToTimeSpan(text);
-
-            // Calendar months and years have no fixed duration in TimeSpan.
-            ReadOnlySpan<char> datePart = text.AsSpan();
-            int timeStart = datePart.IndexOf('T');
-            if (timeStart >= 0) datePart = datePart[..timeStart];
-            int years = datePart.IndexOf('Y');
-            int months = datePart.IndexOf('M');
-            int dateStart = text.StartsWith('-') ? 2 : 1;
-            int monthStart = Math.Max(dateStart, years + 1);
-            if ((years > dateStart && datePart[dateStart..years].ContainsAnyExcept('0')) ||
-                (months > monthStart && datePart[monthStart..months].ContainsAnyExcept('0')))
-                return null;
-
-            return duration;
-        }
-        catch (Exception error) when (error is FormatException or OverflowException)
-        {
-            return null;
-        }
     }
 
     private static DateTime? ReadScheduleDate(StepEntity entity, int index)

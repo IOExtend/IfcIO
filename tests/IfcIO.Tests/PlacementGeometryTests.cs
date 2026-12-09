@@ -170,6 +170,40 @@ public class PlacementGeometryTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_Ifc4x3LinearPlacementWithCartesianPosition_ComposesWorldCoordinates(bool linearChild)
+    {
+        string text = BuildIfc(Millimetre, wcsOrigin: "0.,0.,-50.")
+            .Replace("FILE_SCHEMA(('IFC2X3'));", "FILE_SCHEMA(('IFC4X3_ADD2'));", StringComparison.Ordinal)
+            .Replace("#51=IFCLOCALPLACEMENT(#41,#52);", """
+                #51=IFCLINEARPLACEMENT(#41,#801,#52);
+                #801=IFCAXIS2PLACEMENTLINEAR(#802,#30,#31);
+                #802=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(100.),$,$,$,#803);
+                #803=IFCPOLYLINE((#804,#805));
+                #804=IFCCARTESIANPOINT((0.,0.,0.));
+                #805=IFCCARTESIANPOINT((1000.,0.,0.));
+                """, StringComparison.Ordinal);
+        if (linearChild)
+        {
+            text = text.Replace("#101=IFCLOCALPLACEMENT(#61,#102);", """
+                #101=IFCLINEARPLACEMENT(#61,#811,#102);
+                #811=IFCAXIS2PLACEMENTLINEAR(#812,$,$);
+                #812=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(10.),20.,$,$,#803);
+                """, StringComparison.Ordinal);
+        }
+
+        var model = Open(text);
+        Assert.Equal(IfcSchema.Ifc4x3, model.Schema);
+        var panel = Element(model, "Panel");
+        Assert.NotNull(panel.Mesh);
+        var down = new IfcVector3(0, 0, -50);
+        AssertPoints(PanelWorld.Select(p => p + down).ToArray(), panel.Mesh.Vertices);
+        Assert.Equal(0, model.UnsupportedPlacementCount);
+        Assert.Throws<NotSupportedException>(() => model.ToStepString());
+    }
+
     [Fact]
     public void Open_NestedLocalPlacements_PutsVerticesInWorldCoordinates()
     {

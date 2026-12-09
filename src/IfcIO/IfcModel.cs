@@ -1125,8 +1125,31 @@ public sealed partial class IfcModel
                             Model.Sequence.IfcSequenceType.FinishToFinish => ".FINISH_FINISH.",
                             _ => ".FINISH_START."
                         };
-                        w.Add("IFCRELSEQUENCE",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(succ.Description)},$,{StepWriter.Ref(relProcId)},{StepWriter.Ref(succId)},$,{seqEnum}");
+                        if (Schema == IfcSchema.Ifc4)
+                        {
+                            string lagRef = "$";
+                            if (succ.Lag is { } lag)
+                            {
+                                string lagType = lag.DurationType switch
+                                {
+                                    Model.Sequence.IfcLagDurationType.ElapsedTime => ".ELAPSEDTIME.",
+                                    Model.Sequence.IfcLagDurationType.WorkTime => ".WORKTIME.",
+                                    _ => ".NOTDEFINED.",
+                                };
+                                string value = lag.Duration is { } duration
+                                    ? $"IFCDURATION({StepWriter.Str(duration)})"
+                                    : $"IFCRATIOMEASURE({StepWriter.RealRoundTrip(lag.Ratio!.Value)})";
+                                lagRef = StepWriter.Ref(w.Add("IFCLAGTIME", $"$,$,$,{value},{lagType}"));
+                            }
+
+                            w.Add("IFCRELSEQUENCE",
+                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,{StepWriter.Str(succ.Description)},{StepWriter.Ref(relProcId)},{StepWriter.Ref(succId)},{lagRef},{seqEnum},$");
+                        }
+                        else
+                        {
+                            w.Add("IFCRELSEQUENCE",
+                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(succ.Description)},$,{StepWriter.Ref(relProcId)},{StepWriter.Ref(succId)},$,{seqEnum}");
+                        }
                     }
                 }
             }

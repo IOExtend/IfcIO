@@ -121,6 +121,9 @@ The viewer and coordination APIs are maintained for compatibility; see [scope an
 | `IfcWorkSchedule` | Construction schedule container managing WBS hierarchies, baseline dates, temporal simulation, and progress tracking. |
 | `IfcTask` | Individual construction activity or milestone with duration, planned/actual dates, and predecessor/successor links. |
 | `IfcTaskTime` | Time entity conforming to `IFCTASKTIME` capturing early/late dates, durations, completion ratio, and milestones. |
+| `IfcTaskRelationship.Lag` | IFC4 and IFC4X3 dependency lag as an `IfcLagTime`. Accepts a valid `IfcDuration` string or a finite ratio of the predecessor's duration. IFC4 export preserves the duration text or ratio. |
+
+When a file contains an invalid lag duration, the reader keeps the dependency with no lag.
 
 ## 5D Cost Planning & CBS Budgeting
 

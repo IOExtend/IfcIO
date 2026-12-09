@@ -99,9 +99,12 @@ public sealed class StepWriter
         return text.Contains('.') ? text : text + ".";
     }
 
-    public static string RealExact(double v)
+    public static string RealExact(double v) => FormatStepReal(v.ToString("G15", CultureInfo.InvariantCulture));
+
+    internal static string RealRoundTrip(double v) => FormatStepReal(v.ToString("R", CultureInfo.InvariantCulture));
+
+    private static string FormatStepReal(string text)
     {
-        string text = v.ToString("G15", CultureInfo.InvariantCulture);
         if (text.Contains('.')) return text;
         int exponent = text.IndexOf('E');
         return exponent < 0 ? text + "." : text.Insert(exponent, ".");

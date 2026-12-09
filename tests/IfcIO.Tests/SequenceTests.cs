@@ -132,9 +132,13 @@ public class SequenceTests
     [InlineData("IFC4", "IFCDURATION('PT2H')", ".ELAPSEDTIME.", "PT2H", null, IfcLagDurationType.ElapsedTime, 2.0)]
     [InlineData("IFC4X3_ADD2", "IFCDURATION('-PT2H')", ".ELAPSEDTIME.", "-PT2H", null, IfcLagDurationType.ElapsedTime, -2.0)]
     [InlineData("IFC4", "IFCDURATION('P1M')", ".ELAPSEDTIME.", "P1M", null, IfcLagDurationType.ElapsedTime, null)]
+    [InlineData("IFC4", "IFCDURATION('-P1Y2M3DT4H5M6.75S')", ".ELAPSEDTIME.", "-P1Y2M3DT4H5M6.75S", null, IfcLagDurationType.ElapsedTime, null)]
+    [InlineData("IFC4", "IFCDURATION('P999999999999999999999D')", ".ELAPSEDTIME.", "P999999999999999999999D", null, IfcLagDurationType.ElapsedTime, null)]
     [InlineData("IFC4X3_ADD2", "IFCDURATION('PT8H')", ".WORKTIME.", "PT8H", null, IfcLagDurationType.WorkTime, null)]
     [InlineData("IFC4", "IFCDURATION('PT8H')", ".WORKTIME.", "PT8H", null, IfcLagDurationType.WorkTime, null)]
     [InlineData("IFC4", "IFCRATIOMEASURE(0.5)", ".WORKTIME.", null, 0.5, IfcLagDurationType.WorkTime, null)]
+    [InlineData("IFC4", "IFCRATIOMEASURE(0.12345678901234566)", ".WORKTIME.", null, 0.12345678901234566, IfcLagDurationType.WorkTime, null)]
+    [InlineData("IFC4", "IFCRATIOMEASURE(1.7976931348623157E+308)", ".ELAPSEDTIME.", null, double.MaxValue, IfcLagDurationType.ElapsedTime, null)]
     [InlineData("IFC4X3_ADD2", "IFCRATIOMEASURE(0.5)", ".ELAPSEDTIME.", null, 0.5, IfcLagDurationType.ElapsedTime, null)]
     [InlineData("IFC4", "IFCDURATION('PT0S')", ".ELAPSEDTIME.", "PT0S", null, IfcLagDurationType.ElapsedTime, 0.0)]
     public void OpenReadsLagDefinitionWithoutApproximatingCalendarOrRatio(
@@ -180,6 +184,32 @@ public class SequenceTests
             Assert.Equal(durationType, lag.DurationType);
             Assert.Equal(elapsedHours is { } hours ? TimeSpan.FromHours(hours) : (TimeSpan?)null, dependency.TimeLag);
         }
+    }
+
+    [Theory]
+    [InlineData("tomorrow")]
+    [InlineData("P")]
+    [InlineData("PT")]
+    [InlineData("P1DT")]
+    [InlineData("P1D2Y")]
+    [InlineData("PT1.2H")]
+    [InlineData("PT1.S")]
+    public void InvalidLagDuration_IsRejectedByApiAndOmittedOnImport(string duration)
+    {
+        Assert.Throws<ArgumentException>(nameof(duration), () => new IfcLagTime(duration, IfcLagDurationType.ElapsedTime));
+
+        var model = IfcModel.Create("Project", IfcSchema.Ifc4);
+        var schedule = model.AddWorkSchedule("Schedule");
+        var build = schedule.AddTask("Build", "A");
+        var inspect = schedule.AddTask("Inspect", "B");
+        build.AddSuccessor(inspect, lag: TimeSpan.FromHours(2));
+        string text = model.ToStepString().Replace("IFCDURATION('PT2H')", $"IFCDURATION('{duration}')", StringComparison.Ordinal);
+
+        var reopened = IfcModel.Open(new StringReader(text));
+        var loaded = Assert.Single(Assert.Single(reopened.WorkSchedules).FindTask("A")!.Successors);
+        Assert.Equal("B", loaded.RelatedProcess.Identification);
+        Assert.Null(loaded.Lag);
+        Assert.DoesNotContain("=IFCLAGTIME(", reopened.ToStepString());
     }
 
     [Fact]

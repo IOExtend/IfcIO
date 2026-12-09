@@ -140,7 +140,7 @@ public sealed partial class IfcModel
         if (open <= 0 || !value.EndsWith(')')) return null;
         var selected = value[(open + 1)..^1].Trim();
         if (value[..open].Trim().Equals("IFCDURATION", StringComparison.OrdinalIgnoreCase) &&
-            StepEntity.DecodeString(selected) is { } duration && !string.IsNullOrWhiteSpace(duration))
+            StepEntity.DecodeString(selected) is { } duration && IfcLagTime.IsValidDuration(duration))
             return new IfcLagTime(duration, type);
         if (value[..open].Trim().Equals("IFCRATIOMEASURE", StringComparison.OrdinalIgnoreCase) &&
             double.TryParse(selected, NumberStyles.Float, CultureInfo.InvariantCulture, out double ratio) && double.IsFinite(ratio))

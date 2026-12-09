@@ -1138,7 +1138,7 @@ public sealed partial class IfcModel
                                 };
                                 string value = lag.Duration is { } duration
                                     ? $"IFCDURATION({StepWriter.Str(duration)})"
-                                    : $"IFCRATIOMEASURE({StepWriter.RealExact(lag.Ratio!.Value)})";
+                                    : $"IFCRATIOMEASURE({StepWriter.RealRoundTrip(lag.Ratio!.Value)})";
                                 lagRef = StepWriter.Ref(w.Add("IFCLAGTIME", $"$,$,$,{value},{lagType}"));
                             }
 

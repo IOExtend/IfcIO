@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Xml;
 
 namespace IfcIO.Model.Sequence;
@@ -100,6 +101,11 @@ public enum IfcLagDurationType
 /// <summary>The duration or predecessor-duration ratio of an IFC4/IFC4X3 sequence lag.</summary>
 public sealed class IfcLagTime
 {
+    // IFC4 uses the XML Schema duration syntax, independently of the TimeSpan range.
+    private static readonly Regex DurationPattern = new(
+        @"\A-?P(?:[0-9]+Y)?(?:[0-9]+M)?(?:[0-9]+D)?(?:T(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:\.[0-9]+)?S)?)?\z",
+        RegexOptions.NonBacktracking);
+
     /// <summary>Original ISO 8601 duration, including calendar months or years if supplied.</summary>
     public string? Duration { get; }
 
@@ -108,9 +114,13 @@ public sealed class IfcLagTime
 
     public IfcLagDurationType DurationType { get; }
 
+    /// <summary>Creates a lag from a valid IFC duration string.</summary>
+    /// <exception cref="ArgumentException">The duration string does not conform to IfcDuration syntax.</exception>
     public IfcLagTime(string duration, IfcLagDurationType durationType)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(duration);
+        if (!IsValidDuration(duration))
+            throw new ArgumentException("Expected an IFC duration, such as PT2H or P1M.", nameof(duration));
         Duration = duration;
         DurationType = durationType;
     }
@@ -121,6 +131,10 @@ public sealed class IfcLagTime
         Ratio = ratio;
         DurationType = durationType;
     }
+
+    // At least one component is required, and T must be followed by a time component.
+    internal static bool IsValidDuration(string duration) =>
+        duration.Length >= 3 && duration[^1] is not ('P' or 'T') && DurationPattern.IsMatch(duration);
 
     internal TimeSpan? FixedElapsedTime => DurationType == IfcLagDurationType.ElapsedTime && Duration is { } duration
         ? ReadFixedDuration(duration) : null;

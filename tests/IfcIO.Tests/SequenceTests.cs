@@ -89,7 +89,8 @@ public class SequenceTests
             #7=IFCWORKSCHEDULE('0000000000000000000007',$,'Work schedule',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00','2026-04-04T16:00:00',.PLANNED.);
             #8=IFCRELASSIGNSTOCONTROL('0000000000000000000008',$,$,$,(#2,#3),$,#7);
             #9=IFCRELASSIGNSTOPRODUCT('0000000000000000000009',$,$,$,(#3),$,#1);
-            #10=IFCRELSEQUENCE('0000000000000000000010',$,$,'Inspect after build',#3,#4,$,.FINISH_START.,$);
+            #10=IFCRELSEQUENCE('0000000000000000000010',$,$,'Inspect after build',#3,#4,#13,.FINISH_START.,$);
+            #13=IFCLAGTIME($,$,$,IFCDURATION('PT2H'),.ELAPSEDTIME.);
             #11=IFCTASKTIME($,.PREDICTED.,$,.WORKTIME.,'P1M','2026-04-02T08:00:00','2026-04-04T16:00:00',$,$,$,$,$,$,$,$,$,$,$,$,$);
             #12=IFCTASKTIME($,.PREDICTED.,$,.WORKTIME.,'P0Y0M0DT8H0M0S',$,$,'2026-04-02T08:00:00','2026-04-02T16:00:00','2026-04-03T08:00:00','2026-04-03T16:00:00',$,$,.F.,$,$,'2026-04-02T09:00:00Z','2026-04-02T16:00:00Z',$,0.75);
             ENDSEC;
@@ -118,12 +119,88 @@ public class SequenceTests
         Assert.Same(link, Assert.Single(inspect.Predecessors));
         Assert.Equal("Inspect after build", link.Description);
         Assert.Equal(IfcSequenceType.FinishToStart, link.SequenceType);
+        Assert.Equal(TimeSpan.FromHours(2), link.TimeLag);
         Assert.Equal(new DateTime(2026, 4, 2, 8, 0, 0), build.Time!.PlannedStartDate);
         Assert.Equal(new DateTime(2026, 4, 2, 16, 0, 0), build.Time.PlannedFinishDate);
         Assert.Equal(new DateTime(2026, 4, 3, 16, 0, 0), build.Time.LateFinishDate);
         Assert.Equal(new DateTime(2026, 4, 2, 9, 0, 0, DateTimeKind.Utc), build.Time.ActualStartDate);
         Assert.Equal(TimeSpan.FromHours(8), build.Time.Duration);
         Assert.Equal(0.75, build.Time.Completion);
+    }
+
+    [Theory]
+    [InlineData("IFC4", "IFCDURATION('PT2H')", ".ELAPSEDTIME.", "PT2H", null, IfcLagDurationType.ElapsedTime, 2.0)]
+    [InlineData("IFC4X3_ADD2", "IFCDURATION('-PT2H')", ".ELAPSEDTIME.", "-PT2H", null, IfcLagDurationType.ElapsedTime, -2.0)]
+    [InlineData("IFC4", "IFCDURATION('P1M')", ".ELAPSEDTIME.", "P1M", null, IfcLagDurationType.ElapsedTime, null)]
+    [InlineData("IFC4X3_ADD2", "IFCDURATION('PT8H')", ".WORKTIME.", "PT8H", null, IfcLagDurationType.WorkTime, null)]
+    [InlineData("IFC4", "IFCDURATION('PT8H')", ".WORKTIME.", "PT8H", null, IfcLagDurationType.WorkTime, null)]
+    [InlineData("IFC4", "IFCRATIOMEASURE(0.5)", ".WORKTIME.", null, 0.5, IfcLagDurationType.WorkTime, null)]
+    [InlineData("IFC4X3_ADD2", "IFCRATIOMEASURE(0.5)", ".ELAPSEDTIME.", null, 0.5, IfcLagDurationType.ElapsedTime, null)]
+    [InlineData("IFC4", "IFCDURATION('PT0S')", ".ELAPSEDTIME.", "PT0S", null, IfcLagDurationType.ElapsedTime, 0.0)]
+    public void OpenReadsLagDefinitionWithoutApproximatingCalendarOrRatio(
+        string schema, string select, string type, string? duration, double? ratio,
+        IfcLagDurationType durationType, double? elapsedHours)
+    {
+        string text = $$"""
+            HEADER; FILE_SCHEMA(('{{schema}}')); ENDSEC;
+            DATA;
+            #1=IFCTASK('0000000000000000000001',$,'Build',$,$,'A',$,$,$,.F.,$,$,.CONSTRUCTION.);
+            #2=IFCTASK('0000000000000000000002',$,'Inspect',$,$,'B',$,$,$,.F.,$,$,.NOTDEFINED.);
+            #3=IFCWORKSCHEDULE('0000000000000000000003',$,'Schedule',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00','2026-04-04T16:00:00',.PLANNED.);
+            #4=IFCRELASSIGNSTOCONTROL('0000000000000000000004',$,$,$,(#1,#2),$,#3);
+            #5=IFCRELSEQUENCE('0000000000000000000005',$,$,'Inspection lag',#1,#2,#6,.FINISH_START.,$);
+            #6=IFCLAGTIME($,$,$,{{select}},{{type}});
+            ENDSEC;
+            """;
+
+        var model = IfcModel.Open(new StringReader(text));
+        var link = GetLink(model);
+        CheckLag(link);
+        if (schema == "IFC4")
+        {
+            string rewritten = model.ToStepString();
+            var step = StepReader.Read(new StringReader(rewritten));
+            var sequence = Assert.Single(step.OfType("IFCRELSEQUENCE"));
+            Assert.Equal(9, sequence.Arguments.Count);
+            Assert.Equal("Inspection lag", sequence.GetString(3));
+            int lagId = Assert.IsType<int>(sequence.GetRef(6));
+            Assert.Equal("IFCLAGTIME", step.Find(lagId)!.Type);
+            CheckLag(GetLink(IfcModel.Open(new StringReader(rewritten))));
+        }
+
+        static IfcTaskRelationship GetLink(IfcModel candidate) =>
+            Assert.Single(Assert.Single(candidate.WorkSchedules).FindTask("A")!.Successors);
+
+        void CheckLag(IfcTaskRelationship dependency)
+        {
+            Assert.Equal("Inspection lag", dependency.Description);
+            var lag = Assert.IsType<IfcLagTime>(dependency.Lag);
+            Assert.Equal(duration, lag.Duration);
+            Assert.Equal(ratio, lag.Ratio);
+            Assert.Equal(durationType, lag.DurationType);
+            Assert.Equal(elapsedHours is { } hours ? TimeSpan.FromHours(hours) : (TimeSpan?)null, dependency.TimeLag);
+        }
+    }
+
+    [Fact]
+    public void TimeLagSetter_ReplacesStructuredLagAndRoundtripsElapsedTime()
+    {
+        var model = IfcModel.Create("Project", IfcSchema.Ifc4);
+        var schedule = model.AddWorkSchedule("Schedule");
+        var a = schedule.AddTask("Build", "A");
+        var b = schedule.AddTask("Inspect", "B");
+        var link = a.AddSuccessor(b);
+        link.Lag = new IfcLagTime(0.5, IfcLagDurationType.WorkTime);
+        Assert.Null(link.TimeLag);
+
+        link.TimeLag = TimeSpan.FromMinutes(30);
+        Assert.Equal("PT30M", link.Lag!.Duration);
+        Assert.Null(link.Lag.Ratio);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var loaded = Assert.Single(Assert.Single(reopened.WorkSchedules).FindTask("A")!.Successors);
+        Assert.Equal(TimeSpan.FromMinutes(30), loaded.TimeLag);
+        link.TimeLag = null;
+        Assert.Null(link.Lag);
     }
 
     [Theory]
@@ -170,5 +247,7 @@ public class SequenceTests
         Assert.Equal(wall.Name, loadedTaskB.AssignedElements[0].Name);
         Assert.Single(loadedTaskA.Successors);
         Assert.Equal(loadedTaskB, loadedTaskA.Successors[0].RelatedProcess);
+        Assert.Null(loadedTaskA.Successors[0].Lag);
+        Assert.Null(loadedTaskA.Successors[0].TimeLag);
     }
 }

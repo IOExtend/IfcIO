@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Xml;
 
 namespace IfcIO.Model.Sequence;
 
@@ -88,6 +89,69 @@ public sealed class IfcTaskTime
     }
 }
 
+/// <summary>Identifies whether a lag is elapsed time, working time or unspecified.</summary>
+public enum IfcLagDurationType
+{
+    NotDefined,
+    ElapsedTime,
+    WorkTime
+}
+
+/// <summary>The duration or predecessor-duration ratio of an IFC4/IFC4X3 sequence lag.</summary>
+public sealed class IfcLagTime
+{
+    /// <summary>Original ISO 8601 duration, including calendar months or years if supplied.</summary>
+    public string? Duration { get; }
+
+    /// <summary>Ratio of the predecessor task duration, not a fixed number of seconds.</summary>
+    public double? Ratio { get; }
+
+    public IfcLagDurationType DurationType { get; }
+
+    public IfcLagTime(string duration, IfcLagDurationType durationType)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(duration);
+        Duration = duration;
+        DurationType = durationType;
+    }
+
+    public IfcLagTime(double ratio, IfcLagDurationType durationType)
+    {
+        if (!double.IsFinite(ratio)) throw new ArgumentOutOfRangeException(nameof(ratio));
+        Ratio = ratio;
+        DurationType = durationType;
+    }
+
+    internal TimeSpan? FixedElapsedTime => DurationType == IfcLagDurationType.ElapsedTime && Duration is { } duration
+        ? ReadFixedDuration(duration) : null;
+
+    internal static TimeSpan? ReadFixedDuration(string text)
+    {
+        try
+        {
+            TimeSpan duration = XmlConvert.ToTimeSpan(text);
+
+            // Calendar months and years have no fixed duration in TimeSpan.
+            ReadOnlySpan<char> datePart = text.AsSpan();
+            int timeStart = datePart.IndexOf('T');
+            if (timeStart >= 0) datePart = datePart[..timeStart];
+            int years = datePart.IndexOf('Y');
+            int months = datePart.IndexOf('M');
+            int dateStart = text.StartsWith('-') ? 2 : 1;
+            int monthStart = Math.Max(dateStart, years + 1);
+            if ((years > dateStart && datePart[dateStart..years].ContainsAnyExcept('0')) ||
+                (months > monthStart && datePart[monthStart..months].ContainsAnyExcept('0')))
+                return null;
+
+            return duration;
+        }
+        catch (Exception error) when (error is FormatException or OverflowException)
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>
 /// Dependency sequence connection between two tasks conforming to buildingSMART IFCRELSEQUENCE.
 /// </summary>
@@ -96,7 +160,15 @@ public sealed class IfcTaskRelationship
     public required IfcTask RelatingProcess { get; init; }
     public required IfcTask RelatedProcess { get; init; }
     public IfcSequenceType SequenceType { get; set; } = IfcSequenceType.FinishToStart;
-    public TimeSpan? TimeLag { get; set; }
+    /// <summary>Full lag definition, including ratios, work time and calendar duration.</summary>
+    public IfcLagTime? Lag { get; set; }
+
+    /// <summary>Fixed elapsed delay, when representable without a calendar. Setting this replaces the full lag definition.</summary>
+    public TimeSpan? TimeLag
+    {
+        get => Lag?.FixedElapsedTime;
+        set => Lag = value is { } duration ? new IfcLagTime(XmlConvert.ToString(duration), IfcLagDurationType.ElapsedTime) : null;
+    }
     public string? Description { get; set; }
 }
 

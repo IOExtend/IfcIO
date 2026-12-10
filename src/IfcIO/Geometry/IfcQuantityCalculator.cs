@@ -93,6 +93,11 @@ public static class IfcQuantityCalculator
             return Math.PI * circle.Radius * circle.Radius;
         }
 
+        if (profile is IfcEllipseProfileDef ellipse)
+        {
+            return Math.PI * Math.Abs(ellipse.SemiAxis1 * ellipse.SemiAxis2);
+        }
+
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 3) return 0.0;
 
@@ -174,6 +179,11 @@ public static class IfcQuantityCalculator
             {
                 length = circle.Radius * 2.0;
                 width = circle.Radius * 2.0;
+            }
+            else if (solid.Profile is IfcEllipseProfileDef ellipse)
+            {
+                length = 2.0 * Math.Max(ellipse.SemiAxis1, ellipse.SemiAxis2);
+                width = 2.0 * Math.Min(ellipse.SemiAxis1, ellipse.SemiAxis2);
             }
             else
             {

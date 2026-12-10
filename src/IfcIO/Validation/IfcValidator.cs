@@ -464,6 +464,20 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcEllipseProfileDef ellipse)
+        {
+            if (ellipse.SemiAxis1 <= 0 || !double.IsFinite(ellipse.SemiAxis1) ||
+                ellipse.SemiAxis2 <= 0 || !double.IsFinite(ellipse.SemiAxis2))
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_DIMENSIONS",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Ellipse profile semi-axes must be positive finite numbers.",
+                    EntityName = entityName
+                });
+            }
+        }
         else if (profile is IfcIShapeProfileDef ishape)
         {
             if (ishape.OverallWidth <= 0 || !double.IsFinite(ishape.OverallWidth) ||

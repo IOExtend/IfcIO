@@ -1,6 +1,7 @@
 using System.Text;
 using IfcIO.Geometry;
 using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -46,6 +47,38 @@ public class SweptSolidTests
         Assert.Equal(150.0, mesh.BoundingBox.Max.X, precision: 1);
         Assert.Equal(0.0, mesh.BoundingBox.Min.Z, precision: 3);
         Assert.Equal(2000.0, mesh.BoundingBox.Max.Z, precision: 3);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void EllipseProfile_RoundtripsWithRotatedOffsetAndExactArea(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ellipse", schema);
+        var element = model.AddExtrudedCircle("Ellipse", 2, 10);
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2, new IfcVector3(3, 5, 0),
+            "Oval", rotationRadians: Math.PI / 2);
+        string step = model.ToStepString();
+        Assert.Contains("IFCELLIPSEPROFILEDEF", step);
+        using var reader = new StringReader(step);
+        var reopened = IfcModel.Open(reader);
+        var actual = Assert.Single(reopened.AllElements, e => e.Name == "Ellipse");
+        var ellipse = Assert.IsType<IfcEllipseProfileDef>(actual.Solid!.Profile);
+        Assert.Equal(4, ellipse.SemiAxis1);
+        Assert.Equal(2, ellipse.SemiAxis2);
+        Assert.Equal(new IfcVector3(3, 5, 0), ellipse.Position);
+        Assert.Equal(Math.PI / 2, ellipse.RotationRadians, 9);
+        Assert.Equal("Oval", ellipse.ProfileName);
+        Assert.Equal(8 * Math.PI, IfcQuantityCalculator.ComputeProfileArea(ellipse), 9);
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.Equal(32, mesh.Vertices.Count);
+        Assert.Equal(60, mesh.TriangleCount);
+        Assert.Equal(1, mesh.BoundingBox.Min.X, 8);
+        Assert.Equal(5, mesh.BoundingBox.Max.X, 8);
+        Assert.Equal(1, mesh.BoundingBox.Min.Y, 8);
+        Assert.Equal(9, mesh.BoundingBox.Max.Y, 8);
+        Assert.Equal(0, mesh.BoundingBox.Min.Z, 8);
+        Assert.Equal(10, mesh.BoundingBox.Max.Z, 8);
     }
 
     [Fact]

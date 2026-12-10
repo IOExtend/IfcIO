@@ -47,7 +47,7 @@ elements inside them).
 | property value | `Text`, as IfcIO reads it |
 | count quantity | `Number` with `Unit` null (dimensionless) |
 | length, area, volume, weight quantity | `Text` only: the number as IfcIO reads it, in the file's units, not converted |
-| element mesh | one `SceneGeometry` (triangles, metres, world coordinates) placed once by a `SceneInstance` without transform |
+| element mesh | one `SceneGeometry` (triangles, metres, world coordinates) placed once by a `SceneInstance` without transform; the bodies of the element's openings (`IfcRelVoidsElement`) are subtracted |
 | surface style colour | a `SceneMaterial` (alpha is the opacity); elements without one get a colour for their IFC class on the instance |
 | work schedule | a `SceneSchedule` per work schedule with tasks; task `Id` = task GlobalId, elements by scene id |
 
@@ -93,6 +93,10 @@ rebases them, for example on `ComputeBounds().Center`, before narrowing them to 
 
 - Mapped items (`IfcMappedItem`) are baked into each element's world mesh, so shared geometry is not shared in the
   scene.
+- Openings are subtracted from their host with `IfcElement.GetCutMesh`, which needs closed, consistently oriented
+  meshes. An opening without a body, or one that cannot be subtracted, gives an `uncut-opening` warning and the host
+  keeps its full body there. The cut faces are split along the openings' planes, so a cut element has more
+  triangles than its uncut body.
 - `skipped-representation-item` warnings identify unreadable IFC items by source STEP IDs, including when the
   remaining items or a fallback still produce geometry. `missing-representation` reports unresolved representation references.
 - IfcIO uses `IfcRelContainedInSpatialStructure` and passes known storey assignments to aggregated parts

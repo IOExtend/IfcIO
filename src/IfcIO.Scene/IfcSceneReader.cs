@@ -13,8 +13,8 @@ namespace IfcIO.Scene;
 /// <remarks>
 /// <para>
 /// The scene has one <see cref="SceneModel"/>: <c>Key</c> is <see cref="IfcSceneOptions.ModelKey"/>, else the file
-/// name without directory; <c>SourceFormat</c> is <c>ifc</c>. Geometry is IfcIO's world mesh of each element
-/// (<see cref="IfcElement.GetEffectiveMesh"/>), scaled from <see cref="IfcModel.LengthUnit"/> to metres by an exact
+/// name without directory; <c>SourceFormat</c> is <c>ifc</c>. Geometry is IfcIO's world mesh of each element with its
+/// openings subtracted (<see cref="IfcElement.GetCutMesh"/>), scaled from <see cref="IfcModel.LengthUnit"/> to metres by an exact
 /// factor; IFC is Z up like the scene, so axes are not swapped. Each mesh becomes one geometry placed once, without
 /// a transform.
 /// </para>
@@ -38,7 +38,8 @@ namespace IfcIO.Scene;
 /// as IfcIO reads them, because IfcIO does not report the measure of a value read from a file. A count quantity is a
 /// number with a null unit; length, area, volume and weight quantities are in the file's units, so they are text with
 /// the number as IfcIO reads it. Colour and transparency come from <see cref="IfcElement.GetEffectiveMaterial"/>;
-/// elements without one get a colour for their IFC class. Work schedules become schedules. Openings are not converted.
+/// elements without one get a colour for their IFC class. Work schedules become schedules. Openings are not converted to elements; an opening that cannot be
+/// subtracted from its host is reported as an <c>uncut-opening</c> warning.
 /// </para>
 /// </remarks>
 public static class IfcSceneReader
@@ -146,7 +147,7 @@ public static class IfcSceneReader
                 }
 
                 converted.Add(element, element.Id);
-                var issue = AddElement(doc, element, nodeId, levelId, scale, materials, sets);
+                var issue = AddElement(doc, element, nodeId, levelId, scale, materials, sets, diagnostics);
                 if (issue is null) withGeometry++;
                 else diagnostics.Add(issue);
             }
@@ -194,7 +195,8 @@ public static class IfcSceneReader
         int levelId,
         double scale,
         Dictionary<IfcMaterial, int> materials,
-        Dictionary<object, int> sets)
+        Dictionary<object, int> sets,
+        List<SceneDiagnostic> diagnostics)
     {
         var sceneElement = new SceneElement
         {
@@ -221,7 +223,7 @@ public static class IfcSceneReader
         }
         doc.Elements.Add(sceneElement);
 
-        var source = element.GetEffectiveMesh();
+        var source = element.GetCutMesh(out int uncutOpenings);
         if (source is null) return Issue(SceneSeverity.Info, "no-geometry", "IfcIO returned no geometry", element);
         if (source.Indices.Count == 0 || source.Vertices.Count == 0) return Issue(SceneSeverity.Warning, "empty-mesh", "The mesh has no triangles", element);
 
@@ -238,6 +240,14 @@ public static class IfcSceneReader
         if (source.Indices.Count % 3 != 0 || source.Indices.Any(index => (uint)index >= (uint)vertices.Length))
         {
             return Issue(SceneSeverity.Warning, "invalid-mesh", "The mesh has an index out of range or an index count not divisible by 3", element);
+        }
+
+        if (uncutOpenings > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "uncut-opening",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"{uncutOpenings} of {element.Openings.Count} openings of element #{element.Id} '{element.Name}' ({element.IfcType}) could not be subtracted, so its geometry is not cut there."),
+                element.GlobalId));
         }
 
         int geometryId = doc.Geometries.Count + 1;

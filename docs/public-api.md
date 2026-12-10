@@ -85,6 +85,13 @@ operations not evaluated in the mesh. These diagnostics refer to the source IFC,
 IFC export rejects compound Boolean bodies and Boolean results with missing operands rather than
 writing a mesh that drops the operations or an invalid STEP reference.
 
+Openings (`IfcRelVoidsElement`) are kept separate from their host: `IfcElement.GetEffectiveMesh` and IFC export use
+the uncut body. `IfcElement.GetCutMesh(out int uncutOpenings)` returns the body with the openings' bodies subtracted,
+as IFC defines the shape of a voided element. It needs closed, consistently oriented meshes for the host and each
+opening; openings without such a body, or whose cut would exceed the work limit, are left uncut and counted in
+`uncutOpenings`. The cut faces are split along the openings' planes. The `IfcIO.Scene` adapter uses the cut mesh; the
+frozen GLB, OBJ, HTML viewer, clash and diff features keep the uncut body.
+
 The reader uses standard IFC sweep coordinates. Older IfcIO exports that encoded a tilted authored extrusion
 without its profile frame, or a translated revolution's axis in absolute coordinates, may reopen differently.
 New exports write the extrusion frame and the revolution's local axis explicitly.

@@ -4,6 +4,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `IfcElement.GetCutMesh` subtracts the bodies of an element's openings (`IfcRelVoidsElement`) from its mesh and
+  counts the openings it could not subtract. The scene adapter draws hosts with their openings cut and reports an
+  `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
+  exporters are unchanged.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added

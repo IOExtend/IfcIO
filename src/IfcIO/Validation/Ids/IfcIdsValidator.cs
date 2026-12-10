@@ -68,23 +68,43 @@ public static class IfcIdsValidator
             string specName = (string?)specElem.Attribute("name") ?? "Unnamed Specification";
             var applicabilityElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("applicability", StringComparison.OrdinalIgnoreCase));
             var requirementsElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("requirements", StringComparison.OrdinalIgnoreCase));
+            var occurrence = ReadSpecificationCardinality(specElem, applicabilityElem);
 
             // 1. Identify applicable elements
             var applicableElements = FindApplicableElements(allElements, applicabilityElem);
             report.TotalApplicableElements += applicableElements.Count;
 
-            if (applicableElements.Count == 0 || requirementsElem is null)
-            {
-                report.PassedSpecifications++;
-                continue;
-            }
-
-            // 2. Evaluate requirements against applicable elements
             int failureCountBefore = report.Failures.Count;
 
-            foreach (var elem in applicableElements)
+            if (occurrence == IdsCardinality.Prohibited)
             {
-                EvaluateRequirements(elem, specName, requirementsElem, report.Failures);
+                // A prohibited specification fails for every applicable element; its requirements are ignored.
+                foreach (var elem in applicableElements)
+                {
+                    report.Failures.Add(CreateFailure(elem, specName, "Applicability",
+                        "Element matches the applicability of a prohibited specification"));
+                }
+            }
+            else if (applicableElements.Count == 0)
+            {
+                if (occurrence == IdsCardinality.Required)
+                {
+                    report.Failures.Add(new IfcIdsFailure
+                    {
+                        SpecificationName = specName,
+                        ElementType = "Specification",
+                        FacetType = "Applicability",
+                        Message = "No element matches the applicability of a required specification",
+                    });
+                }
+            }
+            else if (requirementsElem is not null)
+            {
+                // 2. Evaluate requirements against applicable elements
+                foreach (var elem in applicableElements)
+                {
+                    EvaluateRequirements(elem, specName, requirementsElem, report.Failures);
+                }
             }
 
             bool specPassed = report.Failures.Count == failureCountBefore;
@@ -175,77 +195,56 @@ public static class IfcIdsValidator
         var propReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase));
         foreach (var pr in propReqs)
         {
-            string minOccurs = (string?)pr.Attribute("minOccurs") ?? "1";
-            if (minOccurs == "0") continue; // Optional
-
             string? pset = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
             string? baseName = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
             string? expectedVal = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
 
             if (string.IsNullOrEmpty(baseName)) continue;
 
-            if (!HasProperty(elem, pset, baseName, expectedVal, out string? actualVal, out bool propertyFound))
+            string label = $"{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}";
+            bool matches = HasProperty(elem, pset, baseName, expectedVal, out string? actualVal, out bool propertyFound);
+            string? msg = ReadCardinality(pr) switch
             {
-                string msg = !propertyFound
-                    ? $"Missing required property '{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}'"
-                    : $"Property '{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}' has value '{actualVal}', expected '{expectedVal}'";
+                IdsCardinality.Required when !propertyFound => $"Missing required property '{label}'",
+                IdsCardinality.Required or IdsCardinality.Optional when propertyFound && !matches =>
+                    $"Property '{label}' has value '{actualVal}', expected '{expectedVal}'",
+                IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedVal)
+                    ? $"Prohibited property '{label}' is present"
+                    : $"Property '{label}' has prohibited value '{actualVal}'",
+                _ => null,
+            };
 
-                failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementId = elem.Id,
-                    ElementGuid = elem.GlobalId,
-                    ElementName = elem.Name,
-                    ElementType = elem.IfcType,
-                    FacetType = "Property",
-                    Message = msg,
-                });
-            }
+            if (msg is not null) failures.Add(CreateFailure(elem, specName, "Property", msg));
         }
 
         // 2. Material requirements
         var matReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase));
         foreach (var mr in matReqs)
         {
-            string minOccurs = (string?)mr.Attribute("minOccurs") ?? "1";
-            if (minOccurs == "0") continue;
-
             string? expectedMat = GetFacetValue(mr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
-            if (elem.AssignedMaterial is not { } material)
+            var material = elem.AssignedMaterial;
+            bool matches = material is not null &&
+                (string.IsNullOrEmpty(expectedMat) || material.Name.Contains(expectedMat, StringComparison.OrdinalIgnoreCase));
+
+            string? msg = ReadCardinality(mr) switch
             {
-                failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementId = elem.Id,
-                    ElementGuid = elem.GlobalId,
-                    ElementName = elem.Name,
-                    ElementType = elem.IfcType,
-                    FacetType = "Material",
-                    Message = $"Element lacks required material assignment (expected '{expectedMat ?? "Any"}')",
-                });
-            }
-            else if (!string.IsNullOrEmpty(expectedMat) && !material.Name.Contains(expectedMat, StringComparison.OrdinalIgnoreCase))
-            {
-                failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementId = elem.Id,
-                    ElementGuid = elem.GlobalId,
-                    ElementName = elem.Name,
-                    ElementType = elem.IfcType,
-                    FacetType = "Material",
-                    Message = $"Material '{material.Name}' does not match required '{expectedMat}'",
-                });
-            }
+                IdsCardinality.Required when material is null =>
+                    $"Element lacks required material assignment (expected '{expectedMat ?? "Any"}')",
+                IdsCardinality.Required or IdsCardinality.Optional when material is not null && !matches =>
+                    $"Material '{material.Name}' does not match required '{expectedMat}'",
+                IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedMat)
+                    ? $"Element has material '{material!.Name}' where materials are prohibited"
+                    : $"Material '{material!.Name}' matches prohibited '{expectedMat}'",
+                _ => null,
+            };
+
+            if (msg is not null) failures.Add(CreateFailure(elem, specName, "Material", msg));
         }
 
         // 3. Attribute requirements (Name, Description, Tag)
         var attrReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("attribute", StringComparison.OrdinalIgnoreCase));
         foreach (var ar in attrReqs)
         {
-            string minOccurs = (string?)ar.Attribute("minOccurs") ?? "1";
-            if (minOccurs == "0") continue;
-
             string? attrName = GetFacetValue(ar.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("name", StringComparison.OrdinalIgnoreCase)));
             string? expectedAttr = GetFacetValue(ar.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
 
@@ -260,33 +259,77 @@ public static class IfcIdsValidator
                 _ => null
             };
 
-            if (string.IsNullOrEmpty(actualAttr))
+            bool present = !string.IsNullOrEmpty(actualAttr);
+            bool matches = present && (string.IsNullOrEmpty(expectedAttr) || actualAttr!.Equals(expectedAttr, StringComparison.OrdinalIgnoreCase));
+
+            string? msg = ReadCardinality(ar) switch
             {
-                failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementId = elem.Id,
-                    ElementGuid = elem.GlobalId,
-                    ElementName = elem.Name,
-                    ElementType = elem.IfcType,
-                    FacetType = "Attribute",
-                    Message = $"Missing required attribute '{attrName}'",
-                });
-            }
-            else if (!string.IsNullOrEmpty(expectedAttr) && !actualAttr.Equals(expectedAttr, StringComparison.OrdinalIgnoreCase))
-            {
-                failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementId = elem.Id,
-                    ElementGuid = elem.GlobalId,
-                    ElementName = elem.Name,
-                    ElementType = elem.IfcType,
-                    FacetType = "Attribute",
-                    Message = $"Attribute '{attrName}' has value '{actualAttr}', expected '{expectedAttr}'",
-                });
-            }
+                IdsCardinality.Required when !present => $"Missing required attribute '{attrName}'",
+                IdsCardinality.Required or IdsCardinality.Optional when present && !matches =>
+                    $"Attribute '{attrName}' has value '{actualAttr}', expected '{expectedAttr}'",
+                IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedAttr)
+                    ? $"Prohibited attribute '{attrName}' is present"
+                    : $"Attribute '{attrName}' has prohibited value '{actualAttr}'",
+                _ => null,
+            };
+
+            if (msg is not null) failures.Add(CreateFailure(elem, specName, "Attribute", msg));
         }
+    }
+
+    private static IfcIdsFailure CreateFailure(IfcElement elem, string specName, string facetType, string message) => new()
+    {
+        SpecificationName = specName,
+        ElementId = elem.Id,
+        ElementGuid = elem.GlobalId,
+        ElementName = elem.Name,
+        ElementType = elem.IfcType,
+        FacetType = facetType,
+        Message = message,
+    };
+
+    private enum IdsCardinality
+    {
+        Required,
+        Optional,
+        Prohibited,
+    }
+
+    /// <summary>
+    /// Reads the IDS 1.0 <c>cardinality</c> attribute of a requirement facet (default <c>required</c>).
+    /// Documents written before IDS 1.0 expressed the same states with <c>minOccurs</c>/<c>maxOccurs</c>,
+    /// which are read when <c>cardinality</c> is absent.
+    /// </summary>
+    private static IdsCardinality ReadCardinality(XElement facet)
+    {
+        string? cardinality = ((string?)facet.Attribute("cardinality"))?.Trim();
+        if (cardinality is not null)
+        {
+            if (cardinality.Equals("optional", StringComparison.OrdinalIgnoreCase)) return IdsCardinality.Optional;
+            if (cardinality.Equals("prohibited", StringComparison.OrdinalIgnoreCase)) return IdsCardinality.Prohibited;
+            return IdsCardinality.Required;
+        }
+
+        return FromOccurs((string?)facet.Attribute("minOccurs"), (string?)facet.Attribute("maxOccurs"));
+    }
+
+    /// <summary>
+    /// Reads the occurrence of a specification from <c>minOccurs</c>/<c>maxOccurs</c> on its applicability
+    /// (IDS 1.0) or, for older documents, on the specification itself. Both default to 1 (XML Schema
+    /// <c>xs:occurs</c>), so a specification without them is required.
+    /// </summary>
+    private static IdsCardinality ReadSpecificationCardinality(XElement specElem, XElement? applicabilityElem)
+    {
+        string? minOccurs = (string?)applicabilityElem?.Attribute("minOccurs") ?? (string?)specElem.Attribute("minOccurs");
+        string? maxOccurs = (string?)applicabilityElem?.Attribute("maxOccurs") ?? (string?)specElem.Attribute("maxOccurs");
+        return FromOccurs(minOccurs, maxOccurs);
+    }
+
+    private static IdsCardinality FromOccurs(string? minOccurs, string? maxOccurs)
+    {
+        if (maxOccurs?.Trim() == "0") return IdsCardinality.Prohibited;
+        if (minOccurs?.Trim() == "0") return IdsCardinality.Optional;
+        return IdsCardinality.Required;
     }
 
     private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal) =>
@@ -323,7 +366,7 @@ public static class IfcIdsValidator
                 if (double.TryParse(expectedVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double ed) &&
                     double.TryParse(actualVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double ad))
                 {
-                    return Math.Abs(ed - ad) < 1e-6;
+                    return NumbersEqual(ed, ad);
                 }
 
                 return string.Equals(actualVal, expectedVal, StringComparison.OrdinalIgnoreCase);
@@ -331,6 +374,17 @@ public static class IfcIdsValidator
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// IDS 1.0 equality of real values: <c>v - |v|·ε - ε &lt; x &lt; v + |v|·ε + ε</c> with ε = 1e-6,
+    /// a relative and a fixed component so that both small and large magnitudes compare sensibly.
+    /// </summary>
+    private static bool NumbersEqual(double expected, double actual)
+    {
+        const double Epsilon = 1e-6;
+        double delta = Math.Abs(expected) * Epsilon + Epsilon;
+        return actual > expected - delta && actual < expected + delta;
     }
 
     private static string? GetFacetValue(XElement? parent)

@@ -7,6 +7,7 @@ namespace IfcIO.Geometry;
 /// <remarks>
 /// Both operands must be closed and consistently oriented: every edge is shared by exactly two triangles that run
 /// along it in opposite directions. Vertices closer than a small fraction of the operands' extent are merged first.
+/// Shells with opposite winding are normalized separately when their groups have disjoint bounds.
 /// The result is a closed volume, but its faces are split along the cutter's planes and can have T-junctions.
 /// </remarks>
 internal static class IfcMeshBoolean
@@ -48,7 +49,9 @@ internal static class IfcMeshBoolean
         }
 
         var tolerances = new Tolerances(diagonal * WeldTolerance, diagonal * PlaneTolerance, diagonal * diagonal * 1e-18);
-        var solid = ToPolygons(host, tolerances);
+        // Keep plane distances and vertex welding independent of the model's world coordinates.
+        var origin = hostBox.Min;
+        var solid = ToPolygons(host, origin, tolerances);
         if (solid is null)
         {
             uncut = overlapping.Count;
@@ -58,7 +61,7 @@ internal static class IfcMeshBoolean
         bool changed = false;
         foreach (var (mesh, _) in overlapping)
         {
-            var cutter = ToPolygons(mesh, tolerances);
+            var cutter = ToPolygons(mesh, origin, tolerances);
             var result = cutter is null ? null : Difference(solid, cutter, tolerances.Plane);
             if (result is null)
             {
@@ -69,7 +72,7 @@ internal static class IfcMeshBoolean
             changed = true;
         }
 
-        return changed ? ToMesh(solid, host.Id, host.Name, tolerances.Area) : host;
+        return changed ? ToMesh(solid, host.Id, host.Name, origin, tolerances.Area) : host;
     }
 
     private readonly record struct Tolerances(double Weld, double Plane, double Area);
@@ -85,7 +88,7 @@ internal static class IfcMeshBoolean
         new(Math.Max(a.Max.X, b.Max.X), Math.Max(a.Max.Y, b.Max.Y), Math.Max(a.Max.Z, b.Max.Z)));
 
     // Returns the outward-facing triangles of a closed, consistently oriented mesh, or null for any other mesh.
-    private static List<Polygon>? ToPolygons(IfcMesh mesh, Tolerances tolerances)
+    private static List<Polygon>? ToPolygons(IfcMesh mesh, IfcVector3 origin, Tolerances tolerances)
     {
         var vertices = mesh.Vertices;
         var indices = mesh.Indices;
@@ -96,7 +99,7 @@ internal static class IfcMeshBoolean
         var map = new int[vertices.Count];
         for (int i = 0; i < vertices.Count; i++)
         {
-            var v = vertices[i];
+            var v = vertices[i] - origin;
             if (!double.IsFinite(v.X) || !double.IsFinite(v.Y) || !double.IsFinite(v.Z)) return null;
             var key = (Quantize(v.X), Quantize(v.Y), Quantize(v.Z));
             if (!welded.TryGetValue(key, out int index))
@@ -108,45 +111,65 @@ internal static class IfcMeshBoolean
             map[i] = index;
         }
 
-        var edges = new HashSet<(int, int)>();
-        var triangles = new List<(int A, int B, int C)>();
+        var triangles = new List<int>(indices.Count);
         for (int i = 0; i < indices.Count; i += 3)
         {
             if ((uint)indices[i] >= (uint)map.Length || (uint)indices[i + 1] >= (uint)map.Length
                 || (uint)indices[i + 2] >= (uint)map.Length) return null;
             int a = map[indices[i]], b = map[indices[i + 1]], c = map[indices[i + 2]];
             if (a == b || b == c || c == a) continue;
-            // A directed edge used twice means two faces wind the same way along it.
-            if (!edges.Add((a, b)) || !edges.Add((b, c)) || !edges.Add((c, a))) return null;
-            triangles.Add((a, b, c));
+            triangles.Add(a);
+            triangles.Add(b);
+            triangles.Add(c);
         }
-        if (triangles.Count < 4) return null;
-        foreach (var (a, b) in edges)
-        {
-            if (!edges.Contains((b, a))) return null;
-        }
+        if (triangles.Count < 12) return null;
 
-        double volume = 0;
-        foreach (var (a, b, c) in triangles)
-            volume += IfcVector3.Dot(points[a], IfcVector3.Cross(points[b], points[c]));
-        if (volume == 0 || !double.IsFinite(volume)) return null;
-        bool inward = volume < 0;
-
-        var polygons = new List<Polygon>(triangles.Count);
-        foreach (var (a, b, c) in triangles)
+        var parts = IfcMeshTopology.GetParts(points.Count, triangles);
+        var outwardBounds = IfcBoundingBox.Empty;
+        var inwardBounds = IfcBoundingBox.Empty;
+        var polygons = new List<Polygon>(triangles.Count / 3);
+        foreach (var part in parts)
         {
-            var corners = inward ? new[] { points[a], points[c], points[b] } : new[] { points[a], points[b], points[c] };
-            var normal = IfcVector3.Cross(corners[1] - corners[0], corners[2] - corners[0]);
-            // Slivers have no reliable plane; the faces around them still bound the volume.
-            if (normal.Length * 0.5 <= tolerances.Area) continue;
-            polygons.Add(new Polygon(corners, Plane.Through(corners[0], normal)));
+            if (!part.Closed) return null;
+            var shellOrigin = points[part.Indices[0]];
+            var bounds = IfcBoundingBox.Empty;
+            double volume = 0;
+            for (int i = 0; i < part.Indices.Count; i += 3)
+            {
+                var a = points[part.Indices[i]];
+                var b = points[part.Indices[i + 1]];
+                var c = points[part.Indices[i + 2]];
+                volume += IfcVector3.Dot(a - shellOrigin, IfcVector3.Cross(b - shellOrigin, c - shellOrigin));
+                bounds = Union(bounds, new(a, a));
+                bounds = Union(bounds, new(b, b));
+                bounds = Union(bounds, new(c, c));
+            }
+            if (volume == 0 || !double.IsFinite(volume)) return null;
+
+            bool inward = volume < 0;
+            if (inward) inwardBounds = Union(inwardBounds, bounds);
+            else outwardBounds = Union(outwardBounds, bounds);
+            // Opposite-wound shells with overlapping bounds may describe a cavity.
+            if (Overlaps(inwardBounds, outwardBounds)) return null;
+
+            for (int i = 0; i < part.Indices.Count; i += 3)
+            {
+                var a = points[part.Indices[i]];
+                var b = points[part.Indices[i + 1]];
+                var c = points[part.Indices[i + 2]];
+                if (inward) (b, c) = (c, b);
+                var normal = IfcVector3.Cross(b - a, c - a);
+                // Slivers have no reliable plane; the faces around them still bound the volume.
+                if (normal.Length * 0.5 <= tolerances.Area) continue;
+                polygons.Add(new Polygon([a, b, c], Plane.Through(a, normal)));
+            }
         }
         return polygons;
 
         long Quantize(double value) => (long)Math.Round(value / tolerances.Weld);
     }
 
-    private static IfcMesh ToMesh(List<Polygon> polygons, int id, string name, double minimumArea)
+    private static IfcMesh ToMesh(List<Polygon> polygons, int id, string name, IfcVector3 origin, double minimumArea)
     {
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
@@ -173,7 +196,7 @@ internal static class IfcMeshBoolean
             {
                 index = vertices.Count;
                 lookup.Add(point, index);
-                vertices.Add(point);
+                vertices.Add(point + origin);
             }
             return index;
         }

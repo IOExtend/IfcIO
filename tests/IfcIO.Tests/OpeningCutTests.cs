@@ -34,6 +34,63 @@ public class OpeningCutTests
         Assert.False(ContainsPointInside(cut, new IfcVector3(0, 0, 1500)), "The opening is still filled.");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GeoreferencedWall_KeepsItsPositionAndVolumeAfterCut(bool reopen)
+    {
+        var offset = new IfcVector3(500000012.345, 6000006789.123, 125654.321);
+        var (model, wall) = Wall();
+        wall.Solid!.Position = offset;
+        model.AddOpening(wall, "Service opening", solid: Box(offset.X, offset.Y, offset.Z + 1000, 100, 300, 100));
+        if (reopen)
+        {
+            model = IfcModel.Open(new StringReader(model.ToStepString()));
+            wall = Assert.Single(model.AllElements);
+        }
+
+        var cut = wall.GetCutMesh(out int uncut);
+        Assert.NotNull(cut);
+        Assert.Equal(0, uncut);
+        Assert.Equal(2.398e9, Volume(cut), 1.0);
+        Assert.Equal(wall.GetEffectiveMesh()!.BoundingBox, cut.BoundingBox);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisjointPanels_CutCorrectlyWithEitherWinding(bool reverseSecond)
+    {
+        var (model, wall) = Wall();
+        var left = Box(-2000, 0, 0, 2000, 200, 3000).ToMesh();
+        var right = Box(2000, 0, 0, 1000, 200, 3000).ToMesh();
+        var mesh = JoinShells(left, right, reverseSecond);
+        wall.Mesh = mesh;
+        model.AddOpening(wall, "Opening in the right panel", solid: Box(2000, 0, 1000, 500, 300, 1000));
+
+        var cut = wall.GetCutMesh(out int uncut);
+        Assert.NotNull(cut);
+        Assert.Equal(0, uncut);
+        Assert.Equal(1.7e9, Volume(cut), 1.0);
+        Assert.Equal(mesh.BoundingBox, cut.BoundingBox);
+        Assert.False(ContainsPointInside(cut, new IfcVector3(2000, 0, 1500)));
+    }
+
+    [Fact]
+    public void OppositeWoundShellsWithOverlappingBounds_LeaveHostUncut()
+    {
+        var (model, wall) = Wall();
+        var outer = wall.GetEffectiveMesh()!;
+        var cavity = Box(0, 0, 2000, 1000, 100, 500).ToMesh();
+        var mesh = JoinShells(outer, cavity, reverseSecond: true);
+        wall.Mesh = mesh;
+        model.AddOpening(wall, "Service opening", solid: Box(0, 0, 1000, 100, 300, 100));
+
+        var cut = wall.GetCutMesh(out int uncut);
+        Assert.Equal(1, uncut);
+        Assert.Same(mesh, cut);
+    }
+
     [Fact]
     public void Niche_RemovesOnlyItsDepth()
     {
@@ -98,13 +155,7 @@ public class OpeningCutTests
     {
         var (model, wall) = Wall();
         var box = Box(0, 0, 1000, 1000, 400, 1000).ToMesh();
-        var reversed = new int[box.Indices.Count];
-        for (int i = 0; i < reversed.Length; i += 3)
-        {
-            reversed[i] = box.Indices[i];
-            reversed[i + 1] = box.Indices[i + 2];
-            reversed[i + 2] = box.Indices[i + 1];
-        }
+        var reversed = ReverseWinding(box.Indices);
         model.AddOpening(wall, "Inward", mesh: IfcMesh.Create(0, "Inward", box.Vertices, reversed));
 
         var cut = wall.GetCutMesh(out int uncut);
@@ -130,14 +181,32 @@ public class OpeningCutTests
         Assert.Equal(2.2e9, Volume(cut!), 1e-6 * 2.2e9);
     }
 
+    private static IfcMesh JoinShells(IfcMesh first, IfcMesh second, bool reverseSecond)
+    {
+        var secondIndices = reverseSecond ? ReverseWinding(second.Indices) : second.Indices;
+        return IfcMesh.Create(0, "Two shells", first.Vertices.Concat(second.Vertices).ToArray(),
+            first.Indices.Concat(secondIndices.Select(index => index + first.Vertices.Count)).ToArray());
+    }
+
+    private static int[] ReverseWinding(IReadOnlyList<int> indices)
+    {
+        var reversed = indices.ToArray();
+        for (int i = 0; i < reversed.Length; i += 3)
+        {
+            (reversed[i + 1], reversed[i + 2]) = (reversed[i + 2], reversed[i + 1]);
+        }
+        return reversed;
+    }
+
     private static double Volume(IfcMesh mesh)
     {
+        var origin = mesh.Vertices.Count == 0 ? IfcVector3.Zero : mesh.Vertices[0];
         double sum = 0;
         for (int i = 0; i < mesh.Indices.Count; i += 3)
         {
-            var a = mesh.Vertices[mesh.Indices[i]];
-            var b = mesh.Vertices[mesh.Indices[i + 1]];
-            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            var a = mesh.Vertices[mesh.Indices[i]] - origin;
+            var b = mesh.Vertices[mesh.Indices[i + 1]] - origin;
+            var c = mesh.Vertices[mesh.Indices[i + 2]] - origin;
             sum += IfcVector3.Dot(a, IfcVector3.Cross(b, c));
         }
         return Math.Abs(sum) / 6.0;

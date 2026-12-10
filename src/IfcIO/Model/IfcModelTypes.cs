@@ -372,9 +372,9 @@ public class IfcElement
     /// element with voids. <see cref="GetEffectiveMesh"/> and the stored body stay uncut.
     /// </summary>
     /// <param name="uncutOpenings">
-    /// The number of openings left uncut: openings without a body, and openings that overlap the element but could
-    /// not be subtracted because the element's or the opening's mesh is not closed and consistently oriented, or the
-    /// cut would create too many faces. Openings that do not overlap the element are not counted.
+    /// The number of openings left uncut: openings without a body, and overlapping openings whose cut fails
+    /// because of an open mesh, inconsistent winding, overlapping bounds of opposite-wound shell groups, or
+    /// the face limit. Openings that do not overlap the element are not counted.
     /// </param>
     /// <returns>
     /// The cut mesh in the same coordinates as the effective mesh, the effective mesh itself when nothing was cut, or

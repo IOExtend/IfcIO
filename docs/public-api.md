@@ -87,9 +87,10 @@ writing a mesh that drops the operations or an invalid STEP reference.
 
 Openings (`IfcRelVoidsElement`) are kept separate from their host: `IfcElement.GetEffectiveMesh` and IFC export use
 the uncut body. `IfcElement.GetCutMesh(out int uncutOpenings)` returns the body with the openings' bodies subtracted,
-as IFC defines the shape of a voided element. It needs closed, consistently oriented meshes for the host and each
-opening; openings without such a body, or whose cut would exceed the work limit, are left uncut and counted in
-`uncutOpenings`. The cut faces are split along the openings' planes. The `IfcIO.Scene` adapter uses the cut mesh; the
+as IFC defines the shape of a voided element. It needs closed shells with consistent triangle winding.
+Disjoint groups of opposite-wound shells are normalized separately. If their bounds overlap, as they do when an
+inner shell defines a cavity, the cut is skipped. Failed cuts are counted in `uncutOpenings`. The cut faces are
+split along the openings' planes. The `IfcIO.Scene` adapter uses the cut mesh; the
 frozen GLB, OBJ, HTML viewer, clash and diff features keep the uncut body.
 
 The reader uses standard IFC sweep coordinates. Older IfcIO exports that encoded a tilted authored extrusion

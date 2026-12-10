@@ -674,40 +674,41 @@ public sealed partial class IfcModel
     public void Save(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        EnsureWritableSchema();
         if (path.EndsWith(".ifczip", StringComparison.OrdinalIgnoreCase))
         {
             SaveZip(path);
             return;
         }
 
+        // Build and check the STEP entities before opening the destination for writing.
+        var step = BuildStep();
         using var fs = File.Create(path);
         using var writer = new StreamWriter(fs, Encoding.UTF8, bufferSize: 65536);
-        Save(writer, Path.GetFileName(path));
+        WriteStep(step, writer, Path.GetFileName(path));
     }
 
     /// <summary>Serializes the IFC model to a compressed PKZip (.ifczip) archive file on disk.</summary>
     public void SaveZip(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        EnsureWritableSchema();
         string innerName = Path.GetFileNameWithoutExtension(path) + ".ifc";
 
+        var step = BuildStep();
         using var fs = File.Create(path);
         using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
         var entry = zip.CreateEntry(innerName, CompressionLevel.Optimal);
         using var entryStream = entry.Open();
         using var writer = new StreamWriter(entryStream, Encoding.UTF8, bufferSize: 65536);
-        Save(writer, innerName);
+        WriteStep(step, writer, innerName);
     }
 
     /// <summary>Serializes the IFC model to a <see cref="Stream"/> in ISO 10303-21 format.</summary>
     public void Save(Stream stream, string fileName = "model.ifc")
     {
         ArgumentNullException.ThrowIfNull(stream);
-        EnsureWritableSchema();
+        var step = BuildStep();
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 65536, leaveOpen: true);
-        Save(writer, fileName);
+        WriteStep(step, writer, fileName);
     }
 
     /// <summary>Serializes the IFC model to an ISO 10303-21 STEP physical string.</summary>
@@ -722,13 +723,22 @@ public sealed partial class IfcModel
     public void Save(TextWriter writer, string fileName = "model.ifc")
     {
         ArgumentNullException.ThrowIfNull(writer);
-        EnsureWritableSchema();
+        WriteStep(BuildStep(), writer, fileName);
+    }
 
-        var w = new StepWriter();
+    private void WriteStep(StepWriter step, TextWriter writer, string fileName)
+    {
         string schemaStr = Schema == IfcSchema.Ifc4 ? "IFC4" : "IFC2X3";
         string viewDef = Schema == IfcSchema.Ifc4
             ? "ViewDefinition [DesignTransferView_V1.0]"
             : "ViewDefinition [CoordinationView_V2.0]";
+        step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
+    }
+
+    private StepWriter BuildStep()
+    {
+        EnsureWritableSchema();
+        var w = new StepWriter();
 
         // 1. Project infrastructure & Owner History
         int personId = w.Add("IFCPERSON", $"$,{StepWriter.Str(Author)},$,$,$,$,$,$");
@@ -1439,7 +1449,7 @@ public sealed partial class IfcModel
             }
         }
 
-        w.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
+        return w;
     }
 
     internal void EnsureWritableSchema()
@@ -2549,13 +2559,18 @@ public sealed partial class IfcModel
     private int WriteProfileDef(StepWriter w, IfcProfileDef profile)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        string Placement(IfcVector3 position)
+        string Placement(IfcVector3 position, double rotationRadians = 0)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
             bool hasOffset = Math.Abs(position.X) > 1e-9 || Math.Abs(position.Y) > 1e-9;
-            if (!ifc2x3 && !hasOffset) return "$";
+            bool hasRotation = rotationRadians != 0.0;
+            if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
             int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(position.X), StepWriter.Real(position.Y)));
-            return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},$"));
+            string direction = hasRotation
+                ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(
+                    StepWriter.RealRoundTrip(Math.Cos(rotationRadians)), StepWriter.RealRoundTrip(Math.Sin(rotationRadians)))))
+                : "$";
+            return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
@@ -2575,6 +2590,15 @@ public sealed partial class IfcModel
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
+        }
+        if (profile is IfcEllipseProfileDef ellipse)
+        {
+            if (!ellipse.HasValidSemiAxes)
+                throw new InvalidDataException("Ellipse profile semi-axes must be positive finite numbers.");
+            if (!ellipse.HasValidPlacement)
+                throw new InvalidDataException("Ellipse profile centre and rotation must be finite.");
+
+            return w.Add("IFCELLIPSEPROFILEDEF", $".AREA.,{StepWriter.Str(ellipse.ProfileName)},{Placement(ellipse.Position, ellipse.RotationRadians)},{StepWriter.RealRoundTrip(ellipse.SemiAxis1)},{StepWriter.RealRoundTrip(ellipse.SemiAxis2)}");
         }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
@@ -3531,6 +3555,16 @@ public sealed partial class IfcModel
         {
             double radius = profEnt.GetReal(3) ?? 0.0;
             return new IfcCircleProfileDef(radius, pos2d, pName);
+        }
+
+        if (profEnt.Type.Equals("IFCELLIPSEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            double semiAxis1 = profEnt.GetReal(3) ?? 0.0;
+            double semiAxis2 = profEnt.GetReal(4) ?? 0.0;
+            // The ellipse retains its own orientation; do not apply the profile rotation twice.
+            rotation = IfcTransform.Identity;
+            return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
+                Math.Atan2(placement.X.Y, placement.X.X));
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

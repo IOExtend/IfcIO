@@ -86,6 +86,48 @@ public sealed class IfcCircleProfileDef : IfcProfileDef
     }
 }
 
+/// <summary>A parameterized elliptical 2D profile with its semi-axes and local placement.</summary>
+public sealed class IfcEllipseProfileDef : IfcProfileDef
+{
+    public double SemiAxis1 { get; set; }
+    public double SemiAxis2 { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Rotation of the first semi-axis about the profile centre, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidSemiAxes =>
+        SemiAxis1 > 0 && double.IsFinite(SemiAxis1) && SemiAxis2 > 0 && double.IsFinite(SemiAxis2);
+
+    internal bool HasValidPlacement =>
+        double.IsFinite(Position.X) && double.IsFinite(Position.Y) && double.IsFinite(RotationRadians);
+
+    public IfcEllipseProfileDef() { }
+
+    public IfcEllipseProfileDef(double semiAxis1, double semiAxis2, IfcVector3? position = null,
+        string? name = null, double rotationRadians = 0)
+    {
+        SemiAxis1 = semiAxis1;
+        SemiAxis2 = semiAxis2;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        int count = Math.Max(3, segments);
+        var points = new List<IfcVector3>(count);
+        double cos = Math.Cos(RotationRadians), sin = Math.Sin(RotationRadians);
+        for (int i = 0; i < count; i++)
+        {
+            double angle = 2.0 * Math.PI * i / count;
+            double x = SemiAxis1 * Math.Cos(angle), y = SemiAxis2 * Math.Sin(angle);
+            points.Add(new IfcVector3(Position.X + x * cos - y * sin, Position.Y + x * sin + y * cos, 0));
+        }
+        return points;
+    }
+}
+
 /// <summary>
 /// An arbitrary closed 2D profile defined by an ordered list of boundary vertices.
 /// </summary>

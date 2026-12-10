@@ -2549,13 +2549,17 @@ public sealed partial class IfcModel
     private int WriteProfileDef(StepWriter w, IfcProfileDef profile)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        string Placement(IfcVector3 position)
+        string Placement(IfcVector3 position, double rotationRadians = 0)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
             bool hasOffset = Math.Abs(position.X) > 1e-9 || Math.Abs(position.Y) > 1e-9;
-            if (!ifc2x3 && !hasOffset) return "$";
+            bool hasRotation = Math.Abs(rotationRadians) > 1e-9;
+            if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
             int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(position.X), StepWriter.Real(position.Y)));
-            return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},$"));
+            string direction = hasRotation
+                ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(Math.Cos(rotationRadians)), StepWriter.Real(Math.Sin(rotationRadians)))))
+                : "$";
+            return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
@@ -2575,6 +2579,10 @@ public sealed partial class IfcModel
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
+        }
+        if (profile is IfcEllipseProfileDef ellipse)
+        {
+            return w.Add("IFCELLIPSEPROFILEDEF", $".AREA.,{StepWriter.Str(ellipse.ProfileName)},{Placement(ellipse.Position, ellipse.RotationRadians)},{StepWriter.Real(ellipse.SemiAxis1)},{StepWriter.Real(ellipse.SemiAxis2)}");
         }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
@@ -3531,6 +3539,16 @@ public sealed partial class IfcModel
         {
             double radius = profEnt.GetReal(3) ?? 0.0;
             return new IfcCircleProfileDef(radius, pos2d, pName);
+        }
+
+        if (profEnt.Type.Equals("IFCELLIPSEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            double semiAxis1 = profEnt.GetReal(3) ?? 0.0;
+            double semiAxis2 = profEnt.GetReal(4) ?? 0.0;
+            // The ellipse retains its own orientation; do not apply the profile rotation twice.
+            rotation = IfcTransform.Identity;
+            return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
+                Math.Atan2(placement.X.Y, placement.X.X));
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

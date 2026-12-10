@@ -456,6 +456,44 @@ public class IfcSceneReaderTests
         Assert.Contains("Representation #105: skipped item #119 (IFCBOUNDINGBOX)", warning.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Read_ElementWithOpenings_SubtractsThemAndReportsTheUncutOnes()
+    {
+        var model = IfcModel.Create("Openings");
+        var cut = model.AddExtrudedRectangle("Cut wall", 4000, 200, 3000, ifcType: "IFCWALL");
+        model.AddOpening(cut, "Window opening", solid: new IfcExtrudedAreaSolid(
+            new IfcRectangleProfileDef(1000, 400), 1000, position: new IfcVector3(0, 0, 1000)));
+        var uncut = model.AddExtrudedRectangle("Uncut wall", 4000, 200, 3000, position: new IfcVector3(0, 1000, 0), ifcType: "IFCWALL");
+        model.AddOpening(uncut, "Opening without a body");
+
+        var opened = SaveAndOpen(model);
+        var result = Valid(Read(opened));
+
+        double Volume(string name)
+        {
+            long id = Assert.Single(ElementsOfKind(result.Document), e => e.Name == name).Id;
+            int geometryId = Assert.Single(result.Document.Instances, i => i.ElementId == id).GeometryId;
+            var geometry = Assert.Single(result.Document.Geometries, g => g.Id == geometryId);
+            double sum = 0;
+            for (int i = 0; i < geometry.Indices.Count; i += 3)
+            {
+                var a = geometry.Vertices[geometry.Indices[i]];
+                var b = geometry.Vertices[geometry.Indices[i + 1]];
+                var c = geometry.Vertices[geometry.Indices[i + 2]];
+                sum += a.X * (b.Y * c.Z - b.Z * c.Y) + a.Y * (b.Z * c.X - b.X * c.Z) + a.Z * (b.X * c.Y - b.Y * c.X);
+            }
+            return Math.Abs(sum) / 6;
+        }
+
+        Assert.Equal(2.2, Volume("Cut wall"), 1e-9);
+        Assert.Equal(2.4, Volume("Uncut wall"), 1e-9);
+        var warning = Assert.Single(result.Diagnostics);
+        var uncutWall = Assert.Single(opened.AllElements, e => e.Name == "Uncut wall");
+        Assert.Equal((SceneSeverity.Warning, "uncut-opening", uncutWall.GlobalId), (warning.Severity, warning.Code, warning.SourceId));
+        Assert.Contains("1 of 1 openings", warning.Message, StringComparison.Ordinal);
+        Assert.Equal(2, result.ElementsWithGeometry);
+    }
+
     [IfcFileFact]
     public void Read_ConfiguredIfcFile_ConvertsEveryElement()
     {

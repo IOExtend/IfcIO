@@ -367,6 +367,38 @@ public class IfcElement
     /// </summary>
     public IfcMesh? GetEffectiveMesh() => Mesh ?? BooleanResult?.ToMesh() ?? Solid?.ToMesh() ?? RevolvedSolid?.ToMesh();
 
+    /// <summary>
+    /// Gets the effective mesh with the bodies of <see cref="Openings"/> subtracted, as IFC defines the shape of an
+    /// element with voids. <see cref="GetEffectiveMesh"/> and the stored body stay uncut.
+    /// </summary>
+    /// <param name="uncutOpenings">
+    /// The number of openings left uncut: openings without a body, and overlapping openings whose cut fails
+    /// because of an open mesh, inconsistent winding, overlapping bounds of opposite-wound shell groups, or
+    /// the face limit. Openings that do not overlap the element are not counted.
+    /// </param>
+    /// <returns>
+    /// The cut mesh in the same coordinates as the effective mesh, the effective mesh itself when nothing was cut, or
+    /// null when the element has no geometry. Cut faces are split along the openings' planes.
+    /// </returns>
+    public IfcMesh? GetCutMesh(out int uncutOpenings)
+    {
+        uncutOpenings = 0;
+        var mesh = GetEffectiveMesh();
+        if (mesh is null || Openings.Count == 0) return mesh;
+
+        var cutters = new List<IfcMesh>(Openings.Count);
+        foreach (var opening in Openings)
+        {
+            if (opening.GetEffectiveMesh() is { Indices.Count: > 0 } body) cutters.Add(body);
+            else uncutOpenings++;
+        }
+        if (cutters.Count == 0) return mesh;
+
+        var cut = IfcMeshBoolean.Subtract(mesh, cutters, out int failed);
+        uncutOpenings += failed;
+        return cut;
+    }
+
     /// <summary>Gets the appearance of the element. An explicit style takes precedence over the material.</summary>
     public IfcMaterial? GetEffectiveMaterial()
     {

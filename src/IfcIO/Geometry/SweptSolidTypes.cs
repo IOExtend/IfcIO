@@ -95,6 +95,12 @@ public sealed class IfcEllipseProfileDef : IfcProfileDef
     /// <summary>Rotation of the first semi-axis about the profile centre, in radians.</summary>
     public double RotationRadians { get; set; }
 
+    internal bool HasValidSemiAxes =>
+        SemiAxis1 > 0 && double.IsFinite(SemiAxis1) && SemiAxis2 > 0 && double.IsFinite(SemiAxis2);
+
+    internal bool HasValidPlacement =>
+        double.IsFinite(Position.X) && double.IsFinite(Position.Y) && double.IsFinite(RotationRadians);
+
     public IfcEllipseProfileDef() { }
 
     public IfcEllipseProfileDef(double semiAxis1, double semiAxis2, IfcVector3? position = null,

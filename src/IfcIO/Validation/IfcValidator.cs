@@ -191,23 +191,7 @@ public static class IfcValidator
                 });
             }
 
-            // Geometry validation
-            if (element.Mesh is not null)
-            {
-                ValidateMesh(element.Mesh, elemDesc, issues);
-            }
-            else if (element.Solid is not null)
-            {
-                ValidateSolid(element.Solid, elemDesc, issues);
-            }
-            else if (element.RevolvedSolid is not null)
-            {
-                ValidateRevolvedSolid(element.RevolvedSolid, elemDesc, issues);
-            }
-            else if (element.BooleanResult is not null)
-            {
-                ValidateCsg(element.BooleanResult, elemDesc, issues);
-            }
+            ValidateGeometry(element, elemDesc, issues);
 
             // Openings validation
             if (element.Openings.Count > 0)
@@ -216,14 +200,7 @@ public static class IfcValidator
                 {
                     string opDesc = $"Opening '{opening.Name}' (ID {opening.Id}) in {elemDesc}";
                     CheckGlobalId(opening.GlobalId, opDesc);
-                    if (opening.Mesh is not null)
-                    {
-                        ValidateMesh(opening.Mesh, opDesc, issues);
-                    }
-                    else if (opening.Solid is not null)
-                    {
-                        ValidateSolid(opening.Solid, opDesc, issues);
-                    }
+                    ValidateGeometry(opening, opDesc, issues);
                 }
             }
 
@@ -279,10 +256,7 @@ public static class IfcValidator
                 });
             }
 
-            if (space.Mesh is not null)
-            {
-                ValidateMesh(space.Mesh, spaceDesc, issues);
-            }
+            ValidateGeometry(space, spaceDesc, issues);
             ValidatePropertySets(space.PropertySets, spaceDesc, issues);
             ValidateQuantitySets(space.QuantitySets, spaceDesc, issues);
         }
@@ -383,6 +357,28 @@ public static class IfcValidator
         return new IfcValidationResult { Issues = issues };
     }
 
+    private static void ValidateGeometry(IfcElement element, string entityName, List<IfcValidationIssue> issues)
+    {
+        if (element.Mesh is { } mesh)
+        {
+            ValidateMesh(mesh, entityName, issues);
+        }
+
+        // Imported swept solids can have a mesh and still be exported as parametric geometry.
+        if (element.Solid is { } solid)
+        {
+            ValidateSolid(solid, entityName, issues);
+        }
+        else if (element.RevolvedSolid is { } revolved)
+        {
+            ValidateRevolvedSolid(revolved, entityName, issues);
+        }
+        else if (element.Mesh is null && element.BooleanResult is { } csg)
+        {
+            ValidateCsg(csg, entityName, issues);
+        }
+    }
+
     private static void ValidateSolid(IfcExtrudedAreaSolid solid, string entityName, List<IfcValidationIssue> issues)
     {
         if (solid.Depth <= 0 || !double.IsFinite(solid.Depth))
@@ -466,14 +462,23 @@ public static class IfcValidator
         }
         else if (profile is IfcEllipseProfileDef ellipse)
         {
-            if (ellipse.SemiAxis1 <= 0 || !double.IsFinite(ellipse.SemiAxis1) ||
-                ellipse.SemiAxis2 <= 0 || !double.IsFinite(ellipse.SemiAxis2))
+            if (!ellipse.HasValidSemiAxes)
             {
                 issues.Add(new IfcValidationIssue
                 {
                     RuleId = "IFC_PROFILE_DIMENSIONS",
                     Severity = IfcIssueSeverity.Error,
                     Message = "Ellipse profile semi-axes must be positive finite numbers.",
+                    EntityName = entityName
+                });
+            }
+            if (!ellipse.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Ellipse profile centre and rotation must be finite.",
                     EntityName = entityName
                 });
             }

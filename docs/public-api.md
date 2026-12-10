@@ -52,6 +52,9 @@ among generated product GlobalIds and does not rewrite explicit GlobalIds.
 | `IfcProfileDef` | Base type for rectangular, circular, elliptical, arbitrary closed polygon, I-, L-, and U-shaped profiles. |
 | `IfcExtrudedAreaSolid` | Extrudes a profile and exposes a triangulated mesh through `ToMesh`. |
 
+Elliptical profiles require two positive finite semi-axes and a finite 2D centre and rotation.
+IFC2x3 and IFC4 export reject invalid values.
+
 For faceted faces, the reader triangulates planar concave bounds and holes without adding vertices. Disjoint
 bounds remain separate regions. Invalid contours or faces that exceed the triangulation work limit are omitted.
 IFC4 and IFC4.3 `IfcPolygonalFaceSet` import also triangulates indexed polygons and interior holes,

@@ -81,6 +81,78 @@ public class SweptSolidTests
         Assert.Equal(10, mesh.BoundingBox.Max.Z, 8);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void EllipseProfile_RoundtripsSmallSemiAxisAndRotation(IfcSchema schema)
+    {
+        const double semiAxis1 = 4.123456789012345;
+        const double semiAxis2 = 0.0000004;
+        const double rotation = 0.123456789;
+        var model = IfcModel.Create("Ellipse", schema);
+        var element = model.AddExtrudedCircle("Ellipse", 2, 10);
+        element.Solid!.Profile = new IfcEllipseProfileDef(semiAxis1, semiAxis2, rotationRadians: rotation);
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var ellipse = Assert.IsType<IfcEllipseProfileDef>(Assert.Single(reopened.AllElements).Solid!.Profile);
+        Assert.Equal(semiAxis1, ellipse.SemiAxis1);
+        Assert.Equal(semiAxis2, ellipse.SemiAxis2);
+        Assert.Equal(rotation, ellipse.RotationRadians, 12);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ImportedEllipseProfile_ValidatesSemiAxesEvenWithMesh(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ellipse", schema);
+        var element = model.AddExtrudedCircle("Ellipse", 2, 10);
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2);
+        string step = model.ToStepString().Replace(",4.,2.);", ",4.,-2.);", StringComparison.Ordinal);
+
+        var reopened = IfcModel.Open(new StringReader(step));
+        var actual = Assert.Single(reopened.AllElements);
+        Assert.NotNull(actual.Mesh);
+        Assert.Equal(-2, Assert.IsType<IfcEllipseProfileDef>(actual.Solid!.Profile).SemiAxis2);
+        Assert.Contains(reopened.Validate().Issues, issue => issue.RuleId == "IFC_PROFILE_DIMENSIONS");
+        Assert.Throws<InvalidDataException>(() => reopened.ToStepString());
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void EllipseProfile_InvalidRotationFailsValidationAndExport(double rotation)
+    {
+        var model = IfcModel.Create("Ellipse", IfcSchema.Ifc4);
+        var element = model.AddExtrudedCircle("Ellipse", 2, 10);
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2, rotationRadians: rotation);
+
+        Assert.Contains(model.Validate().Issues, issue => issue.RuleId == "IFC_PROFILE_PLACEMENT");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    [Theory]
+    [InlineData(".ifc")]
+    [InlineData(".ifczip")]
+    public void Save_InvalidEllipseProfile_PreservesExistingFile(string extension)
+    {
+        var model = IfcModel.Create("Ellipse", IfcSchema.Ifc4);
+        var element = model.AddExtrudedCircle("Ellipse", 2, 10);
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2, rotationRadians: double.PositiveInfinity);
+        string path = Path.Combine(Path.GetTempPath(), $"ifcio-ellipse-{Guid.NewGuid():N}{extension}");
+        try
+        {
+            File.WriteAllText(path, "existing file");
+            Assert.Throws<InvalidDataException>(() => model.Save(path));
+            Assert.Equal("existing file", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void ExtrudedArbitraryPolygon_GeneratesMesh()
     {

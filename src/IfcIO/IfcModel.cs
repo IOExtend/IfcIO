@@ -2600,6 +2600,15 @@ public sealed partial class IfcModel
 
             return w.Add("IFCELLIPSEPROFILEDEF", $".AREA.,{StepWriter.Str(ellipse.ProfileName)},{Placement(ellipse.Position, ellipse.RotationRadians)},{StepWriter.RealRoundTrip(ellipse.SemiAxis1)},{StepWriter.RealRoundTrip(ellipse.SemiAxis2)}");
         }
+        if (profile is IfcTrapeziumProfileDef trapezium)
+        {
+            if (!trapezium.HasValidDimensions)
+                throw new InvalidDataException("Trapezium profile dimensions must be positive finite numbers.");
+            if (!trapezium.HasValidPlacement)
+                throw new InvalidDataException("Trapezium profile offset and placement must be finite.");
+
+            return w.Add("IFCTRAPEZIUMPROFILEDEF", $".AREA.,{StepWriter.Str(trapezium.ProfileName)},{Placement(trapezium.Position, trapezium.RotationRadians)},{StepWriter.RealRoundTrip(trapezium.BottomXDim)},{StepWriter.RealRoundTrip(trapezium.TopXDim)},{StepWriter.RealRoundTrip(trapezium.YDim)},{StepWriter.RealRoundTrip(trapezium.TopXOffset)}");
+        }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
             var ptIds = new List<int>(poly.CurvePoints.Count);
@@ -3564,6 +3573,14 @@ public sealed partial class IfcModel
             // The ellipse retains its own orientation; do not apply the profile rotation twice.
             rotation = IfcTransform.Identity;
             return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
+                Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            rotation = IfcTransform.Identity;
+            return new IfcTrapeziumProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, profEnt.GetReal(6) ?? 0.0, pos2d, pName,
                 Math.Atan2(placement.X.Y, placement.X.X));
         }
 

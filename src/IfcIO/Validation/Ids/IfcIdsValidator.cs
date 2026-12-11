@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using IfcIO.Model;
@@ -348,32 +349,46 @@ public static class IfcIdsValidator
                 continue;
             }
 
-            string? v = ps.GetValue(baseName);
-            if (v is not null)
+            var property = ps.Properties.Find(p => p.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase));
+            if (property?.Value is { } value)
             {
                 propertyFound = true;
-                actualVal = v;
+                actualVal = value;
 
                 if (string.IsNullOrEmpty(expectedVal)) return true; // Just existence required
-
-                if (bool.TryParse(expectedVal, out bool eb))
-                {
-                    bool actualBool = v.Equals(".T.", StringComparison.OrdinalIgnoreCase) ||
-                                      v.Equals("TRUE", StringComparison.OrdinalIgnoreCase);
-                    return eb == actualBool;
-                }
-
-                if (double.TryParse(expectedVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double ed) &&
-                    double.TryParse(actualVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double ad))
-                {
-                    return NumbersEqual(ed, ad);
-                }
-
-                return string.Equals(actualVal, expectedVal, StringComparison.OrdinalIgnoreCase);
+                return PropertyValuesEqual(property.ImportedNominalType ?? property.Type, expectedVal, value);
             }
         }
 
         return false;
+    }
+
+    private static bool PropertyValuesEqual(string? type, string expected, string actual)
+    {
+        string ifcType = type?.ToUpperInvariant() ?? string.Empty;
+        if ((ifcType is "IFCBOOLEAN" or "IFCLOGICAL") && bool.TryParse(expected, out bool flag))
+            return actual.Equals(flag ? ".T." : ".F.", StringComparison.OrdinalIgnoreCase)
+                || (bool.TryParse(actual, out bool actualFlag) && actualFlag == flag);
+
+        bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" or "IFCINTEGERCOUNTRATEMEASURE";
+        // EXPRESS NUMBER can hold an integer or a real. The STEP value distinguishes them.
+        if (integer || ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE")
+        {
+            if (BigInteger.TryParse(actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var actualInteger))
+                return BigInteger.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expectedInteger)
+                    && actualInteger == expectedInteger;
+            if (integer) return false;
+        }
+
+        // These are the scalar real IfcValue types in IFC2x3, IFC4 and IFC4.3.
+        bool real = ifcType is "IFCREAL" or "IFCPARAMETERVALUE"
+            || (ifcType.StartsWith("IFC", StringComparison.Ordinal) && ifcType.EndsWith("MEASURE", StringComparison.Ordinal)
+                && ifcType is not ("IFCDESCRIPTIVEMEASURE" or "IFCCOMPOUNDPLANEANGLEMEASURE"));
+        return real
+            ? double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out double expectedReal)
+                && double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out double actualReal)
+                && NumbersEqual(expectedReal, actualReal)
+            : string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

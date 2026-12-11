@@ -1713,8 +1713,13 @@ public sealed partial class IfcModel
                 {
                     string propName = pValEnt.GetString(0) ?? "Property";
                     string? rawVal = pValEnt.GetRaw(2);
-                    string cleanVal = ExtractNominalValue(rawVal);
-                    pset.Add(propName, cleanVal);
+                    int typeEnd = rawVal?.IndexOf('(') ?? -1;
+                    pset.Properties.Add(new IfcPropertySingleValue
+                    {
+                        Name = propName,
+                        Value = ExtractNominalValue(rawVal),
+                        ImportedNominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null,
+                    });
                 }
             }
             psetMap[psetEnt.Id] = pset;

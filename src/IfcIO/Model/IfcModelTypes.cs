@@ -24,7 +24,18 @@ public sealed class IfcPropertySingleValue
 {
     public string Name { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
-    public string Type { get; set; } = "IfcText";
+    private string _type = "IfcText";
+    public string Type
+    {
+        get => _type;
+        set
+        {
+            _type = value;
+            ImportedNominalType = null;
+        }
+    }
+    // Keep the STEP nominal type for comparisons without changing the existing export representation.
+    internal string? ImportedNominalType { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };

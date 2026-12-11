@@ -164,6 +164,25 @@ public class IdsValidatorTests
     private static IfcIdsValidationReport Run(IfcModel model, string ids) => model.ValidateIds(XDocument.Parse(ids));
 
     [Theory]
+    [InlineData("IFCIDENTIFIER", "'2000001'", "2000000", false)]
+    [InlineData("IFCINTEGER", "2000001", "2000000", false)]
+    [InlineData("IFCINTEGER", "+2000001", "02000001", true)]
+    [InlineData("IFCLENGTHMEASURE", "2000001.", "2000000", true)]
+    public void ImportedProperty_UsesComparisonForItsIfcType(string type, string nominal, string expected, bool passes)
+    {
+        var model = IfcModel.Create("Cardinality", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        wall.GetOrCreatePropertySet("Foo_Bar").Add("Value", "placeholder");
+        string step = model.ToStepString().Replace("IFCTEXT('placeholder')", $"{type}({nominal})", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        var imported = IfcModel.Open(new StringReader(step));
+        Assert.Equal("IFCWALL", Assert.Single(imported.AllElements).IfcType);
+        var report = Run(imported, Ids("minOccurs=\"1\" maxOccurs=\"unbounded\"",
+            PropertyFacet($"cardinality=\"required\" dataType=\"{type}\"", "Value", expected)));
+        Assert.Equal(passes, report.Failures.Count == 0);
+    }
+
+    [Theory]
     [InlineData("cardinality=\"required\"", "Foo", null, true)]
     [InlineData("cardinality=\"required\"", "Missing", null, false)]
     [InlineData("cardinality=\"required\"", "Foo", "Baz", false)]

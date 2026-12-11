@@ -21,8 +21,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 - The IDS validator applies the specification occurrence given by `minOccurs`/`maxOccurs` on `applicability`. A
   required specification (the IDS default) now fails when no element is applicable, an optional one passes, and a
   prohibited one fails for each applicable element without evaluating its requirements.
-- Numeric IDS values are compared with the IDS 1.0 tolerance (1e-6 relative plus 1e-6 absolute) instead of a fixed
-  absolute 1e-6.
+- Real-valued IFC properties use the IDS 1.0 tolerance (1e-6 relative plus 1e-6 absolute). Integer properties use
+  exact numeric equality, and identifiers use text comparison.
 
 ## [0.12.0] - 2026-12-07
 

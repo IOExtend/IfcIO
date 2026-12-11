@@ -483,6 +483,29 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcTrapeziumProfileDef trapezium)
+        {
+            if (!trapezium.HasValidDimensions)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_DIMENSIONS",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Trapezium profile dimensions must be positive finite numbers.",
+                    EntityName = entityName
+                });
+            }
+            if (!trapezium.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Trapezium profile offset and placement must be finite.",
+                    EntityName = entityName
+                });
+            }
+        }
         else if (profile is IfcIShapeProfileDef ishape)
         {
             if (ishape.OverallWidth <= 0 || !double.IsFinite(ishape.OverallWidth) ||

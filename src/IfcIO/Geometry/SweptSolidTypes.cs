@@ -128,6 +128,56 @@ public sealed class IfcEllipseProfileDef : IfcProfileDef
     }
 }
 
+/// <summary>A parameterized trapezium with parallel bottom and top edges and an optional local placement.</summary>
+public sealed class IfcTrapeziumProfileDef : IfcProfileDef
+{
+    public double BottomXDim { get; set; }
+    public double TopXDim { get; set; }
+    public double YDim { get; set; }
+    /// <summary>Horizontal offset from the bottom edge's left end to the top edge's left end.</summary>
+    public double TopXOffset { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Profile coordinate system rotation in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidDimensions => BottomXDim > 0 && double.IsFinite(BottomXDim)
+        && TopXDim > 0 && double.IsFinite(TopXDim) && YDim > 0 && double.IsFinite(YDim);
+
+    internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y)
+        && double.IsFinite(TopXOffset) && double.IsFinite(RotationRadians);
+
+    public IfcTrapeziumProfileDef() { }
+
+    public IfcTrapeziumProfileDef(double bottomXDim, double topXDim, double yDim, double topXOffset,
+        IfcVector3? position = null, string? name = null, double rotationRadians = 0)
+    {
+        BottomXDim = bottomXDim;
+        TopXDim = topXDim;
+        YDim = yDim;
+        TopXOffset = topXOffset;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        double left = -BottomXDim / 2, halfY = YDim / 2;
+        double topLeft = left + TopXOffset;
+        double cos = Math.Cos(RotationRadians), sin = Math.Sin(RotationRadians);
+        return
+        [
+            Place(left, -halfY),
+            Place(left + BottomXDim, -halfY),
+            Place(topLeft + TopXDim, halfY),
+            Place(topLeft, halfY),
+        ];
+
+        IfcVector3 Place(double x, double y) => new(Position.X + x * cos - y * sin,
+            Position.Y + x * sin + y * cos, 0);
+    }
+}
+
 /// <summary>
 /// An arbitrary closed 2D profile defined by an ordered list of boundary vertices.
 /// </summary>

@@ -98,6 +98,11 @@ public static class IfcQuantityCalculator
             return Math.PI * Math.Abs(ellipse.SemiAxis1 * ellipse.SemiAxis2);
         }
 
+        if (profile is IfcTrapeziumProfileDef trapezium)
+        {
+            return (trapezium.BottomXDim + trapezium.TopXDim) / 2 * trapezium.YDim;
+        }
+
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 3) return 0.0;
 
@@ -128,6 +133,14 @@ public static class IfcQuantityCalculator
         if (profile is IfcCircleProfileDef circle)
         {
             return 2.0 * Math.PI * Math.Abs(circle.Radius);
+        }
+
+        if (profile is IfcTrapeziumProfileDef trapezium)
+        {
+            double rightOffset = trapezium.TopXOffset + trapezium.TopXDim - trapezium.BottomXDim;
+            return trapezium.BottomXDim + trapezium.TopXDim
+                + new IfcVector3(trapezium.TopXOffset, trapezium.YDim, 0).Length
+                + new IfcVector3(rightOffset, trapezium.YDim, 0).Length;
         }
 
         var pts = profile.GetBoundaryPoints(32);
@@ -184,6 +197,13 @@ public static class IfcQuantityCalculator
             {
                 length = 2.0 * Math.Max(ellipse.SemiAxis1, ellipse.SemiAxis2);
                 width = 2.0 * Math.Min(ellipse.SemiAxis1, ellipse.SemiAxis2);
+            }
+            else if (solid.Profile is IfcTrapeziumProfileDef trapezium)
+            {
+                double xExtent = Math.Max(trapezium.BottomXDim, trapezium.TopXOffset + trapezium.TopXDim)
+                    - Math.Min(0, trapezium.TopXOffset);
+                length = Math.Max(xExtent, trapezium.YDim);
+                width = Math.Min(xExtent, trapezium.YDim);
             }
             else
             {

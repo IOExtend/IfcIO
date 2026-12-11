@@ -91,6 +91,11 @@ public sealed class IfcBooleanResult
     public IfcRevolvedAreaSolid? SecondRevolved { get; set; }
     public IfcMesh? SecondMesh { get; set; }
     internal IfcBooleanResult? SecondBoolean { get; set; }
+    /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
+    internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
+
+    /// <summary>The STEP id of the Boolean entity this was read from, for diagnostics.</summary>
+    internal int? SourceId { get; set; }
 
     /// <summary>
     /// True if this represents an IFCBOOLEANCLIPPINGRESULT (difference with a half-space solid).
@@ -122,24 +127,76 @@ public sealed class IfcBooleanResult
     }
 
     /// <summary>
-    /// Computes the resulting triangulated 3D mesh by applying the CSG clipping operation.
+    /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
     /// </summary>
-    public IfcMesh ToMesh(string meshName = "BooleanResult") => ToMesh(meshName, null);
+    /// <remarks>
+    /// Closed operands are combined into a closed mesh, and half-space clips are capped. When the first operand is not
+    /// closed, a half-space clip falls back to cutting its triangles without a cap. A union with a half-space, and any
+    /// other operation that cannot be evaluated, returns the first operand unchanged.
+    /// </remarks>
+    public IfcMesh ToMesh(string meshName = "BooleanResult") => ToMesh(meshName, null, null);
 
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices)
+    /// <param name="meshName">The name of the resulting mesh.</param>
+    /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
+    /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated)
     {
-        var baseMesh = FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh() ?? FirstBoolean?.ToMesh(meshName, chargeVertices);
+        var baseMesh = FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
+            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
         }
 
-        if (SecondHalfSpace is null || Operator == IfcBooleanOperator.Union)
+        string label = SourceId is int id ? $"Boolean #{id}" : "Boolean";
+        var halfSpace = SecondHalfSpace ?? SecondBoundedHalfSpace?.HalfSpace;
+        if (halfSpace is not null)
         {
+            if (Operator == IfcBooleanOperator.Union)
+            {
+                reportUnevaluated?.Invoke($"{label}: Union with a half-space is not evaluated in the mesh.");
+                return baseMesh;
+            }
+
+            var body = baseMesh.Vertices.Count == 0
+                ? null
+                : IfcHalfSpaceBody.Build(halfSpace, SecondBoundedHalfSpace, IfcBoundingBox.FromPoints(baseMesh.Vertices));
+            if (body is not null && IfcMeshBoolean.Combine(baseMesh, body, Operator) is { } clipped)
+            {
+                return Charged(clipped);
+            }
+            if (SecondBoundedHalfSpace is null)
+            {
+                return ClipMeshByHalfSpace(baseMesh, halfSpace, Operator == IfcBooleanOperator.Intersection, meshName, chargeVertices);
+            }
+
+            reportUnevaluated?.Invoke($"{label}: {Operator} with a polygonal bounded half-space is not evaluated in the mesh "
+                + "(the first operand is not a closed mesh, or the boundary is degenerate).");
             return baseMesh;
         }
 
-        return ClipMeshByHalfSpace(baseMesh, SecondHalfSpace, Operator == IfcBooleanOperator.Intersection, meshName, chargeVertices);
+        var second = SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
+            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+        if (second is null)
+        {
+            // A missing second operand is reported when it is read.
+            return baseMesh;
+        }
+
+        if (IfcMeshBoolean.Combine(baseMesh, second, Operator) is { } combined)
+        {
+            return Charged(combined);
+        }
+
+        reportUnevaluated?.Invoke($"{label}: {Operator} with this second operand is not evaluated in the mesh "
+            + "(an operand is not a closed mesh, or the operation exceeds the work limit).");
+        return baseMesh;
+
+        IfcMesh Charged(IfcMesh mesh)
+        {
+            chargeVertices?.Invoke(mesh.Vertices.Count);
+            return IfcMesh.Create(0, meshName, mesh.Vertices, mesh.Indices);
+        }
     }
 
     private static IfcMesh ClipMeshByHalfSpace(

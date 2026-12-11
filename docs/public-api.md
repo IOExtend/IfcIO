@@ -77,11 +77,16 @@ warnings on standard error, and `Validate()` includes them as `IFC_GEOMETRY_IMPO
 
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
-misplaced solid. Boolean operands also use placed meshes where necessary. Applying arbitrary solid-to-solid
-Boolean operations to the mesh is not supported; the mesher clips against half-spaces only.
-Nested plane clips trim the existing mesh faces in order; they do not add faces on the cut planes.
-`IfcModel.BooleanImportWarnings` lists skipped operands (including polygonal bounded half-spaces) and
-operations not evaluated in the mesh. These diagnostics refer to the source IFC, including after extraction.
+misplaced solid. Boolean operands also use placed meshes where necessary. The mesher evaluates `DIFFERENCE`,
+`INTERSECTION` and `UNION` with solid, faceted, triangulated and nested Boolean second operands, and `DIFFERENCE` and
+`INTERSECTION` with `IfcHalfSpaceSolid`, `IfcBoxedHalfSpace` and `IfcPolygonalBoundedHalfSpace` (polyline or
+straight indexed-curve boundary). Both operands must be closed, consistently wound meshes; the result is closed and
+plane clips get faces on the cut plane. A plain half-space clip of an open first operand trims its faces without
+capping them. The enclosure of `IfcBoxedHalfSpace` does not change the result, as IFC specifies.
+`IfcModel.BooleanImportWarnings` lists skipped operands (such as bounded half-spaces with arc or composite-curve
+boundaries) and operations not evaluated in the mesh: open operands, `UNION` with a half-space, and operations that
+exceed the work limit, which keep the first operand. These diagnostics refer to the source IFC, including after
+extraction.
 IFC export rejects compound Boolean bodies and Boolean results with missing operands rather than
 writing a mesh that drops the operations or an invalid STEP reference.
 

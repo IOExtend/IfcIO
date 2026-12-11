@@ -150,7 +150,8 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 - Version 0.12.0 is a preview. The API can evolve before 1.0.
 - IFC5 (USD/JSON) is not yet supported.
-- Boolean mesh cutting evaluates planar CSG half-spaces; non-planar curved intersections are tessellated.
+- Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
+  `UNION` with a half-space is not evaluated.
 
 ## Scope and frozen features
 

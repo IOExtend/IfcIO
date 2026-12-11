@@ -2986,7 +2986,7 @@ public sealed partial class IfcModel
             if (itemEnt.GetRef(1) is int firstOperand)
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
             parametric = new ParametricBody(null, null, boolRes);
-            return boolRes.ToMesh(meshName, ctx.ChargeVertices);
+            return boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
         }
 
         // F. IFCMAPPEDITEM: MappingTarget * MappingOrigin * mapped representation.
@@ -3406,7 +3406,7 @@ public sealed partial class IfcModel
         int? firstOpId = itemEnt.GetRef(1);
         int? secondOpId = itemEnt.GetRef(2);
 
-        var boolResult = new IfcBooleanResult { Operator = op };
+        var boolResult = new IfcBooleanResult { Operator = op, SourceId = itemEnt.Id };
 
         if (step.Find(firstOpId) is { } firstEnt)
         {
@@ -3432,9 +3432,15 @@ public sealed partial class IfcModel
             {
                 boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active);
             }
-            else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase))
+            else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
+                || secondEnt.Type.Equals("IFCBOXEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
             {
+                // The enclosure of a boxed half-space only narrows the search; it does not change the result.
                 boolResult.SecondHalfSpace = ParseHalfSpaceSolid(step, secondEnt.Id);
+            }
+            else if (secondEnt.Type.Equals("IFCPOLYGONALBOUNDEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
+            {
+                boolResult.SecondBoundedHalfSpace = ParsePolygonalBoundedHalfSpace(ctx, secondEnt);
             }
             else
             {
@@ -3450,11 +3456,9 @@ public sealed partial class IfcModel
 
         if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)
             WarnSkipped("first", firstOpId);
-        if (boolResult.SecondHalfSpace is null && boolResult.SecondSolid is null && boolResult.SecondRevolved is null
-            && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
+        if (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
+            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
             WarnSkipped("second", secondOpId);
-        else if (boolResult.SecondHalfSpace is null || op == IfcBooleanOperator.Union)
-            ctx.BooleanWarnings.Add($"Boolean #{itemEnt.Id}: {op} with this second operand is not evaluated in the mesh.");
 
         active.Remove(itemEnt.Id);
         return boolResult;
@@ -3499,6 +3503,7 @@ public sealed partial class IfcModel
 
         if (result.SecondHalfSpace?.BaseSurface is { } plane)
             result.SecondHalfSpace.BaseSurface = new IfcPlane(placement.Apply(plane.Location), placement.ApplyVector(plane.Normal));
+        result.SecondBoundedHalfSpace?.Place(placement);
         if (result.FirstBoolean is { } firstBoolean) PlaceBooleanOperands(firstBoolean, placement);
         if (result.SecondBoolean is { } secondBoolean) PlaceBooleanOperands(secondBoolean, placement);
     }

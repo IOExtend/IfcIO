@@ -183,7 +183,7 @@ public class SweptSolidTests
             Assert.Equal(Math.PI / 2, profile.RotationRadians, 10);
             Assert.Equal("Section", profile.ProfileName);
             var boundary = profile.GetBoundaryPoints();
-            IfcVector3[] expected = [new(12, 16, 0), new(12, 24, 0), new(8, 17, 0), new(8, 14, 0)];
+            IfcVector3[] expected = [new(12, 17, 0), new(12, 25, 0), new(8, 18, 0), new(8, 15, 0)];
             Assert.Equal(expected.Length, boundary.Count);
             for (int i = 0; i < expected.Length; i++)
                 Assert.Equal(0, (expected[i] - boundary[i]).Length, 10);
@@ -194,8 +194,8 @@ public class SweptSolidTests
             Assert.Equal(12, mesh.TriangleCount);
             Assert.Equal(8, mesh.BoundingBox.Min.X, 9);
             Assert.Equal(12, mesh.BoundingBox.Max.X, 9);
-            Assert.Equal(14, mesh.BoundingBox.Min.Y, 9);
-            Assert.Equal(24, mesh.BoundingBox.Max.Y, 9);
+            Assert.Equal(15, mesh.BoundingBox.Min.Y, 9);
+            Assert.Equal(25, mesh.BoundingBox.Max.Y, 9);
             Assert.Equal(0, mesh.BoundingBox.Min.Z, 9);
             Assert.Equal(5, mesh.BoundingBox.Max.Z, 9);
             Assert.Equal(110, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
@@ -205,6 +205,22 @@ public class SweptSolidTests
             Assert.Equal(4, quantities.GetLength("Width"));
             Assert.Equal(5, quantities.GetLength("Height"));
         }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 4e-7)]
+    [InlineData(IfcSchema.Ifc2x3, 4e-10)]
+    [InlineData(IfcSchema.Ifc4, 4e-7)]
+    [InlineData(IfcSchema.Ifc4, 4e-10)]
+    public void TrapeziumProfile_RoundtripsSmallPlacementOffsets(IfcSchema schema, double offset)
+    {
+        var model = IfcModel.Create("Trapezium", schema);
+        var element = model.AddExtrudedRectangle("Member", 8, 4, 5);
+        element.Solid!.Profile = new IfcTrapeziumProfileDef(8, 3, 4, -2, new IfcVector3(offset, 0, 0));
+
+        var imported = IfcModel.Open(new StringReader(model.ToStepString()));
+        var profile = Assert.IsType<IfcTrapeziumProfileDef>(Assert.Single(imported.AllElements).Solid!.Profile);
+        Assert.Equal(offset, profile.Position.X);
     }
 
     [Theory]

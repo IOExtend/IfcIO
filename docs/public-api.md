@@ -52,7 +52,9 @@ among generated product GlobalIds and does not rewrite explicit GlobalIds.
 | `IfcProfileDef` | Base type for rectangular, circular, elliptical, trapezium, arbitrary closed polygon, I-, L-, and U-shaped profiles. |
 | `IfcExtrudedAreaSolid` | Extrudes a profile and exposes a triangulated mesh through `ToMesh`. |
 
-Elliptical profiles require two positive finite semi-axes and a finite 2D centre and rotation. Trapezium profiles preserve the two edge lengths, height, horizontal top-left offset, and placement in IFC2x3 and IFC4.
+Elliptical profiles require two positive finite semi-axes and a finite 2D centre and rotation.
+Trapezium profiles preserve the two edge lengths, height, horizontal top-left offset, and placement in IFC2x3 and IFC4.
+The centre of the trapezium's bounding rectangle is the origin of its 2D placement.
 IFC2x3 and IFC4 export reject invalid values.
 
 For faceted faces, the reader triangulates planar concave bounds and holes without adding vertices. Disjoint

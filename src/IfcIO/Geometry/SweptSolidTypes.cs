@@ -162,7 +162,10 @@ public sealed class IfcTrapeziumProfileDef : IfcProfileDef
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
-        double left = -BottomXDim / 2, halfY = YDim / 2;
+        // The placement is at the centre of the whole profile's bounding box.
+        double minX = Math.Min(0, TopXOffset);
+        double maxX = Math.Max(BottomXDim, TopXOffset + TopXDim);
+        double left = -(minX / 2 + maxX / 2), halfY = YDim / 2;
         double topLeft = left + TopXOffset;
         double cos = Math.Cos(RotationRadians), sin = Math.Sin(RotationRadians);
         return

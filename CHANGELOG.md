@@ -6,18 +6,15 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
-- `IfcElement.GetCutMesh` subtracts the bodies of an element's openings (`IfcRelVoidsElement`) from its mesh and
-  counts the openings it could not subtract. The scene adapter draws hosts with their openings cut and reports an
-  `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
-  exporters are unchanged.
-
-### Changed
-
 - Boolean import evaluates `DIFFERENCE`, `INTERSECTION` and `UNION` with solid and nested Boolean second operands,
   and clips with `IfcBoxedHalfSpace` and `IfcPolygonalBoundedHalfSpace` (polyline or straight indexed-curve
   boundaries). Half-space clips of closed meshes are capped and stay closed. Operations that still cannot be evaluated
   (open operands, `UNION` with a half-space, arc or composite-curve boundaries) keep the first operand and are reported
   in `BooleanImportWarnings`. IFC export of polygonal bounded half-spaces is still rejected.
+- `IfcElement.GetCutMesh` subtracts the bodies of an element's openings (`IfcRelVoidsElement`) from its mesh and
+  counts the openings it could not subtract. The scene adapter draws hosts with their openings cut and reports an
+  `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
+  exporters are unchanged.
 
 ## [0.12.0] - 2026-12-07
 

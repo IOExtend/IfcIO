@@ -107,7 +107,10 @@ internal static class IfcMeshBoolean
 
         var firstBox = IfcBoundingBox.FromPoints(first.Vertices);
         var secondBox = IfcBoundingBox.FromPoints(second.Vertices);
-        if (!Overlaps(firstBox, secondBox))
+        bool separated = op == IfcBooleanOperator.Union
+            ? HasGap(firstBox, secondBox)
+            : !Overlaps(firstBox, secondBox);
+        if (separated)
         {
             return op switch
             {
@@ -164,6 +167,12 @@ internal static class IfcMeshBoolean
         && a.Min.X < b.Max.X && b.Min.X < a.Max.X
         && a.Min.Y < b.Max.Y && b.Min.Y < a.Max.Y
         && a.Min.Z < b.Max.Z && b.Min.Z < a.Max.Z;
+
+    // A union must process touching faces to remove the shared boundary.
+    private static bool HasGap(IfcBoundingBox a, IfcBoundingBox b) =>
+        a.Max.X < b.Min.X || b.Max.X < a.Min.X
+        || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y
+        || a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
 
     private static IfcBoundingBox Union(IfcBoundingBox a, IfcBoundingBox b) => new(
         new(Math.Min(a.Min.X, b.Min.X), Math.Min(a.Min.Y, b.Min.Y), Math.Min(a.Min.Z, b.Min.Z)),

@@ -90,6 +90,22 @@ public class BooleanOperandTests
         Assert.Equal(expected, Volume(mesh), 1e-6);
     }
 
+    [Fact]
+    public void UnionOfFaceTouchingBoxes_RemovesSharedFacesAndSupportsFurtherCuts()
+    {
+        string items = string.Join('\n', Box(100, 0, 0, 0, 2, 2, 2), Box(110, 2, 0, 0, 2, 2, 2),
+            Box(130, 2, 0, 0.5, 1, 3, 1), "#120=IFCBOOLEANRESULT(.UNION.,#103,#113);");
+        var (union, mesh) = Open(Model(items, 120));
+        Assert.Empty(union.BooleanImportWarnings);
+        Assert.Equal(40, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 1e-9);
+        Assert.True(IsClosed(mesh));
+
+        var (cut, cutMesh) = Open(Model(items + "\n#121=IFCBOOLEANRESULT(.DIFFERENCE.,#120,#133);", 121));
+        Assert.Empty(cut.BooleanImportWarnings);
+        Assert.Equal(14, Volume(cutMesh), 1e-9);
+        Assert.True(IsClosed(cutMesh));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -68,6 +68,21 @@ the linked revision of the model. Download the raw IFC file, set `IFCIO_BUILDING
 dotnet test tests/IfcIO.Scene.Tests -c Release --filter FullyQualifiedName~ReadBuildingSmartConstructionSchedule
 ```
 
+The optional `ReadBuildingSmartLinearPlacementOfSignal` test checks the
+[buildingSMART IFC4X3 linear-placement-of-signal example](https://github.com/buildingSMART/IFC4.x-specification-models/blob/56660530270b5b4b778362719ba6db5ecc9846c1/models/alignment-geometries-and-linear-positioning/linear-placement-of-signal/linear-placement-of-signal.ifc).
+It checks the two signal occurrences (STEP #3020 and #3031), their GlobalIds, triangle counts and world bounds in
+metres, both on the native IFC model and through IOScene. The bounds are calculated from the source polygonal
+face sets, mapped-item axes and explicit CartesianPosition frames (#6303 and #6307); this tests the explicit
+Cartesian fallback, not positioning from the alignment curve alone.
+
+Download the unmodified sample from that revision (SHA-256
+`3c6b97f7a82f1a1d114233702e876f387a03701be0d8a621685e5773ce664c97`), keep it outside the repository,
+set `IFCIO_BUILDINGSMART_LINEAR_PLACEMENT_FILE` to its path, and run:
+
+```sh
+dotnet test tests/IfcIO.Scene.Tests -c Release --filter FullyQualifiedName~ReadBuildingSmartLinearPlacementOfSignal
+```
+
 ### Values
 
 When a `SceneValue` has a `Number`, its `Unit` is authoritative and a null `Unit` means dimensionless. The adapter

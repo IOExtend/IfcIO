@@ -119,4 +119,199 @@ public class IdsValidatorTests
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
     }
+
+    private static string Ids(string applicabilityAttributes, string requirements) => $"""
+        <?xml version="1.0" encoding="utf-8"?>
+        <ids xmlns="http://standards.buildingsmart.org/IDS">
+          <info><title>Cardinality</title></info>
+          <specifications>
+            <specification name="Walls" ifcVersion="IFC4">
+              <applicability {applicabilityAttributes}>
+                <entity><name><simpleValue>IFCWALL</simpleValue></name></entity>
+              </applicability>
+              <requirements>
+                {requirements}
+              </requirements>
+            </specification>
+          </specifications>
+        </ids>
+        """;
+
+    private static string PropertyFacet(string attributes, string baseName, string? value = null) =>
+        $"<property {attributes}><propertySet><simpleValue>Foo_Bar</simpleValue></propertySet>" +
+        $"<baseName><simpleValue>{baseName}</simpleValue></baseName>" +
+        (value is null ? "" : $"<value><simpleValue>{value}</simpleValue></value>") + "</property>";
+
+    private static IfcModel WallModel(Action<IfcElement>? configure = null, bool withWall = true)
+    {
+        var model = IfcModel.Create("Cardinality", IfcSchema.Ifc4);
+        var storey = model.AddStorey("Level 1", 0.0);
+        if (withWall)
+        {
+            var wall = new IfcElement { Id = 1, Name = "Wall", IfcType = "IfcWall", GlobalId = "0123456789abcdefghijkl" };
+            var pset = new IfcPropertySet { Name = "Foo_Bar" };
+            pset.Add("Foo", "Bar");
+            pset.Add("Length", 1000.0);
+            wall.PropertySets.Add(pset);
+            configure?.Invoke(wall);
+            storey.Elements.Add(wall);
+        }
+
+        storey.Elements.Add(new IfcElement { Id = 2, Name = "Slab", IfcType = "IfcSlab" });
+        return model;
+    }
+
+    private static IfcIdsValidationReport Run(IfcModel model, string ids) => model.ValidateIds(XDocument.Parse(ids));
+
+    [Theory]
+    [InlineData("IFCIDENTIFIER", "'2000001'", "2000000", false)]
+    [InlineData("IFCINTEGER", "2000001", "2000000", false)]
+    [InlineData("IFCINTEGER", "+2000001", "02000001", true)]
+    [InlineData("IFCLENGTHMEASURE", "2000001.", "2000000", true)]
+    public void ImportedProperty_UsesComparisonForItsIfcType(string type, string nominal, string expected, bool passes)
+    {
+        var model = IfcModel.Create("Cardinality", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        wall.GetOrCreatePropertySet("Foo_Bar").Add("Value", "placeholder");
+        string step = model.ToStepString().Replace("IFCTEXT('placeholder')", $"{type}({nominal})", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        var imported = IfcModel.Open(new StringReader(step));
+        Assert.Equal("IFCWALL", Assert.Single(imported.AllElements).IfcType);
+        var report = Run(imported, Ids("minOccurs=\"1\" maxOccurs=\"unbounded\"",
+            PropertyFacet($"cardinality=\"required\" dataType=\"{type}\"", "Value", expected)));
+        Assert.Equal(passes, report.Failures.Count == 0);
+    }
+
+    [Theory]
+    [InlineData("cardinality=\"required\"", "Foo", null, true)]
+    [InlineData("cardinality=\"required\"", "Missing", null, false)]
+    [InlineData("cardinality=\"required\"", "Foo", "Baz", false)]
+    [InlineData("", "Foo", null, true)]
+    [InlineData("", "Missing", null, false)]
+    [InlineData("cardinality=\"optional\"", "Foo", null, true)]
+    [InlineData("cardinality=\"optional\"", "Missing", null, true)]
+    [InlineData("cardinality=\"optional\"", "Missing", "Bar", true)]
+    [InlineData("cardinality=\"optional\"", "Foo", "Bar", true)]
+    [InlineData("cardinality=\"optional\"", "Foo", "Baz", false)]
+    [InlineData("cardinality=\"prohibited\"", "Foo", null, false)]
+    [InlineData("cardinality=\"prohibited\"", "Missing", null, true)]
+    [InlineData("cardinality=\"prohibited\"", "Foo", "Bar", false)]
+    [InlineData("cardinality=\"prohibited\"", "Foo", "Baz", true)]
+    public void Validate_PropertyCardinality_FollowsIds10(string attributes, string baseName, string? value, bool passes)
+    {
+        var report = Run(WallModel(), Ids("maxOccurs=\"unbounded\"", PropertyFacet(attributes, baseName, value)));
+
+        Assert.Equal(passes, report.IsPassed);
+        Assert.Equal(passes ? 0 : 1, report.Failures.Count);
+        Assert.All(report.Failures, f => Assert.Equal("Property", f.FacetType));
+    }
+
+    [Theory]
+    [InlineData("minOccurs=\"1\"", "Missing", false)]
+    [InlineData("minOccurs=\"0\"", "Missing", true)]
+    [InlineData("minOccurs=\"0\"", "Foo", true)]
+    [InlineData("minOccurs=\"0\" maxOccurs=\"0\"", "Foo", false)]
+    public void Validate_PreIds10FacetOccurs_StillRead(string attributes, string baseName, bool passes)
+    {
+        var report = Run(WallModel(), Ids("maxOccurs=\"unbounded\"", PropertyFacet(attributes, baseName)));
+
+        Assert.Equal(passes, report.IsPassed);
+    }
+
+    [Theory]
+    [InlineData("required", false, false)]
+    [InlineData("required", true, true)]
+    [InlineData("optional", false, true)]
+    [InlineData("optional", true, true)]
+    [InlineData("prohibited", false, true)]
+    [InlineData("prohibited", true, false)]
+    public void Validate_MaterialCardinality_FollowsIds10(string cardinality, bool hasMaterial, bool passes)
+    {
+        var model = WallModel(w => { if (hasMaterial) w.Material = new IfcMaterial { Name = "Concrete" }; });
+        var report = Run(model, Ids("maxOccurs=\"unbounded\"", $"<material cardinality=\"{cardinality}\"/>"));
+
+        Assert.Equal(passes, report.IsPassed);
+    }
+
+    [Theory]
+    [InlineData("optional", "Concrete", false)]
+    [InlineData("optional", "Steel", true)]
+    [InlineData("prohibited", "Steel", false)]
+    [InlineData("prohibited", "Concrete", true)]
+    public void Validate_MaterialValueCardinality_FollowsIds10(string cardinality, string material, bool passes)
+    {
+        var model = WallModel(w => w.Material = new IfcMaterial { Name = material });
+        var facet = $"<material cardinality=\"{cardinality}\"><value><simpleValue>Steel</simpleValue></value></material>";
+
+        Assert.Equal(passes, Run(model, Ids("maxOccurs=\"unbounded\"", facet)).IsPassed);
+    }
+
+    [Theory]
+    [InlineData("required", "Tag", null, false)]
+    [InlineData("optional", "Tag", null, true)]
+    [InlineData("optional", "Name", "Other", false)]
+    [InlineData("optional", "Name", "Wall", true)]
+    [InlineData("prohibited", "Name", null, false)]
+    [InlineData("prohibited", "Name", "Other", true)]
+    [InlineData("prohibited", "Tag", null, true)]
+    public void Validate_AttributeCardinality_FollowsIds10(string cardinality, string name, string? value, bool passes)
+    {
+        string facet = $"<attribute cardinality=\"{cardinality}\"><name><simpleValue>{name}</simpleValue></name>" +
+            (value is null ? "" : $"<value><simpleValue>{value}</simpleValue></value>") + "</attribute>";
+
+        Assert.Equal(passes, Run(WallModel(), Ids("maxOccurs=\"unbounded\"", facet)).IsPassed);
+    }
+
+    [Theory]
+    [InlineData("maxOccurs=\"unbounded\"", true, true)]
+    [InlineData("maxOccurs=\"unbounded\"", false, false)]
+    [InlineData("", false, false)]
+    [InlineData("minOccurs=\"0\" maxOccurs=\"unbounded\"", false, true)]
+    [InlineData("minOccurs=\"0\" maxOccurs=\"0\"", true, false)]
+    [InlineData("minOccurs=\"0\" maxOccurs=\"0\"", false, true)]
+    public void Validate_SpecificationOccurrence_FollowsApplicabilityOccurs(string applicability, bool withWall, bool passes)
+    {
+        var report = Run(WallModel(withWall: withWall), Ids(applicability, PropertyFacet("", "Foo")));
+
+        Assert.Equal(passes, report.IsPassed);
+        Assert.Equal(passes ? 1 : 0, report.PassedSpecifications);
+        Assert.Equal(passes ? 0 : 1, report.FailedSpecifications);
+        Assert.All(report.Failures, f => Assert.Equal("Applicability", f.FacetType));
+    }
+
+    [Fact]
+    public void Validate_ProhibitedSpecification_IgnoresRequirements()
+    {
+        // The wall lacks the required property, but a prohibited specification reports only the match itself.
+        var report = Run(WallModel(), Ids("minOccurs=\"0\" maxOccurs=\"0\"", PropertyFacet("", "Missing")));
+
+        var failure = Assert.Single(report.Failures);
+        Assert.Equal(1, failure.ElementId);
+        Assert.Equal("Applicability", failure.FacetType);
+    }
+
+    [Theory]
+    [InlineData("1000", true)]
+    [InlineData("1000.000999", true)]
+    [InlineData("999.999001", true)]
+    [InlineData("1000.0011", false)]
+    [InlineData("999.9989", false)]
+    public void Validate_NumericValue_UsesIdsTolerance(string expected, bool passes)
+    {
+        // Tolerance for 1000 is 1000 * 1e-6 + 1e-6 = 0.001001 on either side.
+        var report = Run(WallModel(), Ids("maxOccurs=\"unbounded\"", PropertyFacet("", "Length", expected)));
+
+        Assert.Equal(passes, report.IsPassed);
+    }
+
+    [Theory]
+    [InlineData("0.0000015", true)]
+    [InlineData("0.0000025", false)]
+    public void Validate_NumericValueNearZero_UsesFixedToleranceComponent(string actual, bool passes)
+    {
+        var model = WallModel(w => w.PropertySets[0].Add("Small", double.Parse(actual, System.Globalization.CultureInfo.InvariantCulture)));
+        var report = Run(model, Ids("maxOccurs=\"unbounded\"", PropertyFacet("", "Small", "0.000001")));
+
+        Assert.Equal(passes, report.IsPassed);
+    }
 }

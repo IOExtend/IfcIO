@@ -11,6 +11,19 @@ All notable changes to the `IfcIO` library are documented in this file.
   `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
   exporters are unchanged.
 
+### Fixed
+
+- The IDS validator reads the IDS 1.0 `cardinality` attribute of property, material and attribute requirements.
+  `optional` requirements are checked only when the property, material or attribute is present, and `prohibited`
+  requirements fail when it is present (with the given value, if one is specified). Previously only the pre-1.0
+  `minOccurs` attribute was read, so `optional` and `prohibited` requirements were treated as required; pre-1.0
+  `minOccurs`/`maxOccurs` on facets are still read when `cardinality` is absent.
+- The IDS validator applies the specification occurrence given by `minOccurs`/`maxOccurs` on `applicability`. A
+  required specification (the IDS default) now fails when no element is applicable, an optional one passes, and a
+  prohibited one fails for each applicable element without evaluating its requirements.
+- Real-valued IFC properties use the IDS 1.0 tolerance (1e-6 relative plus 1e-6 absolute). Integer properties use
+  exact numeric equality, and identifiers use text comparison.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added

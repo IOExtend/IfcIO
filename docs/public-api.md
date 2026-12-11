@@ -49,10 +49,10 @@ among generated product GlobalIds and does not rewrite explicit GlobalIds.
 |---|---|
 | `IfcMesh` | Triangle mesh with double-precision vertices, triangle indices, and a bounding box. |
 | `IfcModel.UseTessellationInIfc4` | Controls whether mesh export uses the STEP entity `IFCTRIANGULATEDFACESET` in IFC4. Meshes can also be written as `IFCFACETEDBREP`. These are STEP entity names, not public .NET types. |
-| `IfcProfileDef` | Base type for rectangular, circular, elliptical, arbitrary closed polygon, I-, L-, and U-shaped profiles. |
+| `IfcProfileDef` | Base type for rectangular, circular, elliptical, trapezium, arbitrary closed polygon, I-, L-, and U-shaped profiles. |
 | `IfcExtrudedAreaSolid` | Extrudes a profile and exposes a triangulated mesh through `ToMesh`. |
 
-Elliptical profiles require two positive finite semi-axes and a finite 2D centre and rotation.
+Elliptical profiles require two positive finite semi-axes and a finite 2D centre and rotation. Trapezium profiles preserve the two edge lengths, height, horizontal top-left offset, and placement in IFC2x3 and IFC4.
 IFC2x3 and IFC4 export reject invalid values.
 
 For faceted faces, the reader triangulates planar concave bounds and holes without adding vertices. Disjoint

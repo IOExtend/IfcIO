@@ -1,0 +1,181 @@
+namespace IfcIO.Geometry;
+
+/// <summary>
+/// A half-space bounded by an infinite prism, conforming to buildingSMART IFCPOLYGONALBOUNDEDHALFSPACE: the material
+/// of <see cref="HalfSpace"/> (whose plane is given in object coordinates) that also lies inside the boundary polygon
+/// extruded along the Z axis of <see cref="Position"/>.
+/// </summary>
+internal sealed class IfcPolygonalBoundedHalfSpace(IfcHalfSpaceSolid halfSpace, IfcTransform position, IReadOnlyList<IfcVector3> boundary)
+{
+    public IfcHalfSpaceSolid HalfSpace { get; private set; } = halfSpace;
+
+    /// <summary>The coordinate system of the boundary polygon.</summary>
+    public IfcTransform Position { get; private set; } = position;
+
+    /// <summary>The boundary polygon in the XY plane of <see cref="Position"/>, without a repeated closing point.</summary>
+    public IReadOnlyList<IfcVector3> Boundary { get; } = boundary;
+
+    /// <summary>Moves the half-space and its boundary into the coordinate system the transform maps to.</summary>
+    public void Place(IfcTransform placement)
+    {
+        var plane = HalfSpace.BaseSurface;
+        HalfSpace = new IfcHalfSpaceSolid(
+            new IfcPlane(placement.Apply(plane.Location), placement.ApplyVector(plane.Normal)), HalfSpace.AgreementFlag);
+        Position = placement.Multiply(Position);
+    }
+}
+
+/// <summary>
+/// Builds closed meshes that stand in for half-space operands within a region of interest, so that clips can be
+/// evaluated as Boolean operations on closed meshes and leave capped, closed results.
+/// </summary>
+internal static class IfcHalfSpaceBody
+{
+    // How far the body reaches past the region, as a fraction of the region's diagonal. Half the diagonal covers the
+    // region; the rest keeps the body's own faces clear of the region's faces.
+    private const double Margin = 0.6;
+
+    /// <summary>
+    /// Returns a closed prism that coincides with the material of the half-space (inside the boundary, when given)
+    /// everywhere within <paramref name="region"/>, or null when the half-space is degenerate.
+    /// </summary>
+    /// <param name="halfSpace">The half-space. As in IFC, its material lies opposite the plane normal when
+    /// <see cref="IfcHalfSpaceSolid.AgreementFlag"/> is true.</param>
+    /// <param name="bounds">An optional polygonal boundary.</param>
+    /// <param name="region">The bounding box of the other operand.</param>
+    public static IfcMesh? Build(IfcHalfSpaceSolid halfSpace, IfcPolygonalBoundedHalfSpace? bounds, IfcBoundingBox region)
+    {
+        if (region.IsEmpty) return null;
+        var planePoint = halfSpace.BaseSurface.Location;
+        var normal = halfSpace.BaseSurface.Normal.Normalized();
+        if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(planePoint)) return null;
+        // Points with material · (x - planePoint) >= 0 belong to the half-space.
+        var material = halfSpace.AgreementFlag ? -normal : normal;
+
+        var centre = region.Center;
+        double size = region.Size.Length;
+        if (!double.IsFinite(size)) return null;
+        if (size <= 0) size = Math.Max(1.0, centre.Length);
+
+        IfcTransform frame;
+        List<(double X, double Y)> ring;
+        if (bounds is null)
+        {
+            // A square on the plane, centred under the region and a little wider than the sphere around it.
+            var x = AnyPerpendicular(normal);
+            var origin = centre - normal * IfcVector3.Dot(normal, centre - planePoint);
+            frame = new IfcTransform(x, IfcVector3.Cross(normal, x), normal, origin);
+            double half = size * Margin;
+            ring = [(-half, -half), (half, -half), (half, half), (-half, half)];
+        }
+        else
+        {
+            frame = bounds.Position;
+            ring = Simplify(bounds.Boundary);
+            if (ring.Count < 3) return null;
+        }
+
+        double axisLength = frame.Z.Length;
+        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return null;
+        var axis = frame.Z * (1 / axisLength);
+        double slope = IfcVector3.Dot(normal, axis);
+        // IFC requires the plane normal not to be perpendicular to the extrusion axis.
+        if (Math.Abs(slope) < 1e-9) return null;
+
+        if (SignedArea(ring) < 0) ring.Reverse();
+        var triangles = TriangulateRing(ring);
+        if (triangles is null) return null;
+
+        // Lift every boundary point along the axis onto the plane, then extrude into the material far enough to pass
+        // through the whole region.
+        int n = ring.Count;
+        var onPlane = new IfcVector3[n];
+        // Every point of the region lies within size / 2 of its centre.
+        double reach = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var point = frame.Origin + frame.X * ring[i].X + frame.Y * ring[i].Y;
+            double lift = -IfcVector3.Dot(normal, point - planePoint) / slope;
+            onPlane[i] = point + axis * lift;
+            if (!IsFinite(onPlane[i])) return null;
+            reach = Math.Max(reach, (centre - onPlane[i]).Length + size * Margin);
+        }
+        double direction = IfcVector3.Dot(material, axis) > 0 ? 1 : -1;
+        var depth = axis * (direction * reach);
+
+        // Lower and upper rings along the axis; the upper cap faces +axis.
+        var vertices = new IfcVector3[2 * n];
+        for (int i = 0; i < n; i++)
+        {
+            var deep = onPlane[i] + depth;
+            vertices[i] = direction > 0 ? onPlane[i] : deep;
+            vertices[n + i] = direction > 0 ? deep : onPlane[i];
+        }
+
+        var indices = new List<int>(triangles.Count * 2 + n * 6);
+        for (int i = 0; i < triangles.Count; i += 3)
+        {
+            int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            indices.AddRange([n + a, n + b, n + c]);
+            indices.AddRange([a, c, b]);
+        }
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            indices.AddRange([i, j, n + j]);
+            indices.AddRange([i, n + j, n + i]);
+        }
+        return IfcMesh.Create(0, "HalfSpace", vertices, indices);
+    }
+
+    private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
+
+    private static IfcVector3 AnyPerpendicular(IfcVector3 normal)
+    {
+        var reference = Math.Abs(normal.X) <= Math.Abs(normal.Y) && Math.Abs(normal.X) <= Math.Abs(normal.Z)
+            ? IfcVector3.UnitX
+            : Math.Abs(normal.Y) <= Math.Abs(normal.Z) ? IfcVector3.UnitY : IfcVector3.UnitZ;
+        return IfcVector3.Cross(reference, normal).Normalized();
+    }
+
+    // Drops repeated consecutive points, including a closing point equal to the first.
+    private static List<(double X, double Y)> Simplify(IReadOnlyList<IfcVector3> boundary)
+    {
+        var ring = new List<(double X, double Y)>(boundary.Count);
+        foreach (var point in boundary)
+        {
+            if (!double.IsFinite(point.X) || !double.IsFinite(point.Y)) return [];
+            if (ring.Count == 0 || ring[^1] != (point.X, point.Y)) ring.Add((point.X, point.Y));
+        }
+        while (ring.Count > 1 && ring[^1] == ring[0]) ring.RemoveAt(ring.Count - 1);
+        return ring;
+    }
+
+    private static double SignedArea(List<(double X, double Y)> ring)
+    {
+        double sum = 0;
+        for (int i = 0; i < ring.Count; i++)
+        {
+            var (x0, y0) = ring[i];
+            var (x1, y1) = ring[(i + 1) % ring.Count];
+            sum += x0 * y1 - x1 * y0;
+        }
+        return sum / 2;
+    }
+
+    // Triangles of the counter-clockwise ring, each listed counter-clockwise.
+    private static List<int>? TriangulateRing(List<(double X, double Y)> ring)
+    {
+        var points = ring.ConvertAll(p => new IfcVector3(p.X, p.Y, 0));
+        var bound = new IfcFaceTriangulator.Bound(Enumerable.Range(0, ring.Count).ToArray(), IsOuter: true);
+        if (IfcFaceTriangulator.Triangulate(points, [bound]) is not { Count: >= 3 } triangles) return null;
+        for (int i = 0; i + 2 < triangles.Count; i += 3)
+        {
+            var (ax, ay) = ring[triangles[i]];
+            var (bx, by) = ring[triangles[i + 1]];
+            var (cx, cy) = ring[triangles[i + 2]];
+            if ((bx - ax) * (cy - ay) - (cx - ax) * (by - ay) < 0) (triangles[i + 1], triangles[i + 2]) = (triangles[i + 2], triangles[i + 1]);
+        }
+        return triangles;
+    }
+}

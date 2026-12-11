@@ -1,22 +1,25 @@
 namespace IfcIO.Geometry;
 
 /// <summary>
-/// Subtracts closed triangle meshes from a closed triangle mesh with binary space partitioning (BSP) trees, after
-/// W. C. Thibault and B. F. Naylor, "Set operations on polyhedra using binary space partitioning trees", SIGGRAPH 1987.
+/// Boolean difference, union and intersection of closed triangle meshes with binary space partitioning (BSP) trees,
+/// after W. C. Thibault and B. F. Naylor, "Set operations on polyhedra using binary space partitioning trees",
+/// SIGGRAPH 1987.
 /// </summary>
 /// <remarks>
 /// Both operands must be closed and consistently oriented: every edge is shared by exactly two triangles that run
 /// along it in opposite directions. Vertices closer than a small fraction of the operands' extent are merged first.
 /// Shells with opposite winding are normalized separately when their groups have disjoint bounds.
-/// The result is a closed volume, but its faces are split along the cutter's planes and can have T-junctions.
+/// The result is a closed volume whose faces are split along the other operand's planes. Vertices that end on an edge
+/// of a neighbouring face are inserted into that edge, so the result is closed by shared edges and can be an operand
+/// of a further operation.
 /// </remarks>
 internal static class IfcMeshBoolean
 {
-    /// <summary>The largest number of polygons a subtraction may create before it is abandoned.</summary>
+    /// <summary>The largest number of polygons one operation may create before it is abandoned.</summary>
     internal const int PolygonBudget = 250_000;
 
     // Tolerances relative to the diagonal of the operands' bounding box.
-    private const double WeldTolerance = 1e-9;
+    private const double WeldTolerance = 1e-7;
     private const double PlaneTolerance = 1e-7;
 
     /// <summary>
@@ -58,11 +61,14 @@ internal static class IfcMeshBoolean
             return host;
         }
 
+        var snapper = new CoordinateSnapper(tolerances.Weld);
+        snapper.Add(solid);
         bool changed = false;
         foreach (var (mesh, _) in overlapping)
         {
             var cutter = ToPolygons(mesh, origin, tolerances);
-            var result = cutter is null ? null : Difference(solid, cutter, tolerances.Plane);
+            if (cutter is not null) snapper.Add(cutter);
+            var result = cutter is null ? null : Run(solid, cutter, tolerances.Plane, DifferenceOf);
             if (result is null)
             {
                 uncut++;
@@ -72,7 +78,83 @@ internal static class IfcMeshBoolean
             changed = true;
         }
 
-        return changed ? ToMesh(solid, host.Id, host.Name, origin, tolerances.Area) : host;
+        return changed ? ToMesh(solid, host.Id, host.Name, origin, tolerances, snapper) : host;
+    }
+
+    /// <summary>
+    /// Combines two closed meshes given in the same coordinate system.
+    /// </summary>
+    /// <param name="first">The first operand.</param>
+    /// <param name="second">The second operand.</param>
+    /// <param name="op">The operation: <paramref name="first"/> minus, united with, or intersected with <paramref name="second"/>.</param>
+    /// <returns>
+    /// The resulting mesh, which is empty when nothing remains, or null when an operand that overlaps the other is not a
+    /// closed and consistently oriented mesh or the work limit is exceeded.
+    /// </returns>
+    public static IfcMesh? Combine(IfcMesh first, IfcMesh second, IfcBooleanOperator op)
+    {
+        bool firstEmpty = first.Vertices.Count == 0 || first.Indices.Count == 0;
+        bool secondEmpty = second.Vertices.Count == 0 || second.Indices.Count == 0;
+        if (firstEmpty || secondEmpty)
+        {
+            return op switch
+            {
+                IfcBooleanOperator.Union => firstEmpty ? second : first,
+                IfcBooleanOperator.Intersection => Empty(first),
+                _ => first,
+            };
+        }
+
+        var firstBox = IfcBoundingBox.FromPoints(first.Vertices);
+        var secondBox = IfcBoundingBox.FromPoints(second.Vertices);
+        if (!Overlaps(firstBox, secondBox))
+        {
+            return op switch
+            {
+                IfcBooleanOperator.Union => Concatenate(first, second),
+                IfcBooleanOperator.Intersection => Empty(first),
+                _ => first,
+            };
+        }
+
+        // A difference or an intersection lies within the first operand, so its size sets the tolerances; a much larger
+        // second operand (such as the stand-in for a half-space) must not coarsen them.
+        var extent = op == IfcBooleanOperator.Union ? Union(firstBox, secondBox) : firstBox;
+        double diagonal = extent.Size.Length;
+        if (!double.IsFinite(diagonal) || diagonal <= 0) return null;
+
+        var tolerances = new Tolerances(diagonal * WeldTolerance, diagonal * PlaneTolerance, diagonal * diagonal * 1e-18);
+        // Keep plane distances and vertex welding independent of the model's world coordinates.
+        var origin = firstBox.Min;
+        var a = ToPolygons(first, origin, tolerances);
+        var b = a is null ? null : ToPolygons(second, origin, tolerances);
+        if (a is null || b is null) return null;
+
+        var result = op switch
+        {
+            IfcBooleanOperator.Union => Run(a, b, tolerances.Plane, UnionOf),
+            IfcBooleanOperator.Intersection => Run(a, b, tolerances.Plane, IntersectionOf),
+            _ => Run(a, b, tolerances.Plane, DifferenceOf),
+        };
+        if (result is null) return null;
+        var snapper = new CoordinateSnapper(tolerances.Weld);
+        snapper.Add(a);
+        snapper.Add(b);
+        return ToMesh(result, first.Id, first.Name, origin, tolerances, snapper);
+    }
+
+    private static IfcMesh Empty(IfcMesh like) =>
+        IfcMesh.Create(like.Id, like.Name, Array.Empty<IfcVector3>(), Array.Empty<int>());
+
+    private static IfcMesh Concatenate(IfcMesh first, IfcMesh second)
+    {
+        var vertices = new List<IfcVector3>(first.Vertices.Count + second.Vertices.Count);
+        vertices.AddRange(first.Vertices);
+        vertices.AddRange(second.Vertices);
+        var indices = new List<int>(first.Indices.Count + second.Indices.Count);
+        indices.AddRange(first.Indices);
+        foreach (int index in second.Indices) indices.Add(index + first.Vertices.Count);
+        return IfcMesh.Create(first.Id, first.Name, vertices, indices);
     }
 
     private readonly record struct Tolerances(double Weld, double Plane, double Area);
@@ -169,66 +251,259 @@ internal static class IfcMeshBoolean
         long Quantize(double value) => (long)Math.Round(value / tolerances.Weld);
     }
 
-    private static IfcMesh ToMesh(List<Polygon> polygons, int id, string name, IfcVector3 origin, double minimumArea)
+    /// <summary>The most open edges the T-junction repair compares with each other.</summary>
+    private const int MaxRepairedEdges = 4_000;
+
+    // Triangulates the result polygons. Vertices that split an edge of a neighbouring polygon (T-junctions) are
+    // inserted into that edge, so that a closed result is also closed by shared edges and can be used as an operand
+    // again.
+    private static IfcMesh ToMesh(
+        List<Polygon> polygons, int id, string name, IfcVector3 origin, Tolerances tolerances, CoordinateSnapper snapper)
     {
-        var vertices = new List<IfcVector3>();
-        var indices = new List<int>();
-        var lookup = new Dictionary<IfcVector3, int>();
+        var points = new List<IfcVector3>();
+        var lookup = new Dictionary<(long, long, long), int>();
+        var rings = new List<List<int>>(polygons.Count);
         foreach (var polygon in polygons)
         {
-            var corners = polygon.Vertices;
-            for (int i = 1; i + 1 < corners.Length; i++)
+            var ring = new List<int>(polygon.Vertices.Length);
+            foreach (var corner in polygon.Vertices)
             {
-                var a = corners[0];
-                var b = corners[i];
-                var c = corners[i + 1];
-                if (IfcVector3.Cross(b - a, c - a).Length * 0.5 <= minimumArea) continue;
-                indices.Add(Index(a));
-                indices.Add(Index(b));
-                indices.Add(Index(c));
+                int index = Index(snapper.Snap(corner));
+                if (ring.Count == 0 || ring[^1] != index) ring.Add(index);
+            }
+            while (ring.Count > 1 && ring[^1] == ring[0]) ring.RemoveAt(ring.Count - 1);
+            if (ring.Count >= 3) rings.Add(ring);
+        }
+
+        RepairTJunctions(rings, points, tolerances.Plane);
+
+        var vertices = new List<IfcVector3>(points.Count);
+        foreach (var point in points) vertices.Add(point + origin);
+        var indices = new List<int>();
+        foreach (var ring in rings)
+        {
+            bool fan = ring.Count == 3;
+            if (!fan)
+            {
+                fan = true;
+                for (int i = 1; i + 1 < ring.Count && fan; i++)
+                    fan = Area(ring[0], ring[i], ring[i + 1]) > tolerances.Area;
+            }
+
+            if (fan)
+            {
+                for (int i = 1; i + 1 < ring.Count; i++)
+                {
+                    if (Area(ring[0], ring[i], ring[i + 1]) <= tolerances.Area) continue;
+                    indices.AddRange([ring[0], ring[i], ring[i + 1]]);
+                }
+                continue;
+            }
+
+            // The polygon is convex but has corners on its edges: fan it from its centroid instead.
+            var centroid = IfcVector3.Zero;
+            foreach (int index in ring) centroid += points[index];
+            centroid *= 1.0 / ring.Count;
+            int centre = vertices.Count;
+            vertices.Add(centroid + origin);
+            points.Add(centroid);
+            for (int i = 0; i < ring.Count; i++)
+            {
+                int a = ring[i], b = ring[(i + 1) % ring.Count];
+                if (Area(centre, a, b) <= tolerances.Area) continue;
+                indices.AddRange([centre, a, b]);
             }
         }
         return IfcMesh.Create(id, name, vertices, indices);
 
+        double Area(int a, int b, int c) => IfcVector3.Cross(points[b] - points[a], points[c] - points[a]).Length * 0.5;
+
         int Index(IfcVector3 point)
         {
-            if (!lookup.TryGetValue(point, out int index))
+            var key = ((long)Math.Round(point.X / tolerances.Weld), (long)Math.Round(point.Y / tolerances.Weld),
+                (long)Math.Round(point.Z / tolerances.Weld));
+            if (!lookup.TryGetValue(key, out int index))
             {
-                index = vertices.Count;
-                lookup.Add(point, index);
-                vertices.Add(point + origin);
+                index = points.Count;
+                lookup.Add(key, index);
+                points.Add(point);
             }
             return index;
         }
     }
 
-    // host minus cutter, both given by their outward-facing boundary polygons.
-    private static List<Polygon>? Difference(List<Polygon> host, List<Polygon> cutter, double epsilon)
+    // Inserts into each edge without an opposite twin the end points of other such edges that lie on it.
+    private static void RepairTJunctions(List<List<int>> rings, List<IfcVector3> points, double tolerance)
+    {
+        var directed = new HashSet<(int, int)>();
+        foreach (var ring in rings)
+            for (int i = 0; i < ring.Count; i++) directed.Add((ring[i], ring[(i + 1) % ring.Count]));
+
+        var open = new List<(int Ring, int Edge)>();
+        var candidates = new HashSet<int>();
+        for (int r = 0; r < rings.Count; r++)
+        {
+            var ring = rings[r];
+            for (int i = 0; i < ring.Count; i++)
+            {
+                int a = ring[i], b = ring[(i + 1) % ring.Count];
+                if (directed.Contains((b, a))) continue;
+                open.Add((r, i));
+                candidates.Add(a);
+                candidates.Add(b);
+            }
+        }
+        if (open.Count == 0 || open.Count > MaxRepairedEdges) return;
+
+        var inserts = new Dictionary<(int Ring, int Edge), List<(double T, int Vertex)>>();
+        foreach (var (r, i) in open)
+        {
+            var ring = rings[r];
+            int a = ring[i], b = ring[(i + 1) % ring.Count];
+            var start = points[a];
+            var direction = points[b] - start;
+            double lengthSquared = IfcVector3.Dot(direction, direction);
+            if (lengthSquared <= tolerance * tolerance) continue;
+            double margin = tolerance / Math.Sqrt(lengthSquared);
+            foreach (int v in candidates)
+            {
+                if (v == a || v == b) continue;
+                var offset = points[v] - start;
+                double t = IfcVector3.Dot(offset, direction) / lengthSquared;
+                if (t <= margin || t >= 1 - margin) continue;
+                var gap = offset - direction * t;
+                if (IfcVector3.Dot(gap, gap) > tolerance * tolerance) continue;
+                if (!inserts.TryGetValue((r, i), out var list)) inserts[(r, i)] = list = [];
+                list.Add((t, v));
+            }
+        }
+
+        foreach (var group in inserts.GroupBy(entry => entry.Key.Ring))
+        {
+            var ring = rings[group.Key];
+            var byEdge = group.ToDictionary(entry => entry.Key.Edge, entry => entry.Value);
+            var repaired = new List<int>(ring.Count + 4);
+            for (int i = 0; i < ring.Count; i++)
+            {
+                repaired.Add(ring[i]);
+                if (!byEdge.TryGetValue(i, out var list)) continue;
+                list.Sort((x, y) => x.T.CompareTo(y.T));
+                foreach (var (_, vertex) in list)
+                    if (repaired[^1] != vertex) repaired.Add(vertex);
+            }
+            rings[group.Key] = repaired;
+        }
+    }
+
+    // Builds trees over copies of both operands and applies the operation to them. Null when the work limit is reached.
+    private static List<Polygon>? Run(
+        List<Polygon> first, List<Polygon> second, double epsilon, Func<Node, Node, double, Budget, List<Polygon>> operation)
     {
         var budget = new Budget(PolygonBudget);
         try
         {
-            // The trees flip and split their polygons, so work on copies and keep the host for a failed cut.
+            // The trees flip and split their polygons, so work on copies and keep the operands for a failed operation.
             var a = new Node();
-            Build(a, host.ConvertAll(polygon => polygon.Clone()), epsilon, budget);
+            Build(a, first.ConvertAll(polygon => polygon.Clone()), epsilon, budget);
             var b = new Node();
-            Build(b, cutter, epsilon, budget);
-
-            // Complement A, keep the parts of each boundary outside the other solid, then complement the union back:
-            // the result bounds A ∩ ¬B.
-            Invert(a);
-            ClipTo(a, b, epsilon, budget);
-            ClipTo(b, a, epsilon, budget);
-            Invert(b);
-            ClipTo(b, a, epsilon, budget);
-            Invert(b);
-            Build(a, AllPolygons(b), epsilon, budget);
-            Invert(a);
-            return AllPolygons(a);
+            Build(b, second.ConvertAll(polygon => polygon.Clone()), epsilon, budget);
+            return operation(a, b, epsilon, budget);
         }
         catch (BudgetExceededException)
         {
             return null;
+        }
+    }
+
+    // A ∩ ¬B: complement A, keep the parts of each boundary outside the other solid, then complement the union back.
+    private static List<Polygon> DifferenceOf(Node a, Node b, double epsilon, Budget budget)
+    {
+        Invert(a);
+        ClipTo(a, b, epsilon, budget);
+        ClipTo(b, a, epsilon, budget);
+        Invert(b);
+        ClipTo(b, a, epsilon, budget);
+        Invert(b);
+        Build(a, AllPolygons(b), epsilon, budget);
+        Invert(a);
+        return AllPolygons(a);
+    }
+
+    // A ∪ B: keep the parts of each boundary outside the other solid. Faces shared by both operands lie on both
+    // boundaries; clipping the inverted B against A removes B's copy so that each is kept once.
+    private static List<Polygon> UnionOf(Node a, Node b, double epsilon, Budget budget)
+    {
+        ClipTo(a, b, epsilon, budget);
+        ClipTo(b, a, epsilon, budget);
+        Invert(b);
+        ClipTo(b, a, epsilon, budget);
+        Invert(b);
+        Build(a, AllPolygons(b), epsilon, budget);
+        return AllPolygons(a);
+    }
+
+    // A ∩ B = ¬(¬A ∪ ¬B).
+    private static List<Polygon> IntersectionOf(Node a, Node b, double epsilon, Budget budget)
+    {
+        Invert(a);
+        ClipTo(b, a, epsilon, budget);
+        Invert(b);
+        ClipTo(a, b, epsilon, budget);
+        ClipTo(b, a, epsilon, budget);
+        Build(a, AllPolygons(b), epsilon, budget);
+        Invert(a);
+        return AllPolygons(a);
+    }
+
+    /// <summary>
+    /// Moves each coordinate of a result vertex onto the same coordinate of an operand vertex when they differ by no more
+    /// than the weld tolerance. Intersection points computed on an operand's face then keep its exact coordinates, so an
+    /// axis-aligned cut gives the same bounds as its operands instead of values a few units in the last place away.
+    /// </summary>
+    private sealed class CoordinateSnapper(double tolerance)
+    {
+        private readonly List<double> _x = [], _y = [], _z = [];
+        private bool _sorted;
+
+        public void Add(List<Polygon> polygons)
+        {
+            foreach (var polygon in polygons)
+            {
+                foreach (var v in polygon.Vertices)
+                {
+                    _x.Add(v.X);
+                    _y.Add(v.Y);
+                    _z.Add(v.Z);
+                }
+            }
+            _sorted = false;
+        }
+
+        public IfcVector3 Snap(IfcVector3 point)
+        {
+            if (!_sorted)
+            {
+                _x.Sort();
+                _y.Sort();
+                _z.Sort();
+                _sorted = true;
+            }
+            return new(Nearest(_x, point.X), Nearest(_y, point.Y), Nearest(_z, point.Z));
+        }
+
+        private double Nearest(List<double> values, double value)
+        {
+            int index = values.BinarySearch(value);
+            if (index >= 0) return value;
+            index = ~index;
+            double best = value, bestDistance = tolerance;
+            if (index < values.Count && values[index] - value <= bestDistance)
+            {
+                best = values[index];
+                bestDistance = values[index] - value;
+            }
+            if (index > 0 && value - values[index - 1] < bestDistance) best = values[index - 1];
+            return best;
         }
     }
 

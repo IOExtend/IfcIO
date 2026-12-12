@@ -3036,6 +3036,12 @@ public sealed partial class IfcModel
         var mesh = ParseMeshEntity(ctx, itemEnt, meshName);
         if (mesh is not null) return mesh;
 
+        // Import composite extrusions as disconnected mesh components, not a single parametric loop.
+        if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+            step.Find(itemEnt.GetRef(0)) is { } composite &&
+            composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
+
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved);
         if (swept is not null)

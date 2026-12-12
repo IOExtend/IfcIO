@@ -2567,18 +2567,21 @@ public sealed partial class IfcModel
     private int WriteProfileDef(StepWriter w, IfcProfileDef profile)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        string Placement(IfcVector3 position, double rotationRadians = 0)
+        string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
-            bool hasOffset = Math.Abs(position.X) > 1e-9 || Math.Abs(position.Y) > 1e-9;
+            double offsetTolerance = exactOffset ? 0 : 1e-9;
+            bool hasOffset = Math.Abs(position.X) > offsetTolerance || Math.Abs(position.Y) > offsetTolerance;
             bool hasRotation = rotationRadians != 0.0;
             if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
-            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(position.X), StepWriter.Real(position.Y)));
+            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(FormatOffset(position.X), FormatOffset(position.Y)));
             string direction = hasRotation
                 ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(
                     StepWriter.RealRoundTrip(Math.Cos(rotationRadians)), StepWriter.RealRoundTrip(Math.Sin(rotationRadians)))))
                 : "$";
             return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
+
+            string FormatOffset(double value) => exactOffset ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
@@ -2594,6 +2597,15 @@ public sealed partial class IfcModel
         if (profile is IfcRectangleProfileDef rect)
         {
             return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{StepWriter.Real(rect.XDim)},{StepWriter.Real(rect.YDim)}");
+        }
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            if (!rounded.HasValidDimensions || !rounded.HasValidPlacement)
+                throw new InvalidDataException("Rounded rectangle profile dimensions, radius and placement must be valid.");
+
+            string position = Placement(rounded.Position, rounded.RotationRadians, exactOffset: true);
+            return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(rounded.ProfileName)},{position},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
         }
         if (profile is IfcCircleProfileDef circ)
         {
@@ -3574,6 +3586,14 @@ public sealed partial class IfcModel
             double xDim = profEnt.GetReal(3) ?? 0.0;
             double yDim = profEnt.GetReal(4) ?? 0.0;
             return new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+        }
+
+        if (profEnt.Type.Equals("IFCROUNDEDRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep the authored profile orientation in the profile, not in an extra mesh transform.
+            rotation = IfcTransform.Identity;
+            return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

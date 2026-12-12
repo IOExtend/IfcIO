@@ -50,6 +50,64 @@ public sealed class IfcRectangleProfileDef : IfcProfileDef
     }
 }
 
+/// <summary>An IFC rounded rectangle with four equal-radius corners and a local 2D placement.</summary>
+public sealed class IfcRoundedRectangleProfileDef : IfcProfileDef
+{
+    public double XDim { get; set; }
+    public double YDim { get; set; }
+    public double RoundingRadius { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Rotation of the local X axis around the profile centre, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidDimensions =>
+        double.IsFinite(XDim) && double.IsFinite(YDim) &&
+        RoundingRadius > 0 && RoundingRadius <= Math.Min(XDim, YDim) * 0.5;
+
+    internal bool HasValidPlacement =>
+        double.IsFinite(Position.X) && double.IsFinite(Position.Y) && double.IsFinite(RotationRadians);
+
+    public IfcRoundedRectangleProfileDef() { }
+
+    public IfcRoundedRectangleProfileDef(double xDim, double yDim, double roundingRadius,
+        IfcVector3? position = null, string? name = null, double rotationRadians = 0)
+    {
+        XDim = xDim;
+        YDim = yDim;
+        RoundingRadius = roundingRadius;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        if (!HasValidDimensions || !HasValidPlacement) return [];
+
+        double radius = RoundingRadius;
+        double x = XDim * 0.5 - radius, y = YDim * 0.5 - radius;
+        (double X, double Y)[] centres = [(x, y), (-x, y), (-x, -y), (x, -y)];
+        int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        var points = new List<IfcVector3>(4 * (perCorner + 1));
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        for (int corner = 0; corner < 4; corner++)
+        {
+            for (int k = 0; k <= perCorner; k++)
+            {
+                int step = (corner * perCorner + k) % (4 * perCorner);
+                var (arcSin, arcCos) = double.SinCosPi((double)step / (2 * perCorner));
+                double px = centres[corner].X + radius * arcCos;
+                double py = centres[corner].Y + radius * arcSin;
+                var point = new IfcVector3(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
+                // At the maximum radius a straight side can shrink to zero.
+                if (points.Count == 0 || (point != points[^1] && point != points[0]))
+                    points.Add(point);
+            }
+        }
+        return points;
+    }
+}
+
 /// <summary>
 /// A parameterized circular 2D profile defined by radius and an optional center offset.
 /// </summary>

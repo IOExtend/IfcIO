@@ -44,6 +44,24 @@ public class RoundedRectangleProfileTests
         Assert.InRange(fineVolume, 6 * (28 + Math.PI) - 0.001, 6 * (28 + Math.PI));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 4e-7)]
+    [InlineData(IfcSchema.Ifc2x3, 4e-10)]
+    [InlineData(IfcSchema.Ifc4, 4e-7)]
+    [InlineData(IfcSchema.Ifc4, 4e-10)]
+    public void RoundedRectangle_RoundTripsSmallPlacementOffsets(IfcSchema schema, double offset)
+    {
+        var model = IfcModel.Create("Rounded", schema);
+        var position = new IfcVector3(offset, -offset, 0);
+        var element = model.AddExtrudedRectangle("Rounded beam", 8, 4, 6);
+        element.Solid!.Profile = new IfcRoundedRectangleProfileDef(8, 4, 1, position);
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var restored = Assert.IsType<IfcRoundedRectangleProfileDef>(Assert.Single(reopened.AllElements).Solid?.Profile);
+        Assert.Equal(position.X, restored.Position.X);
+        Assert.Equal(position.Y, restored.Position.Y);
+    }
+
     [Fact]
     public void MaxRadius_DoesNotDuplicateCornersWhenTheStraightSidesVanish()
     {

@@ -30,6 +30,43 @@ public class IndexedProfileImportTests
         Assert.Null(element.Mesh);
     }
 
+    [Fact]
+    public void Open_TriangulatesAConcaveIndexedQuadrilateralInsideItsBoundary()
+    {
+        var model = IfcModel.Open(new StringReader(ProfileFixture(false, "$",
+            "((0.,0.),(1.,1.),(4.,0.),(0.,4.),(0.,0.))")));
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+
+        double capArea = 0;
+        int capTriangles = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (a.Z != 36 || b.Z != 36 || c.Z != 36) continue;
+
+            double area = IfcVector3.Cross(b - a, c - a).Z / 2;
+            Assert.True(area > 0);
+            capArea += area;
+            capTriangles++;
+        }
+
+        Assert.Equal(2, capTriangles);
+        Assert.Equal(6, capArea, 10);
+    }
+
+    [Fact]
+    public void Save_PreservesSubMicrometreIndexedProfileCoordinates()
+    {
+        var model = IfcModel.Open(new StringReader(ProfileFixture(false, "$",
+            "((0.,0.),(1.,0.),(1.,4.E-7),(0.,4.E-7),(0.,0.))")));
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var profile = Assert.IsType<IfcArbitraryClosedProfileDef>(Assert.Single(reopened.AllElements).Solid?.Profile);
+
+        Assert.Equal(4e-7, IfcQuantityCalculator.ComputeProfileArea(profile), 12);
+    }
+
     private static void AssertPrism(IfcModel model)
     {
         var element = Assert.Single(model.AllElements);
@@ -53,10 +90,10 @@ public class IndexedProfileImportTests
         Assert.Equal(108, signedVolume, 10);
     }
 
-    private static string ProfileFixture(bool explicitSegments, string segments)
+    private static string ProfileFixture(bool explicitSegments, string segments, string? points = null)
     {
         // Explicit segments share a joint index, visit a shuffled list, and skip a distant unused point.
-        string points = explicitSegments ? "((8.,7.),(3.,5.),(3.,9.),(7.,5.),(7.,9.),(90.,80.))"
+        points ??= explicitSegments ? "((8.,7.),(3.,5.),(3.,9.),(7.,5.),(7.,9.),(90.,80.))"
             : "((3.,5.),(7.,5.),(8.,7.),(7.,9.),(3.,9.),(3.,5.))";
         if (explicitSegments && segments == "$")
             segments = "(IFCLINEINDEX((2,4,1)),IFCLINEINDEX((1,5,3,2)))";

@@ -2610,7 +2610,8 @@ public sealed partial class IfcModel
             var ptIds = new List<int>(poly.CurvePoints.Count);
             foreach (var pt in poly.CurvePoints)
             {
-                ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(pt.X), StepWriter.Real(pt.Y))));
+                ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(
+                    StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y))));
             }
             int polyLineId = w.Add("IFCPOLYLINE", StepWriter.List(ptIds.Select(StepWriter.Ref)));
             return w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,{StepWriter.Str(poly.ProfileName)},{StepWriter.Ref(polyLineId)}");

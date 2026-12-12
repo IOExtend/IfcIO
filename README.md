@@ -157,6 +157,11 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
 by this path.
 
+Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
+are rectangles or closed 2D polylines (optionally with polygonal voids) with pairwise disjoint XY bounds. The
+import is all-or-nothing, supports up to 256 children, and IFC export preserves the mesh, not the parametric
+composite definition. Composite Boolean operands and revolutions are not supported.
+
 ## Scope and frozen features
 
 IfcIO reads and writes IFC. The following extras are frozen: they get bug fixes only, no new features or options.

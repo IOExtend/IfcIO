@@ -105,12 +105,28 @@ public class VoidedProfileTests
     {
         string step = IndexedVoidFixture(true).Replace("IFCLINEINDEX((4,1,3))",
             "IFCARCINDEX((4,1,3))", StringComparison.Ordinal);
-        var model = IfcModel.Open(new StringReader(step));
+        AssertIndexedVoidSkipped(IfcModel.Open(new StringReader(step)));
+    }
 
+    [Theory]
+    [InlineData(".T.")]
+    [InlineData(".U.")]
+    [InlineData("*")]
+    public void Open_VoidedProfileWithInvalidOrTrueSelfIntersectionFlag_SkipsSweep(string flag)
+    {
+        string step = IndexedVoidFixture(true, innerSelfIntersect: flag);
+
+        AssertIndexedVoidSkipped(IfcModel.Open(new StringReader(step)));
+    }
+
+    private static void AssertIndexedVoidSkipped(IfcModel model)
+    {
         var element = Assert.Single(model.AllElements);
         Assert.Null(element.Solid);
         Assert.Null(element.Mesh);
-        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(model.RepresentationImportWarnings).ItemType);
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", warning.ItemType);
+        Assert.Equal("IFCARBITRARYPROFILEDEFWITHVOIDS", warning.SweptProfileType);
     }
 
     private static void AssertIndexedVoid(IfcModel model)
@@ -130,9 +146,10 @@ public class VoidedProfileTests
         Assert.Empty(model.RepresentationImportWarnings);
     }
 
-    private static string IndexedVoidFixture(bool indexedOuter, string schema = "IFC4")
+    private static string IndexedVoidFixture(bool indexedOuter, string schema = "IFC4", string innerSelfIntersect = "$")
     {
         // One hole follows point-list order; the other uses shared line indices and ignores point 5.
+        string tagList = schema == "IFC4X3_ADD2" ? ",$" : "";
         return $"""
             ISO-10303-21;
             HEADER;
@@ -151,11 +168,11 @@ public class VoidedProfileTests
             #8=IFCAXIS2PLACEMENT3D(#9,$,$);
             #9=IFCCARTESIANPOINT((20.,30.,4.));
             #10=IFCDIRECTION((0.,0.,1.));
-            #11=IFCCARTESIANPOINTLIST2D(((0.,0.),(10.,0.),(10.,8.),(0.,8.),(0.,0.)));
+            #11=IFCCARTESIANPOINTLIST2D(((0.,0.),(10.,0.),(10.,8.),(0.,8.),(0.,0.)){tagList});
             #12=IFCINDEXEDPOLYCURVE(#11,$,.F.);
-            #13=IFCCARTESIANPOINTLIST2D(((1.,1.),(1.,4.),(3.,4.),(3.,1.),(1.,1.)));
-            #14=IFCINDEXEDPOLYCURVE(#13,$,.F.);
-            #15=IFCCARTESIANPOINTLIST2D(((8.,6.),(7.,4.),(7.,6.),(8.,4.),(90.,80.)));
+            #13=IFCCARTESIANPOINTLIST2D(((1.,1.),(1.,4.),(3.,4.),(3.,1.),(1.,1.)){tagList});
+            #14=IFCINDEXEDPOLYCURVE(#13,$,{innerSelfIntersect});
+            #15=IFCCARTESIANPOINTLIST2D(((8.,6.),(7.,4.),(7.,6.),(8.,4.),(90.,80.)){tagList});
             #16=IFCINDEXEDPOLYCURVE(#15,(IFCLINEINDEX((2,4)),IFCLINEINDEX((4,1,3)),IFCLINEINDEX((3,2))),.F.);
             #17=IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,'Two holes',#{(indexedOuter ? 12 : 25)},(#14,#16));
             #18=IFCEXTRUDEDAREASOLID(#17,#8,#10,3.);

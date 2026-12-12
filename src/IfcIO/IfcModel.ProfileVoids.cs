@@ -32,7 +32,7 @@ public sealed partial class IfcModel
         if (curve is null || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
             return ReadClosedProfilePolyline(ctx.Step, id, ref remaining);
 
-        if (ctx.Schema == IfcSchema.Ifc2x3 || curve.GetBool(2) == true ||
+        if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
             ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
             ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring ||
             ring.Count - 1 > remaining)

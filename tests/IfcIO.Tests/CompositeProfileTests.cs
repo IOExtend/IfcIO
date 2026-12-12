@@ -1,0 +1,248 @@
+using System.Text.RegularExpressions;
+using IfcIO.Geometry;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public class CompositeProfileTests
+{
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedRectangles_KeepIndependentCapsThroughRoundTrip(IfcSchema schema)
+    {
+        var model = Read(CreateStep(schema));
+        var mesh = AssertGeometry(model);
+        string output = model.ToStepString();
+        Assert.DoesNotContain("IFCCOMPOSITEPROFILEDEF", output);
+        var reopened = AssertGeometry(Read(output));
+        Assert.Equal(mesh.BoundingBox.Min, reopened.BoundingBox.Min);
+        Assert.Equal(mesh.BoundingBox.Max, reopened.BoundingBox.Max);
+    }
+
+    [Theory]
+    [InlineData("#900005,#900004")] // Recursive child.
+    [InlineData("#900003,#999999")] // Missing child.
+    [InlineData("#900003,#900001")] // Wrong kind of entity.
+    [InlineData("#900003,#900003")] // Repeated child.
+    [InlineData("#900003,#900004,$")] // Invalid aggregate member.
+    public void InvalidChild_SkipsEntireSweep(string refs)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace("#900003,#900004", refs, StringComparison.Ordinal));
+        AssertSkipped(model);
+    }
+
+    [Theory]
+    [InlineData("'B',#900012", "'B',#999999")] // Missing child placement.
+    [InlineData("'B',#900012", "'B',#900002")] // Child placement refers to a point.
+    [InlineData("IFCAXIS2PLACEMENT2D(#900002,#900010)", "IFCAXIS2PLACEMENT2D(#900002,#999999)")]
+    [InlineData("#900002=IFCCARTESIANPOINT", "#900002=IFCDIRECTION")] // Wrong placement location type.
+    [InlineData("#900008,#900009,3.", "#999999,#900009,3.")] // Missing sweep placement.
+    [InlineData("#900008,#900009,3.", "#900008,#900006,3.")] // ExtrudedDirection refers to a point.
+    public void InvalidPlacementOrDirectionReference_SkipsEntireSweep(string original, string replacement)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace(original, replacement, StringComparison.Ordinal));
+
+        AssertSkipped(model);
+    }
+
+    [Theory]
+    [InlineData("'B',#900012", "'B',$")]
+    [InlineData("#900008,#900009,3.", "$,#900009,3.")]
+    public void Ifc2x3_OmittedRequiredPlacement_SkipsEntireSweep(string original, string replacement)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc2x3).Replace(original, replacement, StringComparison.Ordinal));
+
+        AssertSkipped(model);
+    }
+
+    [Fact]
+    public void Ifc4_ExplicitlyOmittedPlacementsUseTheDefaultFrame()
+    {
+        string step = CreateStep(IfcSchema.Ifc4)
+            .Replace("'B',#900012", "'B',$", StringComparison.Ordinal)
+            .Replace("#900008,#900009,3.", "$,#900009,3.", StringComparison.Ordinal);
+        var model = Read(step);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(new IfcVector3(-4, -2, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(1, 2, 3), mesh.BoundingBox.Max);
+        Assert.Equal(36, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Export_PreservesTheGapBetweenCloselySpacedComponents(IfcSchema schema, bool tessellate)
+    {
+        string step = CreateStep(schema)
+            .Replace("'Model',3,1.E-05,", "'Model',3,1.E-09,", StringComparison.Ordinal)
+            .Replace("(3.,1.)", "(0.0000004,1.)", StringComparison.Ordinal);
+        var model = Read(step);
+        model.UseTessellationInIfc4 = tessellate;
+        var original = WorldYCoordinates(model);
+        Assert.Equal(4, original.Length);
+        Assert.InRange(original[2] - original[1], 3.99e-7, 4.01e-7);
+
+        var reopened = Read(model.ToStepString());
+
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        Assert.Equal(original, WorldYCoordinates(reopened));
+
+        static double[] WorldYCoordinates(IfcModel source) =>
+            Assert.IsType<IfcMesh>(Assert.Single(source.AllElements).Mesh)
+                .Vertices.Select(vertex => vertex.Y).Distinct().Order().ToArray();
+    }
+
+    [Theory]
+    [InlineData("(-1.,0.)")]
+    [InlineData("(0.,0.)")]
+    public void TouchingOrOverlappingChild_IsNotDoubleCounted(string position)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace("(3.,1.)", position, StringComparison.Ordinal));
+        AssertSkipped(model);
+    }
+
+    [Fact]
+    public void AreaChildIsRequired()
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace(".AREA.,'B'", ".CURVE.,'B'", StringComparison.Ordinal));
+        AssertSkipped(model);
+    }
+
+    [Fact]
+    public void TinyNonzeroChildOffset_IsNotSnappedOnImport()
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace("(3.,1.)", "(3.0000000004,1.)", StringComparison.Ordinal));
+        var original = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(35.0000000004, original.BoundingBox.Max.Y, 12);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedPolylines_PreserveConcavityAndVoids(IfcSchema schema)
+    {
+        string step = CreateStep(schema);
+        int id = 910000;
+        var records = new List<string>();
+        int Add(string value)
+        {
+            records.Add($"#{++id}={value};");
+            return id;
+        }
+
+        int Loop(params (double X, double Y)[] points)
+        {
+            var ids = points.Select(p => Add(FormattableString.Invariant($"IFCCARTESIANPOINT(({p.X:R},{p.Y:R}))"))).ToArray();
+            return Add($"IFCPOLYLINE(({string.Join(",", ids.Append(ids[0]).Select(i => $"#{i}"))}))");
+        }
+
+        int l = Loop((-4, -1), (-2, -1), (-2, 0), (-3, 0), (-3, 1), (-4, 1));
+        int outer = Loop((1, 0), (5, 0), (5, 2), (1, 2));
+        int hole = Loop((2, 0.5), (3, 0.5), (3, 1.5), (2, 1.5));
+        int a = Add($"IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'L',#{l})");
+        int b = Add($"IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,'Ring',#{outer},(#{hole}))");
+        step = step.Replace("#900003,#900004", $"#{a},#{b}", StringComparison.Ordinal);
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), string.Join("\n", records) + "\n");
+
+        var model = Read(step);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Equal(30, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+        Assert.Equal(92, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 9);
+
+        // The missing L quadrant and the ring void must both remain outside the capped surface.
+        Assert.False(Covered(19.5, 27.5));
+        Assert.False(Covered(19, 32.5));
+        Assert.True(Covered(20.5, 27.5));
+        Assert.True(Covered(19, 34));
+
+        bool Covered(double x, double y)
+        {
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                if (a.Z != 4 || b.Z != 4 || c.Z != 4) continue;
+                var p = new IfcVector3(x, y, 4);
+                double e1 = IfcVector3.Cross(b - a, p - a).Z;
+                double e2 = IfcVector3.Cross(c - b, p - b).Z;
+                double e3 = IfcVector3.Cross(a - c, p - c).Z;
+                if ((e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)) return true;
+            }
+            return false;
+        }
+    }
+
+    private static void AssertSkipped(IfcModel model)
+    {
+        Assert.Null(Assert.Single(model.AllElements).Mesh);
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal("IFCCOMPOSITEPROFILEDEF", warning.SweptProfileType);
+        Assert.Equal(900005, warning.SweptProfileId);
+    }
+
+    private static IfcMesh AssertGeometry(IfcModel model)
+    {
+        var element = Assert.Single(model.AllElements);
+        Assert.Null(element.Solid);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Equal(new IfcVector3(18, 26, 4), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(21, 35, 7), mesh.BoundingBox.Max);
+        Assert.Equal(36, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+        Assert.Equal(84, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 9);
+
+        // Each triangle stays inside one shell; the gap from X=-2 to X=1 in profile coordinates stays empty.
+        var parts = new int[2];
+        var edges = new Dictionary<(int, int), int>();
+        void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+            var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+            Assert.True(ys.All(y => y <= 28) || ys.All(y => y >= 31));
+            parts[ys[0] <= 28 ? 0 : 1]++;
+            Edge(a, b);
+            Edge(b, c);
+            Edge(c, a);
+        }
+        Assert.Equal([12, 12], parts);
+        foreach (var (edge, count) in edges)
+        {
+            Assert.Equal(1, count);
+            Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+        }
+        return mesh;
+    }
+
+    private static IfcModel Read(string step) => IfcModel.Open(new StringReader(step));
+
+    private static string CreateStep(IfcSchema schema)
+    {
+        var seed = IfcModel.Create("Composite sweep", schema);
+        seed.AddExtrudedRectangle("Twin extrusion", 2, 2, 3, ifcType: "IFCBEAM");
+        string step = Regex.Replace(seed.ToStepString(), @"IFCEXTRUDEDAREASOLID\([^;]+\);",
+            "IFCEXTRUDEDAREASOLID(#900005,#900008,#900009,3.);");
+        const string records = """
+            #900001=IFCCARTESIANPOINT((-3.,0.));
+            #900002=IFCCARTESIANPOINT((3.,1.));
+            #900010=IFCDIRECTION((0.,1.));
+            #900011=IFCAXIS2PLACEMENT2D(#900001,$);
+            #900012=IFCAXIS2PLACEMENT2D(#900002,#900010);
+            #900003=IFCRECTANGLEPROFILEDEF(.AREA.,'A',#900011,2.,2.);
+            #900004=IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.);
+            #900005=IFCCOMPOSITEPROFILEDEF(.AREA.,'Twin',(#900003,#900004),$);
+            #900006=IFCCARTESIANPOINT((20.,30.,4.));
+            #900007=IFCDIRECTION((0.,1.,0.));
+            #900009=IFCDIRECTION((0.,0.,1.));
+            #900008=IFCAXIS2PLACEMENT3D(#900006,#900009,#900007);
+            """;
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
+    }
+}

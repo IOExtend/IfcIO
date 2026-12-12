@@ -40,13 +40,18 @@ public sealed class IfcArbitraryProfileDefWithVoids : IfcProfileDef
 
     private Cap? Triangulate()
     {
-        if (InnerBoundaries.Count == 0) return null;
+        return InnerBoundaries.Count == 0 ? null : TriangulateCap(OuterBoundary, InnerBoundaries);
+    }
+
+    internal static Cap? TriangulateCap(IReadOnlyList<IfcVector3> outerBoundary,
+        IReadOnlyList<IReadOnlyList<IfcVector3>> innerBoundaries)
+    {
 
         var vertices = new List<IfcVector3>();
         var bounds = new List<IfcFaceTriangulator.Bound>();
-        if (!AddLoop(IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(OuterBoundary), outer: true))
+        if (!AddLoop(IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(outerBoundary), outer: true))
             return null;
-        foreach (var hole in InnerBoundaries)
+        foreach (var hole in innerBoundaries)
             if (!AddLoop(hole, outer: false)) return null;
 
         if (IfcFaceTriangulator.Triangulate(vertices, bounds, strictPolygon: true) is not { } triangles)

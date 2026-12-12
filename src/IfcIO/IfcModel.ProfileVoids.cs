@@ -11,54 +11,63 @@ public sealed partial class IfcModel
         if (!string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
 
         int remaining = IfcFaceTriangulator.MaxFaceVertices;
-        if (ReadLoop(entity.GetRef(2)) is not { } outer ||
+        if (ReadClosedProfilePolyline(step, entity.GetRef(2), ref remaining) is not { } outer ||
             ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)
             return null;
 
         var holes = new List<List<IfcVector3>>();
         foreach (int id in innerRefs)
         {
-            if (ReadLoop(id) is not { } hole) return null;
+            if (ReadClosedProfilePolyline(step, id, ref remaining) is not { } hole) return null;
             holes.Add(hole);
         }
         var profile = new IfcArbitraryProfileDefWithVoids(outer, holes, name);
         return profile.TriangulatedCap is not null ? profile : null;
+    }
 
-        List<IfcVector3>? ReadLoop(int? id)
+    private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining)
+    {
+        var curve = step.Find(id);
+        if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
+            ReadCompleteRefs(curve, 0) is not { Count: >= 4 } ids || ids.Count - 1 > remaining)
+            return null;
+
+        var points = new List<IfcVector3>(ids.Count);
+        foreach (int pointId in ids)
         {
-            var curve = step.Find(id);
-            if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
-                ReadCompleteRefs(curve, 0) is not { Count: >= 4 } ids || ids.Count - 1 > remaining)
+            if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
                 return null;
-
-            var points = new List<IfcVector3>(ids.Count);
-            foreach (int pointId in ids)
-            {
-                var point = step.Find(pointId);
-                if (point is null || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase) ||
-                    point.GetRaw(0) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')')
-                    return null;
-                var coords = StepEntity.ParseArguments(raw[1..^1]);
-                if (coords.Count != 2 ||
-                    !double.TryParse(coords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
-                    !double.TryParse(coords[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
-                    !double.IsFinite(x) || !double.IsFinite(y))
-                    return null;
-                points.Add(new(x, y, 0));
-            }
-            if (points[0] != points[^1]) return null;
-            points.RemoveAt(points.Count - 1);
-            remaining -= points.Count;
-            return points;
+            points.Add(point);
         }
+        if (points[0] != points[^1]) return null;
+        points.RemoveAt(points.Count - 1);
+        remaining -= points.Count;
+        return points;
+    }
 
-        static List<int>? ReadCompleteRefs(StepEntity record, int index)
-        {
-            var refs = record.GetRefList(index);
-            if (record.GetRaw(index) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')' ||
-                StepEntity.ParseArguments(raw[1..^1]).Count != refs.Count)
-                return null;
-            return refs;
-        }
+    private static IfcVector3? ReadProfileVector(StepEntity? entity, string type, int dimensions)
+    {
+        if (entity is null || !entity.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var coordinates = ParseStepList(entity.GetRaw(0));
+        double z = 0;
+        return coordinates.Count == dimensions
+            && TryCoordinate(coordinates[0], out double x)
+            && TryCoordinate(coordinates[1], out double y)
+            && (dimensions == 2 || TryCoordinate(coordinates[2], out z))
+            ? new IfcVector3(x, y, z)
+            : null;
+
+        static bool TryCoordinate(string value, out double coordinate) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
+    }
+
+    private static List<int>? ReadCompleteRefs(StepEntity record, int index)
+    {
+        var refs = record.GetRefList(index);
+        if (record.GetRaw(index) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')' ||
+            StepEntity.ParseArguments(raw[1..^1]).Count != refs.Count)
+            return null;
+        return refs;
     }
 }

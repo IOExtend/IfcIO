@@ -314,13 +314,17 @@ public sealed class IfcExtrudedAreaSolid
         if (profile.TriangulatedCap is not { } cap)
             return IfcMesh.Create(0, meshName, [], []);
 
+        return ExtrudeCap(cap, GetProfileFrame(), Depth, meshName);
+    }
+
+    internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth, string meshName)
+    {
         int n = cap.Vertices.Count;
-        var frame = GetProfileFrame();
         var vertices = new List<IfcVector3>(2 * n);
         foreach (var p in cap.Vertices)
             vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
 
-        var offset = frame.Z * Depth;
+        var offset = frame.Z * depth;
         for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
 
         var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);

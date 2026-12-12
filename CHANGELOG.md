@@ -18,6 +18,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- IFC STEP output starts directly with `ISO-10303-21;`, without a UTF-8 byte-order mark. This applies to plain
+  files, IFCZIP entries and streams. Reading existing files with a UTF-8 byte-order mark still works.
 - The IDS validator reads the IDS 1.0 `cardinality` attribute of property, material and attribute requirements.
   `optional` requirements are checked only when the property, material or attribute is present, and `prohibited`
   requirements fail when it is present (with the given value, if one is specified). Previously only the pre-1.0

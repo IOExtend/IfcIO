@@ -17,6 +17,9 @@ public sealed partial class IfcModel
 {
     private const string DegreeInRadians = "0.017453292519943278";
 
+    // Some STEP readers require the exchange marker at byte zero.
+    private static readonly Encoding StepOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     public IfcSchema Schema { get; set; } = IfcSchema.Ifc2x3;
     /// <summary>The exact FILE_SCHEMA identifier of the source file, or null for a new model.</summary>
     public string? SourceSchemaIdentifier { get; internal set; }
@@ -683,7 +686,7 @@ public sealed partial class IfcModel
         // Build and check the STEP entities before opening the destination for writing.
         var step = BuildStep();
         using var fs = File.Create(path);
-        using var writer = new StreamWriter(fs, Encoding.UTF8, bufferSize: 65536);
+        using var writer = new StreamWriter(fs, StepOutputEncoding, bufferSize: 65536);
         WriteStep(step, writer, Path.GetFileName(path));
     }
 
@@ -698,7 +701,7 @@ public sealed partial class IfcModel
         using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
         var entry = zip.CreateEntry(innerName, CompressionLevel.Optimal);
         using var entryStream = entry.Open();
-        using var writer = new StreamWriter(entryStream, Encoding.UTF8, bufferSize: 65536);
+        using var writer = new StreamWriter(entryStream, StepOutputEncoding, bufferSize: 65536);
         WriteStep(step, writer, innerName);
     }
 
@@ -707,7 +710,7 @@ public sealed partial class IfcModel
     {
         ArgumentNullException.ThrowIfNull(stream);
         var step = BuildStep();
-        using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 65536, leaveOpen: true);
+        using var writer = new StreamWriter(stream, StepOutputEncoding, bufferSize: 65536, leaveOpen: true);
         WriteStep(step, writer, fileName);
     }
 

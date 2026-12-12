@@ -104,6 +104,10 @@ New exports write the extrusion frame and the revolution's local axis explicitly
 Revolutions whose axis does not lie in the authored profile plane are exported as a mesh.
 For non-tessellated mesh export, disconnected closed shells are written separately and open meshes use a surface model.
 
+`IfcRoundedRectangleProfileDef` preserves the centre, rotation, dimensions and corner radius on IFC2x3 and IFC4
+read and write. Its radius must be positive and no greater than half either dimension. Meshes approximate
+the four arcs with segments; area and perimeter calculations use the exact rounded profile.
+
 ## Import & Export
 
 | Type | Description |

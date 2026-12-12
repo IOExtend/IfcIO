@@ -153,6 +153,89 @@ public class SweptSolidTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void TrapeziumProfile_ImportsAndRoundtripsWithPlacement(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Trapezium", schema);
+        var element = model.AddExtrudedCircle("Member", 2, 5, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2, new IfcVector3(10, 20, 0), "Section", Math.PI / 2);
+        // Use a manually authored schema record with the existing fixture's placement and extrusion.
+        string step = model.ToStepString().Replace("IFCELLIPSEPROFILEDEF", "IFCTRAPEZIUMPROFILEDEF", StringComparison.Ordinal)
+            .Replace(",4.,2.);", ",8.,3.,4.,-2.);", StringComparison.Ordinal);
+        Assert.Contains(",8.,3.,4.,-2.);", step, StringComparison.Ordinal);
+        var imported = IfcModel.Open(new StringReader(step));
+        Check(imported);
+        string exported = imported.ToStepString();
+        Assert.Contains("IFCTRAPEZIUMPROFILEDEF", exported, StringComparison.Ordinal);
+        Check(IfcModel.Open(new StringReader(exported)));
+
+        static void Check(IfcModel model)
+        {
+            var element = Assert.Single(model.AllElements, e => e.Name == "Member");
+            var profile = Assert.IsType<IfcTrapeziumProfileDef>(element.Solid!.Profile);
+            Assert.Equal(8, profile.BottomXDim);
+            Assert.Equal(3, profile.TopXDim);
+            Assert.Equal(4, profile.YDim);
+            Assert.Equal(-2, profile.TopXOffset);
+            Assert.Equal(new IfcVector3(10, 20, 0), profile.Position);
+            Assert.Equal(Math.PI / 2, profile.RotationRadians, 10);
+            Assert.Equal("Section", profile.ProfileName);
+            var boundary = profile.GetBoundaryPoints();
+            IfcVector3[] expected = [new(12, 17, 0), new(12, 25, 0), new(8, 18, 0), new(8, 15, 0)];
+            Assert.Equal(expected.Length, boundary.Count);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.Equal(0, (expected[i] - boundary[i]).Length, 10);
+            Assert.Equal(22, IfcQuantityCalculator.ComputeProfileArea(profile), 9);
+            Assert.Equal(11 + Math.Sqrt(20) + Math.Sqrt(65), IfcQuantityCalculator.ComputeProfilePerimeter(profile), 9);
+            var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+            Assert.Equal(8, mesh.Vertices.Count);
+            Assert.Equal(12, mesh.TriangleCount);
+            Assert.Equal(8, mesh.BoundingBox.Min.X, 9);
+            Assert.Equal(12, mesh.BoundingBox.Max.X, 9);
+            Assert.Equal(15, mesh.BoundingBox.Min.Y, 9);
+            Assert.Equal(25, mesh.BoundingBox.Max.Y, 9);
+            Assert.Equal(0, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(5, mesh.BoundingBox.Max.Z, 9);
+            Assert.Equal(110, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+            var quantities = IfcQuantityCalculator.CalculateBaseQuantities(element);
+            Assert.Equal(110, quantities.GetVolume("GrossVolume"));
+            Assert.Equal(10, quantities.GetLength("Length"));
+            Assert.Equal(4, quantities.GetLength("Width"));
+            Assert.Equal(5, quantities.GetLength("Height"));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 4e-7)]
+    [InlineData(IfcSchema.Ifc2x3, 4e-10)]
+    [InlineData(IfcSchema.Ifc4, 4e-7)]
+    [InlineData(IfcSchema.Ifc4, 4e-10)]
+    public void TrapeziumProfile_RoundtripsSmallPlacementOffsets(IfcSchema schema, double offset)
+    {
+        var model = IfcModel.Create("Trapezium", schema);
+        var element = model.AddExtrudedRectangle("Member", 8, 4, 5);
+        element.Solid!.Profile = new IfcTrapeziumProfileDef(8, 3, 4, -2, new IfcVector3(offset, 0, 0));
+
+        var imported = IfcModel.Open(new StringReader(model.ToStepString()));
+        var profile = Assert.IsType<IfcTrapeziumProfileDef>(Assert.Single(imported.AllElements).Solid!.Profile);
+        Assert.Equal(offset, profile.Position.X);
+    }
+
+    [Theory]
+    [InlineData(0, 0, "IFC_PROFILE_DIMENSIONS")]
+    [InlineData(-1, 0, "IFC_PROFILE_DIMENSIONS")]
+    [InlineData(3, double.NaN, "IFC_PROFILE_PLACEMENT")]
+    public void TrapeziumProfile_RejectsInvalidDimensionsOrPlacement(double topWidth, double offset, string rule)
+    {
+        var model = IfcModel.Create("Trapezium", IfcSchema.Ifc4);
+        var element = model.AddExtrudedCircle("Member", 2, 5);
+        element.Solid!.Profile = new IfcTrapeziumProfileDef(8, topWidth, 4, offset);
+        Assert.Contains(model.Validate().Issues, i => i.RuleId == rule);
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
     [Fact]
     public void ExtrudedArbitraryPolygon_GeneratesMesh()
     {

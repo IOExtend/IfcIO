@@ -88,6 +88,13 @@ public static class IfcQuantityCalculator
             return Math.Abs(rect.XDim * rect.YDim);
         }
 
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            return rounded.HasValidDimensions
+                ? rounded.XDim * rounded.YDim - (4.0 - Math.PI) * rounded.RoundingRadius * rounded.RoundingRadius
+                : 0.0;
+        }
+
         if (profile is IfcCircleProfileDef circle)
         {
             return Math.PI * circle.Radius * circle.Radius;
@@ -123,6 +130,13 @@ public static class IfcQuantityCalculator
         if (profile is IfcRectangleProfileDef rect)
         {
             return 2.0 * (Math.Abs(rect.XDim) + Math.Abs(rect.YDim));
+        }
+
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            return rounded.HasValidDimensions
+                ? 2.0 * (rounded.XDim - 2.0 * rounded.RoundingRadius + rounded.YDim - 2.0 * rounded.RoundingRadius) + 2.0 * Math.PI * rounded.RoundingRadius
+                : 0.0;
         }
 
         if (profile is IfcCircleProfileDef circle)
@@ -174,6 +188,11 @@ public static class IfcQuantityCalculator
             {
                 length = Math.Max(rect.XDim, rect.YDim);
                 width = Math.Min(rect.XDim, rect.YDim);
+            }
+            else if (solid.Profile is IfcRoundedRectangleProfileDef rounded)
+            {
+                length = Math.Max(rounded.XDim, rounded.YDim);
+                width = Math.Min(rounded.XDim, rounded.YDim);
             }
             else if (solid.Profile is IfcCircleProfileDef circle)
             {

@@ -34,6 +34,70 @@ public class CompositeProfileTests
     }
 
     [Theory]
+    [InlineData("'B',#900012", "'B',#999999")] // Missing child placement.
+    [InlineData("'B',#900012", "'B',#900002")] // Child placement refers to a point.
+    [InlineData("IFCAXIS2PLACEMENT2D(#900002,#900010)", "IFCAXIS2PLACEMENT2D(#900002,#999999)")]
+    [InlineData("#900002=IFCCARTESIANPOINT", "#900002=IFCDIRECTION")] // Wrong placement location type.
+    [InlineData("#900008,#900009,3.", "#999999,#900009,3.")] // Missing sweep placement.
+    [InlineData("#900008,#900009,3.", "#900008,#900006,3.")] // ExtrudedDirection refers to a point.
+    public void InvalidPlacementOrDirectionReference_SkipsEntireSweep(string original, string replacement)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc4).Replace(original, replacement, StringComparison.Ordinal));
+
+        AssertSkipped(model);
+    }
+
+    [Theory]
+    [InlineData("'B',#900012", "'B',$")]
+    [InlineData("#900008,#900009,3.", "$,#900009,3.")]
+    public void Ifc2x3_OmittedRequiredPlacement_SkipsEntireSweep(string original, string replacement)
+    {
+        var model = Read(CreateStep(IfcSchema.Ifc2x3).Replace(original, replacement, StringComparison.Ordinal));
+
+        AssertSkipped(model);
+    }
+
+    [Fact]
+    public void Ifc4_ExplicitlyOmittedPlacementsUseTheDefaultFrame()
+    {
+        string step = CreateStep(IfcSchema.Ifc4)
+            .Replace("'B',#900012", "'B',$", StringComparison.Ordinal)
+            .Replace("#900008,#900009,3.", "$,#900009,3.", StringComparison.Ordinal);
+        var model = Read(step);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(new IfcVector3(-4, -2, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(1, 2, 3), mesh.BoundingBox.Max);
+        Assert.Equal(36, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Export_PreservesTheGapBetweenCloselySpacedComponents(IfcSchema schema, bool tessellate)
+    {
+        string step = CreateStep(schema)
+            .Replace("'Model',3,1.E-05,", "'Model',3,1.E-09,", StringComparison.Ordinal)
+            .Replace("(3.,1.)", "(0.0000004,1.)", StringComparison.Ordinal);
+        var model = Read(step);
+        model.UseTessellationInIfc4 = tessellate;
+        var original = WorldYCoordinates(model);
+        Assert.Equal(4, original.Length);
+        Assert.InRange(original[2] - original[1], 3.99e-7, 4.01e-7);
+
+        var reopened = Read(model.ToStepString());
+
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        Assert.Equal(original, WorldYCoordinates(reopened));
+
+        static double[] WorldYCoordinates(IfcModel source) =>
+            Assert.IsType<IfcMesh>(Assert.Single(source.AllElements).Mesh)
+                .Vertices.Select(vertex => vertex.Y).Distinct().Order().ToArray();
+    }
+
+    [Theory]
     [InlineData("(-1.,0.)")]
     [InlineData("(0.,0.)")]
     public void TouchingOrOverlappingChild_IsNotDoubleCounted(string position)

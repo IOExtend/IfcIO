@@ -35,22 +35,31 @@ public sealed partial class IfcModel
         var points = new List<IfcVector3>(ids.Count);
         foreach (int pointId in ids)
         {
-            var point = step.Find(pointId);
-            if (point is null || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase) ||
-                point.GetRaw(0) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')')
+            if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
                 return null;
-            var coords = StepEntity.ParseArguments(raw[1..^1]);
-            if (coords.Count != 2 ||
-                !double.TryParse(coords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
-                !double.TryParse(coords[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
-                !double.IsFinite(x) || !double.IsFinite(y))
-                return null;
-            points.Add(new(x, y, 0));
+            points.Add(point);
         }
         if (points[0] != points[^1]) return null;
         points.RemoveAt(points.Count - 1);
         remaining -= points.Count;
         return points;
+    }
+
+    private static IfcVector3? ReadProfileVector(StepEntity? entity, string type, int dimensions)
+    {
+        if (entity is null || !entity.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var coordinates = ParseStepList(entity.GetRaw(0));
+        double z = 0;
+        return coordinates.Count == dimensions
+            && TryCoordinate(coordinates[0], out double x)
+            && TryCoordinate(coordinates[1], out double y)
+            && (dimensions == 2 || TryCoordinate(coordinates[2], out z))
+            ? new IfcVector3(x, y, z)
+            : null;
+
+        static bool TryCoordinate(string value, out double coordinate) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
     }
 
     private static List<int>? ReadCompleteRefs(StepEntity record, int index)

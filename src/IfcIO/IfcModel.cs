@@ -3307,9 +3307,11 @@ public sealed partial class IfcModel
         return IfcVector3.UnitY;
     }
 
-    private static IfcVector3? ParseOptionalDirection(StepFile step, int? id)
+    private static IfcVector3? ParseOptionalDirection(StepFile step, int? id) =>
+        NormalizeDirection(ParseCoordinates(step.Find(id)));
+
+    private static IfcVector3? NormalizeDirection(IfcVector3 direction)
     {
-        var direction = ParseCoordinates(step.Find(id));
         double scale = Math.Max(Math.Abs(direction.X), Math.Max(Math.Abs(direction.Y), Math.Abs(direction.Z)));
         if (scale == 0 || !double.IsFinite(scale)) return null;
         // Direction ratios are scale-free, including values too small or large to normalize directly.
@@ -3857,9 +3859,9 @@ public sealed partial class IfcModel
             if (v > 0) coords.Append(',');
             var pt = vertices[v];
             coords.Append('(')
-                  .Append(StepWriter.Real(pt.X)).Append(',')
-                  .Append(StepWriter.Real(pt.Y)).Append(',')
-                  .Append(StepWriter.Real(pt.Z)).Append(')');
+                  .Append(StepWriter.RealRoundTrip(pt.X)).Append(',')
+                  .Append(StepWriter.RealRoundTrip(pt.Y)).Append(',')
+                  .Append(StepWriter.RealRoundTrip(pt.Z)).Append(')');
         }
 
         int pointListId = w.Add("IFCCARTESIANPOINTLIST3D", $"({coords})");
@@ -3886,7 +3888,7 @@ public sealed partial class IfcModel
             if (pointIds.TryGetValue(index, out int id)) return id;
             var pt = vertices[index];
             return pointIds[index] = w.Add("IFCCARTESIANPOINT",
-                StepWriter.List(StepWriter.Real(pt.X), StepWriter.Real(pt.Y), StepWriter.Real(pt.Z)));
+                StepWriter.List(StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y), StepWriter.RealRoundTrip(pt.Z)));
         }
 
         var faceIds = new List<int>(indices.Count / 3);

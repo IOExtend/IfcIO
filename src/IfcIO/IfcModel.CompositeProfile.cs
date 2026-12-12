@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
@@ -10,11 +11,13 @@ public sealed partial class IfcModel
     {
         // Limit pairwise separation checks to a practical number of children.
         const int maxProfiles = 256;
+        bool optionalPosition = ctx.Schema != IfcSchema.Ifc2x3;
         if (!IsArea(composite) ||
             ReadCompleteRefs(composite, 2) is not { Count: >= 2 and <= maxProfiles } refs ||
             refs.Distinct().Count() != refs.Count ||
             extrusion.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0 ||
-            ParseOptionalDirection(ctx.Step, extrusion.GetRef(2)) is not { } direction || direction.Z == 0)
+            !HasValidCompositePlacement(ctx.Step, extrusion, 1, dimensions: 3, allowOmitted: optionalPosition) ||
+            ReadCompositeDirection(ctx.Step, extrusion.GetRef(2), dimensions: 3) is not { } direction || direction.Z == 0)
             return null;
 
         var position = ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
@@ -47,6 +50,7 @@ public sealed partial class IfcModel
             else if (child.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 child.GetReal(3) is double width && double.IsFinite(width) && width > 0 &&
                 child.GetReal(4) is double height && double.IsFinite(height) && height > 0 &&
+                HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
                 ParseProfile(ctx, id, out var rotation) is { } rectangle)
             {
                 outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
@@ -87,4 +91,26 @@ public sealed partial class IfcModel
         static bool IsArea(StepEntity entity) =>
             string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool HasValidCompositePlacement(
+        StepFile step, StepEntity entity, int index, int dimensions, bool allowOmitted)
+    {
+        if (entity.IsNullParameter(index)) return allowOmitted;
+
+        var placement = step.Find(entity.GetRef(index));
+        string type = dimensions == 2 ? "IFCAXIS2PLACEMENT2D" : "IFCAXIS2PLACEMENT3D";
+        if (placement is null || !placement.Type.Equals(type, StringComparison.OrdinalIgnoreCase) ||
+            ReadProfileVector(step.Find(placement.GetRef(0)), "IFCCARTESIANPOINT", dimensions) is null)
+            return false;
+
+        return HasValidDirection(1) && (dimensions == 2 || HasValidDirection(2));
+
+        bool HasValidDirection(int argument) => placement.IsNullParameter(argument) ||
+            ReadCompositeDirection(step, placement.GetRef(argument), dimensions) is not null;
+    }
+
+    private static IfcVector3? ReadCompositeDirection(StepFile step, int? id, int dimensions) =>
+        ReadProfileVector(step.Find(id), "IFCDIRECTION", dimensions) is { } direction
+            ? NormalizeDirection(direction)
+            : null;
 }

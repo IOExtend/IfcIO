@@ -2954,13 +2954,13 @@ public sealed partial class IfcModel
             if (mesh is null)
             {
                 hasSkippedItems = true;
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 continue;
             }
             if (mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean)))
             {
                 // Preserve incomplete Boolean metadata, but report that it contributed no geometry.
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 hasSkippedItems = true;
             }
             hasSkippedItems |= skippedNestedItems;
@@ -2990,6 +2990,33 @@ public sealed partial class IfcModel
             while (result.FirstBoolean is { } child) result = child;
             return result.FirstMesh is { TriangleCount: > 0 } || result.FirstSolid is not null || result.FirstRevolved is not null;
         }
+    }
+
+    private static IfcRepresentationImportWarning SkippedItemWarning(int representationId, StepEntity item, StepFile step)
+    {
+        var warning = new IfcRepresentationImportWarning(representationId, item.Id, item.Type);
+        // Extrusions and revolutions, including their tapered subtypes, start with SweptArea.
+        if (item.Type.ToUpperInvariant() is not ("IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED"
+            or "IFCREVOLVEDAREASOLID" or "IFCREVOLVEDAREASOLIDTAPERED") || item.GetRef(0) is not int profileId)
+            return warning;
+
+        warning = warning with { SweptProfileId = profileId };
+        string? profileType = step.Find(profileId)?.Type.ToUpperInvariant();
+        if (profileType is null) return warning;
+
+        // Include profile definitions from IFC2x3, IFC4 and IFC4.3 even if the mesher cannot read them.
+        return profileType is "IFCPROFILEDEF" or "IFCPARAMETERIZEDPROFILEDEF"
+            or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYOPENPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS"
+            or "IFCASYMMETRICISHAPEPROFILEDEF" or "IFCCENTERLINEPROFILEDEF" or "IFCCOMPOSITEPROFILEDEF"
+            or "IFCCIRCLEPROFILEDEF" or "IFCCIRCLEHOLLOWPROFILEDEF" or "IFCELLIPSEPROFILEDEF"
+            or "IFCCRANERAILASHAPEPROFILEDEF" or "IFCCRANERAILFSHAPEPROFILEDEF" or "IFCCSHAPEPROFILEDEF"
+            or "IFCDERIVEDPROFILEDEF" or "IFCMIRROREDPROFILEDEF" or "IFCOPENCROSSPROFILEDEF"
+            or "IFCISHAPEPROFILEDEF" or "IFCLSHAPEPROFILEDEF" or "IFCTSHAPEPROFILEDEF"
+            or "IFCUSHAPEPROFILEDEF" or "IFCZSHAPEPROFILEDEF"
+            or "IFCRECTANGLEPROFILEDEF" or "IFCRECTANGLEHOLLOWPROFILEDEF" or "IFCROUNDEDRECTANGLEPROFILEDEF"
+            or "IFCTRAPEZIUMPROFILEDEF"
+            ? warning with { SweptProfileType = profileType }
+            : warning with { HasInvalidSweptProfileReference = true };
     }
 
     /// <summary>Reads one representation item into a mesh in the coordinates of its representation.</summary>

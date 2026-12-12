@@ -56,6 +56,89 @@ public class RepresentationImportTests
     }
 
     [Fact]
+    public void Open_SkippedAreaSweepsExposeTheReferencedProfile()
+    {
+        var model = Read("#13,#20,#25,#26,#27,#14", """
+            #20=IFCEXTRUDEDAREASOLID(#21,#5,#24,3.);
+            #21=IfcCompositeProfileDef(.AREA.,'Twin',(#22,#23),$);
+            #22=IFCRECTANGLEPROFILEDEF(.AREA.,'Left',#31,2.,2.);
+            #23=IFCRECTANGLEPROFILEDEF(.AREA.,'Right',#32,2.,4.);
+            #24=IFCDIRECTION((0.,0.,1.));
+            #25=ifcextrudedareasolid(#21,#5,#24,3.);
+            #26=IFCREVOLVEDAREASOLID(#21,#5,#30,1.5);
+            #27=IFCEXTRUDEDAREASOLID(#29,#5,#24,3.);
+            #29=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.);
+            #30=IFCAXIS1PLACEMENT(#4,#24);
+            #31=IFCAXIS2PLACEMENT2D(#33,$);
+            #32=IFCAXIS2PLACEMENT2D(#34,$);
+            #33=IFCCARTESIANPOINT((-3.,0.));
+            #34=IFCCARTESIANPOINT((3.,1.));
+            """);
+        Assert.Equal(13, Assert.Single(model.AllElements).Mesh!.TriangleCount);
+        var warnings = model.RepresentationImportWarnings;
+        Assert.Equal([14, 20, 25, 26], warnings.Select(w => w.ItemId));
+        Assert.Null(warnings[0].SweptProfileId);
+        Assert.Null(warnings[0].SweptProfileType);
+        Assert.All(warnings.Skip(1), warning =>
+        {
+            Assert.Equal(21, warning.SweptProfileId);
+            Assert.Equal("IFCCOMPOSITEPROFILEDEF", warning.SweptProfileType);
+            Assert.Contains("Swept profile #21 (IFCCOMPOSITEPROFILEDEF).", warning.ToString(), StringComparison.Ordinal);
+        });
+        Assert.Contains(model.Validate().Issues, issue =>
+            issue.RuleId == "IFC_GEOMETRY_IMPORT" && issue.Message.Contains("IFCCOMPOSITEPROFILEDEF", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Open_SkippedAreaSweepRetainsTheIdOfAMissingProfile()
+    {
+        var model = Read("#13,#20", "#20=IFCEXTRUDEDAREASOLID(#21,#5,#22,3.); #22=IFCDIRECTION((0.,0.,1.));");
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal(21, warning.SweptProfileId);
+        Assert.Null(warning.SweptProfileType);
+        Assert.Contains("Missing swept profile #21.", warning.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("IFCCARTESIANPOINT((1.,2.,3.))")]
+    [InlineData("IFCUNKNOWNPROFILEDEF(.AREA.,$)")]
+    public void Open_SkippedAreaSweepReportsWrongProfileReferenceWithoutAProfileType(string referencedEntity)
+    {
+        var model = Read("#13,#20", $"""
+            #20=IFCEXTRUDEDAREASOLID(#21,#5,#22,3.);
+            #21={referencedEntity};
+            #22=IFCDIRECTION((0.,0.,1.));
+            """);
+
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal(21, warning.SweptProfileId);
+        Assert.Null(warning.SweptProfileType);
+        Assert.Contains("Invalid swept profile reference #21. Expected an IfcProfileDef.", warning.ToString());
+    }
+
+    [Theory]
+    [InlineData("IFCEXTRUDEDAREASOLIDTAPERED", "#24,3.")]
+    [InlineData("ifcrevolvedareasolidtapered", "#25,1.5")]
+    public void Open_SkippedTaperedSweepReportsItsStartProfile(string itemType, string sweepParameters)
+    {
+        var model = Read("#13,#20", $"""
+            #20={itemType}(#21,#5,{sweepParameters},#23);
+            #21=IFCRECTANGLEPROFILEDEF(.AREA.,'Start',#26,2.,2.);
+            #23=IFCRECTANGLEPROFILEDEF(.AREA.,'End',#26,1.,1.);
+            #24=IFCDIRECTION((0.,0.,1.));
+            #25=IFCAXIS1PLACEMENT(#4,#28);
+            #26=IFCAXIS2PLACEMENT2D(#27,$);
+            #27=IFCCARTESIANPOINT((4.,0.));
+            #28=IFCDIRECTION((0.,1.,0.));
+            """);
+
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal(21, warning.SweptProfileId);
+        Assert.Equal("IFCRECTANGLEPROFILEDEF", warning.SweptProfileType);
+        Assert.Contains("Swept profile #21 (IFCRECTANGLEPROFILEDEF).", warning.ToString());
+    }
+
+    [Fact]
     public void Open_InstancedPartialBody_ReportsSourceItemOnce()
     {
         var model = Read("#23,#24", """

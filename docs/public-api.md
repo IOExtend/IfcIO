@@ -75,6 +75,11 @@ source diagnostics rather than revalidating the selected geometry. `SourceName` 
 pass distinct model names when identical filenames need to be distinguished. CLI geometry commands report the
 warnings on standard error, and `Validate()` includes them as `IFC_GEOMETRY_IMPORT`.
 
+For skipped area extrusions and revolutions, including tapered solids, `SweptProfileId` records the starting
+profile reference and `SweptProfileType` identifies its type when recognized. Missing and invalid references
+are reported separately. The CLI prints each warning to standard error and totals skipped representation items
+by recognized profile type. An element may still have geometry from another item or a fallback representation.
+
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
 misplaced solid. Boolean operands also use placed meshes where necessary. The mesher evaluates `DIFFERENCE`,

@@ -11,6 +11,14 @@ public readonly record struct IfcRepresentationImportWarning(int RepresentationI
     /// <summary>Source model label or STEP header filename, when available.</summary>
     public string? SourceName { get; init; }
 
+    /// <summary>STEP ID referenced as the starting profile by a skipped area extrusion or revolution, when known.</summary>
+    public int? SweptProfileId { get; init; }
+
+    /// <summary>STEP type of the recognized profile, or null for a missing, invalid or inapplicable reference.</summary>
+    public string? SweptProfileType { get; init; }
+
+    internal bool HasInvalidSweptProfileReference { get; init; }
+
     public override string ToString()
     {
         string message = ItemId is null
@@ -18,6 +26,15 @@ public readonly record struct IfcRepresentationImportWarning(int RepresentationI
             : ItemType is null
                 ? string.Create(CultureInfo.InvariantCulture, $"Representation #{RepresentationId}: missing item #{ItemId}.")
                 : string.Create(CultureInfo.InvariantCulture, $"Representation #{RepresentationId}: skipped item #{ItemId} ({ItemType}).");
+        if (SweptProfileId is int profileId)
+        {
+            if (HasInvalidSweptProfileReference)
+                message += string.Create(CultureInfo.InvariantCulture, $" Invalid swept profile reference #{profileId}. Expected an IfcProfileDef.");
+            else
+                message += SweptProfileType is null
+                    ? string.Create(CultureInfo.InvariantCulture, $" Missing swept profile #{profileId}.")
+                    : string.Create(CultureInfo.InvariantCulture, $" Swept profile #{profileId} ({SweptProfileType}).");
+        }
         if (string.IsNullOrWhiteSpace(SourceName)) return message;
         string label = SourceName.Any(char.IsControl)
             ? new string(SourceName.Select(c => char.IsControl(c) ? ' ' : c).ToArray())

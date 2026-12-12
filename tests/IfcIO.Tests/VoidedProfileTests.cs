@@ -87,6 +87,91 @@ public class VoidedProfileTests
         Assert.Throws<NotSupportedException>(() => model.ToStepString());
     }
 
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    [InlineData("IFC4X3_ADD2", true)]
+    public void Open_VoidedProfileWithIndexedRings_PreservesHoles(string schema, bool indexedOuter)
+    {
+        var model = IfcModel.Open(new StringReader(IndexedVoidFixture(indexedOuter, schema)));
+        AssertIndexedVoid(model);
+        if (schema == "IFC4")
+            AssertIndexedVoid(IfcModel.Open(new StringReader(model.ToStepString())));
+    }
+
+    [Fact]
+    public void Open_VoidedProfileWithIndexedArc_DoesNotFillOrDropTheHole()
+    {
+        string step = IndexedVoidFixture(true).Replace("IFCLINEINDEX((4,1,3))",
+            "IFCARCINDEX((4,1,3))", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(step));
+
+        var element = Assert.Single(model.AllElements);
+        Assert.Null(element.Solid);
+        Assert.Null(element.Mesh);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(model.RepresentationImportWarnings).ItemType);
+    }
+
+    private static void AssertIndexedVoid(IfcModel model)
+    {
+        var element = Assert.Single(model.AllElements);
+        var profile = Assert.IsType<IfcArbitraryProfileDefWithVoids>(element.Solid?.Profile);
+        Assert.Equal(2, profile.InnerBoundaries.Count);
+        Assert.Equal(72, IfcQuantityCalculator.ComputeProfileArea(profile), 9);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        Assert.Equal(new IfcVector3(20, 30, 4), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(30, 38, 7), mesh.BoundingBox.Max);
+        Assert.Equal(216, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+        AssertWatertight(mesh);
+        Assert.Equal(0, CapHits(mesh, 22, 32.5));
+        Assert.Equal(0, CapHits(mesh, 27.5, 35));
+        Assert.Equal(2, CapHits(mesh, 25, 33));
+        Assert.Empty(model.RepresentationImportWarnings);
+    }
+
+    private static string IndexedVoidFixture(bool indexedOuter, string schema = "IFC4")
+    {
+        // One hole follows point-list order; the other uses shared line indices and ignores point 5.
+        return $"""
+            ISO-10303-21;
+            HEADER;
+            FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');
+            FILE_NAME('indexed-voids.ifc','2026-01-01T00:00:00',(''),(''),'','','');
+            FILE_SCHEMA(('{schema}'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Indexed voids',$,$,$,$,(#4),#2);
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);
+            #5=IFCAXIS2PLACEMENT3D(#6,$,$);
+            #6=IFCCARTESIANPOINT((0.,0.,0.));
+            #7=IFCLOCALPLACEMENT($,#5);
+            #8=IFCAXIS2PLACEMENT3D(#9,$,$);
+            #9=IFCCARTESIANPOINT((20.,30.,4.));
+            #10=IFCDIRECTION((0.,0.,1.));
+            #11=IFCCARTESIANPOINTLIST2D(((0.,0.),(10.,0.),(10.,8.),(0.,8.),(0.,0.)));
+            #12=IFCINDEXEDPOLYCURVE(#11,$,.F.);
+            #13=IFCCARTESIANPOINTLIST2D(((1.,1.),(1.,4.),(3.,4.),(3.,1.),(1.,1.)));
+            #14=IFCINDEXEDPOLYCURVE(#13,$,.F.);
+            #15=IFCCARTESIANPOINTLIST2D(((8.,6.),(7.,4.),(7.,6.),(8.,4.),(90.,80.)));
+            #16=IFCINDEXEDPOLYCURVE(#15,(IFCLINEINDEX((2,4)),IFCLINEINDEX((4,1,3)),IFCLINEINDEX((3,2))),.F.);
+            #17=IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,'Two holes',#{(indexedOuter ? 12 : 25)},(#14,#16));
+            #18=IFCEXTRUDEDAREASOLID(#17,#8,#10,3.);
+            #19=IFCSHAPEREPRESENTATION(#4,'Body','SweptSolid',(#18));
+            #20=IFCPRODUCTDEFINITIONSHAPE($,$,(#19));
+            #21=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Prism',$,$,#7,#20,$,.NOTDEFINED.);
+            #22=IFCCARTESIANPOINT((10.,0.));
+            #23=IFCCARTESIANPOINT((10.,8.));
+            #24=IFCCARTESIANPOINT((0.,8.));
+            #25=IFCPOLYLINE((#26,#22,#23,#24,#26));
+            #26=IFCCARTESIANPOINT((0.,0.));
+            ENDSEC;
+            END-ISO-10303-21;
+            """;
+    }
+
     private static IfcVector3[] Rectangle(double x0, double y0, double x1, double y1) =>
         [new(x0, y0, 0), new(x1, y0, 0), new(x1, y1, 0), new(x0, y1, 0)];
 

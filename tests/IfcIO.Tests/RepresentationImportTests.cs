@@ -58,6 +58,7 @@ public class RepresentationImportTests
     [Fact]
     public void Open_SkippedAreaSweepsExposeTheReferencedProfile()
     {
+        // The child rectangles touch, so the composite remains unsupported.
         var model = Read("#13,#20,#25,#26,#27,#14", """
             #20=IFCEXTRUDEDAREASOLID(#21,#5,#24,3.);
             #21=IfcCompositeProfileDef(.AREA.,'Twin',(#22,#23),$);
@@ -72,7 +73,7 @@ public class RepresentationImportTests
             #31=IFCAXIS2PLACEMENT2D(#33,$);
             #32=IFCAXIS2PLACEMENT2D(#34,$);
             #33=IFCCARTESIANPOINT((-3.,0.));
-            #34=IFCCARTESIANPOINT((3.,1.));
+            #34=IFCCARTESIANPOINT((-1.,0.));
             """);
         Assert.Equal(13, Assert.Single(model.AllElements).Mesh!.TriangleCount);
         var warnings = model.RepresentationImportWarnings;

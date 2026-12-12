@@ -99,6 +99,45 @@ public class RepresentationImportTests
         Assert.Contains("Missing swept profile #21.", warning.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("IFCCARTESIANPOINT((1.,2.,3.))")]
+    [InlineData("IFCUNKNOWNPROFILEDEF(.AREA.,$)")]
+    public void Open_SkippedAreaSweepReportsWrongProfileReferenceWithoutAProfileType(string referencedEntity)
+    {
+        var model = Read("#13,#20", $"""
+            #20=IFCEXTRUDEDAREASOLID(#21,#5,#22,3.);
+            #21={referencedEntity};
+            #22=IFCDIRECTION((0.,0.,1.));
+            """);
+
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal(21, warning.SweptProfileId);
+        Assert.Null(warning.SweptProfileType);
+        Assert.Contains("Invalid swept profile reference #21. Expected an IfcProfileDef.", warning.ToString());
+    }
+
+    [Theory]
+    [InlineData("IFCEXTRUDEDAREASOLIDTAPERED", "#24,3.")]
+    [InlineData("ifcrevolvedareasolidtapered", "#25,1.5")]
+    public void Open_SkippedTaperedSweepReportsItsStartProfile(string itemType, string sweepParameters)
+    {
+        var model = Read("#13,#20", $"""
+            #20={itemType}(#21,#5,{sweepParameters},#23);
+            #21=IFCRECTANGLEPROFILEDEF(.AREA.,'Start',#26,2.,2.);
+            #23=IFCRECTANGLEPROFILEDEF(.AREA.,'End',#26,1.,1.);
+            #24=IFCDIRECTION((0.,0.,1.));
+            #25=IFCAXIS1PLACEMENT(#4,#28);
+            #26=IFCAXIS2PLACEMENT2D(#27,$);
+            #27=IFCCARTESIANPOINT((4.,0.));
+            #28=IFCDIRECTION((0.,1.,0.));
+            """);
+
+        var warning = Assert.Single(model.RepresentationImportWarnings);
+        Assert.Equal(21, warning.SweptProfileId);
+        Assert.Equal("IFCRECTANGLEPROFILEDEF", warning.SweptProfileType);
+        Assert.Contains("Swept profile #21 (IFCRECTANGLEPROFILEDEF).", warning.ToString());
+    }
+
     [Fact]
     public void Open_InstancedPartialBody_ReportsSourceItemOnce()
     {

@@ -2995,12 +2995,28 @@ public sealed partial class IfcModel
     private static IfcRepresentationImportWarning SkippedItemWarning(int representationId, StepEntity item, StepFile step)
     {
         var warning = new IfcRepresentationImportWarning(representationId, item.Id, item.Type);
-        // These area sweeps reference SweptArea as their first argument. Other items' first references
-        // can be vertices, placements or Boolean operands, and must not be reported as profiles.
-        if (item.Type.ToUpperInvariant() is not ("IFCEXTRUDEDAREASOLID" or "IFCREVOLVEDAREASOLID") || item.GetRef(0) is not int profileId)
+        // Extrusions and revolutions, including their tapered subtypes, start with SweptArea.
+        if (item.Type.ToUpperInvariant() is not ("IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED"
+            or "IFCREVOLVEDAREASOLID" or "IFCREVOLVEDAREASOLIDTAPERED") || item.GetRef(0) is not int profileId)
             return warning;
 
-        return warning with { SweptProfileId = profileId, SweptProfileType = step.Find(profileId)?.Type.ToUpperInvariant() };
+        warning = warning with { SweptProfileId = profileId };
+        string? profileType = step.Find(profileId)?.Type.ToUpperInvariant();
+        if (profileType is null) return warning;
+
+        // Include profile definitions from IFC2x3, IFC4 and IFC4.3 even if the mesher cannot read them.
+        return profileType is "IFCPROFILEDEF" or "IFCPARAMETERIZEDPROFILEDEF"
+            or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYOPENPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS"
+            or "IFCASYMMETRICISHAPEPROFILEDEF" or "IFCCENTERLINEPROFILEDEF" or "IFCCOMPOSITEPROFILEDEF"
+            or "IFCCIRCLEPROFILEDEF" or "IFCCIRCLEHOLLOWPROFILEDEF" or "IFCELLIPSEPROFILEDEF"
+            or "IFCCRANERAILASHAPEPROFILEDEF" or "IFCCRANERAILFSHAPEPROFILEDEF" or "IFCCSHAPEPROFILEDEF"
+            or "IFCDERIVEDPROFILEDEF" or "IFCMIRROREDPROFILEDEF" or "IFCOPENCROSSPROFILEDEF"
+            or "IFCISHAPEPROFILEDEF" or "IFCLSHAPEPROFILEDEF" or "IFCTSHAPEPROFILEDEF"
+            or "IFCUSHAPEPROFILEDEF" or "IFCZSHAPEPROFILEDEF"
+            or "IFCRECTANGLEPROFILEDEF" or "IFCRECTANGLEHOLLOWPROFILEDEF" or "IFCROUNDEDRECTANGLEPROFILEDEF"
+            or "IFCTRAPEZIUMPROFILEDEF"
+            ? warning with { SweptProfileType = profileType }
+            : warning with { HasInvalidSweptProfileReference = true };
     }
 
     /// <summary>Reads one representation item into a mesh in the coordinates of its representation.</summary>

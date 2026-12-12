@@ -11,6 +11,12 @@ public readonly record struct IfcRepresentationImportWarning(int RepresentationI
     /// <summary>Source model label or STEP header filename, when available.</summary>
     public string? SourceName { get; init; }
 
+    /// <summary>STEP ID of the profile referenced by a skipped area extrusion or revolution, when known.</summary>
+    public int? SweptProfileId { get; init; }
+
+    /// <summary>STEP type of that profile, or null if it is not applicable or the reference is missing.</summary>
+    public string? SweptProfileType { get; init; }
+
     public override string ToString()
     {
         string message = ItemId is null
@@ -18,6 +24,12 @@ public readonly record struct IfcRepresentationImportWarning(int RepresentationI
             : ItemType is null
                 ? string.Create(CultureInfo.InvariantCulture, $"Representation #{RepresentationId}: missing item #{ItemId}.")
                 : string.Create(CultureInfo.InvariantCulture, $"Representation #{RepresentationId}: skipped item #{ItemId} ({ItemType}).");
+        if (SweptProfileId is int profileId)
+        {
+            message += SweptProfileType is null
+                ? string.Create(CultureInfo.InvariantCulture, $" Missing swept profile #{profileId}.")
+                : string.Create(CultureInfo.InvariantCulture, $" Swept profile #{profileId} ({SweptProfileType}).");
+        }
         if (string.IsNullOrWhiteSpace(SourceName)) return message;
         string label = SourceName.Any(char.IsControl)
             ? new string(SourceName.Select(c => char.IsControl(c) ? ' ' : c).ToArray())

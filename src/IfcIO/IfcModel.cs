@@ -2954,13 +2954,13 @@ public sealed partial class IfcModel
             if (mesh is null)
             {
                 hasSkippedItems = true;
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 continue;
             }
             if (mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean)))
             {
                 // Preserve incomplete Boolean metadata, but report that it contributed no geometry.
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 hasSkippedItems = true;
             }
             hasSkippedItems |= skippedNestedItems;
@@ -2990,6 +2990,17 @@ public sealed partial class IfcModel
             while (result.FirstBoolean is { } child) result = child;
             return result.FirstMesh is { TriangleCount: > 0 } || result.FirstSolid is not null || result.FirstRevolved is not null;
         }
+    }
+
+    private static IfcRepresentationImportWarning SkippedItemWarning(int representationId, StepEntity item, StepFile step)
+    {
+        var warning = new IfcRepresentationImportWarning(representationId, item.Id, item.Type);
+        // These area sweeps reference SweptArea as their first argument. Other items' first references
+        // can be vertices, placements or Boolean operands, and must not be reported as profiles.
+        if (item.Type.ToUpperInvariant() is not ("IFCEXTRUDEDAREASOLID" or "IFCREVOLVEDAREASOLID") || item.GetRef(0) is not int profileId)
+            return warning;
+
+        return warning with { SweptProfileId = profileId, SweptProfileType = step.Find(profileId)?.Type.ToUpperInvariant() };
     }
 
     /// <summary>Reads one representation item into a mesh in the coordinates of its representation.</summary>

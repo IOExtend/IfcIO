@@ -1,0 +1,98 @@
+using IfcIO.Geometry;
+using IfcIO.Schema;
+using IfcIO.Validation;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public class VoidedProfileTests
+{
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ProfileWithTwoHoles_RoundTripsAsAClosedExtrusion(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Voided profiles", schema);
+        var origin = new IfcVector3(20, 30, 4);
+        var element = model.AddExtrudedRectangle("Two holes", 10, 8, 3, position: origin);
+        element.Solid!.Profile = new IfcArbitraryProfileDefWithVoids(Rectangle(0, 0, 10, 8).Reverse(),
+            [Rectangle(1, 1, 3, 4), Rectangle(7, 4, 8, 6).Reverse()], "Openings");
+
+        string step = model.ToStepString();
+        Assert.Contains("IFCARBITRARYPROFILEDEFWITHVOIDS", step);
+        using var reader = new StringReader(step);
+        var reopened = IfcModel.Open(reader);
+        var actual = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcArbitraryProfileDefWithVoids>(actual.Solid!.Profile);
+        Assert.Equal("Openings", profile.ProfileName);
+        Assert.Equal(2, profile.InnerBoundaries.Count);
+        Assert.All(profile.InnerBoundaries, loop => Assert.Equal(4, loop.Count));
+        Assert.Equal(72, IfcQuantityCalculator.ComputeProfileArea(profile), 9);
+        Assert.Equal(52, IfcQuantityCalculator.ComputeProfilePerimeter(profile), 9);
+
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.Equal(origin, mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(30, 38, 7), mesh.BoundingBox.Max);
+        Assert.Equal(216, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+        Assert.Equal(300, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 9);
+        AssertWatertight(mesh);
+        Assert.Equal(0, CapHits(mesh, 22, 32.5));
+        Assert.Equal(0, CapHits(mesh, 27.5, 35));
+        Assert.Equal(2, CapHits(mesh, 25, 33));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+    }
+
+    [Fact]
+    public void VoidOutsideTheExterior_IsNotFilledOrWritten()
+    {
+        var profile = new IfcArbitraryProfileDefWithVoids(Rectangle(0, 0, 10, 8), [Rectangle(11, 1, 13, 3)]);
+        var model = IfcModel.Create("Void outside", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Invalid profile", 10, 8, 3);
+        element.Solid!.Profile = profile;
+
+        Assert.Equal(0, element.Solid.ToMesh().TriangleCount);
+        Assert.Contains(IfcValidator.Validate(model).Issues, issue => issue.RuleId == "IFC_PROFILE_SECTION");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    private static IfcVector3[] Rectangle(double x0, double y0, double x1, double y1) =>
+        [new(x0, y0, 0), new(x1, y0, 0), new(x1, y1, 0), new(x0, y1, 0)];
+
+    private static void AssertWatertight(IfcMesh mesh)
+    {
+        var edges = new Dictionary<(int, int), int>();
+        void Edge(int from, int to) => edges[(from, to)] = edges.GetValueOrDefault((from, to)) + 1;
+        var ids = mesh.Indices;
+        for (int i = 0; i < ids.Count; i += 3)
+        {
+            Edge(ids[i], ids[i + 1]);
+            Edge(ids[i + 1], ids[i + 2]);
+            Edge(ids[i + 2], ids[i]);
+        }
+        foreach (var (edge, count) in edges)
+        {
+            Assert.Equal(1, count);
+            Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+        }
+    }
+
+    private static int CapHits(IfcMesh mesh, double x, double y)
+    {
+        var elevations = new HashSet<double>();
+        var ids = mesh.Indices;
+        for (int i = 0; i < ids.Count; i += 3)
+        {
+            var a = mesh.Vertices[ids[i]];
+            var b = mesh.Vertices[ids[i + 1]];
+            var c = mesh.Vertices[ids[i + 2]];
+            if (a.Z != b.Z || a.Z != c.Z) continue;
+            var point = new IfcVector3(x, y, a.Z);
+            var d1 = IfcVector3.Cross(b - a, point - a).Z;
+            var d2 = IfcVector3.Cross(c - b, point - b).Z;
+            var d3 = IfcVector3.Cross(a - c, point - c).Z;
+            if ((d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0))
+                elevations.Add(a.Z);
+        }
+        return elevations.Count;
+    }
+}

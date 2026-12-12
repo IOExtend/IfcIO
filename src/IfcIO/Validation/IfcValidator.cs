@@ -460,6 +460,29 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            if (!rounded.HasValidDimensions)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_DIMENSIONS",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Rounded rectangle dimensions and radius must be positive and finite; the radius cannot exceed half either dimension.",
+                    EntityName = entityName
+                });
+            }
+            if (!rounded.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Rounded rectangle centre and rotation must be finite.",
+                    EntityName = entityName
+                });
+            }
+        }
         else if (profile is IfcEllipseProfileDef ellipse)
         {
             if (!ellipse.HasValidSemiAxes)

@@ -2592,6 +2592,14 @@ public sealed partial class IfcModel
         {
             return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{StepWriter.Real(rect.XDim)},{StepWriter.Real(rect.YDim)}");
         }
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            if (!rounded.HasValidDimensions || !rounded.HasValidPlacement)
+                throw new InvalidDataException("Rounded rectangle profile dimensions, radius and placement must be valid.");
+
+            return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(rounded.ProfileName)},{Placement(rounded.Position, rounded.RotationRadians)},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
+        }
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
@@ -3559,6 +3567,14 @@ public sealed partial class IfcModel
             double xDim = profEnt.GetReal(3) ?? 0.0;
             double yDim = profEnt.GetReal(4) ?? 0.0;
             return new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+        }
+
+        if (profEnt.Type.Equals("IFCROUNDEDRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep the authored profile orientation in the profile, not in an extra mesh transform.
+            rotation = IfcTransform.Identity;
+            return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

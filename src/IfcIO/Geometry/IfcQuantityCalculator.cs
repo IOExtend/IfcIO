@@ -83,6 +83,9 @@ public static class IfcQuantityCalculator
     {
         if (profile is null) return 0.0;
 
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+            return voided.TriangulatedCap?.Area ?? 0.0;
+
         if (profile is IfcRectangleProfileDef rect)
         {
             return Math.Abs(rect.XDim * rect.YDim);
@@ -126,6 +129,9 @@ public static class IfcQuantityCalculator
     public static double ComputeProfilePerimeter(IfcProfileDef profile)
     {
         if (profile is null) return 0.0;
+
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+            return voided.TriangulatedCap?.Perimeter ?? 0.0;
 
         if (profile is IfcRectangleProfileDef rect)
         {

@@ -419,6 +419,17 @@ public static class IfcValidator
             });
         }
 
+        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_REVOLVED_PROFILE",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Revolving a profile with voids is not supported.",
+                EntityName = entityName
+            });
+        }
+
         ValidateProfile(solid.Profile, entityName, issues);
     }
 
@@ -431,6 +442,16 @@ public static class IfcValidator
                 RuleId = "IFC_SOLID_PROFILE",
                 Severity = IfcIssueSeverity.Error,
                 Message = "Solid has null profile.",
+                EntityName = entityName
+            });
+        }
+        else if (profile is IfcArbitraryProfileDefWithVoids { TriangulatedCap: null })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_SECTION",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Profile with voids requires a simple exterior and enclosed, nonintersecting holes.",
                 EntityName = entityName
             });
         }

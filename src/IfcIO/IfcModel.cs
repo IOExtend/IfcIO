@@ -2653,6 +2653,26 @@ public sealed partial class IfcModel
                 $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(ushape.Position)},{StepWriter.Real(ushape.Depth)},{StepWriter.Real(ushape.FlangeWidth)},{StepWriter.Real(ushape.WebThickness)},{StepWriter.Real(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centre}");
         }
 
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+        {
+            if (voided.TriangulatedCap is null)
+                throw new InvalidDataException("Profile with voids requires a simple exterior and enclosed, nonintersecting holes.");
+
+            int WriteLoop(IReadOnlyList<IfcVector3> loop)
+            {
+                var points = loop.Select(p => w.Add("IFCCARTESIANPOINT",
+                    StepWriter.List(StepWriter.RealRoundTrip(p.X), StepWriter.RealRoundTrip(p.Y)))).ToList();
+                points.Add(points[0]);
+                return w.Add("IFCPOLYLINE", StepWriter.List(points.Select(StepWriter.Ref)));
+            }
+
+            int outer = WriteLoop(voided.OuterBoundary);
+            var holes = voided.InnerBoundaries.Select(WriteLoop).Select(StepWriter.Ref).ToArray();
+            return w.Add("IFCARBITRARYPROFILEDEFWITHVOIDS",
+                $".AREA.,{StepWriter.Str(voided.ProfileName)},{StepWriter.Ref(outer)},{StepWriter.List(holes)}");
+        }
+
+
         throw new NotSupportedException($"Profile type {profile.GetType().Name} is not supported.");
     }
 
@@ -2742,6 +2762,9 @@ public sealed partial class IfcModel
 
     private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
+        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+            throw new NotSupportedException("Revolving a profile with voids is not supported.");
+
         int profileId = WriteProfileDef(w, solid.Profile);
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(solid.Position.X), StepWriter.Real(solid.Position.Y), StepWriter.Real(solid.Position.Z)));
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},$,$");
@@ -3070,6 +3093,7 @@ public sealed partial class IfcModel
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
+        if (profile is IfcArbitraryProfileDefWithVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
             axis.Location += position.Origin;
@@ -3640,6 +3664,9 @@ public sealed partial class IfcModel
             double? filletRadius = profEnt.GetReal(7);
             return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, pos2d, pName);
         }
+
+        if (profEnt.Type.Equals("IFCARBITRARYPROFILEDEFWITHVOIDS", StringComparison.OrdinalIgnoreCase))
+            return ParseProfileWithVoids(step, profEnt, pName);
 
         return null;
     }

@@ -153,6 +153,10 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 - Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
   `UNION` with a half-space is not evaluated.
 
+IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
+`IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
+by this path.
+
 ## Scope and frozen features
 
 IfcIO reads and writes IFC. The following extras are frozen: they get bug fixes only, no new features or options.

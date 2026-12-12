@@ -282,9 +282,17 @@ public sealed class IfcExtrudedAreaSolid
 
         if (n == 4)
         {
-            // Simple quad fan
-            result.Add(0); result.Add(1); result.Add(2);
-            result.Add(0); result.Add(2); result.Add(3);
+            // Opposite triangle windings mean the 0–2 diagonal crosses outside a concave quad.
+            double first = Sign(poly[0], poly[1], poly[2]);
+            double second = Sign(poly[0], poly[2], poly[3]);
+            if ((first < 0 && second > 0) || (first > 0 && second < 0))
+            {
+                result.AddRange([0, 1, 3, 1, 2, 3]);
+            }
+            else
+            {
+                result.AddRange([0, 1, 2, 0, 2, 3]);
+            }
             return result;
         }
 

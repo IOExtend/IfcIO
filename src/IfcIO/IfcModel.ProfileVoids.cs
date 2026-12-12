@@ -8,6 +8,8 @@ public sealed partial class IfcModel
 {
     private static IfcArbitraryProfileDefWithVoids? ParseProfileWithVoids(StepFile step, StepEntity entity, string name)
     {
+        if (!string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
+
         int remaining = IfcFaceTriangulator.MaxFaceVertices;
         if (ReadLoop(entity.GetRef(2)) is not { } outer ||
             ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)

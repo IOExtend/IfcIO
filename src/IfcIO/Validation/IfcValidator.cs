@@ -419,6 +419,17 @@ public static class IfcValidator
             });
         }
 
+        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_REVOLVED_PROFILE",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Revolving a profile with voids is not supported.",
+                EntityName = entityName
+            });
+        }
+
         ValidateProfile(solid.Profile, entityName, issues);
     }
 

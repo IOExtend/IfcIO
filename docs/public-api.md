@@ -121,7 +121,8 @@ lazily; `Arguments` materializes the full string list on demand. Model import do
 `IfcArbitraryProfileDefWithVoids` supports extrusions with closed 2D `IfcPolyline` loops in IFC2x3 and IFC4.
 Interior loops remain holes in the mesh and in the parameterized profile on STEP output. As with other
 extrusions, placements that cannot be retained as parameterized solids can be exported as meshes.
-Curved or intersecting loops, composite profiles and revolutions with voids are not read by this path.
+The profile type must be `AREA`. Curved or intersecting loops, composite profiles and revolutions with
+voids are not read by this path. Validation reports authored revolutions with voids as unsupported.
 
 ## Coordination & Validation
 

@@ -55,6 +55,38 @@ public class VoidedProfileTests
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Open_VoidedProfileWithCurveType_IsReportedAndSkipped(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Invalid profile type", schema);
+        var element = model.AddExtrudedRectangle("Voided extrusion", 10, 8, 3, ifcType: "IFCWALL");
+        element.Solid!.Profile = new IfcArbitraryProfileDefWithVoids(Rectangle(0, 0, 10, 8), [Rectangle(1, 1, 3, 4)]);
+        string step = model.ToStepString().Replace("IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,",
+            "IFCARBITRARYPROFILEDEFWITHVOIDS(.CURVE.,", StringComparison.Ordinal);
+
+        var reopened = IfcModel.Open(new StringReader(step));
+        var actual = Assert.Single(reopened.AllElements);
+
+        Assert.Null(actual.Solid);
+        Assert.Null(actual.Mesh);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+    }
+
+    [Fact]
+    public void Validate_VoidedRevolution_ReportsUnsupportedProfile()
+    {
+        var model = IfcModel.Create("Voided revolution", IfcSchema.Ifc4);
+        var profile = new IfcArbitraryProfileDefWithVoids(Rectangle(1, 0, 11, 8), [Rectangle(2, 1, 4, 4)]);
+        model.AddRevolvedSolid("Voided revolution", profile);
+
+        var validation = IfcValidator.Validate(model);
+
+        Assert.Contains(validation.Errors, issue => issue.RuleId == "IFC_REVOLVED_PROFILE");
+        Assert.Throws<NotSupportedException>(() => model.ToStepString());
+    }
+
     private static IfcVector3[] Rectangle(double x0, double y0, double x1, double y1) =>
         [new(x0, y0, 0), new(x1, y0, 0), new(x1, y1, 0), new(x0, y1, 0)];
 

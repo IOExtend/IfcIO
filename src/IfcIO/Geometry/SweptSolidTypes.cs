@@ -182,6 +182,9 @@ public sealed class IfcExtrudedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid")
     {
+        if (Profile is IfcArbitraryProfileDefWithVoids voided)
+            return ExtrudeVoidedProfile(voided, meshName);
+
         var boundary2D = GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(segments));
         int n = boundary2D.Count;
         if (n < 3)
@@ -246,6 +249,32 @@ public sealed class IfcExtrudedAreaSolid
         }
 
         return IfcMesh.Create(0, meshName, vertices, indices);
+    }
+
+    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, string meshName)
+    {
+        if (profile.TriangulatedCap is not { } cap)
+            return IfcMesh.Create(0, meshName, [], []);
+
+        int n = cap.Vertices.Count;
+        var frame = GetProfileFrame();
+        var vertices = new List<IfcVector3>(2 * n);
+        foreach (var p in cap.Vertices)
+            vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
+
+        var offset = frame.Z * Depth;
+        for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+
+        var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);
+        for (int i = 0; i < cap.Indices.Count; i += 3)
+        {
+            int a = cap.Indices[i], b = cap.Indices[i + 1], c = cap.Indices[i + 2];
+            faces.AddRange([a, c, b, a + n, b + n, c + n]);
+        }
+        foreach (var (from, to) in cap.BoundaryEdges)
+            faces.AddRange([from, to, to + n, from, to + n, from + n]);
+
+        return IfcMesh.Create(0, meshName, vertices, faces);
     }
 
     internal readonly record struct Vector2D(double X, double Y);
@@ -432,6 +461,9 @@ public sealed class IfcRevolvedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int profileSegments = 16, int radialSegments = 24, string meshName = "RevolvedSolid")
     {
+        if (Profile is IfcArbitraryProfileDefWithVoids)
+            throw new NotSupportedException("Revolving a profile with voids is not supported.");
+
         var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));
         int n = boundary2D.Count;
         if (n < 3)

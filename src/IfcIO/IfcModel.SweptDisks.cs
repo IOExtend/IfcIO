@@ -86,9 +86,17 @@ public sealed partial class IfcModel
         }
 
         if (!curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase)
-            || ReadTessellatedPoints(ctx, curve.GetRef(0)) is not { Length: >= 2 } coordinates
+            || ReadCartesianPointList(ctx, curve.GetRef(0)) is not { Length: >= 2 } coordinates
             || (!curve.IsNullParameter(2) && curve.GetBool(2) != false)) return null;
 
+        return ReadIndexedLinearCurve(curve, coordinates, implicitOnly: polygonal);
+    }
+
+    // The same 1-based IfcLineIndex rules apply to a swept disk's directrix and a planar profile.
+    private static List<IfcVector3>? ReadIndexedLinearCurve(StepEntity curve, IfcVector3?[] coordinates,
+        bool implicitOnly = false, bool requireClosed = false)
+    {
+        var points = new List<IfcVector3>();
         if (curve.IsNullParameter(1))
         {
             foreach (var point in coordinates)
@@ -96,11 +104,11 @@ public sealed partial class IfcModel
                 if (point is not IfcVector3 coordinate) return null;
                 points.Add(coordinate);
             }
-            return points;
+            return !requireClosed || points[0] == points[^1] ? points : null;
         }
-        if (polygonal) return null; // The polygonal subtype requires Segments to be omitted.
+        if (implicitOnly) return null; // The polygonal swept disk subtype requires Segments to be omitted.
 
-        int lastIndex = -1;
+        int firstIndex = -1, lastIndex = -1;
         var segments = ParseStepList(curve.GetRaw(1));
         foreach (string segment in segments)
         {
@@ -115,6 +123,7 @@ public sealed partial class IfcModel
                 if (!int.TryParse(indices[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)
                     || index <= 0 || index > coordinates.Length || coordinates[index - 1] is not IfcVector3 point)
                     return null;
+                if (firstIndex == -1) firstIndex = index;
                 if (i == 0 && lastIndex != -1)
                 {
                     if (index != lastIndex) return null;
@@ -126,6 +135,6 @@ public sealed partial class IfcModel
                 lastIndex = index;
             }
         }
-        return points;
+        return !requireClosed || firstIndex == lastIndex ? points : null;
     }
 }

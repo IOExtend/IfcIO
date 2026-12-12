@@ -2320,7 +2320,7 @@ public sealed partial class IfcModel
             string? mpName = mpEnt.GetString(0);
             int? matId = mpEnt.GetRef(2);
             int? profId = mpEnt.GetRef(3);
-            var prof = ParseProfile(step, profId, out _);
+            var prof = ParseProfile(geometry, profId, out _);
             if (prof is not null)
             {
                 IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
@@ -2764,7 +2764,7 @@ public sealed partial class IfcModel
         public HashSet<int> MapsInProgress { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
-        public Dictionary<int, IfcVector3?[]> TessellatedPointLists { get; } = [];
+        public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
 
         /// <summary>
         /// Cap on vertices materialised while reading nested mapped items and Boolean bodies.
@@ -2971,7 +2971,7 @@ public sealed partial class IfcModel
         if (mesh is not null) return mesh;
 
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID
-        var swept = ParseSweptSolid(step, itemEnt, meshName, ctx.RadiansPerAngleUnit, out var extruded, out var revolved);
+        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved);
         if (swept is not null)
         {
             if (extruded is not null || revolved is not null)
@@ -3009,17 +3009,15 @@ public sealed partial class IfcModel
     /// Meshes a swept solid in representation coordinates and returns its parametric form
     /// only when the public solid can reproduce that geometry.
     /// </summary>
-    /// <param name="step">The STEP file that holds the solid and the entities it references.</param>
+    /// <param name="ctx">The STEP file, geometry budgets and project units.</param>
     /// <param name="ent">The IfcExtrudedAreaSolid or IfcRevolvedAreaSolid entity.</param>
     /// <param name="meshName">The name given to the returned mesh.</param>
-    /// <param name="radiansPerAngleUnit">Conversion from project plane angle units to radians.</param>
     /// <param name="extruded">The equivalent parametric extrusion, if any.</param>
     /// <param name="revolved">The equivalent parametric revolution, if any.</param>
     private static IfcMesh? ParseSweptSolid(
-        StepFile step,
+        GeometryReadContext ctx,
         StepEntity ent,
         string meshName,
-        double radiansPerAngleUnit,
         out IfcExtrudedAreaSolid? extruded,
         out IfcRevolvedAreaSolid? revolved)
     {
@@ -3028,7 +3026,8 @@ public sealed partial class IfcModel
         bool isExtruded = ent.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase);
         if (!isExtruded && !ent.Type.Equals("IFCREVOLVEDAREASOLID", StringComparison.OrdinalIgnoreCase)) return null;
 
-        var profile = ParseProfile(step, ent.GetRef(0), out var profileRotation);
+        var step = ctx.Step;
+        var profile = ParseProfile(ctx, ent.GetRef(0), out var profileRotation);
         if (profile is null) return null;
 
         var position = ParseAxis2Placement(step, ent.GetRef(1));
@@ -3053,7 +3052,7 @@ public sealed partial class IfcModel
             return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
         }
 
-        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * radiansPerAngleUnit : 2.0 * Math.PI;
+        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
@@ -3416,7 +3415,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(step, firstEnt, "BooleanOperand", ctx.RadiansPerAngleUnit,
+                var sweptMesh = ParseSweptSolid(ctx, firstEnt, "BooleanOperand",
                     out var extruded, out var revolved);
                 boolResult.FirstSolid = extruded;
                 boolResult.FirstRevolved = revolved;
@@ -3444,7 +3443,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(step, secondEnt, "BooleanOperand", ctx.RadiansPerAngleUnit,
+                var sweptMesh = ParseSweptSolid(ctx, secondEnt, "BooleanOperand",
                     out var extruded, out var revolved);
                 boolResult.SecondSolid = extruded;
                 boolResult.SecondRevolved = revolved;
@@ -3537,8 +3536,9 @@ public sealed partial class IfcModel
         };
     }
 
-    private static IfcProfileDef? ParseProfile(StepFile step, int? profileId, out IfcTransform rotation)
+    private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
     {
+        var step = ctx.Step;
         rotation = IfcTransform.Identity;
         var profEnt = step.Find(profileId);
         if (profEnt is null) return null;
@@ -3546,8 +3546,19 @@ public sealed partial class IfcModel
         string pName = profEnt.GetString(1) ?? "Profile";
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            var pts = ParsePolylinePoints(step, profEnt.GetRef(2));
-            return new IfcArbitraryClosedProfileDef(pts, pName);
+            int? curveId = profEnt.GetRef(2);
+            if (step.Find(curveId) is { } curve &&
+                curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (curve.GetBool(2) == true ||
+                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
+                    ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring)
+                    return null;
+
+                return new IfcArbitraryClosedProfileDef(ring, pName);
+            }
+
+            return new IfcArbitraryClosedProfileDef(ParsePolylinePoints(step, curveId), pName);
         }
 
         var placement = ParseAxis2Placement(step, profEnt.GetRef(2));

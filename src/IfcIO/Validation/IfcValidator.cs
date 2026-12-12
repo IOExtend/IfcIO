@@ -434,6 +434,16 @@ public static class IfcValidator
                 EntityName = entityName
             });
         }
+        else if (profile is IfcArbitraryProfileDefWithVoids { TriangulatedCap: null })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_SECTION",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Profile with voids requires a simple exterior and enclosed, nonintersecting holes.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcRectangleProfileDef rect)
         {
             if (rect.XDim <= 0 || !double.IsFinite(rect.XDim) || rect.YDim <= 0 || !double.IsFinite(rect.YDim))

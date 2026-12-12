@@ -127,11 +127,15 @@ Model import builds a case-insensitive index for its type queries. Public `StepF
 lazily; `Arguments` materializes the full string list on demand. Model import does not retain the temporary
 `StepFile` or stream model objects incrementally.
 
-`IfcArbitraryProfileDefWithVoids` supports extrusions with closed 2D `IfcPolyline` loops in IFC2x3 and IFC4.
-Interior loops remain holes in the mesh and in the parameterized profile on STEP output. As with other
-extrusions, placements that cannot be retained as parameterized solids can be exported as meshes.
-The profile type must be `AREA`. Curved or intersecting loops, composite profiles and revolutions with
-voids are not read by this path. Validation reports authored revolutions with voids as unsupported.
+`IfcArbitraryProfileDefWithVoids` supports `AREA` extrusions with closed 2D `IfcPolyline` rings in IFC2x3,
+IFC4 and IFC4.3. In IFC4 and IFC4.3, outer and inner rings can also use straight `IfcIndexedPolyCurve`
+boundaries, in point-list order or with continuous `IfcLineIndex` segments. A profile can mix both
+ring representations. Indexed rings accept `SelfIntersect` set to `.F.` or omitted with `$`. An open
+or intersecting ring, an indexed arc, or an invalid flag causes the swept item to be skipped.
+
+Interior rings remain holes in the mesh. IFC2x3 and IFC4 export write retained parametric profiles
+with closed `IfcPolyline` rings and use meshes for placements that cannot be retained as parametric
+solids. IFC4.3 import is read-only. Validation reports authored revolutions with voids as unsupported.
 
 ## Coordination & Validation
 

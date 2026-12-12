@@ -1,28 +1,46 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcArbitraryProfileDefWithVoids? ParseProfileWithVoids(StepFile step, StepEntity entity, string name)
+    private static IfcArbitraryProfileDefWithVoids? ParseProfileWithVoids(GeometryReadContext ctx, StepEntity entity, string name)
     {
         if (!string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
 
         int remaining = IfcFaceTriangulator.MaxFaceVertices;
-        if (ReadClosedProfilePolyline(step, entity.GetRef(2), ref remaining) is not { } outer ||
+        if (ReadClosedProfileRing(ctx, entity.GetRef(2), ref remaining) is not { } outer ||
             ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)
             return null;
 
         var holes = new List<List<IfcVector3>>();
         foreach (int id in innerRefs)
         {
-            if (ReadClosedProfilePolyline(step, id, ref remaining) is not { } hole) return null;
+            if (ReadClosedProfileRing(ctx, id, ref remaining) is not { } hole) return null;
             holes.Add(hole);
         }
         var profile = new IfcArbitraryProfileDefWithVoids(outer, holes, name);
         return profile.TriangulatedCap is not null ? profile : null;
+    }
+
+    private static List<IfcVector3>? ReadClosedProfileRing(GeometryReadContext ctx, int? id, ref int remaining)
+    {
+        var curve = ctx.Step.Find(id);
+        if (curve is null || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            return ReadClosedProfilePolyline(ctx.Step, id, ref remaining);
+
+        if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
+            ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
+            ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring ||
+            ring.Count - 1 > remaining)
+            return null;
+
+        ring.RemoveAt(ring.Count - 1);
+        remaining -= ring.Count;
+        return ring;
     }
 
     private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining)

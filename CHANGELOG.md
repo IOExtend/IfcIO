@@ -6,6 +6,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC4 and IFC4X3 import supports straight indexed outer and inner rings in voided area profiles.
+  Indexed arc segments are still reported as unsupported rather than flattened or ignored.
+
 - Boolean import evaluates `DIFFERENCE`, `INTERSECTION` and `UNION` with solid and nested Boolean second operands,
   and clips with `IfcBoxedHalfSpace` and `IfcPolygonalBoundedHalfSpace` (polyline or straight indexed-curve
   boundaries). Half-space clips of closed meshes are capped and stay closed. Operations that still cannot be evaluated

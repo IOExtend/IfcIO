@@ -42,7 +42,7 @@ public sealed partial class IfcModel
             }
             else if (child.Type.Equals("IFCARBITRARYPROFILEDEFWITHVOIDS", StringComparison.OrdinalIgnoreCase))
             {
-                if (ParseProfileWithVoids(ctx.Step, child, "") is not { } voided)
+                if (ParseProfileWithVoids(ctx, child, "") is not { } voided)
                     return null;
                 outer = voided.OuterBoundary;
                 cap = voided.TriangulatedCap;

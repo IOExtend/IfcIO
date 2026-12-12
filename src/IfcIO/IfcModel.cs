@@ -3701,7 +3701,7 @@ public sealed partial class IfcModel
         }
 
         if (profEnt.Type.Equals("IFCARBITRARYPROFILEDEFWITHVOIDS", StringComparison.OrdinalIgnoreCase))
-            return ParseProfileWithVoids(step, profEnt, pName);
+            return ParseProfileWithVoids(ctx, profEnt, pName);
 
         return null;
     }

@@ -3691,6 +3691,9 @@ public sealed partial class IfcModel
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
 
+            if (ifc2x3 && !profEnt.IsNullParameter(12) && profEnt.GetReal(12) is null)
+                return null;
+
             // The public profile models a sharp section without flange or web taper.
             for (int i = 7; i <= 11; i++)
                 if (!profEnt.IsNullParameter(i) && profEnt.GetReal(i) != 0) return null;

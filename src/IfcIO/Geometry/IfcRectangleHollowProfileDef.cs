@@ -23,6 +23,8 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
         RotationRadians = rotationRadians;
     }
 
+    internal override bool HasVoids => true;
+
     internal bool HasValidDimensions => double.IsFinite(XDim) && double.IsFinite(YDim) &&
         WallThickness > 0 && WallThickness < Math.Min(XDim, YDim) * 0.5;
 

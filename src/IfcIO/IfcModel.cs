@@ -2770,7 +2770,7 @@ public sealed partial class IfcModel
 
     private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
-        if (solid.Profile is IfcArbitraryProfileDefWithVoids or IfcRectangleHollowProfileDef)
+        if (solid.Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         int profileId = WriteProfileDef(w, solid.Profile);
@@ -3134,7 +3134,7 @@ public sealed partial class IfcModel
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
-        if (profile is IfcArbitraryProfileDefWithVoids or IfcRectangleHollowProfileDef) return null;
+        if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
             axis.Location += position.Origin;

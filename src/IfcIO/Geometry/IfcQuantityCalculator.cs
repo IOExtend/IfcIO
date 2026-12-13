@@ -198,7 +198,12 @@ public static class IfcQuantityCalculator
             double sideArea = perimeter * solid.Depth;
             totalSurfaceArea = (2.0 * profArea) + sideArea;
 
-            if (solid.Profile is IfcRectangleProfileDef rect)
+            if (solid.Profile is IfcRectangleHollowProfileDef hollow)
+            {
+                length = Math.Max(hollow.XDim, hollow.YDim);
+                width = Math.Min(hollow.XDim, hollow.YDim);
+            }
+            else if (solid.Profile is IfcRectangleProfileDef rect)
             {
                 length = Math.Max(rect.XDim, rect.YDim);
                 width = Math.Min(rect.XDim, rect.YDim);

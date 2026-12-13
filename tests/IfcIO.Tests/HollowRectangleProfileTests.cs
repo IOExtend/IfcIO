@@ -82,4 +82,19 @@ public class HollowRectangleProfileTests
         Assert.Contains(IfcValidator.Validate(model).Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
+
+    [Fact]
+    public void HollowRectangle_BaseQuantitiesUseOuterDimensions()
+    {
+        var model = IfcModel.Create("Hollow rectangle", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Section", 6, 4, 3, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.Solid!.Profile = new IfcRectangleHollowProfileDef(6, 4, 0.5);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+
+        var quantities = IfcQuantityCalculator.CalculateBaseQuantities(Assert.Single(reopened.AllElements));
+
+        Assert.Equal(6, quantities.GetLength("Length"));
+        Assert.Equal(4, quantities.GetLength("Width"));
+        Assert.Equal(27, quantities.GetVolume("GrossVolume"));
+    }
 }

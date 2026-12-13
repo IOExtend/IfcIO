@@ -829,7 +829,13 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
     public double WebThickness { get; set; }
     public double FlangeThickness { get; set; }
     public double? FilletRadius { get; set; }
+    /// <summary>Midpoint of the back of the web in the swept solid's XY plane.</summary>
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Counterclockwise rotation about <see cref="Position"/>, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
+        double.IsFinite(RotationRadians);
 
     public IfcUShapeProfileDef() { }
 
@@ -851,24 +857,26 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
         ProfileName = name;
     }
 
+    // IFC2x3 and IFC4 use the bounding-box centre as the profile origin.
+    internal static IfcVector3 CentreOffset(double flangeWidth, double rotationRadians)
+    {
+        var (sin, cos) = Math.SinCos(rotationRadians);
+        double halfWidth = flangeWidth * 0.5;
+        return new(halfWidth * cos, halfWidth * sin, 0);
+    }
+
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
-        double px = Position.X;
-        double py = Position.Y;
-        double hH = Depth * 0.5;
-        double tw = WebThickness;
-        double tf = FlangeThickness;
+        if (!HasValidPlacement) return [];
+        double width = FlangeWidth, y = Depth * 0.5;
+        double tw = WebThickness, tf = FlangeThickness;
+        var (sin, cos) = Math.SinCos(RotationRadians);
 
+        IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
         return
         [
-            new(px, py - hH, 0),
-            new(px + FlangeWidth, py - hH, 0),
-            new(px + FlangeWidth, py - hH + tf, 0),
-            new(px + tw, py - hH + tf, 0),
-            new(px + tw, py + hH - tf, 0),
-            new(px + FlangeWidth, py + hH - tf, 0),
-            new(px + FlangeWidth, py + hH, 0),
-            new(px, py + hH, 0),
+            Point(0, -y), Point(width, -y), Point(width, -y + tf), Point(tw, -y + tf),
+            Point(tw, y - tf), Point(width, y - tf), Point(width, y), Point(0, y),
         ];
     }
 }

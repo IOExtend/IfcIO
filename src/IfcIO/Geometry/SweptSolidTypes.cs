@@ -242,6 +242,10 @@ public sealed class IfcExtrudedAreaSolid
     {
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
             return ExtrudeVoidedProfile(voided, meshName);
+        if (Profile is IfcRectangleHollowProfileDef hollow)
+            return hollow.TriangulateCap() is { } cap
+                ? ExtrudeCap(cap, GetProfileFrame(), Depth, meshName)
+                : IfcMesh.Create(0, meshName, [], []);
 
         var boundary2D = GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(segments));
         int n = boundary2D.Count;
@@ -531,7 +535,7 @@ public sealed class IfcRevolvedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int profileSegments = 16, int radialSegments = 24, string meshName = "RevolvedSolid")
     {
-        if (Profile is IfcArbitraryProfileDefWithVoids)
+        if (Profile is IfcArbitraryProfileDefWithVoids or IfcRectangleHollowProfileDef)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));

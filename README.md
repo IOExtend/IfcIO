@@ -157,6 +157,10 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
 by this path.
 
+Ordinary extrusions support sharp-cornered `IfcRectangleHollowProfileDef` sections. The wall thickness
+and interior opening are preserved, including profile placement and IFC2x3/IFC4 parameterized export where
+the extrusion is represented parametrically. Nonzero corner fillets and revolutions are not supported.
+
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
 are rectangles or closed 2D polygonal profiles (optionally with voids) with pairwise disjoint XY bounds.
 IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The

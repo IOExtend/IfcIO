@@ -6,6 +6,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC import retains transformed sharp U-sections defined by `IfcDerivedProfileDef`. IFC2x3
+  and IFC4 export their equivalent polygonal boundaries.
+
 - IFC4 and IFC4X3 import supports straight indexed outer and inner rings in voided area profiles.
   Indexed arc segments are still reported as unsupported rather than flattened or ignored.
 

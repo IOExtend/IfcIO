@@ -2687,10 +2687,13 @@ public sealed partial class IfcModel
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
+            if (!ushape.HasValidPlacement)
+                throw new InvalidDataException("U-profile centre and rotation must be finite.");
+
             // EdgeRadius and FlangeSlope exist in both schemas, CentreOfGravityInX only in IFC2x3.
             string centre = ifc2x3 ? ",$" : "";
             return w.Add("IFCUSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(ushape.Position)},{StepWriter.Real(ushape.Depth)},{StepWriter.Real(ushape.FlangeWidth)},{StepWriter.Real(ushape.WebThickness)},{StepWriter.Real(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(ushape.Position, ushape.RotationRadians, exactOffset: true)},{StepWriter.Real(ushape.Depth)},{StepWriter.Real(ushape.FlangeWidth)},{StepWriter.Real(ushape.WebThickness)},{StepWriter.Real(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centre}");
         }
 
         if (profile is IfcCShapeProfileDef channel)
@@ -3835,7 +3838,12 @@ public sealed partial class IfcModel
             double webThickness = profEnt.GetReal(5) ?? 0.0;
             double flangeThickness = profEnt.GetReal(6) ?? 0.0;
             double? filletRadius = profEnt.GetReal(7);
-            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, pos2d, pName);
+            // Keep the profile's own rotation for both meshing and STEP round-trip.
+            rotation = IfcTransform.Identity;
+            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, pos2d, pName)
+            {
+                RotationRadians = Math.Atan2(placement.X.Y, placement.X.X),
+            };
         }
 
         if (profEnt.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

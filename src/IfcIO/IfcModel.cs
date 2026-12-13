@@ -2631,6 +2631,19 @@ public sealed partial class IfcModel
             int polyLineId = w.Add("IFCPOLYLINE", StepWriter.List(ptIds.Select(StepWriter.Ref)));
             return w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,{StepWriter.Str(poly.ProfileName)},{StepWriter.Ref(polyLineId)}");
         }
+        if (profile is IfcTShapeProfileDef tee)
+        {
+            if (!tee.HasValidDimensions || !tee.HasValidPlacement || ifc2x3 && !tee.HasValidCentre)
+                throw new InvalidDataException("T-profile dimensions and placement must be valid.");
+
+            string centre = ifc2x3
+                ? "," + (tee.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$")
+                : "";
+            string position = Placement(tee.Position, tee.RotationRadians, exactOffset: true);
+            return w.Add("IFCTSHAPEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},$,$,$,$,${centre}");
+        }
+
         if (profile is IfcIShapeProfileDef ishape)
         {
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
@@ -3669,6 +3682,26 @@ public sealed partial class IfcModel
             rotation = IfcTransform.Identity;
             return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
                 Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
+                return null;
+
+            // The public profile models a sharp section without flange or web taper.
+            for (int i = 7; i <= 11; i++)
+                if (!profEnt.IsNullParameter(i) && profEnt.GetReal(i) != 0) return null;
+
+            var tee = new IfcTShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
+                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            {
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(12) : null,
+            };
+            rotation = IfcTransform.Identity;
+            return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre ? tee : null;
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

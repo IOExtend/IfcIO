@@ -83,5 +83,33 @@ public class CircularHollowProfileTests
     {
         var profile = new IfcCircleHollowProfileDef(3, 0.5);
         Assert.Throws<NotSupportedException>(() => new IfcRevolvedAreaSolid(profile).ToMesh());
+
+        var model = IfcModel.Create("Tube revolution", IfcSchema.Ifc4);
+        model.AddRevolvedSolid("Revolution", profile);
+        var validation = IfcValidator.Validate(model);
+
+        Assert.Contains(validation.Errors, issue => issue.RuleId == "IFC_REVOLVED_PROFILE");
+        Assert.Throws<NotSupportedException>(() => model.ToStepString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InvalidProfileTypeOrPlacement_SkipsTheWholeExtrusion(bool invalidType)
+    {
+        var model = IfcModel.Create("Invalid tube", IfcSchema.Ifc4);
+        var pipe = model.AddExtrudedRectangle("Pipe", 6, 6, 4);
+        pipe.Solid!.Profile = new IfcCircleHollowProfileDef(3, 0.5, new IfcVector3(3, 5, 0), "Tube");
+        string step = model.ToStepString();
+        string invalid = invalidType
+            ? step.Replace("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,", "IFCCIRCLEHOLLOWPROFILEDEF(.CURVE.,", StringComparison.Ordinal)
+            : System.Text.RegularExpressions.Regex.Replace(step,
+                @"(IFCCIRCLEHOLLOWPROFILEDEF\(\.AREA\.,'Tube',)#\d+", "${1}#999999");
+        Assert.NotEqual(step, invalid);
+
+        var imported = IfcModel.Open(new StringReader(invalid));
+
+        Assert.Null(Assert.Single(imported.AllElements).Mesh);
+        Assert.Equal("IFCCIRCLEHOLLOWPROFILEDEF", Assert.Single(imported.RepresentationImportWarnings).SweptProfileType);
     }
 }

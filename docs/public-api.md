@@ -137,6 +137,10 @@ Interior rings remain holes in the mesh. IFC2x3 and IFC4 export write retained p
 with closed `IfcPolyline` rings and use meshes for placements that cannot be retained as parametric
 solids. IFC4.3 import is read-only. Validation reports authored revolutions with voids as unsupported.
 
+`IfcCircleHollowProfileDef` extrusions preserve the bore, wall thickness and profile placement. IFC2x3 and IFC4
+write the typed profile when it can be retained as a parametric extrusion. Model validation reports revolutions
+of circular hollow profiles as unsupported.
+
 ## Coordination & Validation
 
 | Type | Description |

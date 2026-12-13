@@ -98,13 +98,13 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
-        if (profile is IfcCircleHollowProfileDef hollow)
-            return hollow.IsValid ? hollow.Area : 0.0;
-
         if (profile is IfcCircleProfileDef circle)
         {
             return Math.PI * circle.Radius * circle.Radius;
         }
+
+        if (profile is IfcCircleHollowProfileDef hollow)
+            return hollow.IsValid ? hollow.Area : 0.0;
 
         if (profile is IfcEllipseProfileDef ellipse)
         {
@@ -148,13 +148,13 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
-        if (profile is IfcCircleHollowProfileDef hollow)
-            return hollow.IsValid ? hollow.Perimeter : 0.0;
-
         if (profile is IfcCircleProfileDef circle)
         {
             return 2.0 * Math.PI * Math.Abs(circle.Radius);
         }
+
+        if (profile is IfcCircleHollowProfileDef hollow)
+            return hollow.IsValid ? hollow.Perimeter : 0.0;
 
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 2) return 0.0;

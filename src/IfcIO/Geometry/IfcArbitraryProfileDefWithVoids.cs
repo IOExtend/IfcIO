@@ -5,6 +5,8 @@ public sealed class IfcArbitraryProfileDefWithVoids : IfcProfileDef
 {
     private readonly Lazy<Cap?> _cap;
 
+    internal override bool HasVoids => true;
+
     /// <summary>Exterior vertices in traversal order, without a repeated closing vertex.</summary>
     public IReadOnlyList<IfcVector3> OuterBoundary { get; }
 

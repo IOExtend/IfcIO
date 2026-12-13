@@ -2770,7 +2770,7 @@ public sealed partial class IfcModel
 
     private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
-        if (solid.Profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef)
+        if (solid.Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         int profileId = WriteProfileDef(w, solid.Profile);
@@ -3134,7 +3134,7 @@ public sealed partial class IfcModel
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
-        if (profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef) return null;
+        if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
             axis.Location += position.Origin;
@@ -3665,6 +3665,10 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
+                return null;
+
             rotation = IfcTransform.Identity;
             var hollow = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
                 pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));

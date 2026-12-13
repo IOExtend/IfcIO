@@ -9,6 +9,7 @@ public abstract class IfcProfileDef
 {
     public string? ProfileName { get; set; }
     public string ProfileType { get; set; } = "AREA";
+    internal virtual bool HasVoids => false;
 
     /// <summary>
     /// Computes the 2D boundary points of the profile in its local coordinate system.
@@ -156,6 +157,8 @@ public sealed class IfcCircleHollowProfileDef : IfcProfileDef
     internal bool IsValid => double.IsFinite(Radius) && WallThickness > 0 && WallThickness < Radius &&
         Radius - WallThickness < Radius && double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
         double.IsFinite(RotationRadians);
+
+    internal override bool HasVoids => true;
 
     internal double Area => Math.PI * WallThickness * (Radius + (Radius - WallThickness));
     internal double Perimeter => Math.Tau * (Radius + (Radius - WallThickness));
@@ -597,7 +600,7 @@ public sealed class IfcRevolvedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int profileSegments = 16, int radialSegments = 24, string meshName = "RevolvedSolid")
     {
-        if (Profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef)
+        if (Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));

@@ -419,7 +419,7 @@ public static class IfcValidator
             });
         }
 
-        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+        if (solid.Profile?.HasVoids == true)
         {
             issues.Add(new IfcValidationIssue
             {

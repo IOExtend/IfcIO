@@ -168,6 +168,9 @@ import is all-or-nothing, supports up to 256 children, and reports invalid place
 as skipped items. IFC export writes the resulting mesh with round-trip coordinate precision. Composite Boolean
 operands and revolutions are not supported.
 
+Sharp-cornered lipped C-channel (`IfcCShapeProfileDef`) extrusions retain their opening, lip depths and
+profile placement. Nonzero internal fillets are not supported for these channels.
+
 ## Scope and frozen features
 
 IfcIO reads and writes IFC. The following extras are frozen: they get bug fixes only, no new features or options.

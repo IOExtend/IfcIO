@@ -98,6 +98,9 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
+        if (profile is IfcCircleHollowProfileDef hollow)
+            return hollow.IsValid ? hollow.Area : 0.0;
+
         if (profile is IfcCircleProfileDef circle)
         {
             return Math.PI * circle.Radius * circle.Radius;
@@ -144,6 +147,9 @@ public static class IfcQuantityCalculator
                 ? 2.0 * (rounded.XDim - 2.0 * rounded.RoundingRadius + rounded.YDim - 2.0 * rounded.RoundingRadius) + 2.0 * Math.PI * rounded.RoundingRadius
                 : 0.0;
         }
+
+        if (profile is IfcCircleHollowProfileDef hollow)
+            return hollow.IsValid ? hollow.Perimeter : 0.0;
 
         if (profile is IfcCircleProfileDef circle)
         {
@@ -199,6 +205,11 @@ public static class IfcQuantityCalculator
             {
                 length = Math.Max(rounded.XDim, rounded.YDim);
                 width = Math.Min(rounded.XDim, rounded.YDim);
+            }
+            else if (solid.Profile is IfcCircleHollowProfileDef hollow)
+            {
+                length = 2.0 * hollow.Radius;
+                width = length;
             }
             else if (solid.Profile is IfcCircleProfileDef circle)
             {

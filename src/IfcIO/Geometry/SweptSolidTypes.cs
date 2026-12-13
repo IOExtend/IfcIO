@@ -144,6 +144,68 @@ public sealed class IfcCircleProfileDef : IfcProfileDef
     }
 }
 
+/// <summary>A circular tube profile defined by an outer radius, wall thickness and local 2D placement.</summary>
+public sealed class IfcCircleHollowProfileDef : IfcProfileDef
+{
+    public double Radius { get; set; }
+    public double WallThickness { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Rotation of the local X axis around the profile centre, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool IsValid => double.IsFinite(Radius) && WallThickness > 0 && WallThickness < Radius &&
+        Radius - WallThickness < Radius && double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
+        double.IsFinite(RotationRadians);
+
+    internal double Area => Math.PI * WallThickness * (Radius + (Radius - WallThickness));
+    internal double Perimeter => Math.Tau * (Radius + (Radius - WallThickness));
+
+    public IfcCircleHollowProfileDef() { }
+
+    public IfcCircleHollowProfileDef(double radius, double wallThickness, IfcVector3? position = null,
+        string? name = null, double rotationRadians = 0)
+    {
+        Radius = radius;
+        WallThickness = wallThickness;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    /// <summary>Returns the exterior loop. The inner loop is used separately when extruding the ring.</summary>
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16) =>
+        IsValid ? SampleLoop(Radius, Math.Clamp(segments, 3, 1024)) : [];
+
+    private IfcVector3[] SampleLoop(double radius, int segments)
+    {
+        var points = new IfcVector3[segments];
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        for (int i = 0; i < segments; i++)
+        {
+            var (y, x) = double.SinCosPi(2.0 * i / segments);
+            points[i] = new(Position.X + radius * (x * cos - y * sin),
+                Position.Y + radius * (x * sin + y * cos), 0);
+        }
+        return points;
+    }
+
+    internal IfcArbitraryProfileDefWithVoids.Cap CreateCap(int segments)
+    {
+        int n = Math.Clamp(segments, 64, 1024);
+        var vertices = SampleLoop(Radius, n).Concat(SampleLoop(Radius - WallThickness, n)).ToList();
+        var triangles = new List<int>(6 * n);
+        var edges = new List<(int, int)>(2 * n);
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            triangles.AddRange([i, j, n + j, i, n + j, n + i]);
+            edges.Add((i, j));
+            edges.Add((n + j, n + i));
+        }
+        return new(vertices, triangles, edges, Area, Perimeter);
+    }
+}
+
 /// <summary>A parameterized elliptical 2D profile with its semi-axes and local placement.</summary>
 public sealed class IfcEllipseProfileDef : IfcProfileDef
 {
@@ -240,6 +302,10 @@ public sealed class IfcExtrudedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid")
     {
+        if (Profile is IfcCircleHollowProfileDef hollow)
+            return hollow.IsValid
+                ? ExtrudeCap(hollow.CreateCap(segments), GetProfileFrame(), Depth, meshName)
+                : IfcMesh.Create(0, meshName, [], []);
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
             return ExtrudeVoidedProfile(voided, meshName);
 
@@ -531,7 +597,7 @@ public sealed class IfcRevolvedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int profileSegments = 16, int radialSegments = 24, string meshName = "RevolvedSolid")
     {
-        if (Profile is IfcArbitraryProfileDefWithVoids)
+        if (Profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));

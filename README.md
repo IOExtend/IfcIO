@@ -164,6 +164,10 @@ Ordinary extrusions support sharp-cornered `IfcRectangleHollowProfileDef` sectio
 and interior opening are preserved, including profile placement and IFC2x3/IFC4 parameterized export where
 the extrusion is represented parametrically. Nonzero corner fillets and revolutions are not supported.
 
+`IfcUShapeProfileDef.Position` locates the centre of the section's bounding box in IFC2x3 and IFC4;
+read and write preserve the profile's planar rotation. The mesh still uses a sharp-sided approximation
+for U profiles with radius or slope parameters.
+
 Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
 (up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the
 centerline and thickness without baking the boundary into a closed profile. Curved and

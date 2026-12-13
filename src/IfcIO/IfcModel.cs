@@ -2636,6 +2636,17 @@ public sealed partial class IfcModel
 
             return w.Add("IFCELLIPSEPROFILEDEF", $".AREA.,{StepWriter.Str(ellipse.ProfileName)},{Placement(ellipse.Position, ellipse.RotationRadians)},{StepWriter.RealRoundTrip(ellipse.SemiAxis1)},{StepWriter.RealRoundTrip(ellipse.SemiAxis2)}");
         }
+        if (profile is IfcCenterLineProfileDef strip)
+        {
+            if (!strip.IsValid)
+                throw new InvalidDataException("Centerline profile requires a simple open 2D polyline and valid constant thickness.");
+
+            var points = strip.CurvePoints.Select(point => w.Add("IFCCARTESIANPOINT",
+                StepWriter.List(StepWriter.RealRoundTrip(point.X), StepWriter.RealRoundTrip(point.Y)))).ToArray();
+            int curve = w.Add("IFCPOLYLINE", StepWriter.List(points.Select(StepWriter.Ref)));
+            return w.Add("IFCCENTERLINEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(strip.ProfileName)},{StepWriter.Ref(curve)},{StepWriter.RealRoundTrip(strip.Thickness)}");
+        }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
             var ptIds = new List<int>(poly.CurvePoints.Count);
@@ -3676,6 +3687,41 @@ public sealed partial class IfcModel
             }
 
             return new IfcArbitraryClosedProfileDef(ParsePolylinePoints(step, curveId), pName);
+        }
+
+        if (profEnt.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                profEnt.GetReal(3) is not double thickness || step.Find(profEnt.GetRef(2)) is not { } curve)
+                return null;
+
+            List<IfcVector3> points;
+            if (curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ReadCompleteRefs(curve, 0) is not { Count: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } refs)
+                    return null;
+
+                points = new List<IfcVector3>(refs.Count);
+                foreach (int pointId in refs)
+                {
+                    if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
+                        return null;
+                    points.Add(point);
+                }
+            }
+            else
+            {
+                if (ctx.Schema == IfcSchema.Ifc2x3 || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) ||
+                    (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
+                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 2 } coordinates ||
+                    (curve.IsNullParameter(1) && coordinates.Length > IfcCenterLineProfileDef.MaxCurvePoints) ||
+                    ReadIndexedLinearCurve(curve, coordinates) is not { Count: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } linear)
+                    return null;
+                points = linear;
+            }
+
+            var strip = new IfcCenterLineProfileDef(points, thickness, pName);
+            return strip.IsValid ? strip : null;
         }
 
         var placement = ParseAxis2Placement(step, profEnt.GetRef(2));

@@ -2687,13 +2687,14 @@ public sealed partial class IfcModel
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
-            if (!ushape.HasValidPlacement)
+            var centre = ushape.Position + IfcUShapeProfileDef.CentreOffset(ushape.FlangeWidth, ushape.RotationRadians);
+            if (!ushape.HasValidPlacement || !double.IsFinite(centre.X) || !double.IsFinite(centre.Y))
                 throw new InvalidDataException("U-profile centre and rotation must be finite.");
 
             // EdgeRadius and FlangeSlope exist in both schemas, CentreOfGravityInX only in IFC2x3.
-            string centre = ifc2x3 ? ",$" : "";
+            string centreOfGravity = ifc2x3 ? ",$" : "";
             return w.Add("IFCUSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(ushape.Position, ushape.RotationRadians, exactOffset: true)},{StepWriter.Real(ushape.Depth)},{StepWriter.Real(ushape.FlangeWidth)},{StepWriter.Real(ushape.WebThickness)},{StepWriter.Real(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(centre, ushape.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(ushape.Depth)},{StepWriter.RealRoundTrip(ushape.FlangeWidth)},{StepWriter.RealRoundTrip(ushape.WebThickness)},{StepWriter.RealRoundTrip(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centreOfGravity}");
         }
 
         if (profile is IfcCShapeProfileDef channel)
@@ -2792,7 +2793,8 @@ public sealed partial class IfcModel
     {
         int profileId = WriteProfileDef(w, solid.Profile);
         var frame = solid.GetProfileFrame();
-        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(solid.Position.X), StepWriter.Real(solid.Position.Y), StepWriter.Real(solid.Position.Z)));
+        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
+            StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
         string axis = "$", refDirection = "$";
         if (frame.Z != IfcVector3.UnitZ)
         {
@@ -2802,7 +2804,7 @@ public sealed partial class IfcModel
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},{axis},{refDirection}");
         int dirId = WriteDirection(w, IfcVector3.UnitZ);
 
-        return w.Add("IFCEXTRUDEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(dirId)},{StepWriter.Real(solid.Depth)}");
+        return w.Add("IFCEXTRUDEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(dirId)},{StepWriter.RealRoundTrip(solid.Depth)}");
     }
 
     private static int WriteDirection(StepWriter w, IfcVector3 direction) =>
@@ -3838,11 +3840,12 @@ public sealed partial class IfcModel
             double webThickness = profEnt.GetReal(5) ?? 0.0;
             double flangeThickness = profEnt.GetReal(6) ?? 0.0;
             double? filletRadius = profEnt.GetReal(7);
-            // Keep the profile's own rotation for both meshing and STEP round-trip.
+            double angle = Math.Atan2(placement.X.Y, placement.X.X);
+            var webPosition = pos2d - IfcUShapeProfileDef.CentreOffset(flangeWidth, angle);
             rotation = IfcTransform.Identity;
-            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, pos2d, pName)
+            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, webPosition, pName)
             {
-                RotationRadians = Math.Atan2(placement.X.Y, placement.X.X),
+                RotationRadians = angle,
             };
         }
 

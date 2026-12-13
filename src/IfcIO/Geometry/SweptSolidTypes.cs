@@ -829,9 +829,9 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
     public double WebThickness { get; set; }
     public double FlangeThickness { get; set; }
     public double? FilletRadius { get; set; }
-    /// <summary>Centre of the bounding box in the swept solid's XY plane.</summary>
+    /// <summary>Midpoint of the back of the web in the swept solid's XY plane.</summary>
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
-    /// <summary>Counterclockwise rotation about the profile centre, in radians.</summary>
+    /// <summary>Counterclockwise rotation about <see cref="Position"/>, in radians.</summary>
     public double RotationRadians { get; set; }
 
     internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
@@ -857,19 +857,26 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
         ProfileName = name;
     }
 
+    // IFC2x3 and IFC4 use the bounding-box centre as the profile origin.
+    internal static IfcVector3 CentreOffset(double flangeWidth, double rotationRadians)
+    {
+        var (sin, cos) = Math.SinCos(rotationRadians);
+        double halfWidth = flangeWidth * 0.5;
+        return new(halfWidth * cos, halfWidth * sin, 0);
+    }
+
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
         if (!HasValidPlacement) return [];
-        double x = FlangeWidth * 0.5, y = Depth * 0.5;
+        double width = FlangeWidth, y = Depth * 0.5;
         double tw = WebThickness, tf = FlangeThickness;
         var (sin, cos) = Math.SinCos(RotationRadians);
 
-        // IFC2x3 and IFC4 place the origin at the bounding-box centre, not at the web face.
         IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
         return
         [
-            Point(-x, -y), Point(x, -y), Point(x, -y + tf), Point(-x + tw, -y + tf),
-            Point(-x + tw, y - tf), Point(x, y - tf), Point(x, y), Point(-x, y),
+            Point(0, -y), Point(width, -y), Point(width, -y + tf), Point(tw, -y + tf),
+            Point(tw, y - tf), Point(width, y - tf), Point(width, y), Point(0, y),
         ];
     }
 }

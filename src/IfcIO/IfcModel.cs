@@ -2615,6 +2615,14 @@ public sealed partial class IfcModel
             return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
                 $".AREA.,{StepWriter.Str(rounded.ProfileName)},{position},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
         }
+        if (profile is IfcCircleHollowProfileDef tube)
+        {
+            if (!tube.IsValid)
+                throw new InvalidDataException("Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.");
+
+            return w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{StepWriter.Str(tube.ProfileName)},{Placement(tube.Position, tube.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(tube.Radius)},{StepWriter.RealRoundTrip(tube.WallThickness)}");
+        }
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
@@ -3702,6 +3710,18 @@ public sealed partial class IfcModel
             rotation = IfcTransform.Identity;
             return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
                 profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
+                return null;
+
+            rotation = IfcTransform.Identity;
+            var tube = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            return tube.IsValid ? tube : null;
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

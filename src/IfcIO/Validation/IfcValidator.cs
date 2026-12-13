@@ -419,7 +419,7 @@ public static class IfcValidator
             });
         }
 
-        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+        if (solid.Profile is IfcArbitraryProfileDefWithVoids or IfcRectangleHollowProfileDef)
         {
             issues.Add(new IfcValidationIssue
             {
@@ -480,6 +480,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+        }
+        else if (profile is IfcRectangleHollowProfileDef hollow && (!hollow.HasValidDimensions || !hollow.HasValidPlacement))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Hollow rectangle profile dimensions and placement must be finite, and wall thickness must be positive and less than half either dimension.",
+                EntityName = entityName
+            });
         }
         else if (profile is IfcRoundedRectangleProfileDef rounded)
         {

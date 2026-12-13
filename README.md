@@ -164,6 +164,11 @@ Ordinary extrusions support sharp-cornered `IfcRectangleHollowProfileDef` sectio
 and interior opening are preserved, including profile placement and IFC2x3/IFC4 parameterized export where
 the extrusion is represented parametrically. Nonzero corner fillets and revolutions are not supported.
 
+Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
+(up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the
+centerline and thickness without baking the boundary into a closed profile. Curved and
+self-intersecting paths, or thicknesses that fold the offset strip, remain unsupported.
+
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
 are rectangles or closed 2D polygonal profiles (optionally with voids) with pairwise disjoint XY bounds.
 IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The

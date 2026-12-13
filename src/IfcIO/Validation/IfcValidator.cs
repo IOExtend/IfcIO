@@ -468,6 +468,16 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcCircleHollowProfileDef { IsValid: false })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcCircleProfileDef circ)
         {
             if (circ.Radius <= 0 || !double.IsFinite(circ.Radius))

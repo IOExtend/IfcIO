@@ -86,6 +86,9 @@ public static class IfcQuantityCalculator
         if (profile is IfcCircleHollowProfileDef tube)
             return tube.IsValid ? tube.Area : 0.0;
 
+        if (profile is IfcCenterLineProfileDef strip)
+            return strip.IsValid ? strip.Area : 0.0;
+
         if (profile is IfcArbitraryProfileDefWithVoids voided)
             return voided.TriangulatedCap?.Area ?? 0.0;
 

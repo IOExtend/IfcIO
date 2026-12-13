@@ -578,6 +578,16 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcCShapeProfileDef channel && (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidCentre))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "C-channel dimensions and placement must be finite, and each return lip must be deeper than the wall thickness and less than half the channel depth.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcUShapeProfileDef ushape)
         {
             if (ushape.Depth <= 0 || !double.IsFinite(ushape.Depth) ||

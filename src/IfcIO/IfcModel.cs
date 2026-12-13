@@ -2607,6 +2607,14 @@ public sealed partial class IfcModel
             return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
                 $".AREA.,{StepWriter.Str(rounded.ProfileName)},{position},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
         }
+        if (profile is IfcCircleHollowProfileDef hollow)
+        {
+            if (!hollow.IsValid)
+                throw new InvalidDataException("Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.");
+
+            return w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{StepWriter.Str(hollow.ProfileName)},{Placement(hollow.Position, hollow.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(hollow.Radius)},{StepWriter.RealRoundTrip(hollow.WallThickness)}");
+        }
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
@@ -2762,7 +2770,7 @@ public sealed partial class IfcModel
 
     private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
-        if (solid.Profile is IfcArbitraryProfileDefWithVoids)
+        if (solid.Profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
         int profileId = WriteProfileDef(w, solid.Profile);
@@ -3126,7 +3134,7 @@ public sealed partial class IfcModel
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
-        if (profile is IfcArbitraryProfileDefWithVoids) return null;
+        if (profile is IfcArbitraryProfileDefWithVoids or IfcCircleHollowProfileDef) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
             axis.Location += position.Origin;
@@ -3653,6 +3661,14 @@ public sealed partial class IfcModel
             rotation = IfcTransform.Identity;
             return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
                 profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            rotation = IfcTransform.Identity;
+            var hollow = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            return hollow.IsValid ? hollow : null;
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

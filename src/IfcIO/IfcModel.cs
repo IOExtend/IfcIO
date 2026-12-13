@@ -3718,6 +3718,7 @@ public sealed partial class IfcModel
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
                 (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                ifc2x3 && !profEnt.IsNullParameter(8) && profEnt.GetReal(8) is null ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
 

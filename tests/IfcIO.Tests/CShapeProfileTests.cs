@@ -73,4 +73,54 @@ public class CShapeProfileTests
         Assert.Contains(IfcValidator.Validate(model).Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
+
+    [Fact]
+    public void SmallSection_CapFollowsTheConcaveBoundary()
+    {
+        var model = IfcModel.Create("Small section", IfcSchema.Ifc4);
+        var original = model.AddExtrudedRectangle("Section", 4e-5, 2e-5, 1e-4);
+        original.Solid!.Profile = new IfcCShapeProfileDef(4e-5, 2e-5, 5e-6, 1e-5);
+
+        var imported = IfcModel.Open(new StringReader(model.ToStepString()));
+        var element = Assert.Single(imported.AllElements);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        var profile = Assert.IsType<IfcCShapeProfileDef>(element.Solid?.Profile);
+
+        double area = 0;
+        int capTriangles = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (a.Z != 1e-4 || b.Z != 1e-4 || c.Z != 1e-4) continue;
+
+            double triangle = IfcVector3.Cross(b - a, c - a).Z / 2.0;
+            Assert.True(triangle > 0);
+            area += triangle;
+            capTriangles++;
+        }
+
+        Assert.Equal(profile.GetBoundaryPoints().Count - 2, capTriangles);
+        Assert.Equal(IfcQuantityCalculator.ComputeProfileArea(profile), area, tolerance: 1e-18);
+        Assert.Empty(imported.RepresentationImportWarnings);
+    }
+
+    [Theory]
+    [InlineData(".T.")]
+    [InlineData("*")]
+    public void Ifc2x3_MalformedCentreOfGravitySkipsExtrusion(string value)
+    {
+        var model = IfcModel.Create("Legacy section", IfcSchema.Ifc2x3);
+        var element = model.AddExtrudedRectangle("Section", 4, 2, 1);
+        element.Solid!.Profile = new IfcCShapeProfileDef(4, 2, 0.15, 0.75) { CentreOfGravityInX = 0.25 };
+        string step = model.ToStepString();
+        string invalid = System.Text.RegularExpressions.Regex.Replace(step,
+            @"(IFCCSHAPEPROFILEDEF\([^;]+),0\.25\);", "$1," + value + ");");
+        Assert.NotEqual(step, invalid);
+
+        var imported = IfcModel.Open(new StringReader(invalid));
+        Assert.Null(Assert.Single(imported.AllElements).Mesh);
+        Assert.Equal("IFCCSHAPEPROFILEDEF", Assert.Single(imported.RepresentationImportWarnings).SweptProfileType);
+    }
 }

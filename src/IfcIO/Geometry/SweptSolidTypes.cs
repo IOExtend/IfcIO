@@ -290,6 +290,7 @@ public sealed class IfcExtrudedAreaSolid
         // Bottom cap (reversed winding for outward facing normal)
         var bottom2D = boundary2D.Select(p => new Vector2D(p.X, p.Y)).ToList();
         var bottomTris = TriangulatePolygon(bottom2D);
+        if (bottomTris.Count == 0) return IfcMesh.Create(0, meshName, [], []);
         for (int i = 0; i < bottomTris.Count; i += 3)
         {
             // Reverse order for bottom facing outward
@@ -393,12 +394,8 @@ public sealed class IfcExtrudedAreaSolid
 
         // Ensure CCW orientation
         double signedArea = 0;
-        for (int i = 0; i < n; i++)
-        {
-            var p1 = poly[i];
-            var p2 = poly[(i + 1) % n];
-            signedArea += (p1.X * p2.Y - p2.X * p1.Y);
-        }
+        for (int i = 1; i + 1 < n; i++)
+            signedArea += Sign(poly[0], poly[i], poly[i + 1]);
         if (signedArea < 0)
         {
             indices.Reverse();
@@ -437,18 +434,13 @@ public sealed class IfcExtrudedAreaSolid
             }
         }
 
-        // Fallback fan if ear-clipping had degeneracies
-        if (indices.Count > 2)
-        {
-            for (int i = 1; i + 1 < indices.Count; i++)
-            {
-                result.Add(indices[0]);
-                result.Add(indices[i]);
-                result.Add(indices[i + 1]);
-            }
-        }
+        if (indices.Count == 2) return result;
 
-        return result;
+        // Retry the whole cap with scale-aware predicates when the absolute tolerance stalls.
+        var vertices = poly.Select(p => new IfcVector3(p.X, p.Y, 0)).ToArray();
+        var ring = Enumerable.Range(0, n).ToArray();
+        if (signedArea < 0) Array.Reverse(ring);
+        return IfcFaceTriangulator.Triangulate(vertices, [new(ring, true)], strictPolygon: true) ?? [];
     }
 
     private static bool IsConvex(Vector2D a, Vector2D b, Vector2D c)

@@ -39,12 +39,13 @@ public class CenterLineProfileTests
     }
 
     [Theory]
-    [InlineData("IFCINDEXEDPOLYCURVE(#9000,$,.F.)", true)]
-    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCLINEINDEX((1,2)),IFCLINEINDEX((2,3))),.F.)", true)]
-    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCARCINDEX((1,2,3))),.F.)", false)]
-    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,1))),.F.)", false)]
-    [InlineData("IFCINDEXEDPOLYCURVE(#9000,$,.T.)", false)]
-    public void IndexedCenterline_OnlyImportsContinuousStraightSegments(string curve, bool expected)
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,$,.F.)", 0, true)]
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCLINEINDEX((1,2)),IFCLINEINDEX((2,3))),.F.)", 0, true)]
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCLINEINDEX((255,256,257))),.F.)", 254, true)]
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCARCINDEX((1,2,3))),.F.)", 0, false)]
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,1))),.F.)", 0, false)]
+    [InlineData("IFCINDEXEDPOLYCURVE(#9000,$,.T.)", 0, false)]
+    public void IndexedCenterline_OnlyImportsContinuousStraightSegments(string curve, int leadingUnusedPoints, bool expected)
     {
         var model = IfcModel.Create("Indexed bent plate", IfcSchema.Ifc4);
         model.AddExtrudedRectangle("Plate", 1, 1, 3).Solid!.Profile = BentPlate();
@@ -54,7 +55,10 @@ public class CenterLineProfileTests
         int curveId = int.Parse(profile.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         var record = Regex.Match(step, $@"#{curveId}=IFCPOLYLINE\([^\r\n;]+\);");
         Assert.True(record.Success);
-        step = step.Replace(record.Value, $"#9000=IFCCARTESIANPOINTLIST2D(((0.,0.),(4.,0.),(4.,3.)));\n#{curveId}={curve};", StringComparison.Ordinal);
+        var unusedPoints = Enumerable.Range(0, leadingUnusedPoints)
+            .Select(index => FormattableString.Invariant($"({index}.,100.)"));
+        string points = string.Join(",", unusedPoints.Concat(["(0.,0.)", "(4.,0.)", "(4.,3.)"]));
+        step = step.Replace(record.Value, $"#9000=IFCCARTESIANPOINTLIST2D(({points}));\n#{curveId}={curve};", StringComparison.Ordinal);
         var opened = IfcModel.Open(new StringReader(step));
         var element = Assert.Single(opened.AllElements);
         if (expected)

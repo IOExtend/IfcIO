@@ -3713,7 +3713,8 @@ public sealed partial class IfcModel
             {
                 if (ctx.Schema == IfcSchema.Ifc2x3 || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) ||
                     (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
-                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } coordinates ||
+                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 2 } coordinates ||
+                    (curve.IsNullParameter(1) && coordinates.Length > IfcCenterLineProfileDef.MaxCurvePoints) ||
                     ReadIndexedLinearCurve(curve, coordinates) is not { Count: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } linear)
                     return null;
                 points = linear;

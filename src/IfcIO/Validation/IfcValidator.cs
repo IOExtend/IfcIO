@@ -630,6 +630,16 @@ public static class IfcValidator
         }
         else if (profile is IfcUShapeProfileDef ushape)
         {
+            if (!ushape.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "U-profile centre and rotation must be finite.",
+                    EntityName = entityName
+                });
+            }
             if (ushape.Depth <= 0 || !double.IsFinite(ushape.Depth) ||
                 ushape.FlangeWidth <= 0 || !double.IsFinite(ushape.FlangeWidth) ||
                 ushape.WebThickness <= 0 || !double.IsFinite(ushape.WebThickness) ||

@@ -122,9 +122,11 @@ public class CompositeProfileTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void ExtrudedPolylines_PreserveConcavityAndVoids(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, null)]
+    [InlineData(IfcSchema.Ifc4, null)]
+    [InlineData(IfcSchema.Ifc4, "$")]
+    [InlineData(IfcSchema.Ifc4, "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,5,6,1)))")]
+    public void ExtrudedPolygonalProfiles_PreserveConcavityAndVoids(IfcSchema schema, string? segments)
     {
         string step = CreateStep(schema);
         int id = 910000;
@@ -141,7 +143,17 @@ public class CompositeProfileTests
             return Add($"IFCPOLYLINE(({string.Join(",", ids.Append(ids[0]).Select(i => $"#{i}"))}))");
         }
 
-        int l = Loop((-4, -1), (-2, -1), (-2, 0), (-3, 0), (-3, 1), (-4, 1));
+        int l;
+        if (segments is null)
+        {
+            l = Loop((-4, -1), (-2, -1), (-2, 0), (-3, 0), (-3, 1), (-4, 1));
+        }
+        else
+        {
+            string closingPoint = segments == "$" ? ",(-4.,-1.)" : "";
+            int points = Add($"IFCCARTESIANPOINTLIST2D(((-4.,-1.),(-2.,-1.),(-2.,0.),(-3.,0.),(-3.,1.),(-4.,1.){closingPoint}))");
+            l = Add($"IFCINDEXEDPOLYCURVE(#{points},{segments},.F.)");
+        }
         int outer = Loop((1, 0), (5, 0), (5, 2), (1, 2));
         int hole = Loop((2, 0.5), (3, 0.5), (3, 1.5), (2, 1.5));
         int a = Add($"IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'L',#{l})");

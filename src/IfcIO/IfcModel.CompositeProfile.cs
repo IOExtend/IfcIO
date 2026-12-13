@@ -36,7 +36,7 @@ public sealed partial class IfcModel
             if (child.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
                 int remaining = IfcFaceTriangulator.MaxFaceVertices;
-                if (ReadClosedProfilePolyline(ctx.Step, child.GetRef(2), ref remaining) is not { } ring)
+                if (ReadClosedProfileRing(ctx, child.GetRef(2), ref remaining) is not { } ring)
                     return null;
                 outer = ring;
             }

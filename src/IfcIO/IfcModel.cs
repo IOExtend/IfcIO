@@ -2607,13 +2607,13 @@ public sealed partial class IfcModel
             return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
                 $".AREA.,{StepWriter.Str(rounded.ProfileName)},{position},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
         }
-        if (profile is IfcCircleHollowProfileDef hollow)
+        if (profile is IfcCircleHollowProfileDef tube)
         {
-            if (!hollow.IsValid)
+            if (!tube.IsValid)
                 throw new InvalidDataException("Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.");
 
             return w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
-                $".AREA.,{StepWriter.Str(hollow.ProfileName)},{Placement(hollow.Position, hollow.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(hollow.Radius)},{StepWriter.RealRoundTrip(hollow.WallThickness)}");
+                $".AREA.,{StepWriter.Str(tube.ProfileName)},{Placement(tube.Position, tube.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(tube.Radius)},{StepWriter.RealRoundTrip(tube.WallThickness)}");
         }
         if (profile is IfcCircleProfileDef circ)
         {
@@ -3670,9 +3670,9 @@ public sealed partial class IfcModel
                 return null;
 
             rotation = IfcTransform.Identity;
-            var hollow = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+            var tube = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
                 pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
-            return hollow.IsValid ? hollow : null;
+            return tube.IsValid ? tube : null;
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

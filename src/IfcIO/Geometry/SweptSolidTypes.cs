@@ -305,9 +305,9 @@ public sealed class IfcExtrudedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid")
     {
-        if (Profile is IfcCircleHollowProfileDef hollow)
-            return hollow.IsValid
-                ? ExtrudeCap(hollow.CreateCap(segments), GetProfileFrame(), Depth, meshName)
+        if (Profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid
+                ? ExtrudeCap(tube.CreateCap(segments), GetProfileFrame(), Depth, meshName)
                 : IfcMesh.Create(0, meshName, [], []);
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
             return ExtrudeVoidedProfile(voided, meshName);

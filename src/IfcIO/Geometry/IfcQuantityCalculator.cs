@@ -83,8 +83,8 @@ public static class IfcQuantityCalculator
     {
         if (profile is null) return 0.0;
 
-        if (profile is IfcCircleHollowProfileDef hollow)
-            return hollow.IsValid ? hollow.Area : 0.0;
+        if (profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid ? tube.Area : 0.0;
 
         if (profile is IfcArbitraryProfileDefWithVoids voided)
             return voided.TriangulatedCap?.Area ?? 0.0;
@@ -133,8 +133,8 @@ public static class IfcQuantityCalculator
     {
         if (profile is null) return 0.0;
 
-        if (profile is IfcCircleHollowProfileDef hollow)
-            return hollow.IsValid ? hollow.Perimeter : 0.0;
+        if (profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid ? tube.Perimeter : 0.0;
 
         if (profile is IfcArbitraryProfileDefWithVoids voided)
             return voided.TriangulatedCap?.Perimeter ?? 0.0;
@@ -206,9 +206,9 @@ public static class IfcQuantityCalculator
                 length = Math.Max(rounded.XDim, rounded.YDim);
                 width = Math.Min(rounded.XDim, rounded.YDim);
             }
-            else if (solid.Profile is IfcCircleHollowProfileDef hollow)
+            else if (solid.Profile is IfcCircleHollowProfileDef tube)
             {
-                length = 2.0 * hollow.Radius;
+                length = 2.0 * tube.Radius;
                 width = length;
             }
             else if (solid.Profile is IfcCircleProfileDef circle)

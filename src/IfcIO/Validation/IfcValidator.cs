@@ -527,6 +527,16 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcTShapeProfileDef tee && (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidCentre))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "T-profile dimensions and placement must be finite, and each thickness must be positive and smaller than its corresponding overall dimension.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcIShapeProfileDef ishape)
         {
             if (ishape.OverallWidth <= 0 || !double.IsFinite(ishape.OverallWidth) ||

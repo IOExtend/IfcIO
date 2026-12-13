@@ -158,7 +158,8 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 by this path.
 
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
-are rectangles or closed 2D polylines (optionally with polygonal voids) with pairwise disjoint XY bounds. The
+are rectangles or closed 2D polygonal profiles (optionally with voids) with pairwise disjoint XY bounds.
+IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The
 import is all-or-nothing, supports up to 256 children, and reports invalid placement or direction references
 as skipped items. IFC export writes the resulting mesh with round-trip coordinate precision. Composite Boolean
 operands and revolutions are not supported.

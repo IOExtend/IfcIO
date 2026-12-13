@@ -445,6 +445,16 @@ public static class IfcValidator
                 EntityName = entityName
             });
         }
+        else if (profile is IfcCenterLineProfileDef { IsValid: false })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_SECTION",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Centerline profile requires a simple open 2D polyline and valid constant thickness.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcArbitraryProfileDefWithVoids { TriangulatedCap: null })
         {
             issues.Add(new IfcValidationIssue

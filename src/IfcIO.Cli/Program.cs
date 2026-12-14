@@ -103,6 +103,8 @@ Patch Options:
   --offset <x,y,z>      Translate model geometry by given coordinate offset
   --legacy-ifcio-radian-sweeps
                        Repair old IfcIO files that stored sweep angles in radians despite declaring degrees
+  --legacy-ifcio-l-shape-corner
+                       Repair old IfcIO files that stored L-section placements at the outer corner
   --extract <query>     Extract matching elements into a separate IFC model
   -o, --output <path>   Output file path for patched IFC model
 
@@ -775,6 +777,7 @@ Examples:
         var model = IfcModel.Open(inputPath, new IfcReadOptions
         {
             LegacyIfcIoRevolvedAnglesInRadians = args.Contains("--legacy-ifcio-radian-sweeps", StringComparer.OrdinalIgnoreCase),
+            LegacyIfcIoLShapePositionIsCorner = args.Contains("--legacy-ifcio-l-shape-corner", StringComparer.OrdinalIgnoreCase),
         });
         WarnOnPartialImport(model);
 

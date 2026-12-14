@@ -73,6 +73,50 @@ public class LShapePlacementTests
         Assert.Equal(new IfcVector3(8, 5, 2), mesh.BoundingBox.Max);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_PreservesFullDimensionsAndOuterCorner(IfcSchema schema)
+    {
+        var profile = new IfcLShapeProfileDef(10.0000004, 6.0000004, 1.0000001, position: new(2, -5, 0));
+        string step = WriteAngle(schema, profile);
+        var element = Assert.Single(IfcModel.Open(new StringReader(step)).AllElements);
+        var actual = Assert.IsType<IfcLShapeProfileDef>(element.Solid?.Profile);
+        Assert.Equal(profile.Depth, actual.Depth);
+        Assert.Equal(profile.Width, actual.Width);
+        Assert.Equal(profile.Thickness, actual.Thickness);
+        Assert.Equal(profile.Position.X, actual.Position.X, 14);
+        Assert.Equal(profile.Position.Y, actual.Position.Y, 14);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void LegacyRead_PreservesOldCornerAndWritesAStandardPlacement(IfcSchema schema)
+    {
+        string step = WriteAngle(schema, new IfcLShapeProfileDef(10, 6, 1, name: "L"));
+        step = Regex.Replace(step, @"IFCLSHAPEPROFILEDEF\(\.AREA\.,'L',(?:\$|#\d+),",
+            "IFCLSHAPEPROFILEDEF(.AREA.,'L',#900001,");
+        step = AddEntities(step,
+            "#900001=IFCAXIS2PLACEMENT2D(#900002,$);",
+            "#900002=IFCCARTESIANPOINT((2.,-5.));");
+
+        var standard = IfcModel.Open(new StringReader(step));
+        var original = Assert.IsType<IfcMesh>(Assert.Single(standard.AllElements).Mesh);
+        Assert.Equal(new IfcVector3(-1, -10, 0), original.BoundingBox.Min);
+
+        var legacy = IfcModel.Open(new StringReader(step), modelName: null,
+            options: new IfcReadOptions { LegacyIfcIoLShapePositionIsCorner = true });
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(legacy.AllElements).Mesh);
+        Assert.Equal(new IfcVector3(2, -5, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(8, 5, 2), mesh.BoundingBox.Max);
+
+        var migrated = IfcModel.Open(new StringReader(legacy.ToStepString()));
+        Assert.Empty(migrated.RepresentationImportWarnings);
+        var repaired = Assert.IsType<IfcMesh>(Assert.Single(migrated.AllElements).Mesh);
+        Assert.Equal(mesh.Vertices, repaired.Vertices);
+    }
+
     private static string WriteAngle(IfcSchema schema, IfcLShapeProfileDef profile)
     {
         var model = IfcModel.Create("Angle placement", schema);

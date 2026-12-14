@@ -38,6 +38,11 @@ declaration. For a file known to have this legacy error, use
 `IfcModel.Open(path, new IfcReadOptions { LegacyIfcIoRevolvedAnglesInRadians = true })`, then save the model, or run
 `ifcio patch old.ifc --legacy-ifcio-radian-sweeps -o repaired.ifc`.
 
+Older IfcIO exports stored L-section placements at the outer corner. To preserve the original geometry in a known
+legacy file, read it with `IfcModel.Open(path, new IfcReadOptions { LegacyIfcIoLShapePositionIsCorner = true })`
+and save, or run `ifcio patch old.ifc --legacy-ifcio-l-shape-corner -o repaired.ifc`.
+Subsequent reads of the repaired file use the standard bounding-box centre.
+
 Factory methods allocate element IDs across a model's storeys, including after import. Create storeys with
 `IfcModel.AddStorey`, or pass a caller-created storey to a model factory before calling its own factories.
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions

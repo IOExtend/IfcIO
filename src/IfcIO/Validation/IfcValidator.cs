@@ -641,6 +641,16 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcZShapeProfileDef zed && (!zed.HasValidDimensions || !zed.HasValidPlacement))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Z-profile dimensions and placement must be finite, with web thickness less than flange width and flange thickness less than half the depth.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcCShapeProfileDef channel && (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidCentre))
         {
             issues.Add(new IfcValidationIssue

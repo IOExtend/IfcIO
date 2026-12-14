@@ -129,6 +129,9 @@ public static class IfcQuantityCalculator
             return (trapezium.BottomXDim + trapezium.TopXDim) / 2 * trapezium.YDim;
         }
 
+        if (profile is IfcZShapeProfileDef zed)
+            return zed.Area;
+
         if (profile is IfcCShapeProfileDef channel)
             return channel.HasValidDimensions
                 ? channel.WallThickness * (channel.Depth + 2.0 * (channel.Width + channel.Girth - 2.0 * channel.WallThickness))
@@ -192,6 +195,9 @@ public static class IfcQuantityCalculator
                 + new IfcVector3(trapezium.TopXOffset, trapezium.YDim, 0).Length
                 + new IfcVector3(rightOffset, trapezium.YDim, 0).Length;
         }
+
+        if (profile is IfcZShapeProfileDef zed)
+            return zed.Perimeter;
 
         if (profile is IfcCShapeProfileDef channel)
             return channel.HasValidDimensions

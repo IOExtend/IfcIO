@@ -419,6 +419,17 @@ public static class IfcValidator
             });
         }
 
+        if (solid.Profile?.HasVoids == true)
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_REVOLVED_PROFILE",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Revolving a profile with voids is not supported.",
+                EntityName = entityName
+            });
+        }
+
         ValidateProfile(solid.Profile, entityName, issues);
     }
 
@@ -431,6 +442,26 @@ public static class IfcValidator
                 RuleId = "IFC_SOLID_PROFILE",
                 Severity = IfcIssueSeverity.Error,
                 Message = "Solid has null profile.",
+                EntityName = entityName
+            });
+        }
+        else if (profile is IfcCenterLineProfileDef { IsValid: false })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_SECTION",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Centerline profile requires a simple open 2D polyline and valid constant thickness.",
+                EntityName = entityName
+            });
+        }
+        else if (profile is IfcArbitraryProfileDefWithVoids { TriangulatedCap: null })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_SECTION",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Profile with voids requires a simple exterior and enclosed, nonintersecting holes.",
                 EntityName = entityName
             });
         }
@@ -447,6 +478,16 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcCircleHollowProfileDef { IsValid: false })
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcCircleProfileDef circ)
         {
             if (circ.Radius <= 0 || !double.IsFinite(circ.Radius))
@@ -456,6 +497,39 @@ public static class IfcValidator
                     RuleId = "IFC_PROFILE_DIMENSIONS",
                     Severity = IfcIssueSeverity.Error,
                     Message = $"Circle profile radius must be a positive finite number (actual: {circ.Radius}).",
+                    EntityName = entityName
+                });
+            }
+        }
+        else if (profile is IfcRectangleHollowProfileDef hollow && (!hollow.HasValidDimensions || !hollow.HasValidPlacement))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Hollow rectangle profile dimensions and placement must be finite, and wall thickness must be positive and less than half either dimension.",
+                EntityName = entityName
+            });
+        }
+        else if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            if (!rounded.HasValidDimensions)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_DIMENSIONS",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Rounded rectangle dimensions and radius must be positive and finite; the radius cannot exceed half either dimension.",
+                    EntityName = entityName
+                });
+            }
+            if (!rounded.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Rounded rectangle centre and rotation must be finite.",
                     EntityName = entityName
                 });
             }
@@ -505,6 +579,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+        }
+        else if (profile is IfcTShapeProfileDef tee && (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidCentre))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "T-profile dimensions and placement must be finite, and each thickness must be positive and smaller than its corresponding overall dimension.",
+                EntityName = entityName
+            });
         }
         else if (profile is IfcIShapeProfileDef ishape)
         {
@@ -557,8 +641,28 @@ public static class IfcValidator
                 });
             }
         }
+        else if (profile is IfcCShapeProfileDef channel && (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidCentre))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "C-channel dimensions and placement must be finite, and each return lip must be deeper than the wall thickness and less than half the channel depth.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcUShapeProfileDef ushape)
         {
+            if (!ushape.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_PLACEMENT",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "U-profile centre and rotation must be finite.",
+                    EntityName = entityName
+                });
+            }
             if (ushape.Depth <= 0 || !double.IsFinite(ushape.Depth) ||
                 ushape.FlangeWidth <= 0 || !double.IsFinite(ushape.FlangeWidth) ||
                 ushape.WebThickness <= 0 || !double.IsFinite(ushape.WebThickness) ||

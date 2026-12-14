@@ -1,0 +1,91 @@
+using System.Globalization;
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Schema;
+
+namespace IfcIO;
+
+public sealed partial class IfcModel
+{
+    private static IfcArbitraryProfileDefWithVoids? ParseProfileWithVoids(GeometryReadContext ctx, StepEntity entity, string name)
+    {
+        if (!string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
+
+        int remaining = IfcFaceTriangulator.MaxFaceVertices;
+        if (ReadClosedProfileRing(ctx, entity.GetRef(2), ref remaining) is not { } outer ||
+            ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)
+            return null;
+
+        var holes = new List<List<IfcVector3>>();
+        foreach (int id in innerRefs)
+        {
+            if (ReadClosedProfileRing(ctx, id, ref remaining) is not { } hole) return null;
+            holes.Add(hole);
+        }
+        var profile = new IfcArbitraryProfileDefWithVoids(outer, holes, name);
+        return profile.TriangulatedCap is not null ? profile : null;
+    }
+
+    private static List<IfcVector3>? ReadClosedProfileRing(GeometryReadContext ctx, int? id, ref int remaining)
+    {
+        var curve = ctx.Step.Find(id);
+        if (curve is null || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            return ReadClosedProfilePolyline(ctx.Step, id, ref remaining);
+
+        if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
+            ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
+            ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring ||
+            ring.Count - 1 > remaining)
+            return null;
+
+        ring.RemoveAt(ring.Count - 1);
+        remaining -= ring.Count;
+        return ring;
+    }
+
+    private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining)
+    {
+        var curve = step.Find(id);
+        if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
+            ReadCompleteRefs(curve, 0) is not { Count: >= 4 } ids || ids.Count - 1 > remaining)
+            return null;
+
+        var points = new List<IfcVector3>(ids.Count);
+        foreach (int pointId in ids)
+        {
+            if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
+                return null;
+            points.Add(point);
+        }
+        if (points[0] != points[^1]) return null;
+        points.RemoveAt(points.Count - 1);
+        remaining -= points.Count;
+        return points;
+    }
+
+    private static IfcVector3? ReadProfileVector(StepEntity? entity, string type, int dimensions)
+    {
+        if (entity is null || !entity.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var coordinates = ParseStepList(entity.GetRaw(0));
+        double z = 0;
+        return coordinates.Count == dimensions
+            && TryCoordinate(coordinates[0], out double x)
+            && TryCoordinate(coordinates[1], out double y)
+            && (dimensions == 2 || TryCoordinate(coordinates[2], out z))
+            ? new IfcVector3(x, y, z)
+            : null;
+
+        static bool TryCoordinate(string value, out double coordinate) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
+    }
+
+    private static List<int>? ReadCompleteRefs(StepEntity record, int index)
+    {
+        var refs = record.GetRefList(index);
+        if (record.GetRaw(index) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')' ||
+            StepEntity.ParseArguments(raw[1..^1]).Count != refs.Count)
+            return null;
+        return refs;
+    }
+}

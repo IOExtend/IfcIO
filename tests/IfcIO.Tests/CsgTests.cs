@@ -141,7 +141,7 @@ public sealed class CsgTests
 
         foreach (var profile in new[] { iShape, lShape, uShape, rectangle, circle })
         {
-            if (schema == Schema.IfcSchema.Ifc4 && !translated)
+            if (schema == Schema.IfcSchema.Ifc4 && !translated && profile != uShape)
             {
                 Assert.Null(profile.GetRef(2));
                 continue;
@@ -152,7 +152,10 @@ public sealed class CsgTests
             var point = step.Find(placement.GetRef(0));
             Assert.NotNull(point);
             Assert.Equal("IFCCARTESIANPOINT", point.Type);
-            Assert.Equal(translated ? "(5.,-7.)" : "(0.,0.)", point.GetRaw(0));
+            string expectedPosition = translated ? "(5.,-7.)" : "(0.,0.)";
+            if (profile == uShape)
+                expectedPosition = translated ? "(45.,-7.)" : "(40.,0.)";
+            Assert.Equal(expectedPosition, point.GetRaw(0));
         }
     }
 }

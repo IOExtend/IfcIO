@@ -77,13 +77,23 @@ source diagnostics rather than revalidating the selected geometry. `SourceName` 
 pass distinct model names when identical filenames need to be distinguished. CLI geometry commands report the
 warnings on standard error, and `Validate()` includes them as `IFC_GEOMETRY_IMPORT`.
 
+For skipped area extrusions and revolutions, including tapered solids, `SweptProfileId` records the starting
+profile reference and `SweptProfileType` identifies its type when recognized. Missing and invalid references
+are reported separately. The CLI prints each warning to standard error and totals skipped representation items
+by recognized profile type. An element may still have geometry from another item or a fallback representation.
+
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
-misplaced solid. Boolean operands also use placed meshes where necessary. Applying arbitrary solid-to-solid
-Boolean operations to the mesh is not supported; the mesher clips against half-spaces only.
-Nested plane clips trim the existing mesh faces in order; they do not add faces on the cut planes.
-`IfcModel.BooleanImportWarnings` lists skipped operands (including polygonal bounded half-spaces) and
-operations not evaluated in the mesh. These diagnostics refer to the source IFC, including after extraction.
+misplaced solid. Boolean operands also use placed meshes where necessary. The mesher evaluates `DIFFERENCE`,
+`INTERSECTION` and `UNION` with solid, faceted, triangulated and nested Boolean second operands, and `DIFFERENCE` and
+`INTERSECTION` with `IfcHalfSpaceSolid`, `IfcBoxedHalfSpace` and `IfcPolygonalBoundedHalfSpace` (polyline or
+straight indexed-curve boundary). Both operands must be closed, consistently wound meshes; the result is closed and
+plane clips get faces on the cut plane. A plain half-space clip of an open first operand trims its faces without
+capping them. The enclosure of `IfcBoxedHalfSpace` does not change the result, as IFC specifies.
+`IfcModel.BooleanImportWarnings` lists skipped operands (such as bounded half-spaces with arc or composite-curve
+boundaries) and operations not evaluated in the mesh: open operands, `UNION` with a half-space, and operations that
+exceed the work limit, which keep the first operand. These diagnostics refer to the source IFC, including after
+extraction.
 IFC export rejects compound Boolean bodies and Boolean results with missing operands rather than
 writing a mesh that drops the operations or an invalid STEP reference.
 
@@ -101,6 +111,10 @@ New exports write the extrusion frame and the revolution's local axis explicitly
 Revolutions whose axis does not lie in the authored profile plane are exported as a mesh.
 For non-tessellated mesh export, disconnected closed shells are written separately and open meshes use a surface model.
 
+`IfcRoundedRectangleProfileDef` preserves the centre, rotation, dimensions and corner radius on IFC2x3 and IFC4
+read and write. Its radius must be positive and no greater than half either dimension. Meshes approximate
+the four arcs with segments; area and perimeter calculations use the exact rounded profile.
+
 ## Import & Export
 
 | Type | Description |
@@ -114,6 +128,20 @@ Model import builds a case-insensitive index for its type queries. Public `StepF
 `StepFile.Entities` dictionary, including edits during enumeration. Typed `StepEntity` accessors parse slices
 lazily; `Arguments` materializes the full string list on demand. Model import does not retain the temporary
 `StepFile` or stream model objects incrementally.
+
+`IfcArbitraryProfileDefWithVoids` supports `AREA` extrusions with closed 2D `IfcPolyline` rings in IFC2x3,
+IFC4 and IFC4.3. In IFC4 and IFC4.3, outer and inner rings can also use straight `IfcIndexedPolyCurve`
+boundaries, in point-list order or with continuous `IfcLineIndex` segments. A profile can mix both
+ring representations. Indexed rings accept `SelfIntersect` set to `.F.` or omitted with `$`. An open
+or intersecting ring, an indexed arc, or an invalid flag causes the swept item to be skipped.
+
+Interior rings remain holes in the mesh. IFC2x3 and IFC4 export write retained parametric profiles
+with closed `IfcPolyline` rings and use meshes for placements that cannot be retained as parametric
+solids. IFC4.3 import is read-only. Validation reports authored revolutions with voids as unsupported.
+
+`IfcCircleHollowProfileDef` extrusions preserve the bore, wall thickness and profile placement. IFC2x3 and IFC4
+write the typed profile when it can be retained as a parametric extrusion. Model validation reports revolutions
+of circular hollow profiles as unsupported.
 
 ## Coordination & Validation
 

@@ -17,6 +17,9 @@ public sealed partial class IfcModel
 {
     private const string DegreeInRadians = "0.017453292519943278";
 
+    // Some STEP readers require the exchange marker at byte zero.
+    private static readonly Encoding StepOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     public IfcSchema Schema { get; set; } = IfcSchema.Ifc2x3;
     /// <summary>The exact FILE_SCHEMA identifier of the source file, or null for a new model.</summary>
     public string? SourceSchemaIdentifier { get; internal set; }
@@ -683,7 +686,7 @@ public sealed partial class IfcModel
         // Build and check the STEP entities before opening the destination for writing.
         var step = BuildStep();
         using var fs = File.Create(path);
-        using var writer = new StreamWriter(fs, Encoding.UTF8, bufferSize: 65536);
+        using var writer = new StreamWriter(fs, StepOutputEncoding, bufferSize: 65536);
         WriteStep(step, writer, Path.GetFileName(path));
     }
 
@@ -698,7 +701,7 @@ public sealed partial class IfcModel
         using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
         var entry = zip.CreateEntry(innerName, CompressionLevel.Optimal);
         using var entryStream = entry.Open();
-        using var writer = new StreamWriter(entryStream, Encoding.UTF8, bufferSize: 65536);
+        using var writer = new StreamWriter(entryStream, StepOutputEncoding, bufferSize: 65536);
         WriteStep(step, writer, innerName);
     }
 
@@ -707,7 +710,7 @@ public sealed partial class IfcModel
     {
         ArgumentNullException.ThrowIfNull(stream);
         var step = BuildStep();
-        using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 65536, leaveOpen: true);
+        using var writer = new StreamWriter(stream, StepOutputEncoding, bufferSize: 65536, leaveOpen: true);
         WriteStep(step, writer, fileName);
     }
 
@@ -1713,8 +1716,13 @@ public sealed partial class IfcModel
                 {
                     string propName = pValEnt.GetString(0) ?? "Property";
                     string? rawVal = pValEnt.GetRaw(2);
-                    string cleanVal = ExtractNominalValue(rawVal);
-                    pset.Add(propName, cleanVal);
+                    int typeEnd = rawVal?.IndexOf('(') ?? -1;
+                    pset.Properties.Add(new IfcPropertySingleValue
+                    {
+                        Name = propName,
+                        Value = ExtractNominalValue(rawVal),
+                        ImportedNominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null,
+                    });
                 }
             }
             psetMap[psetEnt.Id] = pset;
@@ -2315,7 +2323,7 @@ public sealed partial class IfcModel
             string? mpName = mpEnt.GetString(0);
             int? matId = mpEnt.GetRef(2);
             int? profId = mpEnt.GetRef(3);
-            var prof = ParseProfile(step, profId, out _);
+            var prof = ParseProfile(geometry, profId, out _);
             if (prof is not null)
             {
                 IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
@@ -2590,6 +2598,31 @@ public sealed partial class IfcModel
         {
             return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{StepWriter.Real(rect.XDim)},{StepWriter.Real(rect.YDim)}");
         }
+        if (profile is IfcRectangleHollowProfileDef hollow)
+        {
+            if (!hollow.HasValidDimensions || !hollow.HasValidPlacement)
+                throw new InvalidDataException("Hollow rectangle profile dimensions, wall thickness and placement must be valid.");
+
+            return w.Add("IFCRECTANGLEHOLLOWPROFILEDEF",
+                $".AREA.,{StepWriter.Str(hollow.ProfileName)},{Placement(hollow.Position, hollow.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(hollow.XDim)},{StepWriter.RealRoundTrip(hollow.YDim)},{StepWriter.RealRoundTrip(hollow.WallThickness)},$,$");
+        }
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            if (!rounded.HasValidDimensions || !rounded.HasValidPlacement)
+                throw new InvalidDataException("Rounded rectangle profile dimensions, radius and placement must be valid.");
+
+            string position = Placement(rounded.Position, rounded.RotationRadians, exactOffset: true);
+            return w.Add("IFCROUNDEDRECTANGLEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(rounded.ProfileName)},{position},{StepWriter.RealRoundTrip(rounded.XDim)},{StepWriter.RealRoundTrip(rounded.YDim)},{StepWriter.RealRoundTrip(rounded.RoundingRadius)}");
+        }
+        if (profile is IfcCircleHollowProfileDef tube)
+        {
+            if (!tube.IsValid)
+                throw new InvalidDataException("Circular hollow profile requires a positive radius, a wall thinner than the radius and a finite placement.");
+
+            return w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{StepWriter.Str(tube.ProfileName)},{Placement(tube.Position, tube.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(tube.Radius)},{StepWriter.RealRoundTrip(tube.WallThickness)}");
+        }
         if (profile is IfcCircleProfileDef circ)
         {
             return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
@@ -2613,16 +2646,42 @@ public sealed partial class IfcModel
             string position = Placement(trapezium.Position, trapezium.RotationRadians, exactOffset: true);
             return w.Add("IFCTRAPEZIUMPROFILEDEF", $".AREA.,{StepWriter.Str(trapezium.ProfileName)},{position},{StepWriter.RealRoundTrip(trapezium.BottomXDim)},{StepWriter.RealRoundTrip(trapezium.TopXDim)},{StepWriter.RealRoundTrip(trapezium.YDim)},{StepWriter.RealRoundTrip(trapezium.TopXOffset)}");
         }
+
+        if (profile is IfcCenterLineProfileDef strip)
+        {
+            if (!strip.IsValid)
+                throw new InvalidDataException("Centerline profile requires a simple open 2D polyline and valid constant thickness.");
+
+            var points = strip.CurvePoints.Select(point => w.Add("IFCCARTESIANPOINT",
+                StepWriter.List(StepWriter.RealRoundTrip(point.X), StepWriter.RealRoundTrip(point.Y)))).ToArray();
+            int curve = w.Add("IFCPOLYLINE", StepWriter.List(points.Select(StepWriter.Ref)));
+            return w.Add("IFCCENTERLINEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(strip.ProfileName)},{StepWriter.Ref(curve)},{StepWriter.RealRoundTrip(strip.Thickness)}");
+        }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
             var ptIds = new List<int>(poly.CurvePoints.Count);
             foreach (var pt in poly.CurvePoints)
             {
-                ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(pt.X), StepWriter.Real(pt.Y))));
+                ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(
+                    StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y))));
             }
             int polyLineId = w.Add("IFCPOLYLINE", StepWriter.List(ptIds.Select(StepWriter.Ref)));
             return w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,{StepWriter.Str(poly.ProfileName)},{StepWriter.Ref(polyLineId)}");
         }
+        if (profile is IfcTShapeProfileDef tee)
+        {
+            if (!tee.HasValidDimensions || !tee.HasValidPlacement || ifc2x3 && !tee.HasValidCentre)
+                throw new InvalidDataException("T-profile dimensions and placement must be valid.");
+
+            string centre = ifc2x3
+                ? "," + (tee.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$")
+                : "";
+            string position = Placement(tee.Position, tee.RotationRadians, exactOffset: true);
+            return w.Add("IFCTSHAPEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},$,$,$,$,${centre}");
+        }
+
         if (profile is IfcIShapeProfileDef ishape)
         {
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
@@ -2639,11 +2698,48 @@ public sealed partial class IfcModel
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
+            var centre = ushape.Position + IfcUShapeProfileDef.CentreOffset(ushape.FlangeWidth, ushape.RotationRadians);
+            if (!ushape.HasValidPlacement || !double.IsFinite(centre.X) || !double.IsFinite(centre.Y))
+                throw new InvalidDataException("U-profile centre and rotation must be finite.");
+
             // EdgeRadius and FlangeSlope exist in both schemas, CentreOfGravityInX only in IFC2x3.
-            string centre = ifc2x3 ? ",$" : "";
+            string centreOfGravity = ifc2x3 ? ",$" : "";
             return w.Add("IFCUSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(ushape.Position)},{StepWriter.Real(ushape.Depth)},{StepWriter.Real(ushape.FlangeWidth)},{StepWriter.Real(ushape.WebThickness)},{StepWriter.Real(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(centre, ushape.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(ushape.Depth)},{StepWriter.RealRoundTrip(ushape.FlangeWidth)},{StepWriter.RealRoundTrip(ushape.WebThickness)},{StepWriter.RealRoundTrip(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centreOfGravity}");
         }
+
+        if (profile is IfcCShapeProfileDef channel)
+        {
+            if (!channel.HasValidDimensions || !channel.HasValidPlacement || ifc2x3 && !channel.HasValidCentre)
+                throw new InvalidDataException("C-channel dimensions, lips and placement must be valid.");
+
+            string centre = ifc2x3
+                ? "," + (channel.CentreOfGravityInX is double offset ? StepWriter.RealRoundTrip(offset) : "$")
+                : "";
+            string position = Placement(channel.Position, channel.RotationRadians, exactOffset: true);
+            return w.Add("IFCCSHAPEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(channel.ProfileName)},{position},{StepWriter.RealRoundTrip(channel.Depth)},{StepWriter.RealRoundTrip(channel.Width)},{StepWriter.RealRoundTrip(channel.WallThickness)},{StepWriter.RealRoundTrip(channel.Girth)},${centre}");
+        }
+
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+        {
+            if (voided.TriangulatedCap is null)
+                throw new InvalidDataException("Profile with voids requires a simple exterior and enclosed, nonintersecting holes.");
+
+            int WriteLoop(IReadOnlyList<IfcVector3> loop)
+            {
+                var points = loop.Select(p => w.Add("IFCCARTESIANPOINT",
+                    StepWriter.List(StepWriter.RealRoundTrip(p.X), StepWriter.RealRoundTrip(p.Y)))).ToList();
+                points.Add(points[0]);
+                return w.Add("IFCPOLYLINE", StepWriter.List(points.Select(StepWriter.Ref)));
+            }
+
+            int outer = WriteLoop(voided.OuterBoundary);
+            var holes = voided.InnerBoundaries.Select(WriteLoop).Select(StepWriter.Ref).ToArray();
+            return w.Add("IFCARBITRARYPROFILEDEFWITHVOIDS",
+                $".AREA.,{StepWriter.Str(voided.ProfileName)},{StepWriter.Ref(outer)},{StepWriter.List(holes)}");
+        }
+
 
         throw new NotSupportedException($"Profile type {profile.GetType().Name} is not supported.");
     }
@@ -2708,7 +2804,8 @@ public sealed partial class IfcModel
     {
         int profileId = WriteProfileDef(w, solid.Profile);
         var frame = solid.GetProfileFrame();
-        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(solid.Position.X), StepWriter.Real(solid.Position.Y), StepWriter.Real(solid.Position.Z)));
+        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
+            StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
         string axis = "$", refDirection = "$";
         if (frame.Z != IfcVector3.UnitZ)
         {
@@ -2718,7 +2815,7 @@ public sealed partial class IfcModel
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},{axis},{refDirection}");
         int dirId = WriteDirection(w, IfcVector3.UnitZ);
 
-        return w.Add("IFCEXTRUDEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(dirId)},{StepWriter.Real(solid.Depth)}");
+        return w.Add("IFCEXTRUDEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(dirId)},{StepWriter.RealRoundTrip(solid.Depth)}");
     }
 
     private static int WriteDirection(StepWriter w, IfcVector3 direction) =>
@@ -2734,6 +2831,9 @@ public sealed partial class IfcModel
 
     private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
+        if (solid.Profile.HasVoids)
+            throw new NotSupportedException("Revolving a profile with voids is not supported.");
+
         int profileId = WriteProfileDef(w, solid.Profile);
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(solid.Position.X), StepWriter.Real(solid.Position.Y), StepWriter.Real(solid.Position.Z)));
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},$,$");
@@ -2772,7 +2872,7 @@ public sealed partial class IfcModel
         public HashSet<int> MapsInProgress { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
-        public Dictionary<int, IfcVector3?[]> TessellatedPointLists { get; } = [];
+        public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
 
         /// <summary>
         /// Cap on vertices materialised while reading nested mapped items and Boolean bodies.
@@ -2923,13 +3023,13 @@ public sealed partial class IfcModel
             if (mesh is null)
             {
                 hasSkippedItems = true;
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 continue;
             }
             if (mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean)))
             {
                 // Preserve incomplete Boolean metadata, but report that it contributed no geometry.
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, itemEnt.Type));
+                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
                 hasSkippedItems = true;
             }
             hasSkippedItems |= skippedNestedItems;
@@ -2961,6 +3061,33 @@ public sealed partial class IfcModel
         }
     }
 
+    private static IfcRepresentationImportWarning SkippedItemWarning(int representationId, StepEntity item, StepFile step)
+    {
+        var warning = new IfcRepresentationImportWarning(representationId, item.Id, item.Type);
+        // Extrusions and revolutions, including their tapered subtypes, start with SweptArea.
+        if (item.Type.ToUpperInvariant() is not ("IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED"
+            or "IFCREVOLVEDAREASOLID" or "IFCREVOLVEDAREASOLIDTAPERED") || item.GetRef(0) is not int profileId)
+            return warning;
+
+        warning = warning with { SweptProfileId = profileId };
+        string? profileType = step.Find(profileId)?.Type.ToUpperInvariant();
+        if (profileType is null) return warning;
+
+        // Include profile definitions from IFC2x3, IFC4 and IFC4.3 even if the mesher cannot read them.
+        return profileType is "IFCPROFILEDEF" or "IFCPARAMETERIZEDPROFILEDEF"
+            or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYOPENPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS"
+            or "IFCASYMMETRICISHAPEPROFILEDEF" or "IFCCENTERLINEPROFILEDEF" or "IFCCOMPOSITEPROFILEDEF"
+            or "IFCCIRCLEPROFILEDEF" or "IFCCIRCLEHOLLOWPROFILEDEF" or "IFCELLIPSEPROFILEDEF"
+            or "IFCCRANERAILASHAPEPROFILEDEF" or "IFCCRANERAILFSHAPEPROFILEDEF" or "IFCCSHAPEPROFILEDEF"
+            or "IFCDERIVEDPROFILEDEF" or "IFCMIRROREDPROFILEDEF" or "IFCOPENCROSSPROFILEDEF"
+            or "IFCISHAPEPROFILEDEF" or "IFCLSHAPEPROFILEDEF" or "IFCTSHAPEPROFILEDEF"
+            or "IFCUSHAPEPROFILEDEF" or "IFCZSHAPEPROFILEDEF"
+            or "IFCRECTANGLEPROFILEDEF" or "IFCRECTANGLEHOLLOWPROFILEDEF" or "IFCROUNDEDRECTANGLEPROFILEDEF"
+            or "IFCTRAPEZIUMPROFILEDEF"
+            ? warning with { SweptProfileType = profileType }
+            : warning with { HasInvalidSweptProfileReference = true };
+    }
+
     /// <summary>Reads one representation item into a mesh in the coordinates of its representation.</summary>
     private static IfcMesh? ParseRepresentationItem(
         GeometryReadContext ctx,
@@ -2978,8 +3105,14 @@ public sealed partial class IfcModel
         var mesh = ParseMeshEntity(ctx, itemEnt, meshName);
         if (mesh is not null) return mesh;
 
+        // Import composite extrusions as disconnected mesh components, not a single parametric loop.
+        if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+            step.Find(itemEnt.GetRef(0)) is { } composite &&
+            composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
+
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID
-        var swept = ParseSweptSolid(step, itemEnt, meshName, ctx.RadiansPerAngleUnit, out var extruded, out var revolved);
+        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved);
         if (swept is not null)
         {
             if (extruded is not null || revolved is not null)
@@ -2994,7 +3127,7 @@ public sealed partial class IfcModel
             if (itemEnt.GetRef(1) is int firstOperand)
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
             parametric = new ParametricBody(null, null, boolRes);
-            return boolRes.ToMesh(meshName, ctx.ChargeVertices);
+            return boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
         }
 
         // F. IFCMAPPEDITEM: MappingTarget * MappingOrigin * mapped representation.
@@ -3017,17 +3150,15 @@ public sealed partial class IfcModel
     /// Meshes a swept solid in representation coordinates and returns its parametric form
     /// only when the public solid can reproduce that geometry.
     /// </summary>
-    /// <param name="step">The STEP file that holds the solid and the entities it references.</param>
+    /// <param name="ctx">The STEP file, geometry budgets and project units.</param>
     /// <param name="ent">The IfcExtrudedAreaSolid or IfcRevolvedAreaSolid entity.</param>
     /// <param name="meshName">The name given to the returned mesh.</param>
-    /// <param name="radiansPerAngleUnit">Conversion from project plane angle units to radians.</param>
     /// <param name="extruded">The equivalent parametric extrusion, if any.</param>
     /// <param name="revolved">The equivalent parametric revolution, if any.</param>
     private static IfcMesh? ParseSweptSolid(
-        StepFile step,
+        GeometryReadContext ctx,
         StepEntity ent,
         string meshName,
-        double radiansPerAngleUnit,
         out IfcExtrudedAreaSolid? extruded,
         out IfcRevolvedAreaSolid? revolved)
     {
@@ -3036,7 +3167,8 @@ public sealed partial class IfcModel
         bool isExtruded = ent.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase);
         if (!isExtruded && !ent.Type.Equals("IFCREVOLVEDAREASOLID", StringComparison.OrdinalIgnoreCase)) return null;
 
-        var profile = ParseProfile(step, ent.GetRef(0), out var profileRotation);
+        var step = ctx.Step;
+        var profile = ParseProfile(ctx, ent.GetRef(0), out var profileRotation);
         if (profile is null) return null;
 
         var position = ParseAxis2Placement(step, ent.GetRef(1));
@@ -3061,8 +3193,9 @@ public sealed partial class IfcModel
             return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
         }
 
-        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * radiansPerAngleUnit : 2.0 * Math.PI;
+        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
+        if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
         {
             axis.Location += position.Origin;
@@ -3243,9 +3376,11 @@ public sealed partial class IfcModel
         return IfcVector3.UnitY;
     }
 
-    private static IfcVector3? ParseOptionalDirection(StepFile step, int? id)
+    private static IfcVector3? ParseOptionalDirection(StepFile step, int? id) =>
+        NormalizeDirection(ParseCoordinates(step.Find(id)));
+
+    private static IfcVector3? NormalizeDirection(IfcVector3 direction)
     {
-        var direction = ParseCoordinates(step.Find(id));
         double scale = Math.Max(Math.Abs(direction.X), Math.Max(Math.Abs(direction.Y), Math.Abs(direction.Z)));
         if (scale == 0 || !double.IsFinite(scale)) return null;
         // Direction ratios are scale-free, including values too small or large to normalize directly.
@@ -3414,7 +3549,7 @@ public sealed partial class IfcModel
         int? firstOpId = itemEnt.GetRef(1);
         int? secondOpId = itemEnt.GetRef(2);
 
-        var boolResult = new IfcBooleanResult { Operator = op };
+        var boolResult = new IfcBooleanResult { Operator = op, SourceId = itemEnt.Id };
 
         if (step.Find(firstOpId) is { } firstEnt)
         {
@@ -3424,7 +3559,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(step, firstEnt, "BooleanOperand", ctx.RadiansPerAngleUnit,
+                var sweptMesh = ParseSweptSolid(ctx, firstEnt, "BooleanOperand",
                     out var extruded, out var revolved);
                 boolResult.FirstSolid = extruded;
                 boolResult.FirstRevolved = revolved;
@@ -3440,13 +3575,19 @@ public sealed partial class IfcModel
             {
                 boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active);
             }
-            else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase))
+            else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
+                || secondEnt.Type.Equals("IFCBOXEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
             {
+                // The enclosure of a boxed half-space only narrows the search; it does not change the result.
                 boolResult.SecondHalfSpace = ParseHalfSpaceSolid(step, secondEnt.Id);
+            }
+            else if (secondEnt.Type.Equals("IFCPOLYGONALBOUNDEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
+            {
+                boolResult.SecondBoundedHalfSpace = ParsePolygonalBoundedHalfSpace(ctx, secondEnt);
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(step, secondEnt, "BooleanOperand", ctx.RadiansPerAngleUnit,
+                var sweptMesh = ParseSweptSolid(ctx, secondEnt, "BooleanOperand",
                     out var extruded, out var revolved);
                 boolResult.SecondSolid = extruded;
                 boolResult.SecondRevolved = revolved;
@@ -3458,11 +3599,9 @@ public sealed partial class IfcModel
 
         if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)
             WarnSkipped("first", firstOpId);
-        if (boolResult.SecondHalfSpace is null && boolResult.SecondSolid is null && boolResult.SecondRevolved is null
-            && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
+        if (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
+            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
             WarnSkipped("second", secondOpId);
-        else if (boolResult.SecondHalfSpace is null || op == IfcBooleanOperator.Union)
-            ctx.BooleanWarnings.Add($"Boolean #{itemEnt.Id}: {op} with this second operand is not evaluated in the mesh.");
 
         active.Remove(itemEnt.Id);
         return boolResult;
@@ -3507,6 +3646,7 @@ public sealed partial class IfcModel
 
         if (result.SecondHalfSpace?.BaseSurface is { } plane)
             result.SecondHalfSpace.BaseSurface = new IfcPlane(placement.Apply(plane.Location), placement.ApplyVector(plane.Normal));
+        result.SecondBoundedHalfSpace?.Place(placement);
         if (result.FirstBoolean is { } firstBoolean) PlaceBooleanOperands(firstBoolean, placement);
         if (result.SecondBoolean is { } secondBoolean) PlaceBooleanOperands(secondBoolean, placement);
     }
@@ -3540,8 +3680,9 @@ public sealed partial class IfcModel
         };
     }
 
-    private static IfcProfileDef? ParseProfile(StepFile step, int? profileId, out IfcTransform rotation)
+    private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
     {
+        var step = ctx.Step;
         rotation = IfcTransform.Identity;
         var profEnt = step.Find(profileId);
         if (profEnt is null) return null;
@@ -3549,8 +3690,54 @@ public sealed partial class IfcModel
         string pName = profEnt.GetString(1) ?? "Profile";
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            var pts = ParsePolylinePoints(step, profEnt.GetRef(2));
-            return new IfcArbitraryClosedProfileDef(pts, pName);
+            int? curveId = profEnt.GetRef(2);
+            if (step.Find(curveId) is { } curve &&
+                curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (curve.GetBool(2) == true ||
+                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
+                    ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring)
+                    return null;
+
+                return new IfcArbitraryClosedProfileDef(ring, pName);
+            }
+
+            return new IfcArbitraryClosedProfileDef(ParsePolylinePoints(step, curveId), pName);
+        }
+
+        if (profEnt.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                profEnt.GetReal(3) is not double thickness || step.Find(profEnt.GetRef(2)) is not { } curve)
+                return null;
+
+            List<IfcVector3> points;
+            if (curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ReadCompleteRefs(curve, 0) is not { Count: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } refs)
+                    return null;
+
+                points = new List<IfcVector3>(refs.Count);
+                foreach (int pointId in refs)
+                {
+                    if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
+                        return null;
+                    points.Add(point);
+                }
+            }
+            else
+            {
+                if (ctx.Schema == IfcSchema.Ifc2x3 || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) ||
+                    (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
+                    ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 2 } coordinates ||
+                    (curve.IsNullParameter(1) && coordinates.Length > IfcCenterLineProfileDef.MaxCurvePoints) ||
+                    ReadIndexedLinearCurve(curve, coordinates) is not { Count: >= 2 and <= IfcCenterLineProfileDef.MaxCurvePoints } linear)
+                    return null;
+                points = linear;
+            }
+
+            var strip = new IfcCenterLineProfileDef(points, thickness, pName);
+            return strip.IsValid ? strip : null;
         }
 
         var placement = ParseAxis2Placement(step, profEnt.GetRef(2));
@@ -3562,6 +3749,41 @@ public sealed partial class IfcModel
             double xDim = profEnt.GetReal(3) ?? 0.0;
             double yDim = profEnt.GetReal(4) ?? 0.0;
             return new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+        }
+
+        if (profEnt.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // Do not silently substitute sharp corners for a filleted hollow profile.
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                (!profEnt.IsNullParameter(6) && profEnt.GetReal(6) != 0) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
+                return null;
+
+            var hollow = new IfcRectangleHollowProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
+                profEnt.GetReal(5) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            rotation = IfcTransform.Identity;
+            return hollow.HasValidDimensions && hollow.HasValidPlacement ? hollow : null;
+        }
+
+        if (profEnt.Type.Equals("IFCROUNDEDRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep the authored profile orientation in the profile, not in an extra mesh transform.
+            rotation = IfcTransform.Identity;
+            return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
+                return null;
+
+            rotation = IfcTransform.Identity;
+            var tube = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            return tube.IsValid ? tube : null;
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -3582,10 +3804,38 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3) ||
+                profEnt.GetReal(6) is not double topOffset)
+                return null;
+
+            var trapezium = new IfcTrapeziumProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, topOffset, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
             rotation = IfcTransform.Identity;
-            return new IfcTrapeziumProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
-                profEnt.GetReal(5) ?? 0.0, profEnt.GetReal(6) ?? 0.0, pos2d, pName,
-                Math.Atan2(placement.X.Y, placement.X.X));
+            return trapezium.HasValidDimensions && trapezium.HasValidPlacement ? trapezium : null;
+        }
+
+        if (profEnt.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
+                return null;
+
+            if (ifc2x3 && !profEnt.IsNullParameter(12) && profEnt.GetReal(12) is null)
+                return null;
+
+            // The public profile models a sharp section without flange or web taper.
+            for (int i = 7; i <= 11; i++)
+                if (!profEnt.IsNullParameter(i) && profEnt.GetReal(i) != 0) return null;
+
+            var tee = new IfcTShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
+                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            {
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(12) : null,
+            };
+            rotation = IfcTransform.Identity;
+            return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre ? tee : null;
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -3614,8 +3864,35 @@ public sealed partial class IfcModel
             double webThickness = profEnt.GetReal(5) ?? 0.0;
             double flangeThickness = profEnt.GetReal(6) ?? 0.0;
             double? filletRadius = profEnt.GetReal(7);
-            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, pos2d, pName);
+            double angle = Math.Atan2(placement.X.Y, placement.X.X);
+            var webPosition = pos2d - IfcUShapeProfileDef.CentreOffset(flangeWidth, angle);
+            rotation = IfcTransform.Identity;
+            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, webPosition, pName)
+            {
+                RotationRadians = angle,
+            };
         }
+
+        if (profEnt.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                ifc2x3 && !profEnt.IsNullParameter(8) && profEnt.GetReal(8) is null ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
+                return null;
+
+            var channel = new IfcCShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
+                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            {
+                CentreOfGravityInX = ifc2x3 ? profEnt.GetReal(8) : null,
+            };
+            rotation = IfcTransform.Identity;
+            return channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidCentre ? channel : null;
+        }
+
+        if (profEnt.Type.Equals("IFCARBITRARYPROFILEDEFWITHVOIDS", StringComparison.OrdinalIgnoreCase))
+            return ParseProfileWithVoids(ctx, profEnt, pName);
 
         return null;
     }
@@ -3773,9 +4050,9 @@ public sealed partial class IfcModel
             if (v > 0) coords.Append(',');
             var pt = vertices[v];
             coords.Append('(')
-                  .Append(StepWriter.Real(pt.X)).Append(',')
-                  .Append(StepWriter.Real(pt.Y)).Append(',')
-                  .Append(StepWriter.Real(pt.Z)).Append(')');
+                  .Append(StepWriter.RealRoundTrip(pt.X)).Append(',')
+                  .Append(StepWriter.RealRoundTrip(pt.Y)).Append(',')
+                  .Append(StepWriter.RealRoundTrip(pt.Z)).Append(')');
         }
 
         int pointListId = w.Add("IFCCARTESIANPOINTLIST3D", $"({coords})");
@@ -3802,7 +4079,7 @@ public sealed partial class IfcModel
             if (pointIds.TryGetValue(index, out int id)) return id;
             var pt = vertices[index];
             return pointIds[index] = w.Add("IFCCARTESIANPOINT",
-                StepWriter.List(StepWriter.Real(pt.X), StepWriter.Real(pt.Y), StepWriter.Real(pt.Z)));
+                StepWriter.List(StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y), StepWriter.RealRoundTrip(pt.Z)));
         }
 
         var faceIds = new List<int>(indices.Count / 3);

@@ -9,6 +9,7 @@ public abstract class IfcProfileDef
 {
     public string? ProfileName { get; set; }
     public string ProfileType { get; set; } = "AREA";
+    internal virtual bool HasVoids => false;
 
     /// <summary>
     /// Computes the 2D boundary points of the profile in its local coordinate system.
@@ -50,6 +51,64 @@ public sealed class IfcRectangleProfileDef : IfcProfileDef
     }
 }
 
+/// <summary>An IFC rounded rectangle with four equal-radius corners and a local 2D placement.</summary>
+public sealed class IfcRoundedRectangleProfileDef : IfcProfileDef
+{
+    public double XDim { get; set; }
+    public double YDim { get; set; }
+    public double RoundingRadius { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Rotation of the local X axis around the profile centre, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidDimensions =>
+        double.IsFinite(XDim) && double.IsFinite(YDim) &&
+        RoundingRadius > 0 && RoundingRadius <= Math.Min(XDim, YDim) * 0.5;
+
+    internal bool HasValidPlacement =>
+        double.IsFinite(Position.X) && double.IsFinite(Position.Y) && double.IsFinite(RotationRadians);
+
+    public IfcRoundedRectangleProfileDef() { }
+
+    public IfcRoundedRectangleProfileDef(double xDim, double yDim, double roundingRadius,
+        IfcVector3? position = null, string? name = null, double rotationRadians = 0)
+    {
+        XDim = xDim;
+        YDim = yDim;
+        RoundingRadius = roundingRadius;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        if (!HasValidDimensions || !HasValidPlacement) return [];
+
+        double radius = RoundingRadius;
+        double x = XDim * 0.5 - radius, y = YDim * 0.5 - radius;
+        (double X, double Y)[] centres = [(x, y), (-x, y), (-x, -y), (x, -y)];
+        int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        var points = new List<IfcVector3>(4 * (perCorner + 1));
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        for (int corner = 0; corner < 4; corner++)
+        {
+            for (int k = 0; k <= perCorner; k++)
+            {
+                int step = (corner * perCorner + k) % (4 * perCorner);
+                var (arcSin, arcCos) = double.SinCosPi((double)step / (2 * perCorner));
+                double px = centres[corner].X + radius * arcCos;
+                double py = centres[corner].Y + radius * arcSin;
+                var point = new IfcVector3(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
+                // At the maximum radius a straight side can shrink to zero.
+                if (points.Count == 0 || (point != points[^1] && point != points[0]))
+                    points.Add(point);
+            }
+        }
+        return points;
+    }
+}
+
 /// <summary>
 /// A parameterized circular 2D profile defined by radius and an optional center offset.
 /// </summary>
@@ -83,6 +142,70 @@ public sealed class IfcCircleProfileDef : IfcProfileDef
         }
 
         return points;
+    }
+}
+
+/// <summary>A circular tube profile defined by an outer radius, wall thickness and local 2D placement.</summary>
+public sealed class IfcCircleHollowProfileDef : IfcProfileDef
+{
+    public double Radius { get; set; }
+    public double WallThickness { get; set; }
+    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Rotation of the local X axis around the profile centre, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool IsValid => double.IsFinite(Radius) && WallThickness > 0 && WallThickness < Radius &&
+        Radius - WallThickness < Radius && double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
+        double.IsFinite(RotationRadians);
+
+    internal override bool HasVoids => true;
+
+    internal double Area => Math.PI * WallThickness * (Radius + (Radius - WallThickness));
+    internal double Perimeter => Math.Tau * (Radius + (Radius - WallThickness));
+
+    public IfcCircleHollowProfileDef() { }
+
+    public IfcCircleHollowProfileDef(double radius, double wallThickness, IfcVector3? position = null,
+        string? name = null, double rotationRadians = 0)
+    {
+        Radius = radius;
+        WallThickness = wallThickness;
+        Position = position ?? IfcVector3.Zero;
+        ProfileName = name;
+        RotationRadians = rotationRadians;
+    }
+
+    /// <summary>Returns the exterior loop. The inner loop is used separately when extruding the ring.</summary>
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16) =>
+        IsValid ? SampleLoop(Radius, Math.Clamp(segments, 3, 1024)) : [];
+
+    private IfcVector3[] SampleLoop(double radius, int segments)
+    {
+        var points = new IfcVector3[segments];
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        for (int i = 0; i < segments; i++)
+        {
+            var (y, x) = double.SinCosPi(2.0 * i / segments);
+            points[i] = new(Position.X + radius * (x * cos - y * sin),
+                Position.Y + radius * (x * sin + y * cos), 0);
+        }
+        return points;
+    }
+
+    internal IfcArbitraryProfileDefWithVoids.Cap CreateCap(int segments)
+    {
+        int n = Math.Clamp(segments, 64, 1024);
+        var vertices = SampleLoop(Radius, n).Concat(SampleLoop(Radius - WallThickness, n)).ToList();
+        var triangles = new List<int>(6 * n);
+        var edges = new List<(int, int)>(2 * n);
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            triangles.AddRange([i, j, n + j, i, n + j, n + i]);
+            edges.Add((i, j));
+            edges.Add((n + j, n + i));
+        }
+        return new(vertices, triangles, edges, Area, Perimeter);
     }
 }
 
@@ -235,6 +358,17 @@ public sealed class IfcExtrudedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid")
     {
+        if (Profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid
+                ? ExtrudeCap(tube.CreateCap(segments), GetProfileFrame(), Depth, meshName)
+                : IfcMesh.Create(0, meshName, [], []);
+        if (Profile is IfcArbitraryProfileDefWithVoids voided)
+            return ExtrudeVoidedProfile(voided, meshName);
+        if (Profile is IfcRectangleHollowProfileDef hollow)
+            return hollow.TriangulateCap() is { } cap
+                ? ExtrudeCap(cap, GetProfileFrame(), Depth, meshName)
+                : IfcMesh.Create(0, meshName, [], []);
+
         var boundary2D = GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(segments));
         int n = boundary2D.Count;
         if (n < 3)
@@ -282,6 +416,7 @@ public sealed class IfcExtrudedAreaSolid
         // Bottom cap (reversed winding for outward facing normal)
         var bottom2D = boundary2D.Select(p => new Vector2D(p.X, p.Y)).ToList();
         var bottomTris = TriangulatePolygon(bottom2D);
+        if (bottomTris.Count == 0) return IfcMesh.Create(0, meshName, [], []);
         for (int i = 0; i < bottomTris.Count; i += 3)
         {
             // Reverse order for bottom facing outward
@@ -299,6 +434,36 @@ public sealed class IfcExtrudedAreaSolid
         }
 
         return IfcMesh.Create(0, meshName, vertices, indices);
+    }
+
+    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, string meshName)
+    {
+        if (profile.TriangulatedCap is not { } cap)
+            return IfcMesh.Create(0, meshName, [], []);
+
+        return ExtrudeCap(cap, GetProfileFrame(), Depth, meshName);
+    }
+
+    internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth, string meshName)
+    {
+        int n = cap.Vertices.Count;
+        var vertices = new List<IfcVector3>(2 * n);
+        foreach (var p in cap.Vertices)
+            vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
+
+        var offset = frame.Z * depth;
+        for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+
+        var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);
+        for (int i = 0; i < cap.Indices.Count; i += 3)
+        {
+            int a = cap.Indices[i], b = cap.Indices[i + 1], c = cap.Indices[i + 2];
+            faces.AddRange([a, c, b, a + n, b + n, c + n]);
+        }
+        foreach (var (from, to) in cap.BoundaryEdges)
+            faces.AddRange([from, to, to + n, from, to + n, from + n]);
+
+        return IfcMesh.Create(0, meshName, vertices, faces);
     }
 
     internal readonly record struct Vector2D(double X, double Y);
@@ -335,9 +500,17 @@ public sealed class IfcExtrudedAreaSolid
 
         if (n == 4)
         {
-            // Simple quad fan
-            result.Add(0); result.Add(1); result.Add(2);
-            result.Add(0); result.Add(2); result.Add(3);
+            // Opposite triangle windings mean the 0–2 diagonal crosses outside a concave quad.
+            double first = Sign(poly[0], poly[1], poly[2]);
+            double second = Sign(poly[0], poly[2], poly[3]);
+            if ((first < 0 && second > 0) || (first > 0 && second < 0))
+            {
+                result.AddRange([0, 1, 3, 1, 2, 3]);
+            }
+            else
+            {
+                result.AddRange([0, 1, 2, 0, 2, 3]);
+            }
             return result;
         }
 
@@ -347,12 +520,8 @@ public sealed class IfcExtrudedAreaSolid
 
         // Ensure CCW orientation
         double signedArea = 0;
-        for (int i = 0; i < n; i++)
-        {
-            var p1 = poly[i];
-            var p2 = poly[(i + 1) % n];
-            signedArea += (p1.X * p2.Y - p2.X * p1.Y);
-        }
+        for (int i = 1; i + 1 < n; i++)
+            signedArea += Sign(poly[0], poly[i], poly[i + 1]);
         if (signedArea < 0)
         {
             indices.Reverse();
@@ -391,18 +560,13 @@ public sealed class IfcExtrudedAreaSolid
             }
         }
 
-        // Fallback fan if ear-clipping had degeneracies
-        if (indices.Count > 2)
-        {
-            for (int i = 1; i + 1 < indices.Count; i++)
-            {
-                result.Add(indices[0]);
-                result.Add(indices[i]);
-                result.Add(indices[i + 1]);
-            }
-        }
+        if (indices.Count == 2) return result;
 
-        return result;
+        // Retry the whole cap with scale-aware predicates when the absolute tolerance stalls.
+        var vertices = poly.Select(p => new IfcVector3(p.X, p.Y, 0)).ToArray();
+        var ring = Enumerable.Range(0, n).ToArray();
+        if (signedArea < 0) Array.Reverse(ring);
+        return IfcFaceTriangulator.Triangulate(vertices, [new(ring, true)], strictPolygon: true) ?? [];
     }
 
     private static bool IsConvex(Vector2D a, Vector2D b, Vector2D c)
@@ -485,6 +649,9 @@ public sealed class IfcRevolvedAreaSolid
     /// </summary>
     public IfcMesh ToMesh(int profileSegments = 16, int radialSegments = 24, string meshName = "RevolvedSolid")
     {
+        if (Profile.HasVoids)
+            throw new NotSupportedException("Revolving a profile with voids is not supported.");
+
         var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));
         int n = boundary2D.Count;
         if (n < 3)
@@ -715,7 +882,13 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
     public double WebThickness { get; set; }
     public double FlangeThickness { get; set; }
     public double? FilletRadius { get; set; }
+    /// <summary>Midpoint of the back of the web in the swept solid's XY plane.</summary>
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
+    /// <summary>Counterclockwise rotation about <see cref="Position"/>, in radians.</summary>
+    public double RotationRadians { get; set; }
+
+    internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
+        double.IsFinite(RotationRadians);
 
     public IfcUShapeProfileDef() { }
 
@@ -737,24 +910,26 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
         ProfileName = name;
     }
 
+    // IFC2x3 and IFC4 use the bounding-box centre as the profile origin.
+    internal static IfcVector3 CentreOffset(double flangeWidth, double rotationRadians)
+    {
+        var (sin, cos) = Math.SinCos(rotationRadians);
+        double halfWidth = flangeWidth * 0.5;
+        return new(halfWidth * cos, halfWidth * sin, 0);
+    }
+
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
-        double px = Position.X;
-        double py = Position.Y;
-        double hH = Depth * 0.5;
-        double tw = WebThickness;
-        double tf = FlangeThickness;
+        if (!HasValidPlacement) return [];
+        double width = FlangeWidth, y = Depth * 0.5;
+        double tw = WebThickness, tf = FlangeThickness;
+        var (sin, cos) = Math.SinCos(RotationRadians);
 
+        IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
         return
         [
-            new(px, py - hH, 0),
-            new(px + FlangeWidth, py - hH, 0),
-            new(px + FlangeWidth, py - hH + tf, 0),
-            new(px + tw, py - hH + tf, 0),
-            new(px + tw, py + hH - tf, 0),
-            new(px + FlangeWidth, py + hH - tf, 0),
-            new(px + FlangeWidth, py + hH, 0),
-            new(px, py + hH, 0),
+            Point(0, -y), Point(width, -y), Point(width, -y + tf), Point(tw, -y + tf),
+            Point(tw, y - tf), Point(width, y - tf), Point(width, y), Point(0, y),
         ];
     }
 }

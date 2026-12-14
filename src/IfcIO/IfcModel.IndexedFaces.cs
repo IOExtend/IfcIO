@@ -8,7 +8,7 @@ public sealed partial class IfcModel
 {
     private static IfcMesh? ParseTriangulatedFaceSet(GeometryReadContext ctx, StepEntity item, string meshName)
     {
-        var vertices = ReadTessellatedPoints(ctx, item.GetRef(0));
+        var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
 
         string? pointNumberList = item.GetRaw(4);
@@ -34,7 +34,7 @@ public sealed partial class IfcModel
 
     private static IfcMesh? ParsePolygonalFaceSet(GeometryReadContext ctx, StepEntity item, string meshName)
     {
-        var vertices = ReadTessellatedPoints(ctx, item.GetRef(0));
+        var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
         string? pointNumberList = item.GetRaw(3);
         var pointNumbers = ParseStepList(pointNumberList);
@@ -90,23 +90,27 @@ public sealed partial class IfcModel
         }
     }
 
-    private static IfcVector3?[]? ReadTessellatedPoints(GeometryReadContext ctx, int? id)
+    private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false)
     {
         if (id is not int pointListId) return null;
-        if (ctx.TessellatedPointLists.TryGetValue(pointListId, out var cached)) return cached;
         var pointList = ctx.Step.Find(pointListId);
-        if (pointList is null || !pointList.Type.Equals("IFCCARTESIANPOINTLIST3D", StringComparison.OrdinalIgnoreCase)) return null;
+        string type = is2D ? "IFCCARTESIANPOINTLIST2D" : "IFCCARTESIANPOINTLIST3D";
+        if (pointList is null || !pointList.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
+        if (ctx.CartesianPointLists.TryGetValue(pointListId, out var cached)) return cached;
         var tuples = ParseStepList(pointList.GetRaw(0));
         ctx.ChargeVertices(tuples.Count);
         var points = new IfcVector3?[tuples.Count];
+        int dimensions = is2D ? 2 : 3;
         for (int i = 0; i < tuples.Count; i++)
         {
-            var xyz = ParseStepList(tuples[i]);
-            if (xyz.Count == 3 && TryCoordinate(xyz[0], out double x)
-                && TryCoordinate(xyz[1], out double y) && TryCoordinate(xyz[2], out double z))
+            var coordinates = ParseStepList(tuples[i]);
+            double z = 0;
+            if (coordinates.Count == dimensions && TryCoordinate(coordinates[0], out double x)
+                && TryCoordinate(coordinates[1], out double y)
+                && (is2D || TryCoordinate(coordinates[2], out z)))
                 points[i] = new IfcVector3(x, y, z);
         }
-        ctx.TessellatedPointLists.Add(pointListId, points);
+        ctx.CartesianPointLists.Add(pointListId, points);
         return points;
 
         static bool TryCoordinate(string value, out double coordinate) =>

@@ -150,7 +150,38 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 - Version 0.12.0 is a preview. The API can evolve before 1.0.
 - IFC5 (USD/JSON) is not yet supported.
-- Boolean mesh cutting evaluates planar CSG half-spaces; non-planar curved intersections are tessellated.
+- Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
+  `UNION` with a half-space is not evaluated.
+
+Ordinary extrusions of sharp, untapered `IfcTShapeProfileDef` sections retain the web, flange and section
+placement. Sections with nonzero fillets, edge radii or slopes are not imported by this path.
+
+IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
+`IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
+by this path.
+
+Ordinary extrusions support sharp-cornered `IfcRectangleHollowProfileDef` sections. The wall thickness
+and interior opening are preserved, including profile placement and IFC2x3/IFC4 parameterized export where
+the extrusion is represented parametrically. Nonzero corner fillets and revolutions are not supported.
+
+`IfcUShapeProfileDef.Position` locates the midpoint of the back of the web, and `RotationRadians` rotates
+about that point. IFC2x3 and IFC4 read and write convert between this anchor and the section's bounding-box
+centre and preserve the planar rotation. The mesh uses a sharp-sided approximation for radius and slope.
+
+Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
+(up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the
+centerline and thickness without baking the boundary into a closed profile. Curved and
+self-intersecting paths, or thicknesses that fold the offset strip, remain unsupported.
+
+Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
+are rectangles or closed 2D polygonal profiles (optionally with voids) with pairwise disjoint XY bounds.
+IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The
+import is all-or-nothing, supports up to 256 children, and reports invalid placement or direction references
+as skipped items. IFC export writes the resulting mesh with round-trip coordinate precision. Composite Boolean
+operands and revolutions are not supported.
+
+Sharp-cornered lipped C-channel (`IfcCShapeProfileDef`) extrusions retain their opening, lip depths and
+profile placement. Nonzero internal fillets are not supported for these channels.
 
 ## Scope and frozen features
 

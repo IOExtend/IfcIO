@@ -112,7 +112,7 @@ public class CsgImportTests
     }
 
     [Fact]
-    public void Open_BoundedHalfSpace_ReportsWhichOperandWasSkipped()
+    public void Open_BoundedHalfSpace_ClipsOnlyInsideItsBoundaryButCannotBeWritten()
     {
         string ifc = ClippedBeam(15, "IFCPOLYGONALBOUNDEDHALFSPACE(#18,.F.,#17,#24)", """
             #24=IFCPOLYLINE((#5,#25,#26,#27,#5));
@@ -121,9 +121,11 @@ public class CsgImportTests
             #27=IFCCARTESIANPOINT((0.,5.));
             """);
         var model = IfcModel.Open(new StringReader(ifc));
-        string warning = Assert.Single(model.BooleanImportWarnings);
-        Assert.Contains("Boolean #20: skipped second operand (IFCPOLYGONALBOUNDEDHALFSPACE #19)", warning, StringComparison.Ordinal);
-        Assert.Contains(model.Validate().Issues, i => i.RuleId == "IFC_BOOLEAN_IMPORT" && i.Message == warning);
+        Assert.Empty(model.BooleanImportWarnings);
+        // The beam between z = 25 and 100, less the 5 x 5 corner above z = 75.
+        var mesh = Assert.Single(model.AllElements).Mesh!;
+        Assert.Equal(20 * 10 * 75 - 5 * 5 * 25, BooleanOperandTests.Volume(mesh), 1e-6);
+        Assert.True(BooleanOperandTests.IsClosed(mesh));
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
 
@@ -137,14 +139,18 @@ public class CsgImportTests
     }
 
     [Fact]
-    public void Open_NestedSecondOperand_PreservesTreeAndWarnsMeshIsIncomplete()
+    public void Open_NestedSecondOperand_EvaluatesAndPreservesTree()
     {
         string ifc = ClippedBeam(10, "IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#10,#14)")
             .Replace("#20=IFCBOOLEANCLIPPINGRESULT", "#20=IFCBOOLEANRESULT", StringComparison.Ordinal)
             .Replace("'Clipping'", "'CSG'", StringComparison.Ordinal);
 
         var model = IfcModel.Open(new StringReader(ifc));
-        Assert.Contains("not evaluated", Assert.Single(model.BooleanImportWarnings), StringComparison.Ordinal);
+        Assert.Empty(model.BooleanImportWarnings);
+        // The beam less its own part above z = 25.
+        var mesh = Assert.Single(model.AllElements).Mesh!;
+        Assert.Equal(25, mesh.BoundingBox.Max.Z);
+        Assert.Equal(20 * 10 * 25, BooleanOperandTests.Volume(mesh), 1e-6);
         var step = StepReader.Read(new StringReader(model.ToStepString()));
         var result = Assert.Single(step.OfType("IFCBOOLEANRESULT"));
         Assert.Equal(Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT")).Id, result.GetRef(2));
@@ -192,8 +198,12 @@ public class CsgImportTests
             .Replace("#20=IFCBOOLEANCLIPPINGRESULT", "#20=IFCBOOLEANRESULT", StringComparison.Ordinal)
             .Replace("'Clipping'", "'CSG'", StringComparison.Ordinal);
         var model = IfcModel.Open(new StringReader(ifc));
-        Assert.Contains("not evaluated", Assert.Single(model.BooleanImportWarnings), StringComparison.Ordinal);
-        var result = Assert.Single(model.AllElements).BooleanResult!;
+        Assert.Empty(model.BooleanImportWarnings);
+        var beam = Assert.Single(model.AllElements);
+        // The quarter revolution turns away from the beam, below z = 0, so nothing is removed.
+        double volume = BooleanOperandTests.Volume(beam.Mesh!);
+        Assert.Equal(20 * 10 * 100, volume, 1e-6);
+        var result = beam.BooleanResult!;
         Assert.NotNull(result.SecondRevolved);
         Assert.NotNull(result.SecondMesh);
 
@@ -201,6 +211,8 @@ public class CsgImportTests
         var step = StepReader.Read(new StringReader(saved));
         var operand = Assert.Single(step.OfType("IFCREVOLVEDAREASOLID"));
         Assert.Equal(operand.Id, Assert.Single(step.OfType("IFCBOOLEANRESULT")).GetRef(2));
-        Assert.Single(IfcModel.Open(new StringReader(saved)).BooleanImportWarnings);
+        var reopened = IfcModel.Open(new StringReader(saved));
+        Assert.Empty(reopened.BooleanImportWarnings);
+        Assert.Equal(volume, BooleanOperandTests.Volume(Assert.Single(reopened.AllElements).Mesh!), 1e-6);
     }
 }

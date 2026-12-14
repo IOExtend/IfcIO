@@ -6,10 +6,33 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC4 and IFC4X3 import supports straight indexed outer and inner rings in voided area profiles.
+  Indexed arc segments are still reported as unsupported rather than flattened or ignored.
+
+- Boolean import evaluates `DIFFERENCE`, `INTERSECTION` and `UNION` with solid and nested Boolean second operands,
+  and clips with `IfcBoxedHalfSpace` and `IfcPolygonalBoundedHalfSpace` (polyline or straight indexed-curve
+  boundaries). Half-space clips of closed meshes are capped and stay closed. Operations that still cannot be evaluated
+  (open operands, `UNION` with a half-space, arc or composite-curve boundaries) keep the first operand and are reported
+  in `BooleanImportWarnings`. IFC export of polygonal bounded half-spaces is still rejected.
 - `IfcElement.GetCutMesh` subtracts the bodies of an element's openings (`IfcRelVoidsElement`) from its mesh and
   counts the openings it could not subtract. The scene adapter draws hosts with their openings cut and reports an
   `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
   exporters are unchanged.
+
+### Fixed
+
+- IFC STEP output starts directly with `ISO-10303-21;`, without a UTF-8 byte-order mark. This applies to plain
+  files, IFCZIP entries and streams. Reading existing files with a UTF-8 byte-order mark still works.
+- The IDS validator reads the IDS 1.0 `cardinality` attribute of property, material and attribute requirements.
+  `optional` requirements are checked only when the property, material or attribute is present, and `prohibited`
+  requirements fail when it is present (with the given value, if one is specified). Previously only the pre-1.0
+  `minOccurs` attribute was read, so `optional` and `prohibited` requirements were treated as required; pre-1.0
+  `minOccurs`/`maxOccurs` on facets are still read when `cardinality` is absent.
+- The IDS validator applies the specification occurrence given by `minOccurs`/`maxOccurs` on `applicability`. A
+  required specification (the IDS default) now fails when no element is applicable, an optional one passes, and a
+  prohibited one fails for each applicable element without evaluating its requirements.
+- Real-valued IFC properties use the IDS 1.0 tolerance (1e-6 relative plus 1e-6 absolute). Integer properties use
+  exact numeric equality, and identifiers use text comparison.
 
 ## [0.12.0] - 2026-12-07
 

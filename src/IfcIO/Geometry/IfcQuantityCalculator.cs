@@ -83,10 +83,36 @@ public static class IfcQuantityCalculator
     {
         if (profile is null) return 0.0;
 
+        if (profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid ? tube.Area : 0.0;
+
+        if (profile is IfcCenterLineProfileDef strip)
+            return strip.IsValid ? strip.Area : 0.0;
+
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+            return voided.TriangulatedCap?.Area ?? 0.0;
+
+        if (profile is IfcRectangleHollowProfileDef hollow)
+            return hollow.HasValidDimensions
+                ? 2.0 * hollow.WallThickness * (hollow.XDim + hollow.YDim - 2.0 * hollow.WallThickness)
+                : 0.0;
+
         if (profile is IfcRectangleProfileDef rect)
         {
             return Math.Abs(rect.XDim * rect.YDim);
         }
+
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            return rounded.HasValidDimensions
+                ? rounded.XDim * rounded.YDim - (4.0 - Math.PI) * rounded.RoundingRadius * rounded.RoundingRadius
+                : 0.0;
+        }
+
+        if (profile is IfcTShapeProfileDef tee)
+            return tee.HasValidDimensions
+                ? tee.FlangeWidth * tee.FlangeThickness + tee.WebThickness * (tee.Depth - tee.FlangeThickness)
+                : 0.0;
 
         if (profile is IfcCircleProfileDef circle)
         {
@@ -102,6 +128,11 @@ public static class IfcQuantityCalculator
         {
             return (trapezium.BottomXDim + trapezium.TopXDim) / 2 * trapezium.YDim;
         }
+
+        if (profile is IfcCShapeProfileDef channel)
+            return channel.HasValidDimensions
+                ? channel.WallThickness * (channel.Depth + 2.0 * (channel.Width + channel.Girth - 2.0 * channel.WallThickness))
+                : 0.0;
 
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 3) return 0.0;
@@ -125,10 +156,29 @@ public static class IfcQuantityCalculator
     {
         if (profile is null) return 0.0;
 
+        if (profile is IfcCircleHollowProfileDef tube)
+            return tube.IsValid ? tube.Perimeter : 0.0;
+
+        if (profile is IfcArbitraryProfileDefWithVoids voided)
+            return voided.TriangulatedCap?.Perimeter ?? 0.0;
+
+        if (profile is IfcRectangleHollowProfileDef hollow)
+            return hollow.HasValidDimensions ? 4.0 * (hollow.XDim + hollow.YDim - 2.0 * hollow.WallThickness) : 0.0;
+
         if (profile is IfcRectangleProfileDef rect)
         {
             return 2.0 * (Math.Abs(rect.XDim) + Math.Abs(rect.YDim));
         }
+
+        if (profile is IfcRoundedRectangleProfileDef rounded)
+        {
+            return rounded.HasValidDimensions
+                ? 2.0 * (rounded.XDim - 2.0 * rounded.RoundingRadius + rounded.YDim - 2.0 * rounded.RoundingRadius) + 2.0 * Math.PI * rounded.RoundingRadius
+                : 0.0;
+        }
+
+        if (profile is IfcTShapeProfileDef tee)
+            return tee.HasValidDimensions ? 2.0 * (tee.Depth + tee.FlangeWidth) : 0.0;
 
         if (profile is IfcCircleProfileDef circle)
         {
@@ -142,6 +192,11 @@ public static class IfcQuantityCalculator
                 + new IfcVector3(trapezium.TopXOffset, trapezium.YDim, 0).Length
                 + new IfcVector3(rightOffset, trapezium.YDim, 0).Length;
         }
+
+        if (profile is IfcCShapeProfileDef channel)
+            return channel.HasValidDimensions
+                ? 4.0 * (channel.Width + channel.Girth) + 2.0 * channel.Depth - 6.0 * channel.WallThickness
+                : 0.0;
 
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 2) return 0.0;
@@ -183,10 +238,25 @@ public static class IfcQuantityCalculator
             double sideArea = perimeter * solid.Depth;
             totalSurfaceArea = (2.0 * profArea) + sideArea;
 
-            if (solid.Profile is IfcRectangleProfileDef rect)
+            if (solid.Profile is IfcRectangleHollowProfileDef hollow)
+            {
+                length = Math.Max(hollow.XDim, hollow.YDim);
+                width = Math.Min(hollow.XDim, hollow.YDim);
+            }
+            else if (solid.Profile is IfcRectangleProfileDef rect)
             {
                 length = Math.Max(rect.XDim, rect.YDim);
                 width = Math.Min(rect.XDim, rect.YDim);
+            }
+            else if (solid.Profile is IfcRoundedRectangleProfileDef rounded)
+            {
+                length = Math.Max(rounded.XDim, rounded.YDim);
+                width = Math.Min(rounded.XDim, rounded.YDim);
+            }
+            else if (solid.Profile is IfcCircleHollowProfileDef tube)
+            {
+                length = 2.0 * tube.Radius;
+                width = length;
             }
             else if (solid.Profile is IfcCircleProfileDef circle)
             {

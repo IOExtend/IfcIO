@@ -1,4 +1,5 @@
 using System.Text;
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Schema;
@@ -221,6 +222,32 @@ public class SweptSolidTests
         var imported = IfcModel.Open(new StringReader(model.ToStepString()));
         var profile = Assert.IsType<IfcTrapeziumProfileDef>(Assert.Single(imported.AllElements).Solid!.Profile);
         Assert.Equal(offset, profile.Position.X);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, 0, ".CURVE.")]
+    [InlineData(IfcSchema.Ifc4, 2, "#900000")]
+    [InlineData(IfcSchema.Ifc2x3, 2, "$")]
+    [InlineData(IfcSchema.Ifc4, 6, "$")]
+    [InlineData(IfcSchema.Ifc4, 6, "1.E+999")]
+    [InlineData(IfcSchema.Ifc4, 3, "0.")]
+    public void TrapeziumProfile_ReportsInvalidStepProfiles(IfcSchema schema, int field, string token)
+    {
+        var model = IfcModel.Create("Invalid trapezium import", schema);
+        var element = model.AddExtrudedRectangle("Member", 8, 4, 5);
+        element.Solid!.Profile = new IfcTrapeziumProfileDef(8, 3, 4, -2, position: new(2, 0, 0));
+        string step = model.ToStepString();
+        var profile = Assert.Single(StepReader.Read(new StringReader(step)).OfType("IFCTRAPEZIUMPROFILEDEF"));
+        string[] fields = profile.Arguments.ToArray();
+        fields[field] = token;
+        step = step.Replace($"#{profile.Id}={profile.Type}({profile.RawArgs});",
+            $"#{profile.Id}={profile.Type}({string.Join(",", fields)});", StringComparison.Ordinal);
+
+        var imported = IfcModel.Open(new StringReader(step));
+        Assert.Null(Assert.Single(imported.AllElements).Mesh);
+        var warning = Assert.Single(imported.RepresentationImportWarnings);
+        Assert.Equal("IFCTRAPEZIUMPROFILEDEF", warning.SweptProfileType);
+        Assert.Equal(profile.Id, warning.SweptProfileId);
     }
 
     [Theory]

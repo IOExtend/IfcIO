@@ -1818,7 +1818,8 @@ public sealed partial class IfcModel
             radiansPerAngleUnit,
             schema,
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
-            keepParametric: geometryScale == 1.0);
+            keepParametric: geometryScale == 1.0,
+            legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);
@@ -2682,8 +2683,9 @@ public sealed partial class IfcModel
         {
             // CentreOfGravityInX/Y are present only in IFC2x3.
             string centre = ifc2x3 ? ",$,$" : "";
+            var origin = lshape.Position + IfcLShapeProfileDef.CentreOffset(lshape.Width, lshape.Depth);
             return w.Add("IFCLSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(lshape.Position)},{StepWriter.Real(lshape.Depth)},{StepWriter.Real(lshape.Width)},{StepWriter.Real(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
@@ -2843,7 +2845,7 @@ public sealed partial class IfcModel
     /// <summary>State shared while reading product geometry: caches for placements and mapped representations.</summary>
     private sealed class GeometryReadContext(
         StepFile step, Dictionary<int, IfcMaterial> geomToMaterialMap, IfcTransform root, double radiansPerAngleUnit,
-        IfcSchema schema, bool omitUnsupportedPlacements, bool keepParametric)
+        IfcSchema schema, bool omitUnsupportedPlacements, bool keepParametric, bool legacyIfcIoLShapePositionIsCorner)
     {
         public StepFile Step { get; } = step;
         public Dictionary<int, IfcMaterial> GeomToMaterialMap { get; } = geomToMaterialMap;
@@ -2853,6 +2855,7 @@ public sealed partial class IfcModel
         public double RadiansPerAngleUnit { get; } = radiansPerAngleUnit;
         public IfcSchema Schema { get; } = schema;
         public bool OmitUnsupportedPlacements { get; } = omitUnsupportedPlacements;
+        public bool LegacyIfcIoLShapePositionIsCorner { get; } = legacyIfcIoLShapePositionIsCorner;
 
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
@@ -3833,7 +3836,10 @@ public sealed partial class IfcModel
             double width = profEnt.GetReal(4) ?? depth;
             double thickness = profEnt.GetReal(5) ?? 0.0;
             double? filletRadius = profEnt.GetReal(6);
-            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, pos2d, pName);
+            // Standard IFC rotates about the centre. Legacy IfcIO placements and rotations use the corner.
+            var corner = ctx.LegacyIfcIoLShapePositionIsCorner ? pos2d
+                : pos2d - IfcLShapeProfileDef.CentreOffset(width, depth);
+            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
         }
 
         if (profEnt.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

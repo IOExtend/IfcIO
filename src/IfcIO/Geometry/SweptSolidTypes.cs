@@ -780,6 +780,7 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
     public double Width { get; set; }
     public double Thickness { get; set; }
     public double? FilletRadius { get; set; }
+    /// <summary>Outer corner of the angle, where the backs of the two legs meet, in the swept solid's XY plane.</summary>
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
 
     public IfcLShapeProfileDef() { }
@@ -799,6 +800,9 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
         Position = position ?? IfcVector3.Zero;
         ProfileName = name;
     }
+
+    // IFC2x3 and IFC4 place the profile origin at the centre of the bounding box, not at the outer corner.
+    internal static IfcVector3 CentreOffset(double width, double depth) => new(width * 0.5, depth * 0.5, 0);
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {

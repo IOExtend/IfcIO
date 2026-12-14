@@ -178,6 +178,11 @@ Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straig
 centerline and thickness without baking the boundary into a closed profile. Curved and
 self-intersecting paths, or thicknesses that fold the offset strip, remain unsupported.
 
+`IfcLShapeProfileDef.Position` locates the outer corner of the angle. IFC2x3 and IFC4 read and write convert
+between this corner and the section's bounding-box centre, and a placement rotation turns the angle about that
+centre. The mesh uses a sharp-cornered approximation for fillet and edge radii and leg slope. The
+[legacy import option](docs/public-api.md#core-model--hierarchy) preserves the geometry of older IfcIO L-sections.
+
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
 are rectangles or closed 2D polygonal profiles (optionally with voids) with pairwise disjoint XY bounds.
 IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The

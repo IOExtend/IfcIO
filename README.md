@@ -168,6 +168,11 @@ the extrusion is represented parametrically. Nonzero corner fillets and revoluti
 about that point. IFC2x3 and IFC4 read and write convert between this anchor and the section's bounding-box
 centre and preserve the planar rotation. The mesh uses a sharp-sided approximation for radius and slope.
 
+`IfcDerivedProfileDef` can transform a sharp, untapered U-section with a 2D operator, including
+mirroring and unequal scale factors. The derived section is exported as an equivalent closed
+polyline, not as a parametric channel. Other parent types, nested derivations, fillets and flange slopes
+remain unsupported in this path.
+
 Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
 (up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the
 centerline and thickness without baking the boundary into a closed profile. Curved and

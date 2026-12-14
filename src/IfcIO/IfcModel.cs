@@ -3677,6 +3677,9 @@ public sealed partial class IfcModel
         if (profEnt is null) return null;
 
         string pName = profEnt.GetString(1) ?? "Profile";
+        if (profEnt.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            return ParseDerivedChannelProfile(ctx, profEnt, pName);
+
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             int? curveId = profEnt.GetRef(2);

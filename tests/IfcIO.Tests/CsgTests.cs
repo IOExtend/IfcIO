@@ -141,7 +141,7 @@ public sealed class CsgTests
 
         foreach (var profile in new[] { iShape, lShape, uShape, rectangle, circle })
         {
-            if (schema == Schema.IfcSchema.Ifc4 && !translated && profile != uShape)
+            if (schema == Schema.IfcSchema.Ifc4 && !translated && profile != uShape && profile != lShape)
             {
                 Assert.Null(profile.GetRef(2));
                 continue;
@@ -155,6 +155,8 @@ public sealed class CsgTests
             string expectedPosition = translated ? "(5.,-7.)" : "(0.,0.)";
             if (profile == uShape)
                 expectedPosition = translated ? "(45.,-7.)" : "(40.,0.)";
+            if (profile == lShape)
+                expectedPosition = translated ? "(45.,68.)" : "(40.,75.)";
             Assert.Equal(expectedPosition, point.GetRaw(0));
         }
     }

@@ -21,6 +21,10 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- `IfcLShapeProfileDef` sections are placed with their bounding-box centre on the IFC profile position, as IFC2x3
+  and IFC4 define it, and rotate about it. Previously imported angles were shifted by half their width and depth,
+  and exported angles were written with their outer corner as the profile position. The public `Position` still
+  locates the outer corner.
 - IFC STEP output starts directly with `ISO-10303-21;`, without a UTF-8 byte-order mark. This applies to plain
   files, IFCZIP entries and streams. Reading existing files with a UTF-8 byte-order mark still works.
 - The IDS validator reads the IDS 1.0 `cardinality` attribute of property, material and attribute requirements.

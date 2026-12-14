@@ -2682,8 +2682,9 @@ public sealed partial class IfcModel
         {
             // CentreOfGravityInX/Y are present only in IFC2x3.
             string centre = ifc2x3 ? ",$,$" : "";
+            var origin = lshape.Position + IfcLShapeProfileDef.CentreOffset(lshape.Width, lshape.Depth);
             return w.Add("IFCLSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(lshape.Position)},{StepWriter.Real(lshape.Depth)},{StepWriter.Real(lshape.Width)},{StepWriter.Real(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.Real(lshape.Depth)},{StepWriter.Real(lshape.Width)},{StepWriter.Real(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
@@ -3830,7 +3831,9 @@ public sealed partial class IfcModel
             double width = profEnt.GetReal(4) ?? depth;
             double thickness = profEnt.GetReal(5) ?? 0.0;
             double? filletRadius = profEnt.GetReal(6);
-            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, pos2d, pName);
+            // The IFC position is the bounding-box centre; the profile rotation already turns about it.
+            var corner = pos2d - IfcLShapeProfileDef.CentreOffset(width, depth);
+            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
         }
 
         if (profEnt.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

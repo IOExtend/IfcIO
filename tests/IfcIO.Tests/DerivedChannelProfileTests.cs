@@ -10,11 +10,14 @@ namespace IfcIO.Tests;
 public class DerivedChannelProfileTests
 {
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void DerivedChannel_MirrorsTheAlreadyPlacedParentAndPreservesItsBodyOnWrite(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, "(0.,5.)")]
+    [InlineData(IfcSchema.Ifc4, "(0.,5.)")]
+    [InlineData(IfcSchema.Ifc2x3, "(-1.,1.E-13)")]
+    [InlineData(IfcSchema.Ifc4, "(-1.,1.E-13)")]
+    public void DerivedChannel_MirrorsTheAlreadyPlacedParentAndPreservesItsBodyOnWrite(IfcSchema schema, string axis2)
     {
-        string step = ModelWithDerivedChannel(schema, "IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,2.)");
+        string step = ModelWithDerivedChannel(schema, "IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,2.)")
+            .Replace("#90004=IFCDIRECTION((0.,5.));", $"#90004=IFCDIRECTION({axis2});", StringComparison.Ordinal);
         var model = IfcModel.Open(new StringReader(step));
 
         Assert.Empty(model.RepresentationImportWarnings);
@@ -51,7 +54,7 @@ public class DerivedChannelProfileTests
     }
 
     [Theory]
-    [InlineData("IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90003,#90002,$)", 90000, 0)]
+    [InlineData("IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#99999,#90002,$)", 90000, 0)]
     [InlineData("IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,0.)", 90000, 0)]
     [InlineData("IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,$)", 90001, 0)]
     [InlineData("IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,$)", 90000, 0.5)]

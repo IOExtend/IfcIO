@@ -32,14 +32,8 @@ public sealed partial class IfcModel
         // IfcBaseAxis: axis 1 determines X when present, axis 2 selects the sense of Y.
         var x = axis1 ?? (axis2 is { } yOnly ? new IfcVector3(yOnly.Y, -yOnly.X, 0) : IfcVector3.UnitX);
         var y = new IfcVector3(-x.Y, x.X, 0);
-        bool mirror = false;
-        if (axis2 is { } yAxis)
-        {
-            double alignment = IfcVector3.Dot(y, yAxis);
-            if (Math.Abs(alignment) < 1e-12) return null;
-            mirror = alignment < 0;
-            if (mirror) y = y * -1;
-        }
+        bool mirror = axis2 is { } yAxis && IfcVector3.Dot(y, yAxis) < 0;
+        if (mirror) y = y * -1;
 
         double sx = op.IsNullParameter(3) ? 1 : op.GetReal(3) ?? double.NaN;
         double sy = !nonUniform || op.IsNullParameter(4) ? sx : op.GetReal(4) ?? double.NaN;

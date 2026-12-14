@@ -2637,6 +2637,17 @@ public sealed partial class IfcModel
 
             return w.Add("IFCELLIPSEPROFILEDEF", $".AREA.,{StepWriter.Str(ellipse.ProfileName)},{Placement(ellipse.Position, ellipse.RotationRadians)},{StepWriter.RealRoundTrip(ellipse.SemiAxis1)},{StepWriter.RealRoundTrip(ellipse.SemiAxis2)}");
         }
+        if (profile is IfcTrapeziumProfileDef trapezium)
+        {
+            if (!trapezium.HasValidDimensions)
+                throw new InvalidDataException("Trapezium profile dimensions must be positive finite numbers.");
+            if (!trapezium.HasValidPlacement)
+                throw new InvalidDataException("Trapezium profile offset and placement must be finite.");
+
+            string position = Placement(trapezium.Position, trapezium.RotationRadians, exactOffset: true);
+            return w.Add("IFCTRAPEZIUMPROFILEDEF", $".AREA.,{StepWriter.Str(trapezium.ProfileName)},{position},{StepWriter.RealRoundTrip(trapezium.BottomXDim)},{StepWriter.RealRoundTrip(trapezium.TopXDim)},{StepWriter.RealRoundTrip(trapezium.YDim)},{StepWriter.RealRoundTrip(trapezium.TopXOffset)}");
+        }
+
         if (profile is IfcCenterLineProfileDef strip)
         {
             if (!strip.IsValid)
@@ -3795,6 +3806,19 @@ public sealed partial class IfcModel
             rotation = IfcTransform.Identity;
             return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
                 Math.Atan2(placement.X.Y, placement.X.X));
+        }
+
+        if (profEnt.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3) ||
+                profEnt.GetReal(6) is not double topOffset)
+                return null;
+
+            var trapezium = new IfcTrapeziumProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+                profEnt.GetReal(5) ?? 0.0, topOffset, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            rotation = IfcTransform.Identity;
+            return trapezium.HasValidDimensions && trapezium.HasValidPlacement ? trapezium : null;
         }
 
         if (profEnt.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

@@ -140,13 +140,16 @@ public static class IfcQuantityCalculator
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 3) return 0.0;
 
-        // Shoelace formula in 2D
+        // Shift to the first vertex before multiplying. Large absolute coordinates can
+        // otherwise round away the area in the difference of two nearly equal products.
+        var origin = pts[0];
+        var previous = pts[1] - origin;
         double area = 0.0;
-        for (int i = 0; i < pts.Count; i++)
+        for (int i = 2; i < pts.Count; i++)
         {
-            var p1 = pts[i];
-            var p2 = pts[(i + 1) % pts.Count];
-            area += (p1.X * p2.Y) - (p2.X * p1.Y);
+            var current = pts[i] - origin;
+            area += previous.X * current.Y - current.X * previous.Y;
+            previous = current;
         }
 
         return Math.Abs(area) * 0.5;

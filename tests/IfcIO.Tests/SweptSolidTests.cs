@@ -285,6 +285,39 @@ public class SweptSolidTests
         Assert.Equal(16, mesh.TriangleCount);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0, false)]
+    [InlineData(IfcSchema.Ifc2x3, 1e9, false)]
+    [InlineData(IfcSchema.Ifc4, 0, true)]
+    [InlineData(IfcSchema.Ifc4, 1e9, true)]
+    public void PolygonProfileQuantities_AreIndependentOfOffsetAndWinding(
+        IfcSchema schema, double offset, bool reverse)
+    {
+        IfcVector3[] outline = [new(0, 0, 0), new(6, 0, 0), new(6, 2, 0), new(2, 2, 0), new(2, 5, 0), new(0, 5, 0)];
+        if (reverse) Array.Reverse(outline);
+        var points = outline.Select(p => p + new IfcVector3(offset, -offset, 0)).ToArray();
+        var model = IfcModel.Create("Slab quantities", schema);
+        var slab = model.AddExtrudedCircle("Slab", 1, 4, ifcType: "IFCSLAB");
+        slab.Solid!.Profile = new IfcArbitraryClosedProfileDef(points);
+        Check(slab, points);
+
+        using var input = new StringReader(model.ToStepString());
+        var imported = IfcModel.Open(input);
+        Check(Assert.Single(imported.AllElements, e => e.Name == "Slab"), points);
+
+        static void Check(IfcElement slab, IfcVector3[] expected)
+        {
+            var profile = Assert.IsType<IfcArbitraryClosedProfileDef>(slab.Solid!.Profile);
+            var boundary = profile.GetBoundaryPoints();
+            Assert.Equal<IfcVector3>(expected, boundary);
+            Assert.Equal(18, IfcQuantityCalculator.ComputeProfileArea(profile));
+            Assert.Equal(22, IfcQuantityCalculator.ComputeProfilePerimeter(profile));
+            var quantities = IfcQuantityCalculator.CalculateBaseQuantities(slab);
+            Assert.Equal(18, quantities.GetArea("GrossArea"));
+            Assert.Equal(72, quantities.GetVolume("GrossVolume"));
+        }
+    }
+
     [Fact]
     public void SweptSolid_RoundtripsThroughStepSerialization()
     {

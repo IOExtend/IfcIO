@@ -135,7 +135,7 @@ public class RevolvedSolidTests
         AssertTopology(element.GetEffectiveMesh()!, fullTurn, angle);
 
         string step = model.ToStepString();
-        if (fullTurn && unit == IfcPlaneAngleUnit.Degree)
+        if (unit == IfcPlaneAngleUnit.Degree)
         {
             const string degreeFactor = "0.017453292519943278";
             Assert.Contains(degreeFactor, step, StringComparison.Ordinal);

@@ -3210,9 +3210,11 @@ public sealed partial class IfcModel
         double angle = Math.Tau;
         if (ent.GetReal(3) is double fileAngle)
         {
-            // Some IFC writers store the degree factor with decimal rounding. An explicit 360° is still a full turn.
-            if (fileAngle != 360 || !IsDegreeFactor(ctx.RadiansPerAngleUnit))
-                angle = fileAngle * ctx.RadiansPerAngleUnit;
+            // Near a full turn, a rounded degree factor can turn a small gap into an overlap.
+            double offset = fileAngle - 360.0;
+            angle = Math.Abs(offset) <= 360.0 * 1e-6 && IsDegreeFactor(ctx.RadiansPerAngleUnit)
+                ? Math.Tau + offset * ctx.RadiansPerAngleUnit
+                : fileAngle * ctx.RadiansPerAngleUnit;
         }
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
         if (profile.HasVoids) return null;

@@ -42,6 +42,27 @@ public class ZShapeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0, 5, 12, 9)]
+    [InlineData(IfcSchema.Ifc2x3, Math.PI / 2, 8, 15, 12)]
+    [InlineData(IfcSchema.Ifc4, 0, 8, 15, 12)]
+    [InlineData(IfcSchema.Ifc4, Math.PI / 2, 5, 12, 9)]
+    public void ZSection_BaseQuantitiesUseOverallDimensionsAfterRoundTrip(
+        IfcSchema schema, double rotation, double flangeWidth, double expectedLength, double expectedWidth)
+    {
+        var model = IfcModel.Create("Z-section quantities", schema);
+        var element = model.AddExtrudedRectangle("Zed", 1, 1, 5);
+        element.Solid!.Profile = new IfcZShapeProfileDef(12, flangeWidth, 1, 2, rotationRadians: rotation);
+
+        var imported = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(imported.RepresentationImportWarnings);
+        var actual = Assert.Single(imported.AllElements);
+        Assert.IsType<IfcZShapeProfileDef>(actual.Solid?.Profile);
+        var quantities = IfcQuantityCalculator.CalculateBaseQuantities(actual);
+        Assert.Equal(expectedLength, quantities.GetLength("Length"));
+        Assert.Equal(expectedWidth, quantities.GetLength("Width"));
+    }
+
+    [Theory]
     [InlineData("0.25,$")]
     [InlineData("$,0.25")]
     [InlineData("$,.T.")]

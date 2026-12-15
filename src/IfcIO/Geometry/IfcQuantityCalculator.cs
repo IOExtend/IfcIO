@@ -281,6 +281,12 @@ public static class IfcQuantityCalculator
                 length = Math.Max(xExtent, trapezium.YDim);
                 width = Math.Min(xExtent, trapezium.YDim);
             }
+            else if (solid.Profile is IfcZShapeProfileDef zed && zed.HasValidDimensions)
+            {
+                double xExtent = zed.FlangeWidth + (zed.FlangeWidth - zed.WebThickness);
+                length = Math.Max(xExtent, zed.Depth);
+                width = Math.Min(xExtent, zed.Depth);
+            }
             else
             {
                 length = Math.Sqrt(profArea);

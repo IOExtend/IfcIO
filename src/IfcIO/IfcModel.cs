@@ -1659,6 +1659,9 @@ public sealed partial class IfcModel
         model.AngleUnit = IsDegreeFactor(radiansPerAngleUnit) ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
         if (options?.LegacyIfcIoRevolvedAnglesInRadians == true)
             radiansPerAngleUnit = 1.0;
+        else if (model.AngleUnit == IfcPlaneAngleUnit.Degree)
+            // Recognized degrees use one continuous conversion, including at 360°.
+            radiansPerAngleUnit = Math.PI / 180.0;
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -2856,11 +2859,13 @@ public sealed partial class IfcModel
             StepWriter.RealRoundTrip(directionRatios.Y), StepWriter.RealRoundTrip(directionRatios.Z)));
         int axisPlacementId = w.Add("IFCAXIS1PLACEMENT", $"{StepWriter.Ref(axisLocPtId)},{StepWriter.Ref(axisDirId)}");
 
-        double angle = solid.Angle;
-        if (AngleUnit == IfcPlaneAngleUnit.Degree)
-            angle = solid.IsFullRevolution ? 360.0 : solid.Angle * (180.0 / Math.PI);
+        bool fullTurn = solid.IsFullRevolution;
+        double angle = AngleUnit == IfcPlaneAngleUnit.Degree
+            ? (fullTurn ? 360.0 : solid.Angle * (180.0 / Math.PI))
+            : (fullTurn ? Math.Tau : solid.Angle);
         // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
-        string angleText = Math.Abs(solid.Angle - Math.Tau) < 1e-4 ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
+        string angleText = fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
+            ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
         if (angle > 0 && angleText == "0.")
             angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);
         return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
@@ -3209,15 +3214,7 @@ public sealed partial class IfcModel
             return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
         }
 
-        double angle = Math.Tau;
-        if (ent.GetReal(3) is double fileAngle)
-        {
-            // Near a full turn, a rounded degree factor can turn a small gap into an overlap.
-            double offset = fileAngle - 360.0;
-            angle = Math.Abs(offset) <= 360.0 * 1e-6 && IsDegreeFactor(ctx.RadiansPerAngleUnit)
-                ? Math.Tau + offset * ctx.RadiansPerAngleUnit
-                : fileAngle * ctx.RadiansPerAngleUnit;
-        }
+        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
         if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)

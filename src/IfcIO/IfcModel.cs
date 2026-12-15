@@ -2856,7 +2856,9 @@ public sealed partial class IfcModel
             StepWriter.RealRoundTrip(directionRatios.Y), StepWriter.RealRoundTrip(directionRatios.Z)));
         int axisPlacementId = w.Add("IFCAXIS1PLACEMENT", $"{StepWriter.Ref(axisLocPtId)},{StepWriter.Ref(axisDirId)}");
 
-        double angle = AngleUnit == IfcPlaneAngleUnit.Degree ? solid.Angle * (180.0 / Math.PI) : solid.Angle;
+        double angle = solid.Angle;
+        if (AngleUnit == IfcPlaneAngleUnit.Degree)
+            angle = solid.IsFullRevolution ? 360.0 : solid.Angle * (180.0 / Math.PI);
         // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
         string angleText = Math.Abs(solid.Angle - Math.Tau) < 1e-4 ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
         if (angle > 0 && angleText == "0.")

@@ -654,6 +654,9 @@ public sealed class IfcRevolvedAreaSolid
     /// <summary>Sweep angle in radians, regardless of the model's IFC plane angle unit.</summary>
     public double Angle { get; set; } = 2.0 * Math.PI;
 
+    // Only absorb floating-point conversion noise, not a real gap between end faces.
+    internal bool IsFullRevolution => Math.Abs(Angle - Math.Tau) <= 8 * (Math.BitIncrement(Math.Tau) - Math.Tau);
+
     public IfcRevolvedAreaSolid(IfcProfileDef profile, double angle = 2.0 * Math.PI, IfcVector3? position = null, IfcAxis1Placement? axis = null)
     {
         Profile = profile ?? throw new ArgumentNullException(nameof(profile));
@@ -678,9 +681,7 @@ public sealed class IfcRevolvedAreaSolid
         }
 
         int m = Math.Max(3, radialSegments);
-        // Only absorb floating-point conversion noise, not a real gap between end faces.
-        double fullTurnTolerance = 8 * (Math.BitIncrement(Math.Tau) - Math.Tau);
-        bool isFullRevolution = Math.Abs(Angle - Math.Tau) <= fullTurnTolerance;
+        bool isFullRevolution = IsFullRevolution;
         int ringCount = isFullRevolution ? m : m + 1;
         double angleStep = (isFullRevolution ? Math.Tau : Angle) / m;
 

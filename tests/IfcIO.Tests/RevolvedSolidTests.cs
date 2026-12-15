@@ -152,6 +152,28 @@ public class RevolvedSolidTests
         }
     }
 
+    [Theory]
+    [InlineData(7, true)]
+    [InlineData(8, true)]
+    [InlineData(9, false)]
+    public void RevolvedSolid_DegreeRoundTripPreservesFullTurnTolerance(int ulpsBelowTurn, bool fullTurn)
+    {
+        double angle = Math.Tau - ulpsBelowTurn * (Math.BitIncrement(Math.Tau) - Math.Tau);
+        var model = IfcModel.Create("Full turn boundary", IfcSchema.Ifc4);
+        model.AngleUnit = IfcPlaneAngleUnit.Degree;
+        var profile = new IfcRectangleProfileDef(2, 4, position: new IfcVector3(1, 0, 0));
+        var element = model.AddRevolvedSolid("Turn", profile, angle: angle,
+            axis: new(IfcVector3.Zero, IfcVector3.UnitY));
+        AssertTopology(element.GetEffectiveMesh()!, fullTurn, angle);
+
+        string step = model.ToStepString();
+        var imported = Assert.Single(IfcModel.Open(new StringReader(step)).AllElements);
+        var solid = Assert.IsType<IfcRevolvedAreaSolid>(imported.RevolvedSolid);
+        if (fullTurn) Assert.Equal(Math.Tau, solid.Angle);
+        else Assert.True(solid.Angle < Math.Tau);
+        AssertTopology(imported.Mesh!, fullTurn, angle);
+    }
+
     private static void AssertTopology(IfcMesh mesh, bool fullTurn, double angle, double volumeFactor = 8)
     {
         const int segments = 24;

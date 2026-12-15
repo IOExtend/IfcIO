@@ -612,8 +612,20 @@ public sealed class IfcExtrudedAreaSolid
 /// </summary>
 public sealed class IfcAxis1Placement
 {
+    private IfcVector3 _axis = IfcVector3.UnitZ;
+
     public IfcVector3 Location { get; set; } = IfcVector3.Zero;
-    public IfcVector3 Axis { get; set; } = IfcVector3.UnitZ;
+    public IfcVector3 Axis
+    {
+        get => _axis;
+        set
+        {
+            _axis = value;
+            DirectionRatios = value;
+        }
+    }
+
+    internal IfcVector3 DirectionRatios { get; private set; } = IfcVector3.UnitZ;
 
     public IfcAxis1Placement() { }
 
@@ -621,6 +633,12 @@ public sealed class IfcAxis1Placement
     {
         Location = location;
         Axis = axis;
+    }
+
+    internal IfcAxis1Placement(IfcVector3 location, IfcVector3 axis, IfcVector3 directionRatios)
+        : this(location, axis)
+    {
+        DirectionRatios = directionRatios;
     }
 }
 
@@ -665,9 +683,19 @@ public sealed class IfcRevolvedAreaSolid
         double angleStep = Angle / m;
 
         // Axis line
-        var axisDirection = Axis.Axis;
-        var axisDir = axisDirection.Normalized();
+        var axisDirection = Axis.DirectionRatios;
+        var axisDir = Axis.Axis.Normalized();
         if (axisDir.Length < 1e-6) axisDirection = axisDir = IfcVector3.UnitZ;
+
+        // Scale the original ratios by a power of two to keep the cross product in range
+        // without changing their relative precision.
+        double maxRatio = Math.Max(Math.Abs(axisDirection.X), Math.Max(Math.Abs(axisDirection.Y), Math.Abs(axisDirection.Z)));
+        if (maxRatio > 0 && double.IsFinite(maxRatio))
+        {
+            int shift = -Math.ILogB(maxRatio);
+            axisDirection = new(Math.ScaleB(axisDirection.X, shift), Math.ScaleB(axisDirection.Y, shift),
+                Math.ScaleB(axisDirection.Z, shift));
+        }
         var axisLoc = Axis.Location;
 
         var basePoints = new List<IfcVector3>(n);
@@ -685,7 +713,7 @@ public sealed class IfcRevolvedAreaSolid
         for (int i = 0; i < n; i++)
         {
             var offset = basePoints[i] - axisLoc;
-            // Use the input direction for this exact test, before normalisation can round it.
+            // The normalized direction can round a stationary vertex off the axis.
             extraRingOffsets[i] = IfcVector3.Cross(axisDirection, offset) == IfcVector3.Zero ? -1 : extraRingSize++;
             var tangent = IfcVector3.Cross(axisDir, offset);
             // The sweep can start on either side of the profile plane. Match its winding to the motion.

@@ -678,9 +678,11 @@ public sealed class IfcRevolvedAreaSolid
         }
 
         int m = Math.Max(3, radialSegments);
-        bool isFullRevolution = Math.Abs(Angle - 2.0 * Math.PI) < 1e-4;
+        // Only absorb floating-point conversion noise, not a real gap between end faces.
+        double fullTurnTolerance = 8 * (Math.BitIncrement(Math.Tau) - Math.Tau);
+        bool isFullRevolution = Math.Abs(Angle - Math.Tau) <= fullTurnTolerance;
         int ringCount = isFullRevolution ? m : m + 1;
-        double angleStep = Angle / m;
+        double angleStep = (isFullRevolution ? Math.Tau : Angle) / m;
 
         // Axis line
         var axisDirection = Axis.DirectionRatios;

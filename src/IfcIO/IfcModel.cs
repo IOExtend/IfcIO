@@ -1656,9 +1656,7 @@ public sealed partial class IfcModel
             if (knownUnit is null) geometryScale = fileMetresPerUnit.Value;
         }
         double radiansPerAngleUnit = ParseProjectUnitFactor(step, assignment, ".PLANEANGLEUNIT.") ?? 1.0;
-        const double radiansPerDegree = Math.PI / 180.0;
-        model.AngleUnit = Math.Abs(radiansPerAngleUnit - radiansPerDegree) <= radiansPerDegree * 1e-6
-            ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
+        model.AngleUnit = IsDegreeFactor(radiansPerAngleUnit) ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
         if (options?.LegacyIfcIoRevolvedAnglesInRadians == true)
             radiansPerAngleUnit = 1.0;
 
@@ -2859,7 +2857,8 @@ public sealed partial class IfcModel
         int axisPlacementId = w.Add("IFCAXIS1PLACEMENT", $"{StepWriter.Ref(axisLocPtId)},{StepWriter.Ref(axisDirId)}");
 
         double angle = AngleUnit == IfcPlaneAngleUnit.Degree ? solid.Angle * (180.0 / Math.PI) : solid.Angle;
-        string angleText = StepWriter.Real(angle);
+        // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
+        string angleText = Math.Abs(solid.Angle - Math.Tau) < 1e-4 ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
         if (angle > 0 && angleText == "0.")
             angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);
         return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
@@ -3208,7 +3207,13 @@ public sealed partial class IfcModel
             return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
         }
 
-        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
+        double angle = Math.Tau;
+        if (ent.GetReal(3) is double fileAngle)
+        {
+            // Some IFC writers store the degree factor with decimal rounding. An explicit 360° is still a full turn.
+            if (fileAngle != 360 || !IsDegreeFactor(ctx.RadiansPerAngleUnit))
+                angle = fileAngle * ctx.RadiansPerAngleUnit;
+        }
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
         if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
@@ -3427,6 +3432,12 @@ public sealed partial class IfcModel
         int factor = w.Add("IFCMEASUREWITHUNIT", $"IFCLENGTHMEASURE({StepWriter.Real(unit.MetresPerUnit())}),{StepWriter.Ref(metre)}");
         string name = unit == IfcLengthUnit.Foot ? "FOOT" : "INCH";
         return w.Add("IFCCONVERSIONBASEDUNIT", $"{StepWriter.Ref(dimensions)},.LENGTHUNIT.,'{name}',{StepWriter.Ref(factor)}");
+    }
+
+    private static bool IsDegreeFactor(double radiansPerAngleUnit)
+    {
+        const double radiansPerDegree = Math.PI / 180.0;
+        return Math.Abs(radiansPerAngleUnit - radiansPerDegree) <= radiansPerDegree * 1e-6;
     }
 
     private static int WritePlaneAngleUnit(StepWriter w, IfcPlaneAngleUnit unit)

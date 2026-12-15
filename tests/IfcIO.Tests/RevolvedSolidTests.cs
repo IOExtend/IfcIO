@@ -118,6 +118,40 @@ public class RevolvedSolidTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcPlaneAngleUnit.Degree, false)]
+    [InlineData(IfcSchema.Ifc4, IfcPlaneAngleUnit.Radian, false)]
+    [InlineData(IfcSchema.Ifc2x3, IfcPlaneAngleUnit.Radian, true)]
+    [InlineData(IfcSchema.Ifc4, IfcPlaneAngleUnit.Degree, true)]
+    public void RevolvedSolid_FullAndNearlyFullTurnsKeepTheirTopology(
+        IfcSchema schema, IfcPlaneAngleUnit unit, bool fullTurn)
+    {
+        double angle = fullTurn ? Math.Tau : Math.Tau - 2e-8;
+        var model = IfcModel.Create("Turn with measurable gap", schema);
+        model.AngleUnit = unit;
+        var profile = new IfcRectangleProfileDef(2, 4, position: new IfcVector3(1, 0, 0));
+        var element = model.AddRevolvedSolid("Turn", profile, angle: angle,
+            axis: new(IfcVector3.Zero, IfcVector3.UnitY));
+        AssertTopology(element.GetEffectiveMesh()!, fullTurn, angle);
+
+        string step = model.ToStepString();
+        if (fullTurn && unit == IfcPlaneAngleUnit.Degree)
+        {
+            const string degreeFactor = "0.017453292519943278";
+            Assert.Contains(degreeFactor, step, StringComparison.Ordinal);
+            step = step.Replace(degreeFactor, "0.017453293", StringComparison.Ordinal);
+        }
+        var imported = Assert.Single(IfcModel.Open(new StringReader(step)).AllElements);
+        var solid = Assert.IsType<IfcRevolvedAreaSolid>(imported.RevolvedSolid);
+        Assert.InRange(Math.Abs(angle - solid.Angle), 0, 1e-14);
+        AssertTopology(imported.Mesh!, fullTurn, angle);
+        if (!fullTurn)
+        {
+            // A point on the second cut face must not be snapped back onto the first one.
+            Assert.Contains(imported.Mesh!.Vertices, p => p.X > 1.999 && Math.Abs(p.Z - 4e-8) < 1e-12);
+        }
+    }
+
     private static void AssertTopology(IfcMesh mesh, bool fullTurn, double angle, double volumeFactor = 8)
     {
         const int segments = 24;

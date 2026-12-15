@@ -2853,7 +2853,9 @@ public sealed partial class IfcModel
         // The authored axis is absolute; IFC expresses it relative to Position.
         var axisLocation = solid.Axis.Location - solid.Position;
         int axisLocPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(axisLocation.X), StepWriter.Real(axisLocation.Y), StepWriter.Real(axisLocation.Z)));
-        int axisDirId = WriteDirection(w, solid.Axis.Axis);
+        var directionRatios = solid.Axis.DirectionRatios;
+        int axisDirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealRoundTrip(directionRatios.X),
+            StepWriter.RealRoundTrip(directionRatios.Y), StepWriter.RealRoundTrip(directionRatios.Z)));
         int axisPlacementId = w.Add("IFCAXIS1PLACEMENT", $"{StepWriter.Ref(axisLocPtId)},{StepWriter.Ref(axisDirId)}");
 
         double angle = AngleUnit == IfcPlaneAngleUnit.Degree ? solid.Angle * (180.0 / Math.PI) : solid.Angle;
@@ -3940,8 +3942,10 @@ public sealed partial class IfcModel
         int? dirId = ent.GetRef(1);
 
         var loc = ParseCoordinates(step.Find(locId));
-        var dir = ParseOptionalDirection(step, dirId) ?? IfcVector3.UnitZ;
-        return new IfcAxis1Placement(loc, dir);
+        var directionRatios = ParseCoordinates(step.Find(dirId));
+        return NormalizeDirection(directionRatios) is { } dir
+            ? new IfcAxis1Placement(loc, dir, directionRatios)
+            : new IfcAxis1Placement(loc, IfcVector3.UnitZ);
     }
 
     private static List<IfcVector3> ParsePolylinePoints(StepFile step, int? curveId)

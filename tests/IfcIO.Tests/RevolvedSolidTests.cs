@@ -43,6 +43,112 @@ public class RevolvedSolidTests
         Assert.Equal(0, mesh.Indices.Count % 3);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    public void RevolvedSolid_ProfileEdgeOnAxis_RoundTripsAsClosedNondegenerateMesh(
+        IfcSchema schema, bool fullTurn, bool reverseAxis)
+    {
+        var model = IfcModel.Create("Axis-touching revolution", schema);
+        // The profile covers x = [0, 2] and y = [-2, 2]; the inner edge lies on the Y axis.
+        var profile = new IfcRectangleProfileDef(2, 4, position: new IfcVector3(1, 0, 0));
+        double angle = fullTurn ? Math.Tau : Math.PI / 2;
+        var axis = new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY * (reverseAxis ? -1 : 1));
+        var element = model.AddRevolvedSolid("Circular sector", profile, angle: angle, axis: axis);
+
+        AssertTopology(element.GetEffectiveMesh()!, fullTurn, angle);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var imported = Assert.Single(reopened.AllElements);
+        Assert.NotNull(imported.RevolvedSolid);
+        AssertTopology(imported.Mesh!, fullTurn, angle);
+    }
+
+    [Fact]
+    public void RevolvedSolid_ProfileEdgeNearAxis_IsNotWeldedToIt()
+    {
+        var profile = new IfcRectangleProfileDef(2, 4, position: new IfcVector3(1 + 1e-8, 0, 0));
+        var solid = new IfcRevolvedAreaSolid(profile, axis: new(IfcVector3.Zero, IfcVector3.UnitY));
+        var mesh = solid.ToMesh();
+        Assert.Equal(96, mesh.Vertices.Count);
+        Assert.Equal(192, mesh.TriangleCount);
+    }
+
+    [Fact]
+    public void RevolvedSolid_ObliqueAxis_ReusesItsStationaryVertices()
+    {
+        var origin = new IfcVector3(7, 11, 0);
+        var direction = new IfcVector3(5, 7, 0);
+        var radial = new IfcVector3(7, -5, 0);
+        var profile = new IfcArbitraryClosedProfileDef([origin, origin + radial, origin + radial + direction, origin + direction]);
+        var solid = new IfcRevolvedAreaSolid(profile, axis: new(origin, direction));
+        var mesh = solid.ToMesh();
+        Assert.Equal(50, mesh.Vertices.Count);
+        Assert.Equal(96, mesh.TriangleCount);
+        Assert.Single(mesh.Vertices, p => p == origin);
+        Assert.Single(mesh.Vertices, p => p == origin + direction);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void RevolvedSolid_ObliqueAxis_PreservesTopologyAcrossStepRoundTrips(IfcSchema schema, bool fullTurn)
+    {
+        var direction = new IfcVector3(1, 3, 0);
+        var radial = new IfcVector3(3, -1, 0);
+        var profile = new IfcArbitraryClosedProfileDef([IfcVector3.Zero, radial, radial + direction, direction]);
+        double angle = fullTurn ? Math.Tau : Math.PI / 2;
+        var model = IfcModel.Create("Oblique axis", schema);
+        model.AddRevolvedSolid("Sector", profile, angle: angle, axis: new IfcAxis1Placement(IfcVector3.Zero, direction));
+
+        double volumeFactor = 0.5 * IfcVector3.Dot(radial, radial) * direction.Length;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            model = IfcModel.Open(new StringReader(model.ToStepString()));
+            Assert.Empty(model.RepresentationImportWarnings);
+            var element = Assert.Single(model.AllElements);
+            var solid = Assert.IsType<IfcRevolvedAreaSolid>(element.RevolvedSolid);
+            Assert.Equal(1.0, solid.Axis.Axis.Length, 12);
+            var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+            AssertTopology(mesh, fullTurn, angle, volumeFactor);
+            Assert.Single(mesh.Vertices, point => point == direction);
+        }
+    }
+
+    private static void AssertTopology(IfcMesh mesh, bool fullTurn, double angle, double volumeFactor = 8)
+    {
+        const int segments = 24;
+        Assert.Equal(fullTurn ? 50 : 52, mesh.Vertices.Count);
+        Assert.Equal(fullTurn ? 96 : 100, mesh.TriangleCount);
+        var edges = new Dictionary<(int, int), (int Uses, int Orientation)>();
+        double volume = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+            var va = mesh.Vertices[a];
+            var vb = mesh.Vertices[b];
+            var vc = mesh.Vertices[c];
+            Assert.True(IfcVector3.Cross(vb - va, vc - va).Length > 1e-8);
+            volume += IfcVector3.Dot(va, IfcVector3.Cross(vb, vc)) / 6;
+            AddEdge(a, b);
+            AddEdge(b, c);
+            AddEdge(c, a);
+        }
+
+        Assert.All(edges.Values, value => Assert.Equal((2, 0), value));
+        Assert.Equal(volumeFactor * segments * Math.Sin(angle / segments), volume, 4);
+
+        void AddEdge(int a, int b)
+        {
+            var key = a < b ? (a, b) : (b, a);
+            var (uses, orientation) = edges.GetValueOrDefault(key);
+            edges[key] = (uses + 1, orientation + (a < b ? 1 : -1));
+        }
+    }
+
     [Fact]
     public void RevolvedSolid_StepRoundtrip_PreservesGeometryAndSolid()
     {

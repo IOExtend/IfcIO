@@ -24,6 +24,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Revolved solids whose profile touches the rotation axis reuse stationary vertices and omit collapsed side triangles.
+
 - Profile area and extrusion quantities no longer lose precision from large offsets in polygon coordinates.
 
 - `IfcLShapeProfileDef` sections are placed with their bounding-box centre on the IFC profile position, as IFC2x3

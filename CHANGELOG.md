@@ -24,6 +24,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Profile area and extrusion quantities no longer lose precision from large offsets in polygon coordinates.
+
 - `IfcLShapeProfileDef` sections are placed with their bounding-box centre on the IFC profile position, as IFC2x3
   and IFC4 define it, and rotate about it. Previously imported angles were shifted by half their width and depth,
   and exported angles were written with their outer corner as the profile position. The public `Position` still

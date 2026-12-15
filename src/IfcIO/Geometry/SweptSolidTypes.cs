@@ -665,8 +665,9 @@ public sealed class IfcRevolvedAreaSolid
         double angleStep = Angle / m;
 
         // Axis line
-        var axisDir = Axis.Axis.Normalized();
-        if (axisDir.Length < 1e-6) axisDir = IfcVector3.UnitZ;
+        var axisDirection = Axis.Axis;
+        var axisDir = axisDirection.Normalized();
+        if (axisDir.Length < 1e-6) axisDirection = axisDir = IfcVector3.UnitZ;
         var axisLoc = Axis.Location;
 
         var basePoints = new List<IfcVector3>(n);
@@ -676,16 +677,36 @@ public sealed class IfcRevolvedAreaSolid
             basePoints.Add(Position + new IfcVector3(p.X, p.Y, 0));
         }
 
-        // The sweep can start on either side of the XY profile plane. Match the winding to its motion.
+        // A profile may touch the axis; each stationary point needs only one vertex.
+        // Keep genuinely off-axis points, even when their sweep radius is small.
+        var extraRingOffsets = new int[n];
+        int extraRingSize = 0;
         double normalVelocity = 0;
-        foreach (var point in basePoints)
+        for (int i = 0; i < n; i++)
         {
-            double velocity = IfcVector3.Cross(axisDir, point - axisLoc).Z;
-            if (Math.Abs(velocity) > Math.Abs(normalVelocity)) normalVelocity = velocity;
+            var offset = basePoints[i] - axisLoc;
+            // Use the input direction for this exact test, before normalisation can round it.
+            extraRingOffsets[i] = IfcVector3.Cross(axisDirection, offset) == IfcVector3.Zero ? -1 : extraRingSize++;
+            var tangent = IfcVector3.Cross(axisDir, offset);
+            // The sweep can start on either side of the profile plane. Match its winding to the motion.
+            if (Math.Abs(tangent.Z) > Math.Abs(normalVelocity)) normalVelocity = tangent.Z;
         }
 
-        var vertices = new List<IfcVector3>(ringCount * n);
+        var vertices = new List<IfcVector3>(n + (ringCount - 1) * extraRingSize);
         var indices = new List<int>();
+
+        int VertexIndex(int ring, int i) => ring == 0 || extraRingOffsets[i] < 0
+            ? i
+            : n + (ring - 1) * extraRingSize + extraRingOffsets[i];
+
+        void AddSideTriangle(int a, int b, int c)
+        {
+            // A quad collapses to a triangle at one stationary edge endpoint, or to a line at two.
+            if (a == b || b == c || c == a) return;
+            indices.Add(a);
+            indices.Add(b);
+            indices.Add(c);
+        }
 
         // Generate rotated rings
         for (int j = 0; j < ringCount; j++)
@@ -697,6 +718,12 @@ public sealed class IfcRevolvedAreaSolid
             for (int i = 0; i < n; i++)
             {
                 var pt = basePoints[i];
+                if (extraRingOffsets[i] < 0)
+                {
+                    if (j == 0) vertices.Add(pt);
+                    continue;
+                }
+
                 var r = pt - axisLoc;
                 // Rodrigues' rotation formula
                 var rRot = (r * cosT) + (IfcVector3.Cross(axisDir, r) * sinT) + (axisDir * IfcVector3.Dot(axisDir, r) * (1.0 - cosT));
@@ -708,25 +735,16 @@ public sealed class IfcRevolvedAreaSolid
         for (int j = 0; j < m; j++)
         {
             int nextJ = isFullRevolution ? (j + 1) % m : j + 1;
-            int ringOffsetA = j * n;
-            int ringOffsetB = nextJ * n;
-
             for (int i = 0; i < n; i++)
             {
                 int nextI = (i + 1) % n;
+                int a0 = VertexIndex(j, i);
+                int a1 = VertexIndex(j, nextI);
+                int b0 = VertexIndex(nextJ, i);
+                int b1 = VertexIndex(nextJ, nextI);
 
-                int a0 = ringOffsetA + i;
-                int a1 = ringOffsetA + nextI;
-                int b0 = ringOffsetB + i;
-                int b1 = ringOffsetB + nextI;
-
-                indices.Add(a0);
-                indices.Add(a1);
-                indices.Add(b1);
-
-                indices.Add(a0);
-                indices.Add(b1);
-                indices.Add(b0);
+                AddSideTriangle(a0, a1, b1);
+                AddSideTriangle(a0, b1, b0);
             }
         }
 
@@ -745,12 +763,11 @@ public sealed class IfcRevolvedAreaSolid
             }
 
             // End cap at ring m (facing forwards)
-            int lastRingOffset = m * n;
             for (int k = 0; k < capTris.Count; k += 3)
             {
-                indices.Add(lastRingOffset + capTris[k]);
-                indices.Add(lastRingOffset + capTris[k + 1]);
-                indices.Add(lastRingOffset + capTris[k + 2]);
+                indices.Add(VertexIndex(m, capTris[k]));
+                indices.Add(VertexIndex(m, capTris[k + 1]));
+                indices.Add(VertexIndex(m, capTris[k + 2]));
             }
         }
 

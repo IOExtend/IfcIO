@@ -654,8 +654,12 @@ public sealed class IfcRevolvedAreaSolid
     /// <summary>Sweep angle in radians, regardless of the model's IFC plane angle unit.</summary>
     public double Angle { get; set; } = 2.0 * Math.PI;
 
-    // Only absorb floating-point conversion noise, not a real gap between end faces.
-    internal bool IsFullRevolution => Math.Abs(Angle - Math.Tau) <= 8 * (Math.BitIncrement(Math.Tau) - Math.Tau);
+    internal const double MaxToleratedAngle = Math.Tau + 1e-4;
+
+    // Do not erase gaps below a turn. Above it, keep the existing validation allowance
+    // for rounded-up values without generating a second pass over the first sector.
+    internal bool IsFullRevolution =>
+        Angle >= Math.Tau - 8 * (Math.BitIncrement(Math.Tau) - Math.Tau) && Angle <= MaxToleratedAngle;
 
     public IfcRevolvedAreaSolid(IfcProfileDef profile, double angle = 2.0 * Math.PI, IfcVector3? position = null, IfcAxis1Placement? axis = null)
     {

@@ -397,7 +397,7 @@ public static class IfcValidator
 
     private static void ValidateRevolvedSolid(IfcRevolvedAreaSolid solid, string entityName, List<IfcValidationIssue> issues)
     {
-        if (solid.Angle <= 0 || !double.IsFinite(solid.Angle) || solid.Angle > 2.0 * Math.PI + 1e-4)
+        if (solid.Angle <= 0 || !double.IsFinite(solid.Angle) || solid.Angle > IfcRevolvedAreaSolid.MaxToleratedAngle)
         {
             issues.Add(new IfcValidationIssue
             {

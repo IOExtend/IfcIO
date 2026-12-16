@@ -1647,7 +1647,7 @@ public sealed partial class IfcModel
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.
         var assignment = step.Find(projectEntity?.GetRef(8)) ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
-        double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.");
+        double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.", out _);
         double geometryScale = 1.0;
         if (fileMetresPerUnit.HasValue)
         {
@@ -1655,12 +1655,15 @@ public sealed partial class IfcModel
             model.LengthUnit = knownUnit ?? IfcLengthUnit.Metre;
             if (knownUnit is null) geometryScale = fileMetresPerUnit.Value;
         }
-        double radiansPerAngleUnit = ParseProjectUnitFactor(step, assignment, ".PLANEANGLEUNIT.") ?? 1.0;
-        const double radiansPerDegree = Math.PI / 180.0;
-        model.AngleUnit = Math.Abs(radiansPerAngleUnit - radiansPerDegree) <= radiansPerDegree * 1e-6
-            ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
+        double radiansPerAngleUnit = ParseProjectUnitFactor(step, assignment, ".PLANEANGLEUNIT.", out var angleUnit) ?? 1.0;
+        bool isDegree = IsDegreeFactor(radiansPerAngleUnit)
+            && string.Equals(angleUnit?.GetString(2)?.Trim(), "DEGREE", StringComparison.OrdinalIgnoreCase);
+        model.AngleUnit = isDegree ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
         if (options?.LegacyIfcIoRevolvedAnglesInRadians == true)
             radiansPerAngleUnit = 1.0;
+        else if (isDegree)
+            // Recognized degrees use one continuous conversion, including at 360°.
+            radiansPerAngleUnit = Math.PI / 180.0;
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -2858,8 +2861,13 @@ public sealed partial class IfcModel
             StepWriter.RealRoundTrip(directionRatios.Y), StepWriter.RealRoundTrip(directionRatios.Z)));
         int axisPlacementId = w.Add("IFCAXIS1PLACEMENT", $"{StepWriter.Ref(axisLocPtId)},{StepWriter.Ref(axisDirId)}");
 
-        double angle = AngleUnit == IfcPlaneAngleUnit.Degree ? solid.Angle * (180.0 / Math.PI) : solid.Angle;
-        string angleText = StepWriter.Real(angle);
+        bool fullTurn = solid.IsFullRevolution;
+        double angle = AngleUnit == IfcPlaneAngleUnit.Degree
+            ? (fullTurn ? 360.0 : solid.Angle * (180.0 / Math.PI))
+            : (fullTurn ? Math.Tau : solid.Angle);
+        // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
+        string angleText = fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
+            ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
         if (angle > 0 && angleText == "0.")
             angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);
         return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
@@ -3208,7 +3216,7 @@ public sealed partial class IfcModel
             return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
         }
 
-        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : 2.0 * Math.PI;
+        double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
         var axis = ParseAxis1Placement(step, ent.GetRef(2));
         if (profile.HasVoids) return null;
         if (position.IsTranslationOnly && profileRotation.IsIdentity)
@@ -3429,6 +3437,12 @@ public sealed partial class IfcModel
         return w.Add("IFCCONVERSIONBASEDUNIT", $"{StepWriter.Ref(dimensions)},.LENGTHUNIT.,'{name}',{StepWriter.Ref(factor)}");
     }
 
+    private static bool IsDegreeFactor(double radiansPerAngleUnit)
+    {
+        const double radiansPerDegree = Math.PI / 180.0;
+        return Math.Abs(radiansPerAngleUnit - radiansPerDegree) <= radiansPerDegree * 1e-6;
+    }
+
     private static int WritePlaneAngleUnit(StepWriter w, IfcPlaneAngleUnit unit)
     {
         int radianId = w.Add("IFCSIUNIT", "*,.PLANEANGLEUNIT.,$,.RADIAN.");
@@ -3441,9 +3455,9 @@ public sealed partial class IfcModel
     }
 
     /// <summary>Metres or radians per project length or plane angle unit. Null when absent or unrecognised.</summary>
-    private static double? ParseProjectUnitFactor(StepFile step, StepEntity? assignment, string unitType)
+    private static double? ParseProjectUnitFactor(StepFile step, StepEntity? assignment, string unitType, out StepEntity? unit)
     {
-        var unit = assignment?.GetRefList(0)
+        unit = assignment?.GetRefList(0)
             .Select(id => step.Find(id))
             .FirstOrDefault(u => string.Equals(u?.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase));
         return PositiveUnitFactor(step, unit, unitType);

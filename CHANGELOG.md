@@ -24,6 +24,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Nearly complete revolutions retain their cut faces; STEP export preserves the angle precision near a full turn.
+
 - Revolved solids whose profile touches the rotation axis reuse stationary vertices and omit collapsed side triangles.
   STEP import and export preserve the direction ratios used to identify contact with oblique axes.
 

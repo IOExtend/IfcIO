@@ -1647,7 +1647,7 @@ public sealed partial class IfcModel
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.
         var assignment = step.Find(projectEntity?.GetRef(8)) ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
-        double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.");
+        double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.", out _);
         double geometryScale = 1.0;
         if (fileMetresPerUnit.HasValue)
         {
@@ -1655,11 +1655,13 @@ public sealed partial class IfcModel
             model.LengthUnit = knownUnit ?? IfcLengthUnit.Metre;
             if (knownUnit is null) geometryScale = fileMetresPerUnit.Value;
         }
-        double radiansPerAngleUnit = ParseProjectUnitFactor(step, assignment, ".PLANEANGLEUNIT.") ?? 1.0;
-        model.AngleUnit = IsDegreeFactor(radiansPerAngleUnit) ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
+        double radiansPerAngleUnit = ParseProjectUnitFactor(step, assignment, ".PLANEANGLEUNIT.", out var angleUnit) ?? 1.0;
+        bool isDegree = IsDegreeFactor(radiansPerAngleUnit)
+            && string.Equals(angleUnit?.GetString(2)?.Trim(), "DEGREE", StringComparison.OrdinalIgnoreCase);
+        model.AngleUnit = isDegree ? IfcPlaneAngleUnit.Degree : IfcPlaneAngleUnit.Radian;
         if (options?.LegacyIfcIoRevolvedAnglesInRadians == true)
             radiansPerAngleUnit = 1.0;
-        else if (model.AngleUnit == IfcPlaneAngleUnit.Degree)
+        else if (isDegree)
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
@@ -3453,9 +3455,9 @@ public sealed partial class IfcModel
     }
 
     /// <summary>Metres or radians per project length or plane angle unit. Null when absent or unrecognised.</summary>
-    private static double? ParseProjectUnitFactor(StepFile step, StepEntity? assignment, string unitType)
+    private static double? ParseProjectUnitFactor(StepFile step, StepEntity? assignment, string unitType, out StepEntity? unit)
     {
-        var unit = assignment?.GetRefList(0)
+        unit = assignment?.GetRefList(0)
             .Select(id => step.Find(id))
             .FirstOrDefault(u => string.Equals(u?.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase));
         return PositiveUnitFactor(step, unit, unitType);

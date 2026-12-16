@@ -1,12 +1,15 @@
 using System.Diagnostics;
 using IfcIO.Geometry;
+using IfcIO.Measure;
 using IfcIO.Model;
 
 namespace IfcIO.Clash;
 
 /// <summary>
 /// High-performance 3D geometric clash detection and interference analysis engine for IFC models.
-/// Performs broad-phase bounding box pruning and narrow-phase exact triangle-to-triangle collision tests.
+/// Performs broad-phase bounding box pruning, then the test of <see cref="IfcClashOptions.ClashType"/> on the triangles:
+/// <see cref="IfcClashType.Hard"/> finds intersecting triangles, <see cref="IfcClashType.Clearance"/> finds surfaces
+/// closer than <see cref="IfcClashOptions.Tolerance"/> and <see cref="IfcClashType.Duplicates"/> finds identical meshes.
 /// </summary>
 public static class IfcClashDetector
 {
@@ -19,6 +22,7 @@ public static class IfcClashDetector
         ArgumentNullException.ThrowIfNull(modelB);
 
         options ??= new IfcClashOptions();
+        ValidateClashType(options.ClashType);
         var sw = Stopwatch.StartNew();
 
         var report = new IfcClashReport
@@ -69,17 +73,10 @@ public static class IfcClashDetector
                     continue;
                 }
 
-                // Narrow phase: triangle-to-triangle intersection test
-                if (CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance))
+                // Narrow phase: the test of the requested clash type on the triangles
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
                 {
-                    report.Clashes.Add(new IfcClashResult
-                    {
-                        ElementA = elemA,
-                        ElementB = elemB,
-                        ClashPoint = clashPoint,
-                        Distance = distance,
-                        ClashType = options.ClashType,
-                    });
+                    report.Clashes.Add(clash);
                 }
             }
         }
@@ -96,6 +93,7 @@ public static class IfcClashDetector
     {
         ArgumentNullException.ThrowIfNull(model);
         options ??= new IfcClashOptions();
+        ValidateClashType(options.ClashType);
         var sw = Stopwatch.StartNew();
 
         var report = new IfcClashReport
@@ -144,16 +142,9 @@ public static class IfcClashDetector
                     continue;
                 }
 
-                if (CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance))
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
                 {
-                    report.Clashes.Add(new IfcClashResult
-                    {
-                        ElementA = elemA,
-                        ElementB = elemB,
-                        ClashPoint = clashPoint,
-                        Distance = distance,
-                        ClashType = options.ClashType,
-                    });
+                    report.Clashes.Add(clash);
                 }
             }
         }
@@ -162,6 +153,211 @@ public static class IfcClashDetector
         report.Elapsed = sw.Elapsed;
         return report;
     }
+
+    private static void ValidateClashType(IfcClashType type)
+    {
+        if (!Enum.IsDefined(type))
+        {
+            throw new ArgumentOutOfRangeException(nameof(type), type, "The clash type is not Hard, Clearance or Duplicates.");
+        }
+    }
+
+    /// <summary>Runs the narrow phase of one clash type on a pair whose boxes, enlarged by the tolerance, overlap.</summary>
+    private static IfcClashResult? TestPair(IfcElement elemA, IfcMesh meshA, IfcElement elemB, IfcMesh meshB,
+        IfcClashType type, double tolerance)
+    {
+        switch (type)
+        {
+            case IfcClashType.Clearance:
+                // Touching or intersecting surfaces are within any clearance; they report a gap of zero.
+                if (CheckMeshIntersection(meshA, meshB, out var contact, out _))
+                {
+                    return Result(contact, 0.0);
+                }
+                var (midpoint, gap) = MinimumGap(meshA, meshB, tolerance);
+                return gap <= tolerance ? Result(midpoint, gap) : null;
+
+            case IfcClashType.Duplicates:
+                return AreDuplicates(meshA, meshB, tolerance) ? Result(Center(meshA.BoundingBox), 0.0) : null;
+
+            default:
+                return CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance)
+                    ? Result(clashPoint, distance)
+                    : null;
+        }
+
+        IfcClashResult Result(IfcVector3 point, double distance) => new()
+        {
+            ElementA = elemA,
+            ElementB = elemB,
+            ClashPoint = point,
+            Distance = distance,
+            ClashType = type,
+        };
+    }
+
+    /// <summary>
+    /// Returns the shortest distance between the surfaces of two meshes and the midpoint of that gap, looking only for
+    /// gaps up to <paramref name="limit"/>. When there is none, the distance is positive infinity.
+    /// </summary>
+    private static (IfcVector3 Midpoint, double Distance) MinimumGap(IfcMesh meshA, IfcMesh meshB, double limit)
+    {
+        var vertsA = meshA.Vertices;
+        var idxA = meshA.Indices;
+        var vertsB = meshB.Vertices;
+        var idxB = meshB.Indices;
+        int triCountA = idxA.Count / 3;
+        int triCountB = idxB.Count / 3;
+
+        var boxesB = new IfcBoundingBox[triCountB];
+        for (int j = 0; j < triCountB; j++)
+        {
+            boxesB[j] = TriangleBox(vertsB[idxB[j * 3]], vertsB[idxB[j * 3 + 1]], vertsB[idxB[j * 3 + 2]]);
+        }
+
+        double best = double.PositiveInfinity;
+        var midpoint = IfcVector3.Zero;
+        for (int i = 0; i < triCountA; i++)
+        {
+            var a0 = vertsA[idxA[i * 3]];
+            var a1 = vertsA[idxA[i * 3 + 1]];
+            var a2 = vertsA[idxA[i * 3 + 2]];
+            var boxA = TriangleBox(a0, a1, a2);
+
+            for (int j = 0; j < triCountB; j++)
+            {
+                // A pair whose boxes are farther apart than the best gap so far, or the limit, cannot improve it.
+                if (BoxGap(boxA, boxesB[j]) > Math.Min(best, limit)) continue;
+
+                var (point, distance) = TriangleGap(a0, a1, a2,
+                    vertsB[idxB[j * 3]], vertsB[idxB[j * 3 + 1]], vertsB[idxB[j * 3 + 2]]);
+                if (distance < best)
+                {
+                    best = distance;
+                    midpoint = point;
+                }
+            }
+        }
+
+        return (midpoint, best);
+    }
+
+    /// <summary>The shortest distance between two triangles that do not intersect, and the midpoint of that gap.</summary>
+    private static (IfcVector3 Midpoint, double Distance) TriangleGap(
+        IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
+        IfcVector3 b0, IfcVector3 b1, IfcVector3 b2)
+    {
+        ReadOnlySpan<IfcVector3> first = [a0, a1, a2];
+        ReadOnlySpan<IfcVector3> second = [b0, b1, b2];
+        double shortest = double.PositiveInfinity;
+        var midpoint = IfcVector3.Zero;
+
+        // For disjoint triangles the minimum lies between a vertex and the other face, or between two edges.
+        for (int i = 0; i < 3; i++)
+        {
+            Consider(first[i], IfcMeasureEngine.ClosestPointOnTriangle(first[i], b0, b1, b2));
+            Consider(IfcMeasureEngine.ClosestPointOnTriangle(second[i], a0, a1, a2), second[i]);
+            for (int j = 0; j < 3; j++)
+            {
+                var (one, two) = ClosestOnSegments(first[i], first[(i + 1) % 3], second[j], second[(j + 1) % 3]);
+                Consider(one, two);
+            }
+        }
+
+        return (midpoint, shortest);
+
+        void Consider(IfcVector3 one, IfcVector3 two)
+        {
+            double distance = (one - two).Length;
+            // A degenerate triangle can give a point that is not a number; it is skipped, and its edges still count.
+            if (!(distance < shortest)) return;
+            shortest = distance;
+            midpoint = (one + two) * 0.5;
+        }
+    }
+
+    /// <summary>Closest points of two segments (Ericson, Real-Time Collision Detection, 5.1.9), degenerate ones included.</summary>
+    private static (IfcVector3 First, IfcVector3 Second) ClosestOnSegments(IfcVector3 p1, IfcVector3 q1, IfcVector3 p2, IfcVector3 q2)
+    {
+        var d1 = q1 - p1;
+        var d2 = q2 - p2;
+        var r = p1 - p2;
+        double a = IfcVector3.Dot(d1, d1);
+        double e = IfcVector3.Dot(d2, d2);
+        double f = IfcVector3.Dot(d2, r);
+        double s, t;
+
+        if (a == 0 && e == 0) return (p1, p2);
+        if (a == 0)
+        {
+            s = 0;
+            t = Math.Clamp(f / e, 0, 1);
+        }
+        else
+        {
+            double c = IfcVector3.Dot(d1, r);
+            if (e == 0)
+            {
+                t = 0;
+                s = Math.Clamp(-c / a, 0, 1);
+            }
+            else
+            {
+                double b = IfcVector3.Dot(d1, d2);
+                double denominator = a * e - b * b;
+                s = denominator > 0 ? Math.Clamp((b * f - c * e) / denominator, 0, 1) : 0;
+                t = (b * s + f) / e;
+                if (t < 0)
+                {
+                    t = 0;
+                    s = Math.Clamp(-c / a, 0, 1);
+                }
+                else if (t > 1)
+                {
+                    t = 1;
+                    s = Math.Clamp((b - c) / a, 0, 1);
+                }
+            }
+        }
+
+        return (p1 + d1 * s, p2 + d2 * t);
+    }
+
+    /// <summary>
+    /// True when both meshes have the same triangles: the same vertex and index counts, the same indices in the same
+    /// order, and each vertex within <paramref name="tolerance"/> of the vertex with the same number in the other mesh.
+    /// </summary>
+    private static bool AreDuplicates(IfcMesh meshA, IfcMesh meshB, double tolerance)
+    {
+        if (meshA.Vertices.Count != meshB.Vertices.Count || meshA.Indices.Count != meshB.Indices.Count) return false;
+
+        for (int i = 0; i < meshA.Indices.Count; i++)
+        {
+            if (meshA.Indices[i] != meshB.Indices[i]) return false;
+        }
+
+        for (int i = 0; i < meshA.Vertices.Count; i++)
+        {
+            if ((meshA.Vertices[i] - meshB.Vertices[i]).Length > tolerance) return false;
+        }
+
+        return true;
+    }
+
+    private static IfcBoundingBox TriangleBox(IfcVector3 a, IfcVector3 b, IfcVector3 c) => new(
+        new IfcVector3(Math.Min(a.X, Math.Min(b.X, c.X)), Math.Min(a.Y, Math.Min(b.Y, c.Y)), Math.Min(a.Z, Math.Min(b.Z, c.Z))),
+        new IfcVector3(Math.Max(a.X, Math.Max(b.X, c.X)), Math.Max(a.Y, Math.Max(b.Y, c.Y)), Math.Max(a.Z, Math.Max(b.Z, c.Z))));
+
+    /// <summary>The distance between two boxes, zero when they overlap; no point of one is closer to the other.</summary>
+    private static double BoxGap(IfcBoundingBox a, IfcBoundingBox b)
+    {
+        double dx = Math.Max(0, Math.Max(a.Min.X - b.Max.X, b.Min.X - a.Max.X));
+        double dy = Math.Max(0, Math.Max(a.Min.Y - b.Max.Y, b.Min.Y - a.Max.Y));
+        double dz = Math.Max(0, Math.Max(a.Min.Z - b.Max.Z, b.Min.Z - a.Max.Z));
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static IfcVector3 Center(IfcBoundingBox box) => (box.Min + box.Max) * 0.5;
 
     private static bool BoxesOverlap(IfcBoundingBox a, IfcBoundingBox b)
     {

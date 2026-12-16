@@ -24,6 +24,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- `IfcClashDetector` runs the `Clearance` and `Duplicates` clash types (#21). They used to run the hard clash
+  test and only copy the type onto the results. `Clearance` reports elements whose surfaces are at most
+  `IfcClashOptions.Tolerance` apart, with the gap as `Distance` (zero when they touch or intersect) and its midpoint as
+  `ClashPoint`. `Duplicates` reports elements with the same mesh, each vertex within the tolerance. Clash reports and
+  BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
+  `IfcClashType` value is rejected.
+
 - Nearly complete revolutions retain their cut faces; STEP export preserves the angle precision near a full turn.
 
 - Revolved solids whose profile touches the rotation axis reuse stationary vertices and omit collapsed side triangles.

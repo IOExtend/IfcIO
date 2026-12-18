@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using IfcIO.Geometry;
 using IfcIO.Model;
 
@@ -60,23 +61,7 @@ public static class IfcClashGrouper
         var ds = new DisjointSet(n);
         double distSqThreshold = clusterDistance * clusterDistance;
 
-        for (int i = 0; i < n; i++)
-        {
-            var ptA = report.Clashes[i].ClashPoint;
-            for (int j = i + 1; j < n; j++)
-            {
-                var ptB = report.Clashes[j].ClashPoint;
-                double dx = ptA.X - ptB.X;
-                double dy = ptA.Y - ptB.Y;
-                double dz = ptA.Z - ptB.Z;
-                double dSq = dx * dx + dy * dy + dz * dz;
-
-                if (dSq <= distSqThreshold)
-                {
-                    ds.Union(i, j);
-                }
-            }
-        }
+        UnionNearbyClashes(report.Clashes, ds, distSqThreshold);
 
         var clusters = new Dictionary<int, List<IfcClashResult>>();
         for (int i = 0; i < n; i++)
@@ -117,6 +102,94 @@ public static class IfcClashGrouper
 
         report.Clashes.RemoveAll(toRemoveFromClashes.Contains);
         return groupsCreated;
+    }
+
+    /// <summary>
+    /// Unions every pair of clashes whose points satisfy <c>dx*dx + dy*dy + dz*dz &lt;= <paramref name="distSqThreshold"/></c>,
+    /// evaluated with the same floating-point expression as the original all-pairs loop, so the resulting
+    /// components are identical to it.
+    /// </summary>
+    /// <remarks>
+    /// The points are stored in an <see cref="AabbTree"/> as zero-size boxes and each point queries the box
+    /// around it with a radius slightly larger than the cluster distance. That box is a superset of the
+    /// matching pairs: if the rounded squared distance is at most the threshold, then each |dx| is at most
+    /// <c>sqrt(threshold)</c> up to a few ulp, or below 1e-150 when <c>dx*dx</c> underflows, and rounding to
+    /// nearest is monotone, so the stored point also passes the query's <c>a - r &lt;= b &lt;= a + r</c> test. The exact
+    /// squared distance is then computed for each candidate. Which pairs are unioned, and in which order,
+    /// does not change the components, and the groups depend only on the components.
+    /// </remarks>
+    private static void UnionNearbyClashes(List<IfcClashResult> clashes, DisjointSet ds, double distSqThreshold)
+    {
+        // A NaN threshold (a NaN cluster distance) is never satisfied.
+        if (double.IsNaN(distSqThreshold)) return;
+
+        int n = clashes.Count;
+
+        // An infinite threshold (an infinite cluster distance, or one whose square overflows) is satisfied by
+        // every pair whose squared distance is not NaN, including infinite points, so no radius bounds the
+        // candidates. This degenerate parameter keeps the all-pairs loop.
+        if (double.IsPositiveInfinity(distSqThreshold))
+        {
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (SquaredDistance(clashes[i].ClashPoint, clashes[j].ClashPoint) <= distSqThreshold)
+                    {
+                        ds.Union(i, j);
+                    }
+                }
+            }
+            return;
+        }
+
+        // A point with a non-finite coordinate has a squared distance of NaN or +infinity to every other
+        // point, which is never at most a finite threshold, so only finite points go into the tree.
+        var ids = new List<int>(n);
+        var boxes = new List<IfcBoundingBox>(n);
+        for (int i = 0; i < n; i++)
+        {
+            var p = clashes[i].ClashPoint;
+            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)) continue;
+            ids.Add(i);
+            boxes.Add(new IfcBoundingBox(p, p));
+        }
+
+        var tree = AabbTree.Build(CollectionsMarshal.AsSpan(ids), CollectionsMarshal.AsSpan(boxes));
+
+        // The floor keeps a zero or underflowing threshold from shrinking the radius below the
+        // distances for which dx*dx still rounds to zero.
+        double radius = Math.Max(Math.Sqrt(distSqThreshold) * (1.0 + 1e-9), 1e-140);
+        var candidates = new List<int>();
+
+        for (int k = 0; k < ids.Count; k++)
+        {
+            int i = ids[k];
+            var ptA = clashes[i].ClashPoint;
+
+            candidates.Clear();
+            tree.Query(boxes[k], radius, candidates);
+
+            foreach (int j in candidates)
+            {
+                // Pairs are only considered as (i, j) with i < j, and a pair that is already in one
+                // component cannot change the result.
+                if (j <= i || ds.Find(i) == ds.Find(j)) continue;
+
+                if (SquaredDistance(ptA, clashes[j].ClashPoint) <= distSqThreshold)
+                {
+                    ds.Union(i, j);
+                }
+            }
+        }
+    }
+
+    private static double SquaredDistance(IfcVector3 ptA, IfcVector3 ptB)
+    {
+        double dx = ptA.X - ptB.X;
+        double dy = ptA.Y - ptB.Y;
+        double dz = ptA.Z - ptB.Z;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /// <summary>

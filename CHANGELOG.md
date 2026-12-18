@@ -22,6 +22,19 @@ All notable changes to the `IfcIO` library are documented in this file.
   `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
   exporters are unchanged.
 
+### Changed
+
+- Clash detection and proximity grouping use an AABB tree instead of comparing every pair, with identical results:
+  the same clashes in the same order, with the same clash points, distances and groups.
+  `IfcClashDetector.DetectClashes` (both overloads) queries a tree of the element boxes,
+  `IfcClashDetector.CheckMeshIntersection` queries a tree of the triangles of the second mesh, and
+  `IfcClashGrouper.GroupByProximity` queries a tree of the clash points. Only malformed input behaves differently:
+  a filter that throws (for example `ExcludeSameType` on an element with a null `IfcType`) is no longer
+  evaluated for pairs whose boxes do not overlap, and a second mesh with an out-of-range triangle index throws when
+  its triangles are indexed, not when the all-pairs loop first reaches the index. An infinite squared cluster distance
+  keeps the all-pairs loop in `GroupByProximity`, and one cluster in which every clash is within the cluster distance
+  of every other still costs O(n²). `tools/ClashBenchmark` measures the phases against the old all-pairs code.
+
 ### Fixed
 
 - Nearly complete revolutions retain their cut faces; STEP export preserves the angle precision near a full turn.

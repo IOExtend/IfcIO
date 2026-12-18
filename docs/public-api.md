@@ -152,7 +152,7 @@ of circular hollow profiles as unsupported.
 
 | Type | Description |
 |---|---|
-| `IfcClashDetector` | Checks candidate element pairs with axis-aligned bounding boxes, then tests triangles for intersection. It does not use a spatial index. |
+| `IfcClashDetector` | Finds candidate element pairs by querying an AABB tree of the element bounding boxes, then tests triangles for intersection. |
 | `IfcDiffEngine` | Revision comparison engine detecting added, deleted, and modified IFC elements and geometry shifts. |
 | `IfcValidator` | Runs the implemented model validation rules and structural checks on parsed STEP records. It is not a complete IFC schema conformance validator. |
 | `BcfZipExporter` | Reads and writes buildingSMART BCF 2.1 issue archives. |

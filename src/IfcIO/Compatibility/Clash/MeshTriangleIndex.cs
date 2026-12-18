@@ -539,7 +539,7 @@ internal sealed class MeshTriangleIndex
 internal sealed class MeshTriangleIndexCache
 {
     /// <summary>
-    /// The default number of triangles kept: about 75 MB for meshes without a tree (72 bytes of vertices per
+    /// The default number of triangles kept: about 150 MB for meshes without a tree (72 bytes of vertices per
     /// triangle) and about 250 MB when every mesh has one.
     /// </summary>
     public const int DefaultTriangleBudget = 2_000_000;

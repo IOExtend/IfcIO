@@ -219,15 +219,8 @@ public static class IfcClashDetector
     public static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, out IfcVector3 clashPoint, out double distance)
     {
         // The result is the first triangle pair (i, j), in A-major order, for which TrianglesIntersect is true;
-        // the index of B only skips pairs that cannot intersect.
-        if (meshA.Indices.Count / 3 == 0)
-        {
-            clashPoint = IfcVector3.Zero;
-            distance = 0.0;
-            return false;
-        }
-
-        return MeshTriangleIndex.Build(meshB).FindFirstIntersection(meshA, out clashPoint, out distance);
+        // small pairs are compared directly, and an index of B only skips pairs that cannot intersect.
+        return MeshTriangleIndex.CheckMeshIntersection(meshA, meshB, null, out clashPoint, out distance);
     }
 
     /// <summary>
@@ -236,14 +229,7 @@ public static class IfcClashDetector
     /// </summary>
     internal static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, MeshTriangleIndexCache cache, out IfcVector3 clashPoint, out double distance)
     {
-        if (meshA.Indices.Count / 3 == 0)
-        {
-            clashPoint = IfcVector3.Zero;
-            distance = 0.0;
-            return false;
-        }
-
-        return cache.Get(meshB).FindFirstIntersection(meshA, out clashPoint, out distance);
+        return MeshTriangleIndex.CheckMeshIntersection(meshA, meshB, cache, out clashPoint, out distance);
     }
 
     /// <summary>

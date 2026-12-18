@@ -120,6 +120,13 @@ public sealed class ClashNarrowPhaseEquivalenceTests
         cache ??= new MeshTriangleIndexCache();
         bool cached = IfcClashDetector.CheckMeshIntersection(a, b, cache, out var cachedPoint, out double cachedDistance);
         AssertSame(expected, expectedPoint, expectedDistance, cached, cachedPoint, cachedDistance, "cached");
+
+        // The index itself, with and without a tree, whatever the size of the meshes and the coverage estimate.
+        foreach (bool tree in new[] { true, false })
+        {
+            bool indexed = MeshTriangleIndex.Build(b, tree).FindFirstIntersection(a, out var indexedPoint, out double indexedDistance);
+            AssertSame(expected, expectedPoint, expectedDistance, indexed, indexedPoint, indexedDistance, tree ? "tree" : "no tree");
+        }
         return expected;
     }
 
@@ -491,6 +498,182 @@ public sealed class ClashNarrowPhaseEquivalenceTests
         var none = new MeshTriangleIndexCache(0);
         Assert.True(AssertEquivalent(Box(0.5, 0.5, 0.5, 2, 2, 2), big, none));
         Assert.Equal(0, none.Count);
+    }
+
+    // ---- bypasses: small pairs, meshes without a tree, queries covering the tree ---------------
+
+    [Theory]
+    [InlineData(7, 10_000, false)]
+    [InlineData(8, 511, false)]
+    [InlineData(8, 512, true)]
+    [InlineData(4096, 1, true)]
+    [InlineData(4095, 1, false)]
+    [InlineData(1, 100_000, false)]
+    public void SmallPairs_AreComparedWithoutAnIndex(int triangleCountA, int triangleCountB, bool usesIndex)
+    {
+        Assert.Equal(usesIndex, MeshTriangleIndex.UsesIndex(triangleCountA, triangleCountB));
+
+        // The cached entry point builds (and caches) an index of B only when the pair is large enough.
+        var a = Soup(new Random(triangleCountA), triangleCountA, 1.0, V(0, 0, 0));
+        var b = Soup(new Random(triangleCountB), triangleCountB, 1.0, V(0.3, 0, 0));
+        var cache = new MeshTriangleIndexCache();
+        bool expected = ClashReference.CheckMeshIntersection(a, b, out var expectedPoint, out double expectedDistance);
+        bool actual = IfcClashDetector.CheckMeshIntersection(a, b, cache, out var point, out double distance);
+        AssertSame(expected, expectedPoint, expectedDistance, actual, point, distance, "cached");
+        Assert.Equal(usesIndex ? 1 : 0, cache.Count);
+        AssertEquivalent(a, b);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void SmallPairs_WithNonFiniteAndDegenerateTriangles_MatchBruteForce(double bad)
+    {
+        // Meshes on both sides of the small-pair limit, each with a non-finite, a zero-area and a sliver
+        // triangle among ordinary ones, and the bad triangle first or last.
+        var special = new[]
+        {
+            V(bad, 0.5, 0.5), V(0.5, 2, 0.5), V(0.5, 0.5, 2),
+            V(0.5, 0.5, -1), V(0.5, 0.5, 2), V(0.5, 0.5, 0.5),
+            V(-1, 0.3, 0.3), V(2, 0.3, 0.3), V(0.5, 0.3 + 1e-150, 0.3),
+            V(0, 0, 0), V(1e-80, 0, 0), V(0, 1e-80, 0),
+        };
+        var box = Box(0, 0, 0, 1, 1, 1);
+        foreach (int padding in new[] { 3, 4, 500, 501 })
+        {
+            var corners = new List<IfcVector3>(special);
+            var rng = new Random(padding);
+            for (int t = 0; t < padding; t++)
+            {
+                var c = V(rng.NextDouble() * 3 - 1, rng.NextDouble() * 3 - 1, rng.NextDouble() * 3 - 1);
+                corners.AddRange([c, c + V(0.05, 0, 0.01), c + V(0, 0.05, -0.01)]);
+            }
+            var last = Triangles([.. corners.Skip(12), .. special]);
+            var first = Triangles([.. corners]);
+            foreach (var other in new[] { box, Box(0, 0, 0, 1, 1, 1, 7), last, first, Triangles(special) })
+            {
+                AssertEquivalentBothWays(first, other);
+                AssertEquivalentBothWays(last, other);
+            }
+        }
+    }
+
+    [Fact]
+    public void Tree_IsBuiltOnlyBelowTheCoverageLimit()
+    {
+        // Equal right triangles (legs h, in the XY plane) spread along the diagonal of a square of side L, so
+        // every one has a coverage of ((h + 2r) / L)^2 with r its margin: 0.05 at L = (h + 2r) / sqrt(0.05).
+        const double h = 0.01;
+        double r = 101.0 * h * h + 1e-6;
+        double limitSide = (h + 2.0 * r) / Math.Sqrt(0.05);
+
+        static IfcMesh Diagonal(double side)
+        {
+            const int count = 50;
+            var corners = new List<IfcVector3>();
+            double step = (side - h) / (count - 1);
+            for (int k = 0; k < count; k++)
+            {
+                var c = V(k * step, k * step, 0);
+                corners.AddRange([c, c + V(h, 0, 0), c + V(0, h, 0)]);
+            }
+            return Triangles([.. corners]);
+        }
+
+        Assert.True(MeshTriangleIndex.Build(Diagonal(limitSide * 1.001)).CanPrune);
+        Assert.False(MeshTriangleIndex.Build(Diagonal(limitSide * 0.999)).CanPrune);
+
+        // Coarse meshes get no tree, fine ones do; NaN and zero-area triangles do not count.
+        Assert.False(MeshTriangleIndex.Build(Box(0, 0, 0, 1, 1, 1, 13)).CanPrune);
+        Assert.True(MeshTriangleIndex.Build(Box(0, 0, 0, 1, 1, 1, 40)).CanPrune);
+        var onlySpecial = Triangles(V(double.NaN, 0, 0), V(1, 0, 0), V(0, 1, 0), V(0, 0, 0), V(1, 0, 0), V(2, 0, 0));
+        Assert.False(MeshTriangleIndex.Build(onlySpecial).CanPrune);
+        Assert.False(MeshTriangleIndex.Build(onlySpecial, buildTree: true).CanPrune);
+        Assert.False(MeshTriangleIndex.Build(Box(0, 0, 0, 1, 1, 1, 40), buildTree: false).CanPrune);
+    }
+
+    [Fact]
+    public void FineMeshes_WithATree_MatchBruteForce()
+    {
+        // A fine box (a tree) against probes that make the queries return few, many or all of its triangles,
+        // so the sorted, the marked and the covering paths all run; with clashes early, late and none. The
+        // shuffled copy lists its triangles in an order unrelated to their position, so the order in which the
+        // tree reports candidates differs from the triangle order.
+        var fine = Box(0, 0, 0, 1, 1, 1, 30);
+        var shuffled = ShuffleTriangles(fine, new Random(5));
+        Assert.True(MeshTriangleIndex.Build(fine).CanPrune);
+        Assert.True(MeshTriangleIndex.Build(shuffled).CanPrune);
+        var probes = new[]
+        {
+            Box(0.9, 0.2, 0.2, 1.1, 0.4, 0.4, 6),        // small triangles, few candidates
+            Box(0.9, 0.2, 0.2, 1.1, 0.4, 0.4),           // larger triangles, more candidates
+            Box(-0.5, -0.5, -0.5, 1.5, 1.5, 1.5),        // every query covers the tree, no clash
+            Box(0.5, -0.5, -0.5, 1.5, 1.5, 1.5),         // every query covers the tree, clash
+            Box(0.2, 0.2, 0.2, 0.8, 0.8, 0.8, 8),        // inside, no clash
+            Box(0.2, 0.2, 0.2, 0.8, 0.8, 1.2, 8),        // through the top face
+            Box(1 + 1e-6, 0.2, 0.2, 2, 0.8, 0.8, 8),     // just apart
+            Box(1, 0.2, 0.2, 2, 0.8, 0.8, 8),            // touching
+            Soup(new Random(31), 400, 1.2, V(-0.1, -0.1, -0.1)),
+        };
+        foreach (var target in new[] { fine, shuffled })
+        {
+            var cache = new MeshTriangleIndexCache();
+            foreach (var probe in probes)
+            {
+                AssertEquivalent(probe, target, cache);
+                AssertEquivalent(target, probe);
+            }
+        }
+    }
+
+    private static IfcMesh ShuffleTriangles(IfcMesh mesh, Random rng)
+    {
+        var order = Enumerable.Range(0, mesh.TriangleCount).OrderBy(_ => rng.Next()).ToList();
+        var indices = new List<int>(mesh.Indices.Count);
+        foreach (int t in order)
+        {
+            indices.AddRange([mesh.Indices[t * 3], mesh.Indices[t * 3 + 1], mesh.Indices[t * 3 + 2]]);
+        }
+        return Mesh([.. mesh.Vertices], indices);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FewCandidates_AreTestedInTriangleOrder(int seed)
+    {
+        // A flat grid (a tree) with its triangles in random order, pierced by a thin triangle that crosses about
+        // a dozen of them. Its query returns a few dozen candidates, so they are sorted, and the reported pair is
+        // the one with the lowest triangle number, not the first one the tree reports.
+        const int n = 60;
+        var vertices = new List<IfcVector3>();
+        var indices = new List<int>();
+        for (int y = 0; y <= n; y++)
+        {
+            for (int x = 0; x <= n; x++) vertices.Add(V((double)x / n, (double)y / n, 0));
+        }
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                int i0 = y * (n + 1) + x, i1 = i0 + 1, i2 = i0 + n + 1, i3 = i2 + 1;
+                indices.AddRange([i0, i1, i3, i0, i3, i2]);
+            }
+        }
+        var grid = ShuffleTriangles(Mesh(vertices, indices), new Random(seed));
+        Assert.True(MeshTriangleIndex.Build(grid).CanPrune);
+
+        var corners = new List<IfcVector3> { V(0.35, 0.41, -0.001), V(0.45, 0.41, -0.001), V(0.40, 0.41, 0.001) };
+        for (int k = 0; k < 7; k++)
+        {
+            var c = V(0.1 * k, 0.9, 0.5);
+            corners.AddRange([c, c + V(0.01, 0, 0), c + V(0, 0.01, 0)]);
+        }
+        var piercing = Triangles([.. corners]);
+        Assert.True(MeshTriangleIndex.UsesIndex(piercing.TriangleCount, grid.TriangleCount));
+        Assert.True(AssertEquivalent(piercing, grid));
     }
 
     // ---- end-to-end ----------------------------------------------------------------------------

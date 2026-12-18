@@ -206,41 +206,32 @@ public static class IfcClashDetector
     /// </summary>
     public static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, out IfcVector3 clashPoint, out double distance)
     {
-        var vertsA = meshA.Vertices;
-        var idxA = meshA.Indices;
-        var vertsB = meshB.Vertices;
-        var idxB = meshB.Indices;
-
-        int triCountA = idxA.Count / 3;
-        int triCountB = idxB.Count / 3;
-
-        for (int i = 0; i < triCountA; i++)
+        // The result is the first triangle pair (i, j), in A-major order, for which TrianglesIntersect is true;
+        // the index of B only skips pairs that cannot intersect.
+        if (meshA.Indices.Count / 3 == 0)
         {
-            var a0 = vertsA[idxA[i * 3]];
-            var a1 = vertsA[idxA[i * 3 + 1]];
-            var a2 = vertsA[idxA[i * 3 + 2]];
-
-            for (int j = 0; j < triCountB; j++)
-            {
-                var b0 = vertsB[idxB[j * 3]];
-                var b1 = vertsB[idxB[j * 3 + 1]];
-                var b2 = vertsB[idxB[j * 3 + 2]];
-
-                if (TrianglesIntersect(a0, a1, a2, b0, b1, b2, out var pt))
-                {
-                    clashPoint = pt;
-                    // Compute penetration depth approximation
-                    var centerA = (a0 + a1 + a2) * (1.0 / 3.0);
-                    var centerB = (b0 + b1 + b2) * (1.0 / 3.0);
-                    distance = -(centerA - centerB).Length;
-                    return true;
-                }
-            }
+            clashPoint = IfcVector3.Zero;
+            distance = 0.0;
+            return false;
         }
 
-        clashPoint = IfcVector3.Zero;
-        distance = 0.0;
-        return false;
+        return MeshTriangleIndex.Build(meshB).FindFirstIntersection(meshA, out clashPoint, out distance);
+    }
+
+    /// <summary>
+    /// Same as <see cref="CheckMeshIntersection(IfcMesh, IfcMesh, out IfcVector3, out double)"/>, but takes the
+    /// triangle index of <paramref name="meshB"/> from <paramref name="cache"/>, so a mesh is indexed once.
+    /// </summary>
+    internal static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, MeshTriangleIndexCache cache, out IfcVector3 clashPoint, out double distance)
+    {
+        if (meshA.Indices.Count / 3 == 0)
+        {
+            clashPoint = IfcVector3.Zero;
+            distance = 0.0;
+            return false;
+        }
+
+        return cache.Get(meshB).FindFirstIntersection(meshA, out clashPoint, out distance);
     }
 
     /// <summary>

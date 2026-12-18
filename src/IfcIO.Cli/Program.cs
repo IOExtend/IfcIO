@@ -668,6 +668,8 @@ Examples:
             Console.Error.WriteLine($"Warning: {warning}");
         foreach (var item in model.RepresentationImportWarnings)
             Console.Error.WriteLine($"Warning: {item}");
+        foreach (string warning in model.GeometryImportWarnings)
+            Console.Error.WriteLine($"Warning: {warning}");
         foreach (var group in model.RepresentationImportWarnings
             .Where(item => item.SweptProfileType is not null)
             .GroupBy(item => item.SweptProfileType!, StringComparer.Ordinal)

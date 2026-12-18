@@ -1,0 +1,96 @@
+using System.Globalization;
+using IfcIO.Core;
+using IfcIO.Geometry;
+
+namespace IfcIO;
+
+public sealed partial class IfcModel
+{
+    /// <summary>Profile vertices per full circle used to match the start and end profile of a tapered extrusion.</summary>
+    private const int TaperedProfileSegments = 16;
+
+    /// <summary>Directions within about 1e-6 of the profile plane cannot be swept.</summary>
+    private const double MinTaperedDirectionZ = 1e-6;
+
+    /// <summary>
+    /// Meshes an <c>IfcExtrudedAreaSolidTapered</c> in representation coordinates. Every vertex of the swept area
+    /// moves in a straight line onto the matching vertex of the end swept area, which lies in the same plane
+    /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. The profiles must be area profiles without voids
+    /// that have the same number of vertices; otherwise the item is reported in
+    /// <see cref="GeometryImportWarnings"/> and not imported.
+    /// </summary>
+    private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName)
+    {
+        if (item.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0)
+            return RejectGeometryItem(ctx, item, "the depth is not a positive number");
+
+        var direction = item.IsNullParameter(2) ? IfcVector3.UnitZ : ParseOptionalDirection(ctx.Step, item.GetRef(2));
+        if (direction is not { } extrusion || Math.Abs(extrusion.Z) < MinTaperedDirectionZ)
+            return RejectGeometryItem(ctx, item, "the extrusion direction is missing or lies in the profile plane");
+
+        var startProfile = ParseProfile(ctx, item.GetRef(0), out var startRotation);
+        if (startProfile is null)
+            return RejectGeometryItem(ctx, item, "the swept area is not a supported profile");
+        var endProfile = ParseProfile(ctx, item.GetRef(4), out var endRotation);
+        if (endProfile is null)
+            return RejectGeometryItem(ctx, item, "the end swept area is not a supported profile");
+        if (startProfile.HasVoids || endProfile.HasVoids)
+            return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+
+        var start = TaperedProfileRing(startProfile, startRotation);
+        var end = TaperedProfileRing(endProfile, endRotation);
+        if (start.Count != end.Count)
+            return RejectGeometryItem(ctx, item, string.Create(CultureInfo.InvariantCulture,
+                $"the swept area has {start.Count} vertices but the end swept area has {end.Count}; only matching vertex counts are interpolated"));
+        if (start.Count < 3)
+            return RejectGeometryItem(ctx, item, "the profiles have fewer than three vertices");
+
+        var startCap = TriangulateTaperedCap(start);
+        var endCap = TriangulateTaperedCap(end);
+        if (startCap.Count == 0 || endCap.Count == 0)
+            return RejectGeometryItem(ctx, item, "a profile has no area or cannot be triangulated");
+
+        int n = start.Count;
+        ctx.CheckVertexBudget(2L * n);
+        var vertices = new List<IfcVector3>(2 * n);
+        foreach (var p in start) vertices.Add(new IfcVector3(p.X, p.Y, 0));
+        foreach (var p in end) vertices.Add(new IfcVector3(p.X, p.Y, depth));
+
+        var indices = new List<int>(6 * n + startCap.Count + endCap.Count);
+        for (int i = 0; i < n; i++)
+        {
+            int next = (i + 1) % n;
+            indices.AddRange([i, next, next + n, i, next + n, i + n]);
+        }
+        for (int i = 0; i < startCap.Count; i += 3)
+            indices.AddRange([startCap[i], startCap[i + 2], startCap[i + 1]]);
+        for (int i = 0; i < endCap.Count; i += 3)
+            indices.AddRange([endCap[i] + n, endCap[i + 1] + n, endCap[i + 2] + n]);
+
+        // As for IfcExtrudedAreaSolid: sweep along local Z, then shear Z onto ExtrudedDirection.
+        var local = IfcMesh.Create(item.Id, meshName, vertices, indices);
+        var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, extrusion, IfcVector3.Zero);
+        return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear).ApplyTo(local);
+    }
+
+    private static List<IfcVector3> TaperedProfileRing(IfcProfileDef profile, IfcTransform rotation)
+    {
+        var boundary = profile.GetBoundaryPoints(TaperedProfileSegments).Select(rotation.Apply).ToArray();
+        var ring = new List<IfcVector3>(boundary.Length);
+        foreach (var point in IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(boundary))
+        {
+            if (ring.Count == 0 || ring[^1] != point) ring.Add(point);
+        }
+        return ring;
+    }
+
+    private static List<int> TriangulateTaperedCap(List<IfcVector3> ring) =>
+        IfcExtrudedAreaSolid.TriangulatePolygon(ring.Select(p => new IfcExtrudedAreaSolid.Vector2D(p.X, p.Y)).ToArray());
+
+    /// <summary>Records why a geometry item was not imported and returns the "not imported" result.</summary>
+    private static IfcMesh? RejectGeometryItem(GeometryReadContext ctx, StepEntity item, string reason)
+    {
+        ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture, $"{item.Type} #{item.Id}: not imported, {reason}."));
+        return null;
+    }
+}

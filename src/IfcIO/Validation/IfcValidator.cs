@@ -80,6 +80,16 @@ public static class IfcValidator
             });
         }
 
+        foreach (string warning in model.GeometryImportWarnings)
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_GEOMETRY_IMPORT",
+                Severity = IfcIssueSeverity.Warning,
+                Message = warning,
+            });
+        }
+
         // 2. GlobalId uniqueness and format
         var seenGuids = new Dictionary<string, string>(StringComparer.Ordinal);
 

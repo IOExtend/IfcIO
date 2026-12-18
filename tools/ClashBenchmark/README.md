@@ -74,38 +74,59 @@ against the rest.
 ## Results
 
 Single-threaded, Release, .NET 10.0.16, Windows 11, 24 logical cores, median of 3 runs, seed 1, tolerance 1 mm, cluster
-distance 1 m. Measured on the library code of PR #113 at 9470500.
+distance 1 m. Measured on the library code of PR #113 at 1d3f3f2.
 
-Self clash, indexed (idx) against brute force (bf), times in ms:
+Indexed (idx) against brute force (bf), times in ms:
 
 | Elements | Candidate pairs / clashes | Broad idx / bf | Narrow idx / bf | Grouping idx / bf | End to end idx / bf |
 |---:|---:|---:|---:|---:|---:|
-| 2,000 | 1,974 / 878 | 1.5 / 4.0 (2.8x) | 229 / 116 (0.5x) | 0.8 / 0.5 (0.6x) | 225 / 121 (0.5x) |
-| 5,000 | 5,086 / 2,228 | 5.4 / 25 (4.7x) | 242 / 128 (0.5x) | 1.7 / 2.3 (1.3x) | 256 / 163 (0.6x) |
-| 10,000 | 17,343 / 4,483 | 8.7 / 124 (14x) | 1,024 / 543 (0.5x) | 4.9 / 10.7 (2.2x) | 1,035 / 653 (0.6x) |
-| 20,000 | 43,045 / 8,922 | 18 / 504 (27x) | 1,677 / 857 (0.5x) | 5.4 / 36 (6.6x) | 1,753 / 1,460 (0.8x) |
-| 50,000 | 94,369 / 22,523 | 46 / 3,503 (76x) | 3,755 / 1,934 (0.5x) | 15 / 249 (17x) | 3,818 / 6,001 (1.6x) |
-| 100,000 | 190,597 / 44,483 | 101 / 14,776 (146x) | 12,256 / 6,542 (0.5x) | 33 / 1,013 (30x) | 12,420 / 23,708 (1.9x) |
-| 50,000, `--mode cross` | 39,104 / 9,907 | 16 / 1,645 (106x) | 609 / 275 (0.5x) | 5.4 / 44 (8.1x) | 613 / 2,154 (3.5x) |
+| 2,000 | 1,974 / 878 | 4.9 / 4.1 (0.8x) | 50 / 112 (2.2x) | 1.1 / 0.5 (0.5x) | 54 / 117 (2.1x) |
+| 5,000 | 5,086 / 2,228 | 8.0 / 26 (3.2x) | 63 / 125 (2.0x) | 2.9 / 2.4 (0.8x) | 77 / 158 (2.0x) |
+| 10,000 | 17,343 / 4,483 | 8.5 / 106 (12x) | 236 / 496 (2.1x) | 8.3 / 9.0 (1.1x) | 257 / 623 (2.4x) |
+| 20,000 | 43,045 / 8,922 | 19 / 497 (26x) | 442 / 828 (1.9x) | 5.5 / 35 (6.4x) | 463 / 1,419 (3.1x) |
+| 50,000 | 94,369 / 22,523 | 47 / 3,486 (74x) | 944 / 1,788 (1.9x) | 15 / 247 (17x) | 1,009 / 5,847 (5.8x) |
+| 100,000 | 190,597 / 44,483 | 103 / 15,041 (146x) | 2,841 / 6,091 (2.1x) | 31 / 1,006 (32x) | 3,001 / 23,344 (7.8x) |
+| 2,000, `--mode cross` | 602 / 403 | 1.5 / 1.9 (1.3x) | 14 / 22 (1.6x) | 0.9 / 0.2 (0.2x) | 16 / 25 (1.6x) |
+| 10,000, `--mode cross` | 7,077 / 2,005 | 4.6 / 52 (11x) | 44 / 68 (1.5x) | 2.4 / 1.9 (0.8x) | 57 / 152 (2.7x) |
+| 50,000, `--mode cross` | 39,104 / 9,907 | 16 / 1,754 (109x) | 189 / 262 (1.4x) | 5.7 / 44 (7.7x) | 220 / 2,230 (10x) |
 
-Indexed only: 200,000 elements, 6.9 million triangles: broad 220 ms, narrow 25,926 ms, grouping 72 ms, peak working set of
-the process 1,168 MiB. `DetectClashes` allocates 473 MiB at 50,000 elements (brute force 9 MiB), most of it the triangle
-indexes. Repeated runs differ by about 10%.
+Indexed only: 200,000 elements, 6.9 million triangles: broad 217 ms, narrow 5,759 ms, grouping 71 ms, peak working set of
+the process 653 MiB. `DetectClashes` allocates 41 MiB at 50,000 elements (brute force 9 MiB). `--smoke` (3,000
+elements): narrow 54 / 130 ms (2.4x), end to end 66 / 130 ms (2.0x). Repeated runs differ by about 10%.
 
 Identical output was verified at every size above: all equality checks passed.
 
 - **The broad phase and the grouping scale as intended.** Their cost grows roughly linearly while the all-pairs cost grows
-  with the square, so their speed-up grows with the model: 76x and 17x at 50,000 elements, 146x and 30x at 100,000.
-- **The triangle narrow phase is about twice as slow as the all-pairs loop on this model, at every size.** The index
-  inflates each triangle box by 101 times the length of the triangle's unnormalised normal, about 200 times its area in
-  square metres. That margin exceeds the size of the mesh once the triangles are more than a few centimetres wide, so the
-  tree prunes almost nothing and the query and sort are pure overhead. The narrow phase dominates both columns at 50,000
-  elements, which is why the end-to-end gain is only 1.6x there (1.9x at 100,000), a loss below about 30,000 elements, and
-  3.5x in the cross model, which has fewer and cheaper pairs.
-- `--narrow-sweep` shows the break-even on one pair of nested spheres (the inner one at 80% of the outer radius, so the
-  surfaces never meet). The index wins by 15x at a triangle edge of 3.3 cm and by 330x at 2.2 cm, and loses (0.6x) at
-  6.5 cm and above. With the same tessellations on a sphere of 5 m radius it loses everywhere (0.4x to 0.6x), because the
-  margin grows with the triangle area.
+  with the square, so their speed-up grows with the model: 74x and 17x at 50,000 elements, 146x and 32x at 100,000. Below
+  a few thousand elements both take a millisecond or two either way, and building the tree can cost more than it saves.
+- **The triangle narrow phase is about twice as fast as the all-pairs loop at every size** (1.4x to 1.6x in the cross
+  model). The triangle index inflates each triangle box by 101 times the length of the triangle's unnormalised normal,
+  about 200 times its area in square metres, so on meshes whose triangles are more than a few centimetres wide a box
+  covers most of the mesh and a tree cannot prune. The narrow phase therefore uses the tree only where it can help:
+  - mesh pairs with fewer than 4,096 triangle pairs, or a first mesh with fewer than 8 triangles, are compared directly,
+    without building an index;
+  - a mesh whose inflated triangle boxes cover on average 5% or more of it gets no tree, and every pair is tested in
+    order on a copy of its vertices;
+  - a triangle whose query box contains the whole tree tests every triangle in order, and a query that returns a
+    sixteenth of the mesh or more visits the candidates through a mark per triangle instead of sorting them.
+
+  Every pair test first applies the plane rejection of `TrianglesIntersect` with the plane of the first triangle computed
+  once, which makes testing every pair about twice as fast as the old loop. Where the index prunes, it prunes much more.
+- `--narrow-sweep` times one pair of nested spheres (the inner one at 80% of the outer radius, so the surfaces never
+  meet):
+
+  | Sphere radius | Triangles per mesh | Triangle edge | Brute force | Indexed | Speed-up |
+  |---:|---:|---:|---:|---:|---:|
+  | 0.5 m | 528 | 13.1 cm | 3.2 ms | 1.6 ms | 2.0x |
+  | 0.5 m | 2,208 | 6.5 cm | 54 ms | 23 ms | 2.3x |
+  | 0.5 m | 9,024 | 3.3 cm | 868 ms | 46 ms | 19x |
+  | 0.5 m | 20,448 | 2.2 cm | 4,493 ms | 14 ms | 329x |
+  | 5 m | 528 | 130.9 cm | 3.7 ms | 1.8 ms | 2.1x |
+  | 5 m | 2,208 | 65.4 cm | 53 ms | 23 ms | 2.3x |
+  | 5 m | 9,024 | 32.7 cm | 868 ms | 357 ms | 2.4x |
+  | 5 m | 20,448 | 21.8 cm | 4,398 ms | 1,742 ms | 2.5x |
+
+  The tree prunes the meshes with 3.3 cm and 2.2 cm triangles; for the coarser ones the gain is the faster pair test.
 
 ## Limits
 

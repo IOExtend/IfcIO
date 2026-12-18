@@ -6,6 +6,12 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC import reads `IfcFacetedBrepWithVoids` (the void shells are merged with the outer shell, facing away from the
+  material), `IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` (planar, cylindrical and conical faces follow their
+  surface; other surfaces are tessellated as their bound polygons) and `IfcExtrudedAreaSolidTapered` (profiles with
+  the same number of vertices are interpolated). Items that are only partly supported or cannot be read are listed in
+  the new `IfcModel.GeometryImportWarnings`, which the CLI and `Validate()` report.
+
 - IFC import retains transformed sharp U-sections defined by `IfcDerivedProfileDef`. IFC2x3
   and IFC4 export their equivalent polygonal boundaries.
 

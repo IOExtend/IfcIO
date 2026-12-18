@@ -122,10 +122,11 @@ public class RepresentationImportTests
     [InlineData("ifcrevolvedareasolidtapered", "#25,1.5")]
     public void Open_SkippedTaperedSweepReportsItsStartProfile(string itemType, string sweepParameters)
     {
+        // The end circle has 16 vertices against the 4 of the start rectangle, so the extrusion cannot be interpolated.
         var model = Read("#13,#20", $"""
             #20={itemType}(#21,#5,{sweepParameters},#23);
             #21=IFCRECTANGLEPROFILEDEF(.AREA.,'Start',#26,2.,2.);
-            #23=IFCRECTANGLEPROFILEDEF(.AREA.,'End',#26,1.,1.);
+            #23=IFCCIRCLEPROFILEDEF(.AREA.,'End',#26,1.);
             #24=IFCDIRECTION((0.,0.,1.));
             #25=IFCAXIS1PLACEMENT(#4,#28);
             #26=IFCAXIS2PLACEMENT2D(#27,$);

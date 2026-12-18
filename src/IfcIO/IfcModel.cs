@@ -33,6 +33,13 @@ public sealed partial class IfcModel
 
     /// <summary>Missing representations and unreadable items encountered during import.</summary>
     public IReadOnlyList<IfcRepresentationImportWarning> RepresentationImportWarnings { get; internal set; } = [];
+
+    /// <summary>
+    /// Items that were imported only approximately, or not at all, with the reason: faces of an
+    /// <c>IfcAdvancedBrep</c> on surfaces that are tessellated as boundary polygons, and tapered extrusions
+    /// whose start and end profiles do not match.
+    /// </summary>
+    public IReadOnlyList<string> GeometryImportWarnings { get; internal set; } = [];
     public IfcLengthUnit LengthUnit { get; set; } = IfcLengthUnit.Millimetre;
     public IfcPlaneAngleUnit AngleUnit { get; set; } = IfcPlaneAngleUnit.Degree;
 
@@ -2459,6 +2466,7 @@ public sealed partial class IfcModel
 
         model._reservedElementIds.UnionWith(allElementsMap.Keys);
         model.BooleanImportWarnings = geometry.BooleanWarnings.Order(StringComparer.Ordinal).ToArray();
+        model.GeometryImportWarnings = geometry.GeometryWarnings.Order(StringComparer.Ordinal).ToArray();
         if (geometry.RepresentationWarnings.Count > 0)
             model.RepresentationImportWarnings = Array.AsReadOnly(geometry.RepresentationWarnings
                 .OrderBy(item => item.RepresentationId).ThenBy(item => item.ItemId)
@@ -2894,6 +2902,7 @@ public sealed partial class IfcModel
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool HasSkippedItems)> MappedRepresentations { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
+        public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
         public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
 
@@ -3542,6 +3551,13 @@ public sealed partial class IfcModel
         if (itemEnt.Type.Equals("IFCSWEPTDISKSOLID", StringComparison.OrdinalIgnoreCase)
             || itemEnt.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase))
             return ParseSweptDisk(ctx, itemEnt, meshName);
+        if (itemEnt.Type.Equals("IFCFACETEDBREPWITHVOIDS", StringComparison.OrdinalIgnoreCase))
+            return ParseFacetedBrepWithVoids(ctx, itemEnt, meshName);
+        if (itemEnt.Type.Equals("IFCADVANCEDBREP", StringComparison.OrdinalIgnoreCase)
+            || itemEnt.Type.Equals("IFCADVANCEDBREPWITHVOIDS", StringComparison.OrdinalIgnoreCase))
+            return ParseAdvancedBrep(ctx, itemEnt, meshName);
+        if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase))
+            return ParseTaperedExtrusion(ctx, itemEnt, meshName);
 
         return null;
     }

@@ -75,12 +75,40 @@ arcs and other curved directrices are not read by this path. Input curves must n
 the mesher checks adjacent miters, not intersections between distant parts of the sweep.
 A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
 
+`IfcFacetedBrepWithVoids` import triangulates the faces of the outer shell and of each void shell like an
+`IfcFacetedBrep` and merges them into one mesh. IFC defines void shell normals to point into the void;
+a void written the other way round is reversed, so the mesh always faces away from the material. A void shell
+without readable faces is left out and reported in `IfcModel.GeometryImportWarnings`, while an unreadable outer
+shell leaves the item unread.
+
+`IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` import tessellates `IfcAdvancedFace` bounds. Faces on an
+`IfcPlane`, `IfcCylindricalSurface` or `IfcConicalSurface` follow their surface, with the edges of
+`IfcLine`, `IfcCircle`, `IfcEllipse` and `IfcPolyline` geometry; circles and ellipses use at most 15° per segment.
+Faces on any other surface (spheres, tori, B-splines, extrusion and revolution surfaces), or whose bounds do not
+lie on their cylinder or cone, are triangulated as the polygon of their bounds, and edges on other curves
+(B-splines, trimmed curves) become straight chords. Faces whose bounds cannot be read are omitted. Each such
+item is imported and listed as partially supported in `IfcModel.GeometryImportWarnings`; an advanced brep with
+no readable face is reported there as not imported. A cylinder or cone must have bounds that close on the surface;
+a band bounded by two circles and no seam edge is not tessellated on the surface and, as its bounds are coaxial,
+is omitted.
+
+`IfcExtrudedAreaSolidTapered` import moves each vertex of the swept area in a straight line to the matching vertex
+of `EndSweptArea`, which lies in the same plane shifted by `Depth` along `ExtrudedDirection`, so the volume of
+similar profiles is that of a frustum. It needs area profiles without voids that have the same number of vertices
+(16 per circle or ellipse); any other combination, a non-positive depth, or a direction in the profile plane is
+reported in `IfcModel.GeometryImportWarnings` and in `RepresentationImportWarnings` and the item is not imported.
+
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not
 unselected alternatives or individual faces within a usable mesh. Extraction and merge retain the warnings as
 source diagnostics rather than revalidating the selected geometry. `SourceName` is a label, not a unique file ID;
 pass distinct model names when identical filenames need to be distinguished. CLI geometry commands report the
 warnings on standard error, and `Validate()` includes them as `IFC_GEOMETRY_IMPORT`.
+
+`IfcModel.GeometryImportWarnings` adds a sentence for each item that was imported only approximately or not at
+all, with the reason: for example faces of an advanced brep tessellated as their bound polygons, or a tapered
+extrusion whose start and end profiles have different vertex counts. The CLI and `Validate()` report them in the
+same way, and extraction and merge keep them.
 
 For skipped area extrusions and revolutions, including tapered solids, `SweptProfileId` records the starting
 profile reference and `SweptProfileType` identifies its type when recognized. Missing and invalid references

@@ -3,10 +3,18 @@ using Xunit;
 
 namespace IfcIO.Tests;
 
-public class SweptDiskImportTests
+public partial class SweptDiskImportTests
 {
+    private const string DegreeUnit = """
+        #50=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+        #51=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+        #52=IFCCONVERSIONBASEDUNIT(#51,.PLANEANGLEUNIT.,'DEGREE',#53);
+        #53=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.0174532925199433),#50);
+        """;
+
     private static IfcModel Open(
-        string schema, string directrix, string points, string parameters, string inner = "$", bool useFallback = false, bool mapped = false)
+        string schema, string directrix, string points, string parameters, string inner = "$", bool useFallback = false,
+        bool mapped = false, string entity = "IFCSWEPTDISKSOLID", string radius = "2.", bool degrees = false)
     {
         string ifc = $$"""
             ISO-10303-21;
@@ -15,13 +23,13 @@ public class SweptDiskImportTests
             ENDSEC;
             DATA;
             #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Swept disks',$,$,$,$,(#7),#2);
-            #2=IFCUNITASSIGNMENT((#3));
+            #2=IFCUNITASSIGNMENT((#3{{(degrees ? ",#52" : "")}}));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
             #4=IFCCARTESIANPOINT((100.,200.,300.));
             #5=IFCAXIS2PLACEMENT3D(#4,$,$);
             #6=IFCLOCALPLACEMENT($,#5);
             #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#16,$);
-            #8=IFCSWEPTDISKSOLID(#20,2.,{{inner}},{{parameters}});
+            #8={{entity}}(#20,{{radius}},{{inner}},{{parameters}});
             #9=IFCSHAPEREPRESENTATION(#7,'Body','{{(mapped ? "MappedRepresentation" : "AdvancedSweptSolid")}}',
                 ({{(mapped ? "#37" : useFallback ? "#8,#30" : "#8")}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9{{(useFallback ? ",#31" : "")}}));
@@ -30,6 +38,7 @@ public class SweptDiskImportTests
             #16=IFCAXIS2PLACEMENT3D(#15,$,$);
             #20={{directrix}};
             {{points}}
+            {{(degrees ? DegreeUnit : "")}}
             ENDSEC;
             END-ISO-10303-21;
             """;
@@ -101,11 +110,14 @@ public class SweptDiskImportTests
     }
 
     [Fact]
-    public void Open_IndexedCurveWithAnArc_DoesNotTreatTheArcAsALine()
+    public void Open_IndexedCurveWithACollinearArc_IsReadAsThePolylineThroughItsPoints()
     {
         var mesh = Mesh(Open("IFC4", "IFCINDEXEDPOLYCURVE(#21,(IFCARCINDEX((1,2,3))),.F.)",
-            "#21=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(0.,10.,10.),(0.,20.,0.)));", "$,$"));
-        Assert.Null(mesh);
+            "#21=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(0.,10.,10.),(0.,20.,20.)));", "$,$"));
+        Assert.NotNull(mesh);
+        Assert.Equal(new IfcVector3(100, 200, 300), mesh.Vertices[^2]);
+        Assert.Equal(new IfcVector3(100, 220, 320), mesh.Vertices[^1]);
+        AssertClosed(mesh);
     }
 
     [Fact]
@@ -132,7 +144,7 @@ public class SweptDiskImportTests
             #22=IFCCARTESIANPOINT((0.,0.,10.));
             #30=IFCSWEPTDISKSOLID(#32,2.,$,$,$);
             #31=IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#34));
-            #32=IFCINDEXEDPOLYCURVE(#33,(IFCARCINDEX((1,2,3))),.F.);
+            #32=IFCCIRCLE(#16,5.);
             #33=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(0.,10.,10.),(0.,20.,0.)));
             #34=IFCTRIANGULATEDFACESET(#33,$,.F.,((1,2,3)),$);
             #35=IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#8,#30));

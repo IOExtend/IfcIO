@@ -68,10 +68,20 @@ IFC4 and IFC4.3 `IfcPolygonalFaceSet` import also triangulates indexed polygons 
 honours optional `PnIndex` remapping, and omits malformed faces. It keeps the resulting triangle mesh,
 not the original indexed polygon groups.
 
-`IfcSweptDiskSolid` import supports open 3D `IfcPolyline` and linear `IfcIndexedPolyCurve` paths, and meshes
-the circular section with 16 sides. It honours parameter trims and the optional inner radius, and uses
-mitered joints and end caps. `IfcSweptDiskSolidPolygonal` is read without fillets only. Closed paths,
-arcs and other curved directrices are not read by this path. Input curves must not self-intersect;
+`IfcSweptDiskSolid` import meshes the circular section with 16 sides along a 3D directrix: `IfcPolyline`,
+`IfcIndexedPolyCurve` (line and arc segments, IFC4 and later), `IfcTrimmedCurve` of an `IfcLine` or `IfcCircle`
+(trimmed by parameter or point, either sense), and `IfcCompositeCurve` of those with connected segments and either
+`SameSense`. Arcs are flattened into 24 chords per full turn. The reader honours `StartParam` and `EndParam`, the
+optional `InnerRadius`, mitered joints between chords and legs, and end caps square to the directrix. Parameters
+follow the schema: one unit per polyline leg, one per indexed arc, and for a trimmed curve the distance between its
+trims counted from the first one (angles in the project plane angle unit for a circle, multiples of the vector
+magnitude for a line). A composite curve adds up the lengths of its segments. A collinear `IfcArcIndex` is read as a
+polyline. `IfcSweptDiskSolidPolygonal` rounds each bend of its trimmed polyline with `FilletRadius` (at least the
+disk radius, and short enough to fit on its legs; zero leaves the bends sharp). A path that returns to its start is
+a closed ring: the seam is joined without caps and the twist that parallel transport accumulates around the loop is
+spread along it. Other curve types (ellipses, B-splines, trimmed polylines, alignment curves), circles in 2D
+placements, disconnected composite curves, paths that double back, and bends tighter than the disk radius are not
+read, and the item is reported as skipped. Input curves must not self-intersect;
 the mesher checks adjacent miters, not intersections between distant parts of the sweep.
 A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
 

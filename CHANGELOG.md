@@ -81,6 +81,11 @@ All notable changes to the `IfcIO` library are documented in this file.
   and mapped bodies, through the model, validation, CLI and scene adapter.
 - Import meshes swept disks along open 3D polylines and linear indexed curves, including optional trimming,
   mitered joints and hollow sections.
+- Swept disk import follows curved directrices: `IfcIndexedPolyCurve` arc segments, `IfcTrimmedCurve` of an
+  `IfcLine` or `IfcCircle`, and `IfcCompositeCurve` of those (IFC2x3 too, except the indexed curve), with the
+  swept disk's `StartParam` and `EndParam` read in the curve's parameter space. `IfcSweptDiskSolidPolygonal`
+  rounds its bends with `FilletRadius`. A path that returns to its start becomes a closed ring. Items that cannot
+  be read are still reported as skipped.
 - Import reads IFC4 and IFC4.3 `IfcPolygonalFaceSet` geometry, including concave polygons, holes and `PnIndex`
   point reindexing. Invalid faces are omitted without altering the other faces.
 - Import reads additional concrete IFC products with a `Body` representation, including curtain walls, piles,

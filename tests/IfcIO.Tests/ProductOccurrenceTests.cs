@@ -111,7 +111,7 @@ public class ProductOccurrenceTests
     {
         string ifc = BuildIfc("IFC4", """
             #20=IFCACTUATOR('1YvctVUKr0kugbFTf53O9L',$,'Actuator',$,$,#6,#14,$,$);
-            #21=IFCSWEPTDISKSOLIDPOLYGONAL(#22,1.,$,$,$,4.);
+            #21=IFCSWEPTDISKSOLIDPOLYGONAL(#22,1.,$,$,$,40.);
             #22=IFCPOLYLINE((#4,#23,#25));
             #23=IFCCARTESIANPOINT((0.,0.,100.));
             #24=IFCSHAPEREPRESENTATION(#7,'Clearance','SweptSolid',(#12));

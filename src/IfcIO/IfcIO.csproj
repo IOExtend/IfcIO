@@ -10,6 +10,10 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="IfcIO.Tests" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
     <Compile Remove="Compatibility/**/*.cs" />
   </ItemGroup>

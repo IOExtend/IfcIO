@@ -90,6 +90,88 @@ public sealed class TaperedExtrusionTests
     }
 
     [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void Open_UniformScalePreservesAnOffCenterVoidInBothCaps(string schema)
+    {
+        var body = new StepBody();
+        int Ring(double minX, double minY, double maxX, double maxY)
+        {
+            int a = body.Point(minX, minY);
+            return body.Add($"IFCPOLYLINE((#{a},#{body.Point(maxX, minY)},#{body.Point(maxX, maxY)},#{body.Point(minX, maxY)},#{a}))");
+        }
+        int start = body.Add($"IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,#{Ring(-4, -4, 4, 4)},(#{Ring(0, -1, 2, 1)}))");
+        var model = Open(body, start, ScaledEnd(body, start), depth: 4, schema: schema);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        AssertBox(mesh, new(-4, -4, 0), new(4, 4, 4));
+        Assert.Equal(140, SignedVolume(mesh), 9);
+        Assert.Equal(16, mesh.Vertices.Count);
+        Assert.Equal(32, mesh.TriangleCount);
+        Assert.Contains(new IfcVector3(1, 0.5, 4), mesh.Vertices);
+        Assert.False(CapCovers(0.8, 0.2, 0));
+        Assert.False(CapCovers(0.4, 0.1, 4));
+        Assert.True(CapCovers(1.5, 0.1, 4));
+        Assert.True(CapCovers(-1.4, -0.6, 0));
+        Assert.Empty(model.SkippedRepresentationItems);
+
+        if (schema == "IFC4")
+        {
+            var exported = Mesh(IfcModel.Open(new StringReader(model.ToStepString())));
+            Assert.NotNull(exported);
+            AssertClosed(exported);
+            Assert.Equal(140, SignedVolume(exported), 9);
+        }
+
+        bool CapCovers(double x, double y, double z)
+        {
+            var p = new IfcVector3(x, y, z);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                if (a.Z != z || b.Z != z || c.Z != z) continue;
+                double ab = IfcVector3.Cross(b - a, p - a).Z;
+                double bc = IfcVector3.Cross(c - b, p - b).Z;
+                double ca = IfcVector3.Cross(a - c, p - c).Z;
+                if ((ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0)) return true;
+            }
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF", "8.,4.,1.,$,$", 20)]
+    [InlineData("IFCCIRCLEHOLLOWPROFILEDEF", "4.,1.", 0)]
+    public void Open_UniformScaleKeepsAPlacedHollowSectionWatertight(string type, string parameters, double area)
+    {
+        var body = new StepBody();
+        if (area == 0) area = PolygonArea(4, 64) - PolygonArea(3, 64);
+        int axis = body.Add("IFCDIRECTION((0.,1.))");
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(6, 2)},#{axis})");
+        int start = body.Add($"{type}(.AREA.,$,#{placement},{parameters})");
+        var model = Open(body, start, ScaledEnd(body, start), depth: 4, direction: new(0, 0.6, -0.8));
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.8 * area * 4 * (1 + 0.5 + 0.25) / 3, SignedVolume(mesh), 9);
+        var end = mesh.Vertices.Where(v => Math.Abs(v.Z + 3.2) < 1e-9).ToArray();
+        Assert.Equal(3, (end.Min(v => v.X) + end.Max(v => v.X)) / 2, 9);
+        Assert.Equal(3.4, (end.Min(v => v.Y) + end.Max(v => v.Y)) / 2, 9);
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    private static int ScaledEnd(StepBody body, int start)
+    {
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},0.5)");
+        return body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{start},#{op},$)");
+    }
+
+    [Theory]
     [InlineData("different parent", "0.5")]
     [InlineData("translated operator", "0.5")]
     [InlineData("zero scale", "0.")]

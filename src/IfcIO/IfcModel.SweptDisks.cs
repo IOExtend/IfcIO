@@ -12,63 +12,127 @@ public sealed partial class IfcModel
         var step = ctx.Step;
         bool polygonal = item.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase);
         bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
-        if (polygonal && (ifc2x3 || !item.IsNullParameter(5))) return null; // Filleted joints need a curved sweep.
+        if (polygonal && ifc2x3) return RejectGeometryItem(ctx, item, "IfcSweptDiskSolidPolygonal does not exist in IFC2x3");
 
-        if (item.GetReal(1) is not double radius || !double.IsFinite(radius) || radius <= 0) return null;
+        if (item.GetReal(1) is not double radius || !double.IsFinite(radius) || radius <= 0)
+            return RejectGeometryItem(ctx, item, "the radius is not a positive number");
         double innerRadius = 0;
         if (!item.IsNullParameter(2))
         {
-            if (item.GetReal(2) is not double inner || !double.IsFinite(inner) || inner <= 0 || inner >= radius) return null;
+            if (item.GetReal(2) is not double inner || !double.IsFinite(inner) || inner <= 0 || inner >= radius)
+                return RejectGeometryItem(ctx, item, "the inner radius is not positive and smaller than the radius");
             innerRadius = inner;
         }
 
-        if (step.Find(item.GetRef(0)) is not { } curve) return null;
-        if (ifc2x3 && !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase)) return null;
-        var points = ReadLinearDirectrix(ctx, curve, polygonal);
-        if (points is not { Count: >= 2 }) return null;
+        // Rounds the bends of a polygonal directrix. The schema asks for a fillet at least as wide as the disk,
+        // and a fillet of zero leaves the bends sharp.
+        double filletRadius = 0;
+        if (polygonal && !item.IsNullParameter(5))
+        {
+            if (item.GetReal(5) is not double fillet || !double.IsFinite(fillet) || fillet < 0
+                || (fillet > 0 && fillet < radius))
+                return RejectGeometryItem(ctx, item, "the fillet radius must be zero or at least the disk radius");
+            filletRadius = fillet;
+        }
 
-        double start = !ifc2x3 && item.IsNullParameter(3) ? 0 : item.GetReal(3) ?? double.NaN;
-        double end = !ifc2x3 && item.IsNullParameter(4) ? points.Count - 1 : item.GetReal(4) ?? double.NaN;
-        if (!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end > points.Count - 1 || end <= start) return null;
+        if (step.Find(item.GetRef(0)) is not { } curve) return RejectGeometryItem(ctx, item, "the directrix is missing");
+        // Points closer than this are one point; consecutive pieces of a composite curve must meet within it.
+        double tolerance = radius * 1e-3;
+        var directrix = polygonal ? ReadPolygonalDirectrix(ctx, curve) : ReadDirectrixCurve(ctx, curve, tolerance, []);
+        if (directrix is null) return RejectGeometryItem(ctx, item, $"the directrix {curve.Type} #{curve.Id} cannot be read (unsupported curve or invalid path)");
 
-        // Each linear edge occupies one unit in the IFC curve's parameter domain.
-        int first = (int)Math.Floor(start);
-        int limit = (int)Math.Ceiling(end);
-        long vertexCount = ((long)limit - first + 1) * IfcSweptDiskMesher.Sides * (innerRadius > 0 ? 2 : 1)
-            + (innerRadius > 0 ? 0 : 2);
-        ctx.CheckVertexBudget(vertexCount);
-        var path = new List<IfcVector3>(limit - first + 1) { Interpolate(first, start) };
-        for (int i = first + 1; i < end; i++) AddPathPoint(points[i]);
-        AddPathPoint(Interpolate(limit - 1, end));
-        if (path[0] == path[^1]) return null; // Closed directrices need a seam-aware frame.
+        double start = !ifc2x3 && item.IsNullParameter(3) ? directrix.Start : item.GetReal(3) ?? double.NaN;
+        double end = !ifc2x3 && item.IsNullParameter(4) ? directrix.End : item.GetReal(4) ?? double.NaN;
+        double slack = 1e-9 * Math.Max(1, Math.Max(Math.Abs(directrix.Start), Math.Abs(directrix.End)));
+        if (!double.IsFinite(start) || !double.IsFinite(end)
+            || start < directrix.Start - slack || end > directrix.End + slack || end <= start)
+            return RejectGeometryItem(ctx, item, "the start and end parameters do not select a part of the directrix");
 
-        var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius);
+        int ringVertices = IfcSweptDiskMesher.Sides * (innerRadius > 0 ? 2 : 1);
+        void CheckPoints(int count) => ctx.CheckVertexBudget((long)count * ringVertices + 2);
+        var path = directrix.Sample(Math.Max(start, directrix.Start), Math.Min(end, directrix.End), tolerance, CheckPoints,
+            out var startTangent, out var endTangent);
+        if (path is not null && filletRadius > 0) path = ApplyFillets(path, filletRadius, tolerance, CheckPoints);
+        if (path is null) return RejectGeometryItem(ctx, item, "the selected part of the directrix has fewer than two distinct points, or a fillet does not fit on its legs");
+
+        // A path that returns to its start is a closed loop; its seam is joined instead of capped.
+        bool closed = (path[0] - path[^1]).Length <= tolerance;
+        if (closed)
+        {
+            path[^1] = path[0];
+            if (path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
+        }
+
+        var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius, closed, startTangent, endTangent);
         // The caller charges success. Bound repeated failed attempts that could allocate all the rings.
-        if (mesh is null) ctx.ChargeVertices((int)vertexCount);
+        if (mesh is null)
+        {
+            ctx.ChargeVertices(path.Count * ringVertices);
+            return RejectGeometryItem(ctx, item, "the disk cannot be swept along the directrix (it doubles back, or a bend is tighter than the disk radius)");
+        }
         return mesh;
+    }
 
-        IfcVector3 Interpolate(int segment, double parameter)
+    /// <summary>
+    /// Replaces each interior corner of a polyline with a circular arc of the given radius that is tangent to both
+    /// legs. Returns null when the arcs do not fit on their legs or a leg doubles back on itself.
+    /// </summary>
+    private static List<IfcVector3>? ApplyFillets(List<IfcVector3> path, double radius, double tolerance, Action<int> checkPointCount)
+    {
+        int count = path.Count;
+        var directions = new IfcVector3[count - 1];
+        var reach = new double[count]; // Distance from each corner to its tangent points; zero at the ends.
+        var turns = new double[count];
+        for (int i = 0; i < count - 1; i++) directions[i] = (path[i + 1] - path[i]).Normalized();
+        for (int i = 1; i < count - 1; i++)
         {
-            double fraction = parameter - segment;
-            return points[segment] * (1 - fraction) + points[segment + 1] * fraction;
+            double cosine = IfcVector3.Dot(directions[i - 1], directions[i]);
+            if (cosine <= -1 + 1e-9) return null;
+            turns[i] = Math.Acos(Math.Min(1, cosine));
+            if (turns[i] > 1e-9) reach[i] = radius * Math.Tan(turns[i] / 2);
+        }
+        for (int i = 0; i < count - 1; i++)
+        {
+            if (!double.IsFinite(reach[i]) || reach[i] + reach[i + 1] > (path[i + 1] - path[i]).Length * (1 + 1e-9)) return null;
         }
 
-        void AddPathPoint(IfcVector3 point)
+        var builder = new IfcPathBuilder(tolerance, checkPointCount);
+        builder.Add(path[0]);
+        for (int i = 1; i < count - 1; i++)
         {
-            // Trim first: a redundant straight-line vertex still occupies a parameter interval.
-            if (path.Count >= 2)
+            if (reach[i] == 0)
             {
-                var incoming = (path[^1] - path[^2]).Normalized();
-                var outgoing = (point - path[^1]).Normalized();
-                if (IfcVector3.Dot(incoming, outgoing) > 0
-                    && IfcVector3.Cross(incoming, outgoing).Length <= 1e-12)
-                {
-                    path[^1] = point;
-                    return;
-                }
+                builder.Add(path[i]);
+                continue;
             }
-            path.Add(point);
+
+            var before = directions[i - 1];
+            var after = directions[i];
+            var first = path[i] - before * reach[i];
+            var axis = IfcVector3.Cross(before, after).Normalized();
+            var spoke = IfcVector3.Cross(axis, before) * -radius; // From the arc centre to its first point.
+            var centre = first - spoke;
+            int steps = IfcDirectrix.ArcSteps(turns[i]);
+            builder.Add(first);
+            for (int step = 1; step < steps; step++)
+            {
+                double angle = turns[i] * step / steps;
+                builder.Add(centre + spoke * Math.Cos(angle) + IfcVector3.Cross(axis, spoke) * Math.Sin(angle));
+            }
+            builder.Add(path[i] + after * reach[i]);
         }
+        builder.Add(path[^1]);
+        return builder.Points.Count >= 2 ? builder.Points : null;
+    }
+
+    private static IfcDirectrix? ReadPolygonalDirectrix(GeometryReadContext ctx, StepEntity curve) =>
+        ReadLinearDirectrix(ctx, curve, polygonal: true) is { } points ? LinePieces(points) : null;
+
+    private static IfcDirectrix? LinePieces(List<IfcVector3> points)
+    {
+        var pieces = new List<IfcDirectrixPiece>(points.Count - 1);
+        for (int i = 0; i + 1 < points.Count; i++) pieces.Add(new IfcDirectrixPiece(i, i + 1, points[i], points[i + 1], null));
+        return IfcDirectrix.Create(pieces);
     }
 
     private static List<IfcVector3>? ReadLinearDirectrix(GeometryReadContext ctx, StepEntity curve, bool polygonal)

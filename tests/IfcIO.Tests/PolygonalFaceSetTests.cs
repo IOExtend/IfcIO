@@ -98,6 +98,81 @@ public class PolygonalFaceSetTests
         Assert.Equal(16, SignedArea(mesh), 9);
     }
 
+    [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void Open_PolygonalFaceSet_ReadsTheSameFaceWithAndWithoutPointNumbers(string schema)
+    {
+        // Both files describe one clockwise 2 x 2 square. The second routes its face through PnIndex and keeps a
+        // point that no face reaches.
+        var direct = OpenMesh(schema, "#20=IFCINDEXEDPOLYGONALFACE((4,3,2,1));",
+            "((0.,0.,0.),(2.,0.,0.),(2.,2.,0.),(0.,2.,0.))", "(#20)");
+        var indirect = OpenMesh(schema, "#20=IFCINDEXEDPOLYGONALFACE((1,2,3,4));",
+            "((5.,5.,5.),(0.,2.,0.),(2.,2.,0.),(2.,0.,0.),(0.,0.,0.))", "(#20)", "(2,3,4,5)");
+
+        Assert.NotNull(direct);
+        Assert.NotNull(indirect);
+        foreach (var mesh in new[] { direct, indirect })
+        {
+            Assert.Equal(4, mesh.Vertices.Count);
+            Assert.Equal(2, mesh.TriangleCount);
+            Assert.Equal(-4, SignedArea(mesh), 9);
+            Assert.Equal(new IfcBoundingBox(new(100, 200, 300), new(102, 202, 300)), mesh.BoundingBox);
+        }
+
+        Assert.Equal(Corners(direct), Corners(indirect));
+    }
+
+    [Fact]
+    public void Open_PolygonalFaceSet_PointNumbersSelectTheCoordinatesOfEachFace()
+    {
+        // PnIndex reverses the list, so face (1,2,3) is the triangle on the last three coordinates and face (4,5,6)
+        // the one on the first three.
+        var mesh = OpenMesh("IFC4", """
+            #20=IFCINDEXEDPOLYGONALFACE((1,2,3));
+            #21=IFCINDEXEDPOLYGONALFACE((4,5,6));
+            """,
+            "((0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(10.,0.,0.),(11.,0.,0.),(11.,1.,0.))", "(#20,#21)", "(6,5,4,3,2,1)");
+
+        Assert.NotNull(mesh);
+        Assert.Equal(6, mesh.Vertices.Count);
+        Assert.Equal(2, mesh.TriangleCount);
+        // The triangles keep the order of the faces; the corners of each are compared irrespective of their start.
+        Assert.Equal([new IfcVector3(110, 200, 300), new IfcVector3(111, 200, 300), new IfcVector3(111, 201, 300)],
+            TriangleCorners(mesh, 0));
+        Assert.Equal([new IfcVector3(100, 200, 300), new IfcVector3(101, 200, 300), new IfcVector3(101, 201, 300)],
+            TriangleCorners(mesh, 1));
+    }
+
+    [Theory]
+    [InlineData("(1,2,3)")]
+    [InlineData("(1,2,3,9)")]
+    [InlineData("(1,2,3,0)")]
+    [InlineData("(1,2,3,-4)")]
+    public void Open_PolygonalFaceSet_PointNumberOutsideTheCoordinateListOmitsTheFace(string pointNumbers)
+    {
+        Assert.Null(OpenMesh("IFC4", "#20=IFCINDEXEDPOLYGONALFACE((1,2,3,4));",
+            "((0.,0.,0.),(4.,0.,0.),(4.,4.,0.),(0.,4.,0.))", "(#20)", pointNumbers));
+    }
+
+    [Fact]
+    public void Open_PolygonalFaceSet_VoidsUsePointNumbersToo()
+    {
+        var mesh = OpenMesh("IFC4", "#20=IFCINDEXEDPOLYGONALFACEWITHVOIDS((1,2,3,4),((5,6,7,8)));",
+            "((1.,1.,0.),(1.,3.,0.),(3.,3.,0.),(3.,1.,0.),(0.,0.,0.),(4.,0.,0.),(4.,4.,0.),(0.,4.,0.))", "(#20)",
+            "(5,6,7,8,1,2,3,4)");
+
+        Assert.NotNull(mesh);
+        Assert.Equal(8, mesh.Vertices.Count);
+        Assert.Equal(8, mesh.TriangleCount);
+        Assert.Equal(12, SignedArea(mesh), 9);
+    }
+
+    private static List<IfcVector3> Corners(IfcMesh mesh) => mesh.Indices.Select(index => mesh.Vertices[index]).ToList();
+
+    private static List<IfcVector3> TriangleCorners(IfcMesh mesh, int triangle) =>
+        mesh.Indices.Skip(triangle * 3).Take(3).Select(index => mesh.Vertices[index]).OrderBy(p => p.X).ThenBy(p => p.Y).ToList();
+
     private static double SignedArea(IfcMesh mesh)
     {
         double sum = 0;

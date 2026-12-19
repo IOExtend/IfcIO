@@ -6,6 +6,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC import lists every representation item that it leaves out, per element, in the new
+  `IfcModel.SkippedRepresentationItems` (product STEP ID, `GlobalId` and name, representation, item entity type and
+  the reason) and totals the import in `IfcModel.RepresentationImportSummary`. An element whose body holds several
+  items already imported all readable items into one mesh; an unreadable item is now named with its reason instead
+  of only counted. The CLI prints one line per skipped item (at most 100) and a summary line on standard error.
+  Swept disks that cannot be read, and mapped items without a usable map, now state why.
+
 - IFC import reads `IfcFacetedBrepWithVoids` (the void shells are merged with the outer shell, facing away from the
   material), `IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` (planar, cylindrical and conical faces follow their
   surface; other surfaces are tessellated as their bound polygons) and `IfcExtrudedAreaSolidTapered` (profiles with
@@ -81,6 +88,11 @@ All notable changes to the `IfcIO` library are documented in this file.
   and mapped bodies, through the model, validation, CLI and scene adapter.
 - Import meshes swept disks along open 3D polylines and linear indexed curves, including optional trimming,
   mitered joints and hollow sections.
+- Swept disk import follows curved directrices: `IfcIndexedPolyCurve` arc segments, `IfcTrimmedCurve` of an
+  `IfcLine` or `IfcCircle`, and `IfcCompositeCurve` of those (IFC2x3 too, except the indexed curve), with the
+  swept disk's `StartParam` and `EndParam` read in the curve's parameter space. `IfcSweptDiskSolidPolygonal`
+  rounds its bends with `FilletRadius`. A path that returns to its start becomes a closed ring. Items that cannot
+  be read are still reported as skipped.
 - Import reads IFC4 and IFC4.3 `IfcPolygonalFaceSet` geometry, including concave polygons, holes and `PnIndex`
   point reindexing. Invalid faces are omitted without altering the other faces.
 - Import reads additional concrete IFC products with a `Body` representation, including curtain walls, piles,

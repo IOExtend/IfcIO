@@ -662,12 +662,24 @@ Examples:
         };
     }
 
+    // Elements that share one unreadable item would otherwise print a line each.
+    private const int MaxSkippedItemLines = 100;
+
     private static void WarnOnPartialImport(IfcModel model)
     {
         foreach (string warning in model.BooleanImportWarnings)
             Console.Error.WriteLine($"Warning: {warning}");
-        foreach (var item in model.RepresentationImportWarnings)
+
+        // A skipped item is listed with its element and the reason. A model-wide warning that no element line
+        // covers (none arise from the current reader) is still printed as before.
+        var covered = model.SkippedRepresentationItems.Select(item => (item.SourceName, item.RepresentationId, item.ItemId)).ToHashSet();
+        foreach (var item in model.RepresentationImportWarnings.Where(item => !covered.Contains((item.SourceName, item.RepresentationId, item.ItemId))))
             Console.Error.WriteLine($"Warning: {item}");
+        foreach (var item in model.SkippedRepresentationItems.Take(MaxSkippedItemLines))
+            Console.Error.WriteLine($"Warning: {item}");
+        if (model.SkippedRepresentationItems.Count > MaxSkippedItemLines)
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"Warning: {model.SkippedRepresentationItems.Count - MaxSkippedItemLines} more skipped representation items are not listed."));
         foreach (string warning in model.GeometryImportWarnings)
             Console.Error.WriteLine($"Warning: {warning}");
         foreach (var group in model.RepresentationImportWarnings
@@ -678,6 +690,8 @@ Examples:
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"Warning: skipped items by swept profile: {group.Key}: {group.Count()}."));
         }
+        if (!model.RepresentationImportSummary.IsClean)
+            Console.Error.WriteLine($"Warning: {model.RepresentationImportSummary}");
         if (model.Schema != IfcSchema.Ifc4x3) return;
         Console.Error.WriteLine($"Warning: {model.SourceSchemaIdentifier} is read as a subset. Uninterpreted content is omitted.");
         if (model.UnsupportedPlacementCount > 0)

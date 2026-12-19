@@ -87,9 +87,13 @@ public sealed partial class IfcModel
     private static List<int> TriangulateTaperedCap(List<IfcVector3> ring) =>
         IfcExtrudedAreaSolid.TriangulatePolygon(ring.Select(p => new IfcExtrudedAreaSolid.Vector2D(p.X, p.Y)).ToArray());
 
-    /// <summary>Records why a geometry item was not imported and returns the "not imported" result.</summary>
+    /// <summary>
+    /// Records why a geometry item was not imported, in <see cref="GeometryImportWarnings"/> and for the
+    /// skipped-item diagnostic of the elements that use it, and returns the "not imported" result.
+    /// </summary>
     private static IfcMesh? RejectGeometryItem(GeometryReadContext ctx, StepEntity item, string reason)
     {
+        ctx.SkipReasons[item.Id] = reason;
         ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture, $"{item.Type} #{item.Id}: not imported, {reason}."));
         return null;
     }

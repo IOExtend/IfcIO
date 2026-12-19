@@ -125,6 +125,23 @@ profile reference and `SweptProfileType` identifies its type when recognized. Mi
 are reported separately. The CLI prints each warning to standard error and totals skipped representation items
 by recognized profile type. An element may still have geometry from another item or a fallback representation.
 
+A body that lists several items imports every readable item into one mesh, each at its own placement; an item
+that cannot be read is left out and the rest of the element is kept. `IfcModel.SkippedRepresentationItems`
+lists each left-out item (and each representation that the product lists but the file lacks) with the product's
+STEP ID, `GlobalId`, name and type, the representation's STEP ID, identifier and type, the item's STEP ID and entity
+type, and the `Reason`: an unsupported entity type, a profile or directrix that cannot be read, or the reader's own
+sentence such as the vertex counts of a tapered extrusion. Unlike `RepresentationImportWarnings`, which names a
+shared item once, it lists the item for every element that uses it, for example through the same
+`IfcRepresentationMap`; the same item is listed once per element however often the element uses the map. Items of
+a `Body` that a complete `Body-FallBack` replaced are listed too. The `ToString()` of an entry is one line.
+`IfcModel.RepresentationImportSummary` totals the import: elements with geometry, elements with skipped items,
+items imported (a map counts its items once per use), items skipped by entity type, and representations that were
+missing. The CLI prints one line per skipped item (the first 100) and the summary line on standard error.
+`Validate()` and the scene adapter still report the per-item warnings only. STEP IDs refer to the source file, so
+extraction keeps the entries of the source model and merging concatenates them with their `SourceName`. Geometry
+that triggers a protective limit still makes `Open` throw `InvalidDataException`: cyclic or deeply nested mapped
+items and Boolean operands, expansion past the vertex budget, and an invalid Boolean operator.
+
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
 misplaced solid. Boolean operands also use placed meshes where necessary. The mesher evaluates `DIFFERENCE`,

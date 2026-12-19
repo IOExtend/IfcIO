@@ -40,6 +40,17 @@ public sealed partial class IfcModel
     /// whose start and end profiles do not match.
     /// </summary>
     public IReadOnlyList<string> GeometryImportWarnings { get; internal set; } = [];
+
+    /// <summary>
+    /// Every representation item (or whole representation) that was left out while reading a product's shape,
+    /// with the product's STEP ID, GlobalId and name, the representation, the item's entity type and the reason.
+    /// The product keeps the geometry of its other items. Elements are listed in file order and one product's items
+    /// in the order they were read; STEP IDs refer to the source file. Empty for models that were not read from a file.
+    /// </summary>
+    public IReadOnlyList<IfcSkippedRepresentationItem> SkippedRepresentationItems { get; internal set; } = [];
+
+    /// <summary>Totals of the items read and skipped while importing the products of the model.</summary>
+    public IfcRepresentationImportSummary RepresentationImportSummary { get; internal set; } = IfcRepresentationImportSummary.Empty;
     public IfcLengthUnit LengthUnit { get; set; } = IfcLengthUnit.Millimetre;
     public IfcPlaneAngleUnit AngleUnit { get; set; } = IfcPlaneAngleUnit.Degree;
 
@@ -1921,8 +1932,10 @@ public sealed partial class IfcModel
             // Parse Mesh / Solid Geometry
             if (shapeDefId.HasValue && ResolveObjectPlacement(geometry, entity.GetRef(5)) is { } placement)
             {
+                BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
                     out var boolResult, out bool unwritableBooleanBody, bodyOnly: occurrence.NeedsBody);
+                EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 element.HasUnwritableBooleanBody = unwritableBooleanBody;
                 if (mesh is not null)
                 {
@@ -2467,10 +2480,17 @@ public sealed partial class IfcModel
         model._reservedElementIds.UnionWith(allElementsMap.Keys);
         model.BooleanImportWarnings = geometry.BooleanWarnings.Order(StringComparer.Ordinal).ToArray();
         model.GeometryImportWarnings = geometry.GeometryWarnings.Order(StringComparer.Ordinal).ToArray();
+        string? sourceName = modelName ?? step.FileName;
+        model.SkippedRepresentationItems = Array.AsReadOnly(geometry.SkippedItems
+            .Select(item => item with { SourceName = sourceName }).ToArray());
+        model.RepresentationImportSummary = new IfcRepresentationImportSummary(
+            geometry.ElementsWithGeometry, geometry.ElementsWithSkippedItems, geometry.ImportedItems,
+            geometry.SkippedItemCounts.Values.Sum(), geometry.MissingRepresentations,
+            new SortedDictionary<string, int>(geometry.SkippedItemCounts, StringComparer.Ordinal));
         if (geometry.RepresentationWarnings.Count > 0)
             model.RepresentationImportWarnings = Array.AsReadOnly(geometry.RepresentationWarnings
                 .OrderBy(item => item.RepresentationId).ThenBy(item => item.ItemId)
-                .Select(item => item with { SourceName = modelName ?? step.FileName }).ToArray());
+                .Select(item => item with { SourceName = sourceName }).ToArray());
         return model;
     }
 
@@ -2899,12 +2919,25 @@ public sealed partial class IfcModel
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
         public Dictionary<int, IfcTransform> Placements { get; } = [];
-        public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool HasSkippedItems)> MappedRepresentations { get; } = [];
+        public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool HasSkippedItems, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
         public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
+
+        /// <summary>Why an item was left out, by STEP ID, for the readers that know.</summary>
+        public Dictionary<int, string> SkipReasons { get; } = [];
+
+        /// <summary>Items read and left out for the product, or the representation map, being read.</summary>
+        public ItemImportLog? ItemLog { get; set; }
+
+        public List<IfcSkippedRepresentationItem> SkippedItems { get; } = [];
+        public SortedDictionary<string, int> SkippedItemCounts { get; } = new(StringComparer.Ordinal);
+        public int ElementsWithGeometry { get; set; }
+        public int ElementsWithSkippedItems { get; set; }
+        public int ImportedItems { get; set; }
+        public int MissingRepresentations { get; set; }
 
         /// <summary>
         /// Cap on vertices materialised while reading nested mapped items and Boolean bodies.
@@ -2971,9 +3004,15 @@ public sealed partial class IfcModel
         foreach (int id in shapeDef.GetRefList(2))
         {
             var representation = ctx.Step.Find(id);
-            if (representation is null) ctx.RepresentationWarnings.Add(new(id, null, null));
+            if (representation is null)
+            {
+                ctx.RepresentationWarnings.Add(new(id, null, null));
+                ctx.ItemLog?.AddSkipped(MissingRepresentation(id));
+            }
             else if (representation.Type.Equals("IFCSHAPEREPRESENTATION", StringComparison.OrdinalIgnoreCase))
+            {
                 reps.Add(representation);
+            }
         }
 
         // A complete Body-FallBack can replace an incomplete Body, but not vice versa.
@@ -2985,23 +3024,32 @@ public sealed partial class IfcModel
         var candidates = reps.Where(IsBody).Concat(fallbacks);
         if (!bodyOnly) candidates = candidates.Concat(reps.Where(rep => !IsBody(rep) && !IsFallback(rep)));
         (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean)? selected = null, incompleteBody = null;
+        ItemImportLog? selectedLog = null, incompleteBodyLog = null;
+        var elementLog = ctx.ItemLog;
         foreach (var rep in candidates)
         {
             if (incompleteBody is not null && !IsBody(rep) && !IsFallback(rep)) break;
             IfcMaterial? repMaterial = null;
+            var repLog = ctx.ItemLog = new ItemImportLog();
             var mesh = ParseRepresentationItems(ctx, rep, meshName, ref repMaterial, out var parametric, out bool hasBoolean, out bool hasSkippedItems);
+            ctx.ItemLog = elementLog;
+            // Every representation that was read lists its skipped items; only the one that supplies the mesh counts as imported.
+            elementLog?.AddSkipped(repLog);
             if (mesh is null) continue;
 
             if (hasSkippedItems && hasFallback && (IsBody(rep) || IsFallback(rep)))
             {
+                if (incompleteBody is null) incompleteBodyLog = repLog;
                 incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean);
                 continue;
             }
             selected = (mesh, repMaterial, parametric, hasBoolean);
+            selectedLog = repLog;
             break;
         }
 
         if ((selected ?? incompleteBody) is not { } chosen) return null;
+        if (elementLog is not null) elementLog.ImportedItems += (selectedLog ?? incompleteBodyLog)?.ImportedItems ?? 0;
         material = chosen.Material;
         booleanResult = chosen.Parametric?.Boolean;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
@@ -3046,7 +3094,9 @@ public sealed partial class IfcModel
             if (itemEnt is null)
             {
                 hasSkippedItems = true;
-                ctx.RepresentationWarnings.Add(new(repEnt.Id, itemId, null));
+                var missing = new IfcRepresentationImportWarning(repEnt.Id, itemId, null);
+                ctx.RepresentationWarnings.Add(missing);
+                ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, null, missing));
                 continue;
             }
 
@@ -3055,14 +3105,23 @@ public sealed partial class IfcModel
             if (mesh is null)
             {
                 hasSkippedItems = true;
-                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
+                var skipped = SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step);
+                ctx.RepresentationWarnings.Add(skipped);
+                ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, itemEnt, skipped));
                 continue;
             }
-            if (mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean)))
+            bool noTriangles = mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean));
+            if (noTriangles)
             {
                 // Preserve incomplete Boolean metadata, but report that it contributed no geometry.
-                ctx.RepresentationWarnings.Add(SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step));
+                var empty = SkippedItemWarning(repEnt.Id, itemEnt, ctx.Step);
+                ctx.RepresentationWarnings.Add(empty);
+                ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, itemEnt, empty, "the item produced no triangles"));
                 hasSkippedItems = true;
+            }
+            else if (ctx.ItemLog is { } log && !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase))
+            {
+                log.ImportedItems++;
             }
             hasSkippedItems |= skippedNestedItems;
             material ??= itemMaterial;
@@ -3166,12 +3225,21 @@ public sealed partial class IfcModel
         if (itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase))
         {
             int? mapId = itemEnt.GetRef(0);
-            if (!mapId.HasValue) return null;
+            if (!mapId.HasValue)
+            {
+                ctx.SkipReasons[itemEnt.Id] = "the item has no mapping source";
+                return null;
+            }
 
             var (mapMesh, mapMaterial, skippedMappedItems) = ParseMappedRepresentation(ctx, mapId.Value, meshName);
             hasSkippedItems = skippedMappedItems;
             material ??= mapMaterial;
-            if (mapMesh is null) return null;
+            if (mapMesh is null)
+            {
+                ctx.SkipReasons[itemEnt.Id] = string.Create(CultureInfo.InvariantCulture,
+                    $"the representation map #{mapId.Value} is missing, not an IfcRepresentationMap, or has no readable items");
+                return null;
+            }
             return ParseCartesianTransformationOperator(step, itemEnt.GetRef(1)).ApplyTo(mapMesh);
         }
 
@@ -3241,10 +3309,18 @@ public sealed partial class IfcModel
     }
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>
+    /// <remarks>
+    /// Items of the map that were skipped are listed again for every element that uses the map, as the
+    /// legacy warnings are deduplicated by item while the per-element diagnostic is not.
+    /// </remarks>
     private static (IfcMesh? Mesh, IfcMaterial? Material, bool HasSkippedItems) ParseMappedRepresentation(
         GeometryReadContext ctx, int mapId, string meshName)
     {
-        if (ctx.MappedRepresentations.TryGetValue(mapId, out var cached)) return cached;
+        if (ctx.MappedRepresentations.TryGetValue(mapId, out var cached))
+        {
+            ctx.ItemLog?.Add(cached.Log);
+            return (cached.Mesh, cached.Material, cached.HasSkippedItems);
+        }
 
         var mapEnt = ctx.Step.Find(mapId);
         if (mapEnt is null || !mapEnt.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase))
@@ -3263,12 +3339,16 @@ public sealed partial class IfcModel
         }
 
         IfcMaterial? material = null;
+        var outerLog = ctx.ItemLog;
+        var mapLog = ctx.ItemLog = new ItemImportLog();
         var mesh = ParseRepresentationItems(ctx, ctx.Step.Find(mapEnt.GetRef(1)), meshName, ref material, out _, out _, out bool skippedItems);
-        var result = (mesh is null ? null : ParseAxis2Placement(ctx.Step, mapEnt.GetRef(0)).ApplyTo(mesh), material, skippedItems);
+        ctx.ItemLog = outerLog;
+        outerLog?.Add(mapLog);
+        var placed = mesh is null ? null : ParseAxis2Placement(ctx.Step, mapEnt.GetRef(0)).ApplyTo(mesh);
 
         ctx.MapsInProgress.Remove(mapId);
-        ctx.MappedRepresentations[mapId] = result;
-        return result;
+        ctx.MappedRepresentations[mapId] = (placed, material, skippedItems, mapLog);
+        return (placed, material, skippedItems);
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>

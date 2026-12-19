@@ -12,13 +12,15 @@ public sealed partial class IfcModel
         var step = ctx.Step;
         bool polygonal = item.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase);
         bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
-        if (polygonal && ifc2x3) return null;
+        if (polygonal && ifc2x3) return RejectGeometryItem(ctx, item, "IfcSweptDiskSolidPolygonal does not exist in IFC2x3");
 
-        if (item.GetReal(1) is not double radius || !double.IsFinite(radius) || radius <= 0) return null;
+        if (item.GetReal(1) is not double radius || !double.IsFinite(radius) || radius <= 0)
+            return RejectGeometryItem(ctx, item, "the radius is not a positive number");
         double innerRadius = 0;
         if (!item.IsNullParameter(2))
         {
-            if (item.GetReal(2) is not double inner || !double.IsFinite(inner) || inner <= 0 || inner >= radius) return null;
+            if (item.GetReal(2) is not double inner || !double.IsFinite(inner) || inner <= 0 || inner >= radius)
+                return RejectGeometryItem(ctx, item, "the inner radius is not positive and smaller than the radius");
             innerRadius = inner;
         }
 
@@ -28,40 +30,46 @@ public sealed partial class IfcModel
         if (polygonal && !item.IsNullParameter(5))
         {
             if (item.GetReal(5) is not double fillet || !double.IsFinite(fillet) || fillet < 0
-                || (fillet > 0 && fillet < radius)) return null;
+                || (fillet > 0 && fillet < radius))
+                return RejectGeometryItem(ctx, item, "the fillet radius must be zero or at least the disk radius");
             filletRadius = fillet;
         }
 
-        if (step.Find(item.GetRef(0)) is not { } curve) return null;
+        if (step.Find(item.GetRef(0)) is not { } curve) return RejectGeometryItem(ctx, item, "the directrix is missing");
         // Points closer than this are one point; consecutive pieces of a composite curve must meet within it.
         double tolerance = radius * 1e-3;
         var directrix = polygonal ? ReadPolygonalDirectrix(ctx, curve) : ReadDirectrixCurve(ctx, curve, tolerance, []);
-        if (directrix is null) return null;
+        if (directrix is null) return RejectGeometryItem(ctx, item, $"the directrix {curve.Type} #{curve.Id} cannot be read (unsupported curve or invalid path)");
 
         double start = !ifc2x3 && item.IsNullParameter(3) ? directrix.Start : item.GetReal(3) ?? double.NaN;
         double end = !ifc2x3 && item.IsNullParameter(4) ? directrix.End : item.GetReal(4) ?? double.NaN;
         double slack = 1e-9 * Math.Max(1, Math.Max(Math.Abs(directrix.Start), Math.Abs(directrix.End)));
         if (!double.IsFinite(start) || !double.IsFinite(end)
-            || start < directrix.Start - slack || end > directrix.End + slack || end <= start) return null;
+            || start < directrix.Start - slack || end > directrix.End + slack || end <= start)
+            return RejectGeometryItem(ctx, item, "the start and end parameters do not select a part of the directrix");
 
         int ringVertices = IfcSweptDiskMesher.Sides * (innerRadius > 0 ? 2 : 1);
         void CheckPoints(int count) => ctx.CheckVertexBudget((long)count * ringVertices + 2);
         var path = directrix.Sample(Math.Max(start, directrix.Start), Math.Min(end, directrix.End), tolerance, CheckPoints,
             out var startTangent, out var endTangent);
         if (path is not null && filletRadius > 0) path = ApplyFillets(path, filletRadius, tolerance, CheckPoints);
-        if (path is null) return null;
+        if (path is null) return RejectGeometryItem(ctx, item, "the selected part of the directrix has fewer than two distinct points, or a fillet does not fit on its legs");
 
         // A path that returns to its start is a closed loop; its seam is joined instead of capped.
         bool closed = (path[0] - path[^1]).Length <= tolerance;
         if (closed)
         {
             path[^1] = path[0];
-            if (path.Count < 4) return null;
+            if (path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
         }
 
         var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius, closed, startTangent, endTangent);
         // The caller charges success. Bound repeated failed attempts that could allocate all the rings.
-        if (mesh is null) ctx.ChargeVertices(path.Count * ringVertices);
+        if (mesh is null)
+        {
+            ctx.ChargeVertices(path.Count * ringVertices);
+            return RejectGeometryItem(ctx, item, "the disk cannot be swept along the directrix (it doubles back, or a bend is tighter than the disk radius)");
+        }
         return mesh;
     }
 

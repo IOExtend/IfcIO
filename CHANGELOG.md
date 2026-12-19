@@ -6,6 +6,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- IFC import lists every representation item that it leaves out, per element, in the new
+  `IfcModel.SkippedRepresentationItems` (product STEP ID, `GlobalId` and name, representation, item entity type and
+  the reason) and totals the import in `IfcModel.RepresentationImportSummary`. An element whose body holds several
+  items already imported all readable items into one mesh; an unreadable item is now named with its reason instead
+  of only counted. The CLI prints one line per skipped item (at most 100) and a summary line on standard error.
+  Swept disks that cannot be read, and mapped items without a usable map, now state why.
+
 - IFC import reads `IfcFacetedBrepWithVoids` (the void shells are merged with the outer shell, facing away from the
   material), `IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` (planar, cylindrical and conical faces follow their
   surface; other surfaces are tessellated as their bound polygons) and `IfcExtrudedAreaSolidTapered` (profiles with

@@ -15,14 +15,15 @@ public sealed partial class IfcModel
     /// <summary>
     /// Meshes an <c>IfcExtrudedAreaSolidTapered</c> in representation coordinates. Every vertex of the swept area
     /// moves in a straight line onto the matching vertex of the end swept area, which lies in the same plane
-    /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. The profiles must be area profiles without voids
+    /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. Independent start and end profiles must be area profiles without voids
     /// that have the same number of vertices; otherwise the item is reported in
     /// <see cref="GeometryImportWarnings"/> and not imported.
     /// An AREA <c>IfcDerivedProfileDef</c> end may directly reference the start profile with a uniform 2D
     /// operator with default axes and zero origin. Its positive finite scale (1 when omitted) acts on the
-    /// placed, void-free profile about the section origin.
+    /// placed profile about the section origin, including any supported holes.
     /// </summary>
-    private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName,
+        TaperPlacementPath? enclosing)
     {
         if (item.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0)
             return RejectGeometryItem(ctx, item, "the depth is not a positive number");
@@ -39,7 +40,7 @@ public sealed partial class IfcModel
         if (ReadTaperedEndScale(ctx.Step, item.GetRef(0), item.GetRef(4)) is double scale)
         {
             if (startProfile.HasVoids)
-                return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+                return ParseScaledVoidedTaper(ctx, item, meshName, startProfile, scale, depth, extrusion, enclosing);
 
             // Keep corresponding vertices and scale the placed ring about the section origin,
             // not about the profile's own center. The extrusion placement is applied below.
@@ -88,9 +89,109 @@ public sealed partial class IfcModel
             indices.AddRange([endCap[i] + n, endCap[i + 1] + n, endCap[i + 2] + n]);
 
         // As for IfcExtrudedAreaSolid: sweep along local Z, then shear Z onto ExtrudedDirection.
-        var local = IfcMesh.Create(item.Id, meshName, vertices, indices);
+        return PlaceTaperedMesh(ctx, item, IfcMesh.Create(item.Id, meshName, vertices, indices), extrusion);
+    }
+
+    private static IfcMesh? ParseScaledVoidedTaper(GeometryReadContext ctx, StepEntity item, string meshName,
+        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion, TaperPlacementPath? enclosing)
+    {
+        enclosing?.MarkInstanceDependent();
+        // The supported profile caps already include their 2D placement. A positive uniform scale
+        // takes each triangulated face and each outer/inner boundary edge to its corresponding end.
+        var cap = profile switch
+        {
+            IfcArbitraryProfileDefWithVoids polygon => polygon.TriangulatedCap,
+            IfcRectangleHollowProfileDef rectangle => rectangle.TriangulateCap(),
+            IfcCircleHollowProfileDef circle => circle.CreateCap(TaperedProfileSegments),
+            _ => null,
+        };
+        if (cap is null)
+            return RejectGeometryItem(ctx, item, "the profile with voids cannot be triangulated");
+
+        if (cap.Vertices.Any(p => !double.IsFinite(p.X * scale) || !double.IsFinite(p.Y * scale)))
+            return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates");
+        ctx.CheckVertexBudget(2L * cap.Vertices.Count);
+        var local = IfcExtrudedAreaSolid.ExtrudeCap(cap, IfcTransform.Identity, depth, meshName, scale, item.Id);
+        var placement = TaperedPlacement(ctx, item, extrusion);
+        var placed = placement.ApplyTo(local);
+
+        // Validate the actual placed triangles, not their ideal area or just edge incidence.
+        // ExtrudeCap emits bottom/top cap triangles in pairs, followed by the side walls.
+        var x = placement.X;
+        var y = placement.Y;
+        bool mirrored = placement.Determinant < 0;
+        bool enclosingFlips = false;
+        IReadOnlyList<IfcVector3> vertices = placed.Vertices;
+        IfcVector3[]? transformed = null;
+        for (var path = enclosing; path is not null; path = path.Enclosing)
+        {
+            ApplyForValidation(path.Origin);
+            ApplyForValidation(path.Target);
+        }
+        var endNormal = IfcVector3.Cross(x, y);
+        if (mirrored != enclosingFlips) endNormal = -endNormal;
+        // Shrinking caps can still have nonzero wall triangles if rounding puts both caps in one plane.
+        int n = cap.Vertices.Count;
+        for (int i = 0; i < n; i++)
+            if (!FacesExpectedDirection(vertices[i + n] - vertices[i], endNormal))
+                return RejectPlacedTaper("the placed sweep depth has collapsed or inverted");
+        int wallStart = 2 * cap.Indices.Count;
+        for (int i = 0; i < wallStart; i += 6)
+        {
+            if (!FacesExpectedDirection(TriangleNormal(i), -endNormal) ||
+                !FacesExpectedDirection(TriangleNormal(i + 3), endNormal))
+                return RejectPlacedTaper("a placed cap has collapsed or inverted triangles");
+        }
+        for (int i = wallStart; i < placed.Indices.Count; i += 3)
+        {
+            var normal = TriangleNormal(i);
+            if (normal == IfcVector3.Zero ||
+                !double.IsFinite(normal.X) || !double.IsFinite(normal.Y) || !double.IsFinite(normal.Z))
+                return RejectPlacedTaper("a placed side wall has collapsed or non-finite triangles");
+        }
+        return placed;
+
+        IfcMesh? RejectPlacedTaper(string reason)
+        {
+            enclosing?.RejectTaper(item.Id);
+            return RejectGeometryItem(ctx, item, reason);
+        }
+
+        IfcVector3 TriangleNormal(int i)
+        {
+            var a = vertices[placed.Indices[i]];
+            var b = vertices[placed.Indices[i + 1]];
+            var c = vertices[placed.Indices[i + 2]];
+            var normal = IfcVector3.Cross(b - a, c - a);
+            return enclosingFlips ? -normal : normal;
+        }
+
+        void ApplyForValidation(IfcTransform transform)
+        {
+            if (transform.IsIdentity) return;
+            if (transform.Determinant < 0) enclosingFlips = !enclosingFlips;
+            x = transform.ApplyVector(x);
+            y = transform.ApplyVector(y);
+            transformed ??= new IfcVector3[vertices.Count];
+            for (int j = 0; j < transformed.Length; j++)
+                transformed[j] = transform.Apply(vertices[j]);
+            vertices = transformed;
+        }
+
+        static bool FacesExpectedDirection(IfcVector3 normal, IfcVector3 expected)
+        {
+            double area = IfcVector3.Dot(normal, expected);
+            return double.IsFinite(area) && area > 0;
+        }
+    }
+
+    private static IfcMesh PlaceTaperedMesh(GeometryReadContext ctx, StepEntity item, IfcMesh local, IfcVector3 extrusion) =>
+        TaperedPlacement(ctx, item, extrusion).ApplyTo(local);
+
+    private static IfcTransform TaperedPlacement(GeometryReadContext ctx, StepEntity item, IfcVector3 extrusion)
+    {
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, extrusion, IfcVector3.Zero);
-        return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear).ApplyTo(local);
+        return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear);
     }
 
     private static double? ReadTaperedEndScale(StepFile step, int? startId, int? endId)

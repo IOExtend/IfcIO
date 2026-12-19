@@ -90,6 +90,334 @@ public sealed class TaperedExtrusionTests
     }
 
     [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void Open_UniformScalePreservesAnOffCenterVoidInBothCaps(string schema)
+    {
+        var body = new StepBody();
+        int Ring(double minX, double minY, double maxX, double maxY)
+        {
+            int a = body.Point(minX, minY);
+            return body.Add($"IFCPOLYLINE((#{a},#{body.Point(maxX, minY)},#{body.Point(maxX, maxY)},#{body.Point(minX, maxY)},#{a}))");
+        }
+        int start = body.Add($"IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,#{Ring(-4, -4, 4, 4)},(#{Ring(0, -1, 2, 1)}))");
+        var model = Open(body, start, ScaledEnd(body, start), depth: 4, schema: schema);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        AssertBox(mesh, new(-4, -4, 0), new(4, 4, 4));
+        Assert.Equal(140, SignedVolume(mesh), 9);
+        Assert.Equal(16, mesh.Vertices.Count);
+        Assert.Equal(32, mesh.TriangleCount);
+        Assert.Contains(new IfcVector3(1, 0.5, 4), mesh.Vertices);
+        Assert.False(CapCovers(0.8, 0.2, 0));
+        Assert.False(CapCovers(0.4, 0.1, 4));
+        Assert.True(CapCovers(1.5, 0.1, 4));
+        Assert.True(CapCovers(-1.4, -0.6, 0));
+        Assert.Empty(model.SkippedRepresentationItems);
+
+        if (schema == "IFC4")
+        {
+            var exported = Mesh(IfcModel.Open(new StringReader(model.ToStepString())));
+            Assert.NotNull(exported);
+            AssertClosed(exported);
+            Assert.Equal(140, SignedVolume(exported), 9);
+        }
+
+        bool CapCovers(double x, double y, double z)
+        {
+            var p = new IfcVector3(x, y, z);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                if (a.Z != z || b.Z != z || c.Z != z) continue;
+                double ab = IfcVector3.Cross(b - a, p - a).Z;
+                double bc = IfcVector3.Cross(c - b, p - b).Z;
+                double ca = IfcVector3.Cross(a - c, p - c).Z;
+                if ((ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0)) return true;
+            }
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF", "8.,4.,1.,$,$", 20)]
+    [InlineData("IFCCIRCLEHOLLOWPROFILEDEF", "4.,1.", 0)]
+    public void Open_UniformScaleKeepsAPlacedHollowSectionWatertight(string type, string parameters, double area)
+    {
+        var body = new StepBody();
+        if (area == 0) area = PolygonArea(4, 64) - PolygonArea(3, 64);
+        int axis = body.Add("IFCDIRECTION((0.,1.))");
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(6, 2)},#{axis})");
+        int start = body.Add($"{type}(.AREA.,$,#{placement},{parameters})");
+        var model = Open(body, start, ScaledEnd(body, start), depth: 4, direction: new(0, 0.6, -0.8));
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.8 * area * 4 * (1 + 0.5 + 0.25) / 3, SignedVolume(mesh), 9);
+        var end = mesh.Vertices.Where(v => Math.Abs(v.Z + 3.2) < 1e-9).ToArray();
+        Assert.Equal(3, (end.Min(v => v.X) + end.Max(v => v.X)) / 2, 9);
+        Assert.Equal(3.4, (end.Min(v => v.Y) + end.Max(v => v.Y)) / 2, 9);
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    [Theory]
+    [InlineData(0, 0.3, true, false)]
+    [InlineData(9007199254740984d, 1.0, true, false)] // 2^53 - 8
+    [InlineData(9007199254740984d, 0.3, false, false)]
+    [InlineData(9007199254740984d, 1.0, true, true)]
+    [InlineData(9007199254740984d, 0.3, false, true)]
+    public void Open_RejectsRoundedCapThatLosesAWall(double offsetX, double scale, bool supported, bool offsetSolid)
+    {
+        var body = new StepBody();
+        double centerX = offsetSolid ? 0 : offsetX;
+        var solidPosition = new IfcVector3(offsetSolid ? offsetX : 0, 0, 0);
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(centerX, 0)},$)");
+        int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
+        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 4, position: solidPosition);
+        var mesh = Mesh(model);
+        if (!supported)
+        {
+            // Moving the offset from the profile to the solid makes rounding happen
+            // after scaling. Neither path should return a closed mesh with a missing wall.
+            Assert.Null(mesh);
+            Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+            return;
+        }
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var endTriangles = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (a.Z != 4 || b.Z != 4 || c.Z != 4) continue;
+            Assert.True(IfcVector3.Cross(b - a, c - a).Z > 0);
+            endTriangles++;
+        }
+        Assert.Equal(8, endTriangles);
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(0.3)]
+    public void Open_RejectsVoidedTaperWhoseDepthCollapsesAfterPlacement(double scale)
+    {
+        var body = new StepBody();
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
+        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 0.25,
+            position: new(0, 0, 9007199254740984d));
+
+        Assert.Null(Mesh(model));
+        Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, 0.3)]
+    [InlineData(true, false, false, 0.3)]
+    [InlineData(false, true, false, 0.3)]
+    [InlineData(true, true, false, 0.3)]
+    [InlineData(false, false, true, 0.3)]
+    [InlineData(true, true, true, 0.3)]
+    [InlineData(false, false, true, 1.0)]
+    [InlineData(true, true, true, 1.0)]
+    public void Open_RejectsOnlyTheCollapsedInstanceOfASharedRepresentation(
+        bool farFirst, bool useElementPlacement, bool useFallback, double scale)
+    {
+        var body = new StepBody();
+        const double far = 9007199254740984d;
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ);
+        int dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, scale)})");
+        int sibling = Box(20);
+        int mappedRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{taper},#{sibling}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{mappedRep})");
+        // Put the taper behind two map cache lookups, not just the top-level one.
+        int innerTarget = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(0, 0, 0)},$,$)");
+        int innerItem = body.Add($"IFCMAPPEDITEM(#{map},#{innerTarget})");
+        int innerRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{innerItem}))");
+        int outerMap = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{innerRep})");
+        int fallback = Box(60);
+        var order = farFirst ? new[] { true, false } : new[] { false, true };
+        int farProduct = 0;
+        foreach (bool isFar in order)
+        {
+            double x = isFar ? far : 0;
+            int position = body.Axis(new(useElementPlacement ? x : 0, 0, 0), IfcVector3.UnitZ);
+            int placement = body.Add($"IFCLOCALPLACEMENT($,#{position})");
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(useElementPlacement ? 0 : x, 0, 0)},$,$)");
+            int item = body.Add($"IFCMAPPEDITEM(#{outerMap},#{target})");
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{item}))");
+            string reps = "#" + rep;
+            if (useFallback)
+                reps += ",#" + body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+            int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,({reps}))");
+            int product = body.Add($"IFCBUILDINGELEMENTPROXY('{(isFar ? "2" : "1")}YvctVUKr0kugbFTf53O9L',$,'{(isFar ? "Far" : "Near")}',$,$,#{placement},#{shape},$,$)");
+            if (isFar) farProduct = product;
+        }
+
+        var model = OpenProducts(body);
+        var farMesh = Assert.Single(model.AllElements, e => e.Name == "Far").Mesh;
+        var nearMesh = Assert.Single(model.AllElements, e => e.Name == "Near").Mesh;
+        Assert.NotNull(farMesh);
+        Assert.NotNull(nearMesh);
+        Assert.Equal(44, nearMesh.TriangleCount);
+        AssertClosed(nearMesh);
+        bool collapsed = scale != 1;
+        Assert.Equal(collapsed ? 12 : 44, farMesh.TriangleCount);
+        Assert.Equal(collapsed ? (useFallback ? 58 : 18) : -2, farMesh.BoundingBox.Min.Y, 8);
+        AssertClosed(farMesh);
+        if (collapsed)
+        {
+            var skipped = Assert.Single(model.SkippedRepresentationItems);
+            Assert.Equal(farProduct, skipped.ElementId);
+            Assert.Equal(taper, skipped.ItemId);
+            Assert.Contains("collapsed", skipped.Reason);
+        }
+        else
+        {
+            Assert.Empty(model.SkippedRepresentationItems);
+        }
+
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        var reopenedFar = Assert.Single(reopened.AllElements, e => e.Name == "Far").Mesh;
+        var reopenedNear = Assert.Single(reopened.AllElements, e => e.Name == "Near").Mesh;
+        Assert.NotNull(reopenedFar);
+        Assert.NotNull(reopenedNear);
+        Assert.Equal(farMesh.TriangleCount, reopenedFar.TriangleCount);
+        Assert.Equal(nearMesh.TriangleCount, reopenedNear.TriangleCount);
+        Assert.All(new[] { reopenedFar, reopenedNear }, mesh =>
+        {
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+        });
+
+        int Box(double y)
+        {
+            int at = body.Axis(new(0, y, 0), IfcVector3.UnitZ);
+            return body.Add($"IFCEXTRUDEDAREASOLID(#{Rectangle(body, 8, 4)},#{at},#{dir},3.)");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, 0.3)]
+    [InlineData(true, false, 0.3)]
+    [InlineData(false, true, 0.3)]
+    [InlineData(true, true, 0.3)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 1)]
+    public void Open_RejectsBooleanWithCollapsedTaperInEitherOperand(bool nested, bool taperIsCutter, double scale)
+    {
+        var body = new StepBody();
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ), dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, scale)})");
+        int boxPosition = body.Axis(new(0, 20, 0), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{Rectangle(body, 8, 4)},#{boxPosition},#{dir},4.)");
+        int solid = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{(taperIsCutter ? box : taper)},#{(taperIsCutter ? taper : box)})");
+        if (nested)
+            solid = body.Add($"IFCBOOLEANRESULT(.UNION.,#{solid},#{box})");
+        int far = body.Axis(new(9007199254740984d, 0, 0), IfcVector3.UnitZ);
+        int placement = body.Add($"IFCLOCALPLACEMENT($,#{far})");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{solid}))");
+        int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}))");
+        body.Add($"IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Boolean',$,$,#{placement},#{shape},$,$)");
+
+        var model = OpenProducts(body);
+        if (scale == 1)
+        {
+            Assert.NotNull(Mesh(model));
+            Assert.Empty(model.SkippedRepresentationItems);
+        }
+        else
+        {
+            Assert.Null(Mesh(model));
+            var skipped = Assert.Single(model.SkippedRepresentationItems);
+            Assert.Equal(solid, skipped.ItemId);
+            Assert.Contains($"operand #{taper} collapsed", skipped.Reason);
+        }
+    }
+
+    [Fact]
+    public void Open_ReusesOrdinarySourceMeshesInARepeatedMapContainingAVoidedTaper()
+    {
+        var body = new StepBody();
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ), dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, 0.3)})");
+        int circle = body.Add($"IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},2.,1.)");
+        var items = new List<string> { $"#{taper}" };
+        for (int i = 0; i < 8; i++)
+        {
+            int axis = body.Axis(new(0, 20 + 10 * i, 0), IfcVector3.UnitZ);
+            items.Add("#" + body.Add($"IFCEXTRUDEDAREASOLID(#{circle},#{axis},#{dir},4.)"));
+        }
+        int mappedRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',({string.Join(",", items)}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{mappedRep})");
+        int placement = body.Add($"IFCLOCALPLACEMENT($,#{origin})");
+        for (int i = 0; i < 420; i++)
+        {
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(10 * i, 0, 0)},$,$)");
+            int instance = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{instance}))");
+            int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}))");
+            body.Add(System.FormattableString.Invariant(
+                $"IFCBUILDINGELEMENTPROXY('{i + 1:0000000000000000000000}',$,'Part',$,$,#{placement},#{shape},$,$)"));
+        }
+
+        var model = OpenProducts(body);
+        Assert.Equal(420, model.AllElements.Count());
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.All(model.AllElements, e => Assert.Equal(4128, e.Mesh?.TriangleCount));
+    }
+
+    private static IfcModel OpenProducts(StepBody body)
+    {
+        return IfcModel.Open(new StringReader($$"""
+            ISO-10303-21;
+            HEADER;
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #5=IFCCARTESIANPOINT((0.,0.,0.));
+            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
+            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+            {{body}}
+            ENDSEC;
+            END-ISO-10303-21;
+            """));
+    }
+
+    private static int ScaledEnd(StepBody body, int start, double scale = 0.5)
+    {
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},{StepBody.Real(scale)})");
+        return body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{start},#{op},$)");
+    }
+
+    [Theory]
     [InlineData("different parent", "0.5")]
     [InlineData("translated operator", "0.5")]
     [InlineData("zero scale", "0.")]

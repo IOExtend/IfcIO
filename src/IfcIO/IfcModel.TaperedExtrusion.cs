@@ -15,12 +15,12 @@ public sealed partial class IfcModel
     /// <summary>
     /// Meshes an <c>IfcExtrudedAreaSolidTapered</c> in representation coordinates. Every vertex of the swept area
     /// moves in a straight line onto the matching vertex of the end swept area, which lies in the same plane
-    /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. The profiles must be area profiles without voids
+    /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. Independent start and end profiles must be area profiles without voids
     /// that have the same number of vertices; otherwise the item is reported in
     /// <see cref="GeometryImportWarnings"/> and not imported.
     /// An AREA <c>IfcDerivedProfileDef</c> end may directly reference the start profile with a uniform 2D
     /// operator with default axes and zero origin. Its positive finite scale (1 when omitted) acts on the
-    /// placed, void-free profile about the section origin.
+    /// placed profile about the section origin, including any supported holes.
     /// </summary>
     private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName)
     {
@@ -39,7 +39,7 @@ public sealed partial class IfcModel
         if (ReadTaperedEndScale(ctx.Step, item.GetRef(0), item.GetRef(4)) is double scale)
         {
             if (startProfile.HasVoids)
-                return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+                return ParseScaledVoidedTaper(ctx, item, meshName, startProfile, scale, depth, extrusion);
 
             // Keep corresponding vertices and scale the placed ring about the section origin,
             // not about the profile's own center. The extrusion placement is applied below.
@@ -88,7 +88,36 @@ public sealed partial class IfcModel
             indices.AddRange([endCap[i] + n, endCap[i + 1] + n, endCap[i + 2] + n]);
 
         // As for IfcExtrudedAreaSolid: sweep along local Z, then shear Z onto ExtrudedDirection.
-        var local = IfcMesh.Create(item.Id, meshName, vertices, indices);
+        return PlaceTaperedMesh(ctx, item, IfcMesh.Create(item.Id, meshName, vertices, indices), extrusion);
+    }
+
+    private static IfcMesh? ParseScaledVoidedTaper(GeometryReadContext ctx, StepEntity item, string meshName,
+        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion)
+    {
+        // The supported profile caps already include their 2D placement. A positive uniform scale
+        // takes each triangulated face and each outer/inner boundary edge to its corresponding end.
+        var cap = profile switch
+        {
+            IfcArbitraryProfileDefWithVoids polygon => polygon.TriangulatedCap,
+            IfcRectangleHollowProfileDef rectangle => rectangle.TriangulateCap(),
+            IfcCircleHollowProfileDef circle => circle.CreateCap(TaperedProfileSegments),
+            _ => null,
+        };
+        if (cap is null)
+            return RejectGeometryItem(ctx, item, "the profile with voids cannot be triangulated");
+
+        double endArea = cap.Area * scale * scale;
+        if (!double.IsFinite(endArea) || endArea <= 0 ||
+            cap.Vertices.Any(p => !double.IsFinite(p.X * scale) || !double.IsFinite(p.Y * scale)))
+            return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates or no area");
+
+        ctx.CheckVertexBudget(2L * cap.Vertices.Count);
+        var local = IfcExtrudedAreaSolid.ExtrudeCap(cap, IfcTransform.Identity, depth, meshName, scale, item.Id);
+        return PlaceTaperedMesh(ctx, item, local, extrusion);
+    }
+
+    private static IfcMesh PlaceTaperedMesh(GeometryReadContext ctx, StepEntity item, IfcMesh local, IfcVector3 extrusion)
+    {
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, extrusion, IfcVector3.Zero);
         return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear).ApplyTo(local);
     }

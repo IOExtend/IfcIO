@@ -134,22 +134,28 @@ public sealed partial class IfcModel
         int n = cap.Vertices.Count;
         for (int i = 0; i < n; i++)
             if (!FacesExpectedDirection(vertices[i + n] - vertices[i], endNormal))
-                return RejectGeometryItem(ctx, item, "the placed sweep depth has collapsed or inverted");
+                return RejectPlacedTaper("the placed sweep depth has collapsed or inverted");
         int wallStart = 2 * cap.Indices.Count;
         for (int i = 0; i < wallStart; i += 6)
         {
             if (!FacesExpectedDirection(TriangleNormal(i), -endNormal) ||
                 !FacesExpectedDirection(TriangleNormal(i + 3), endNormal))
-                return RejectGeometryItem(ctx, item, "a placed cap has collapsed or inverted triangles");
+                return RejectPlacedTaper("a placed cap has collapsed or inverted triangles");
         }
         for (int i = wallStart; i < placed.Indices.Count; i += 3)
         {
             var normal = TriangleNormal(i);
             if (normal == IfcVector3.Zero ||
                 !double.IsFinite(normal.X) || !double.IsFinite(normal.Y) || !double.IsFinite(normal.Z))
-                return RejectGeometryItem(ctx, item, "a placed side wall has collapsed or non-finite triangles");
+                return RejectPlacedTaper("a placed side wall has collapsed or non-finite triangles");
         }
         return placed;
+
+        IfcMesh? RejectPlacedTaper(string reason)
+        {
+            enclosing?.RejectTaper(item.Id);
+            return RejectGeometryItem(ctx, item, reason);
+        }
 
         IfcVector3 TriangleNormal(int i)
         {

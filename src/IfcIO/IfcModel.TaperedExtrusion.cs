@@ -22,7 +22,8 @@ public sealed partial class IfcModel
     /// operator with default axes and zero origin. Its positive finite scale (1 when omitted) acts on the
     /// placed profile about the section origin, including any supported holes.
     /// </summary>
-    private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName,
+        TaperPlacementPath? enclosing)
     {
         if (item.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0)
             return RejectGeometryItem(ctx, item, "the depth is not a positive number");
@@ -39,7 +40,7 @@ public sealed partial class IfcModel
         if (ReadTaperedEndScale(ctx.Step, item.GetRef(0), item.GetRef(4)) is double scale)
         {
             if (startProfile.HasVoids)
-                return ParseScaledVoidedTaper(ctx, item, meshName, startProfile, scale, depth, extrusion);
+                return ParseScaledVoidedTaper(ctx, item, meshName, startProfile, scale, depth, extrusion, enclosing);
 
             // Keep corresponding vertices and scale the placed ring about the section origin,
             // not about the profile's own center. The extrusion placement is applied below.
@@ -92,8 +93,9 @@ public sealed partial class IfcModel
     }
 
     private static IfcMesh? ParseScaledVoidedTaper(GeometryReadContext ctx, StepEntity item, string meshName,
-        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion)
+        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion, TaperPlacementPath? enclosing)
     {
+        enclosing?.MarkInstanceDependent();
         // The supported profile caps already include their 2D placement. A positive uniform scale
         // takes each triangulated face and each outer/inner boundary edge to its corresponding end.
         var cap = profile switch
@@ -115,8 +117,24 @@ public sealed partial class IfcModel
 
         // Validate the actual placed triangles, not their ideal area or just edge incidence.
         // ExtrudeCap emits bottom/top cap triangles in pairs, followed by the side walls.
-        var endNormal = IfcVector3.Cross(placement.X, placement.Y);
-        if (placement.Determinant < 0) endNormal = -endNormal;
+        var x = placement.X;
+        var y = placement.Y;
+        bool mirrored = placement.Determinant < 0;
+        bool enclosingFlips = false;
+        IReadOnlyList<IfcVector3> vertices = placed.Vertices;
+        IfcVector3[]? transformed = null;
+        for (var path = enclosing; path is not null; path = path.Enclosing)
+        {
+            ApplyForValidation(path.Origin);
+            ApplyForValidation(path.Target);
+        }
+        var endNormal = IfcVector3.Cross(x, y);
+        if (mirrored != enclosingFlips) endNormal = -endNormal;
+        // Shrinking caps can still have nonzero wall triangles if rounding puts both caps in one plane.
+        int n = cap.Vertices.Count;
+        for (int i = 0; i < n; i++)
+            if (!FacesExpectedDirection(vertices[i + n] - vertices[i], endNormal))
+                return RejectGeometryItem(ctx, item, "the placed sweep depth has collapsed or inverted");
         int wallStart = 2 * cap.Indices.Count;
         for (int i = 0; i < wallStart; i += 6)
         {
@@ -135,10 +153,23 @@ public sealed partial class IfcModel
 
         IfcVector3 TriangleNormal(int i)
         {
-            var a = placed.Vertices[placed.Indices[i]];
-            var b = placed.Vertices[placed.Indices[i + 1]];
-            var c = placed.Vertices[placed.Indices[i + 2]];
-            return IfcVector3.Cross(b - a, c - a);
+            var a = vertices[placed.Indices[i]];
+            var b = vertices[placed.Indices[i + 1]];
+            var c = vertices[placed.Indices[i + 2]];
+            var normal = IfcVector3.Cross(b - a, c - a);
+            return enclosingFlips ? -normal : normal;
+        }
+
+        void ApplyForValidation(IfcTransform transform)
+        {
+            if (transform.IsIdentity) return;
+            if (transform.Determinant < 0) enclosingFlips = !enclosingFlips;
+            x = transform.ApplyVector(x);
+            y = transform.ApplyVector(y);
+            transformed ??= new IfcVector3[vertices.Count];
+            for (int j = 0; j < transformed.Length; j++)
+                transformed[j] = transform.Apply(vertices[j]);
+            vertices = transformed;
         }
 
         static bool FacesExpectedDirection(IfcVector3 normal, IfcVector3 expected)

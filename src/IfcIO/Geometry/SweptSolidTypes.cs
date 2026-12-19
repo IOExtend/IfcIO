@@ -444,7 +444,8 @@ public sealed class IfcExtrudedAreaSolid
         return ExtrudeCap(cap, GetProfileFrame(), Depth, meshName);
     }
 
-    internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth, string meshName)
+    internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth,
+        string meshName, double endScale = 1, int meshId = 0)
     {
         int n = cap.Vertices.Count;
         var vertices = new List<IfcVector3>(2 * n);
@@ -452,7 +453,15 @@ public sealed class IfcExtrudedAreaSolid
             vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
 
         var offset = frame.Z * depth;
-        for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+        if (endScale == 1)
+        {
+            for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+        }
+        else
+        {
+            foreach (var p in cap.Vertices)
+                vertices.Add(frame.Origin + (p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset);
+        }
 
         var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);
         for (int i = 0; i < cap.Indices.Count; i += 3)
@@ -463,7 +472,7 @@ public sealed class IfcExtrudedAreaSolid
         foreach (var (from, to) in cap.BoundaryEdges)
             faces.AddRange([from, to, to + n, from, to + n, from + n]);
 
-        return IfcMesh.Create(0, meshName, vertices, faces);
+        return IfcMesh.Create(meshId, meshName, vertices, faces);
     }
 
     internal readonly record struct Vector2D(double X, double Y);

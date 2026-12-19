@@ -166,20 +166,24 @@ public sealed class TaperedExtrusionTests
     }
 
     [Theory]
-    [InlineData(0, 0.3, true)]
-    [InlineData(9007199254740984d, 1.0, true)] // 2^53 - 8
-    [InlineData(9007199254740984d, 0.3, false)]
-    public void Open_RejectsRoundedCapThatLosesAWall(double centerX, double scale, bool supported)
+    [InlineData(0, 0.3, true, false)]
+    [InlineData(9007199254740984d, 1.0, true, false)] // 2^53 - 8
+    [InlineData(9007199254740984d, 0.3, false, false)]
+    [InlineData(9007199254740984d, 1.0, true, true)]
+    [InlineData(9007199254740984d, 0.3, false, true)]
+    public void Open_RejectsRoundedCapThatLosesAWall(double offsetX, double scale, bool supported, bool offsetSolid)
     {
         var body = new StepBody();
+        double centerX = offsetSolid ? 0 : offsetX;
+        var solidPosition = new IfcVector3(offsetSolid ? offsetX : 0, 0, 0);
         int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(centerX, 0)},$)");
         int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
-        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 4);
+        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 4, position: solidPosition);
         var mesh = Mesh(model);
         if (!supported)
         {
-            // The rounded outer-minus-inner area is still correct here, but the
-            // left outer and inner X coordinates coincide and the wall disappears.
+            // Moving the offset from the profile to the solid makes rounding happen
+            // after scaling. Neither path should return a closed mesh with a missing wall.
             Assert.Null(mesh);
             Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
             return;
@@ -199,6 +203,19 @@ public sealed class TaperedExtrusionTests
             endTriangles++;
         }
         Assert.Equal(8, endTriangles);
+    }
+
+    [Fact]
+    public void Open_RejectsVoidedTaperWhoseDepthCollapsesAfterPlacement()
+    {
+        var body = new StepBody();
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
+        var model = Open(body, start, ScaledEnd(body, start, 1), depth: 0.25,
+            position: new(0, 0, 9007199254740984d));
+
+        Assert.Null(Mesh(model));
+        Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
     }
 
     private static int ScaledEnd(StepBody body, int start, double scale = 0.5)

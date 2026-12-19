@@ -108,36 +108,53 @@ public sealed partial class IfcModel
 
         if (cap.Vertices.Any(p => !double.IsFinite(p.X * scale) || !double.IsFinite(p.Y * scale)))
             return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates");
-        if (!HasPositiveCapTriangles(cap, 1))
-            return RejectGeometryItem(ctx, item, "the start profile has collapsed or inverted triangles");
-        if (scale != 1 && !HasPositiveCapTriangles(cap, scale))
-            return RejectGeometryItem(ctx, item, "the scaled end profile has collapsed or inverted triangles");
-
         ctx.CheckVertexBudget(2L * cap.Vertices.Count);
         var local = IfcExtrudedAreaSolid.ExtrudeCap(cap, IfcTransform.Identity, depth, meshName, scale, item.Id);
-        return PlaceTaperedMesh(ctx, item, local, extrusion);
-    }
+        var placement = TaperedPlacement(ctx, item, extrusion);
+        var placed = placement.ApplyTo(local);
 
-    private static bool HasPositiveCapTriangles(IfcArbitraryProfileDefWithVoids.Cap cap, double scale)
-    {
-        // Test the rounded XY coordinates that ExtrudeCap writes. One wall can vanish while
-        // the total cap area and all indexed edge pairs still look correct.
-        for (int i = 0; i < cap.Indices.Count; i += 3)
+        // Validate the actual placed triangles, not their ideal area or just edge incidence.
+        // ExtrudeCap emits bottom/top cap triangles in pairs, followed by the side walls.
+        var endNormal = IfcVector3.Cross(placement.X, placement.Y);
+        if (placement.Determinant < 0) endNormal = -endNormal;
+        int wallStart = 2 * cap.Indices.Count;
+        for (int i = 0; i < wallStart; i += 6)
         {
-            var a = cap.Vertices[cap.Indices[i]] * scale;
-            var b = cap.Vertices[cap.Indices[i + 1]] * scale;
-            var c = cap.Vertices[cap.Indices[i + 2]] * scale;
-            double twiceArea = IfcVector3.Cross(b - a, c - a).Z;
-            if (!double.IsFinite(twiceArea) || twiceArea <= 0)
-                return false;
+            if (!FacesExpectedDirection(TriangleNormal(i), -endNormal) ||
+                !FacesExpectedDirection(TriangleNormal(i + 3), endNormal))
+                return RejectGeometryItem(ctx, item, "a placed cap has collapsed or inverted triangles");
         }
-        return true;
+        for (int i = wallStart; i < placed.Indices.Count; i += 3)
+        {
+            var normal = TriangleNormal(i);
+            if (normal == IfcVector3.Zero ||
+                !double.IsFinite(normal.X) || !double.IsFinite(normal.Y) || !double.IsFinite(normal.Z))
+                return RejectGeometryItem(ctx, item, "a placed side wall has collapsed or non-finite triangles");
+        }
+        return placed;
+
+        IfcVector3 TriangleNormal(int i)
+        {
+            var a = placed.Vertices[placed.Indices[i]];
+            var b = placed.Vertices[placed.Indices[i + 1]];
+            var c = placed.Vertices[placed.Indices[i + 2]];
+            return IfcVector3.Cross(b - a, c - a);
+        }
+
+        static bool FacesExpectedDirection(IfcVector3 normal, IfcVector3 expected)
+        {
+            double area = IfcVector3.Dot(normal, expected);
+            return double.IsFinite(area) && area > 0;
+        }
     }
 
-    private static IfcMesh PlaceTaperedMesh(GeometryReadContext ctx, StepEntity item, IfcMesh local, IfcVector3 extrusion)
+    private static IfcMesh PlaceTaperedMesh(GeometryReadContext ctx, StepEntity item, IfcMesh local, IfcVector3 extrusion) =>
+        TaperedPlacement(ctx, item, extrusion).ApplyTo(local);
+
+    private static IfcTransform TaperedPlacement(GeometryReadContext ctx, StepEntity item, IfcVector3 extrusion)
     {
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, extrusion, IfcVector3.Zero);
-        return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear).ApplyTo(local);
+        return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear);
     }
 
     private static double? ReadTaperedEndScale(StepFile step, int? startId, int? endId)

@@ -18,6 +18,9 @@ public sealed partial class IfcModel
     /// translated by <c>Depth</c> along <c>ExtrudedDirection</c>. The profiles must be area profiles without voids
     /// that have the same number of vertices; otherwise the item is reported in
     /// <see cref="GeometryImportWarnings"/> and not imported.
+    /// An AREA <c>IfcDerivedProfileDef</c> end may directly reference the start profile with a uniform 2D
+    /// operator with default axes and zero origin. Its positive finite scale (1 when omitted) acts on the
+    /// placed, void-free profile about the section origin.
     /// </summary>
     private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName)
     {

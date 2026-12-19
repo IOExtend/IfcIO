@@ -165,9 +165,45 @@ public sealed class TaperedExtrusionTests
         Assert.Empty(model.SkippedRepresentationItems);
     }
 
-    private static int ScaledEnd(StepBody body, int start)
+    [Theory]
+    [InlineData(0, 0.3, true)]
+    [InlineData(9007199254740984d, 1.0, true)] // 2^53 - 8
+    [InlineData(9007199254740984d, 0.3, false)]
+    public void Open_RejectsRoundedCapThatLosesAWall(double centerX, double scale, bool supported)
     {
-        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},0.5)");
+        var body = new StepBody();
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(centerX, 0)},$)");
+        int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
+        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 4);
+        var mesh = Mesh(model);
+        if (!supported)
+        {
+            // The rounded outer-minus-inner area is still correct here, but the
+            // left outer and inner X coordinates coincide and the wall disappears.
+            Assert.Null(mesh);
+            Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+            return;
+        }
+
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var endTriangles = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (a.Z != 4 || b.Z != 4 || c.Z != 4) continue;
+            Assert.True(IfcVector3.Cross(b - a, c - a).Z > 0);
+            endTriangles++;
+        }
+        Assert.Equal(8, endTriangles);
+    }
+
+    private static int ScaledEnd(StepBody body, int start, double scale = 0.5)
+    {
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},{StepBody.Real(scale)})");
         return body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{start},#{op},$)");
     }
 

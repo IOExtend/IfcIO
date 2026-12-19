@@ -4,6 +4,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-19
+
 ### Added
 
 - IFC import lists every representation item that it leaves out, per element, in the new

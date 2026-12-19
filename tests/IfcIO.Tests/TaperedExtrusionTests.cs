@@ -67,6 +67,48 @@ public sealed class TaperedExtrusionTests
     }
 
     [Fact]
+    public void Open_ScalesDerivedEndAboutTheSectionOriginAfterProfilePlacement()
+    {
+        var body = new StepBody();
+        int origin = body.Point(6, 2);
+        int axis = body.Add("IFCDIRECTION((0.,1.))");
+        int profilePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{origin},#{axis})");
+        int start = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{profilePlacement},4.,2.)");
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},0.5)");
+        int end = body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{start},#{op},$)");
+        var model = Open(body, start, end, depth: 4, position: new(10, 20, 30));
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(8, mesh.Vertices.Count);
+        Assert.Equal(12, mesh.TriangleCount);
+        Assert.Equal(4, mesh.Vertices.Count(v => v.Z == 30 && v.X is 15 or 17 && v.Y is 20 or 24));
+        Assert.Equal(4, mesh.Vertices.Count(v => v.Z == 34 && v.X is 12.5 or 13.5 && v.Y is 20 or 22));
+        Assert.Equal(4.0 * (8 + 2 + 4) / 3, SignedVolume(mesh), 9);
+        AssertClosed(mesh);
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    [Theory]
+    [InlineData("different parent", "0.5")]
+    [InlineData("translated operator", "0.5")]
+    [InlineData("zero scale", "0.")]
+    [InlineData("negative scale", "-0.5")]
+    public void Open_DoesNotGuessUnsupportedDerivedEndTransforms(string kind, string scale)
+    {
+        var body = new StepBody();
+        int start = Rectangle(body, 4, 2);
+        int parent = kind == "different parent" ? Rectangle(body, 4, 2) : start;
+        int origin = body.Point(kind == "translated operator" ? 1 : 0, 0);
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{origin},{scale})");
+        int end = body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op},$)");
+        var model = Open(body, start, end, depth: 4);
+
+        Assert.Null(Mesh(model));
+        Assert.Contains("end swept area", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Fact]
     public void Open_CircleTaperedToACircleHasTheFrustumVolumeOfTheMeshedPolygons()
     {
         var body = new StepBody();

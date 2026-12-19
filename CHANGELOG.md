@@ -4,6 +4,11 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
+  hollow and circular hollow profiles, instead of dropping the solid.
+
 ## [0.13.0] - 2026-12-19
 
 ### Added

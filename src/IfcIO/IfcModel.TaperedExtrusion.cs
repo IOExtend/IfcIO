@@ -106,14 +106,32 @@ public sealed partial class IfcModel
         if (cap is null)
             return RejectGeometryItem(ctx, item, "the profile with voids cannot be triangulated");
 
-        double endArea = cap.Area * scale * scale;
-        if (!double.IsFinite(endArea) || endArea <= 0 ||
-            cap.Vertices.Any(p => !double.IsFinite(p.X * scale) || !double.IsFinite(p.Y * scale)))
-            return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates or no area");
+        if (cap.Vertices.Any(p => !double.IsFinite(p.X * scale) || !double.IsFinite(p.Y * scale)))
+            return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates");
+        if (!HasPositiveCapTriangles(cap, 1))
+            return RejectGeometryItem(ctx, item, "the start profile has collapsed or inverted triangles");
+        if (scale != 1 && !HasPositiveCapTriangles(cap, scale))
+            return RejectGeometryItem(ctx, item, "the scaled end profile has collapsed or inverted triangles");
 
         ctx.CheckVertexBudget(2L * cap.Vertices.Count);
         var local = IfcExtrudedAreaSolid.ExtrudeCap(cap, IfcTransform.Identity, depth, meshName, scale, item.Id);
         return PlaceTaperedMesh(ctx, item, local, extrusion);
+    }
+
+    private static bool HasPositiveCapTriangles(IfcArbitraryProfileDefWithVoids.Cap cap, double scale)
+    {
+        // Test the rounded XY coordinates that ExtrudeCap writes. One wall can vanish while
+        // the total cap area and all indexed edge pairs still look correct.
+        for (int i = 0; i < cap.Indices.Count; i += 3)
+        {
+            var a = cap.Vertices[cap.Indices[i]] * scale;
+            var b = cap.Vertices[cap.Indices[i + 1]] * scale;
+            var c = cap.Vertices[cap.Indices[i + 2]] * scale;
+            double twiceArea = IfcVector3.Cross(b - a, c - a).Z;
+            if (!double.IsFinite(twiceArea) || twiceArea <= 0)
+                return false;
+        }
+        return true;
     }
 
     private static IfcMesh PlaceTaperedMesh(GeometryReadContext ctx, StepEntity item, IfcMesh local, IfcVector3 extrusion)

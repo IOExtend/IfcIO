@@ -31,14 +31,31 @@ public sealed partial class IfcModel
         var startProfile = ParseProfile(ctx, item.GetRef(0), out var startRotation);
         if (startProfile is null)
             return RejectGeometryItem(ctx, item, "the swept area is not a supported profile");
-        var endProfile = ParseProfile(ctx, item.GetRef(4), out var endRotation);
-        if (endProfile is null)
-            return RejectGeometryItem(ctx, item, "the end swept area is not a supported profile");
-        if (startProfile.HasVoids || endProfile.HasVoids)
-            return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+        List<IfcVector3> start;
+        List<IfcVector3> end;
+        if (ReadTaperedEndScale(ctx.Step, item.GetRef(0), item.GetRef(4)) is double scale)
+        {
+            if (startProfile.HasVoids)
+                return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
 
-        var start = TaperedProfileRing(startProfile, startRotation);
-        var end = TaperedProfileRing(endProfile, endRotation);
+            // Keep corresponding vertices and scale the placed ring about the section origin,
+            // not about the profile's own center. The extrusion placement is applied below.
+            start = TaperedProfileRing(startProfile, startRotation);
+            end = start.Select(p => p * scale).ToList();
+            if (end.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)))
+                return RejectGeometryItem(ctx, item, "the scaled end profile has non-finite coordinates");
+        }
+        else
+        {
+            var endProfile = ParseProfile(ctx, item.GetRef(4), out var endRotation);
+            if (endProfile is null)
+                return RejectGeometryItem(ctx, item, "the end swept area is not a supported profile");
+            if (startProfile.HasVoids || endProfile.HasVoids)
+                return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+            start = TaperedProfileRing(startProfile, startRotation);
+            end = TaperedProfileRing(endProfile, endRotation);
+        }
+
         if (start.Count != end.Count)
             return RejectGeometryItem(ctx, item, string.Create(CultureInfo.InvariantCulture,
                 $"the swept area has {start.Count} vertices but the end swept area has {end.Count}; only matching vertex counts are interpolated"));
@@ -71,6 +88,23 @@ public sealed partial class IfcModel
         var local = IfcMesh.Create(item.Id, meshName, vertices, indices);
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, extrusion, IfcVector3.Zero);
         return ParseAxis2Placement(ctx.Step, item.GetRef(1)).Multiply(shear).ApplyTo(local);
+    }
+
+    private static double? ReadTaperedEndScale(StepFile step, int? startId, int? endId)
+    {
+        if (step.Find(endId) is not { } derived ||
+            !derived.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(derived.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            derived.GetRef(2) != startId ||
+            step.Find(derived.GetRef(3)) is not { } op ||
+            !op.Type.Equals("IFCCARTESIANTRANSFORMATIONOPERATOR2D", StringComparison.OrdinalIgnoreCase) ||
+            !op.IsNullParameter(0) || !op.IsNullParameter(1) ||
+            ReadProfileVector(step.Find(op.GetRef(2)), "IFCCARTESIANPOINT", dimensions: 2) is not { } origin ||
+            origin != IfcVector3.Zero)
+            return null;
+
+        double scale = op.IsNullParameter(3) ? 1 : op.GetReal(3) ?? double.NaN;
+        return double.IsFinite(scale) && scale > 0 ? scale : null;
     }
 
     private static List<IfcVector3> TaperedProfileRing(IfcProfileDef profile, IfcTransform rotation)

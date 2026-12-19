@@ -266,23 +266,7 @@ public sealed class TaperedExtrusionTests
             if (isFar) farProduct = product;
         }
 
-        var model = IfcModel.Open(new StringReader($$"""
-            ISO-10303-21;
-            HEADER;
-            FILE_SCHEMA(('IFC4'));
-            ENDSEC;
-            DATA;
-            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
-            #2=IFCUNITASSIGNMENT((#3,#4));
-            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
-            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
-            #5=IFCCARTESIANPOINT((0.,0.,0.));
-            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
-            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
-            {{body}}
-            ENDSEC;
-            END-ISO-10303-21;
-            """));
+        var model = OpenProducts(body);
         var farMesh = Assert.Single(model.AllElements, e => e.Name == "Far").Mesh;
         var nearMesh = Assert.Single(model.AllElements, e => e.Name == "Near").Mesh;
         Assert.NotNull(farMesh);
@@ -330,6 +314,101 @@ public sealed class TaperedExtrusionTests
             int at = body.Axis(new(0, y, 0), IfcVector3.UnitZ);
             return body.Add($"IFCEXTRUDEDAREASOLID(#{Rectangle(body, 8, 4)},#{at},#{dir},3.)");
         }
+    }
+
+    [Theory]
+    [InlineData(false, false, 0.3)]
+    [InlineData(true, false, 0.3)]
+    [InlineData(false, true, 0.3)]
+    [InlineData(true, true, 0.3)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 1)]
+    public void Open_RejectsBooleanWithCollapsedTaperInEitherOperand(bool nested, bool taperIsCutter, double scale)
+    {
+        var body = new StepBody();
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ), dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, scale)})");
+        int boxPosition = body.Axis(new(0, 20, 0), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{Rectangle(body, 8, 4)},#{boxPosition},#{dir},4.)");
+        int solid = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{(taperIsCutter ? box : taper)},#{(taperIsCutter ? taper : box)})");
+        if (nested)
+            solid = body.Add($"IFCBOOLEANRESULT(.UNION.,#{solid},#{box})");
+        int far = body.Axis(new(9007199254740984d, 0, 0), IfcVector3.UnitZ);
+        int placement = body.Add($"IFCLOCALPLACEMENT($,#{far})");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{solid}))");
+        int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}))");
+        body.Add($"IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Boolean',$,$,#{placement},#{shape},$,$)");
+
+        var model = OpenProducts(body);
+        if (scale == 1)
+        {
+            Assert.NotNull(Mesh(model));
+            Assert.Empty(model.SkippedRepresentationItems);
+        }
+        else
+        {
+            Assert.Null(Mesh(model));
+            var skipped = Assert.Single(model.SkippedRepresentationItems);
+            Assert.Equal(solid, skipped.ItemId);
+            Assert.Contains($"operand #{taper} collapsed", skipped.Reason);
+        }
+    }
+
+    [Fact]
+    public void Open_ReusesOrdinarySourceMeshesInARepeatedMapContainingAVoidedTaper()
+    {
+        var body = new StepBody();
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ), dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, 0.3)})");
+        int circle = body.Add($"IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},2.,1.)");
+        var items = new List<string> { $"#{taper}" };
+        for (int i = 0; i < 8; i++)
+        {
+            int axis = body.Axis(new(0, 20 + 10 * i, 0), IfcVector3.UnitZ);
+            items.Add("#" + body.Add($"IFCEXTRUDEDAREASOLID(#{circle},#{axis},#{dir},4.)"));
+        }
+        int mappedRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',({string.Join(",", items)}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{mappedRep})");
+        int placement = body.Add($"IFCLOCALPLACEMENT($,#{origin})");
+        for (int i = 0; i < 420; i++)
+        {
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(10 * i, 0, 0)},$,$)");
+            int instance = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{instance}))");
+            int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}))");
+            body.Add(System.FormattableString.Invariant(
+                $"IFCBUILDINGELEMENTPROXY('{i + 1:0000000000000000000000}',$,'Part',$,$,#{placement},#{shape},$,$)"));
+        }
+
+        var model = OpenProducts(body);
+        Assert.Equal(420, model.AllElements.Count());
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.All(model.AllElements, e => Assert.Equal(4128, e.Mesh?.TriangleCount));
+    }
+
+    private static IfcModel OpenProducts(StepBody body)
+    {
+        return IfcModel.Open(new StringReader($$"""
+            ISO-10303-21;
+            HEADER;
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #5=IFCCARTESIANPOINT((0.,0.,0.));
+            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
+            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+            {{body}}
+            ENDSEC;
+            END-ISO-10303-21;
+            """));
     }
 
     private static int ScaledEnd(StepBody body, int start, double scale = 0.5)

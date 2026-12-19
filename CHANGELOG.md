@@ -19,6 +19,9 @@ All notable changes to the `IfcIO` library are documented in this file.
   the same number of vertices are interpolated). Items that are only partly supported or cannot be read are listed in
   the new `IfcModel.GeometryImportWarnings`, which the CLI and `Validate()` report.
 
+- Tapered extrusions can use a uniformly scaled copy of the start profile as their end profile.
+  This covers scale-only 2D operators on profiles without voids.
+
 - IFC import retains transformed sharp U-sections defined by `IfcDerivedProfileDef`. IFC2x3
   and IFC4 export their equivalent polygonal boundaries.
 

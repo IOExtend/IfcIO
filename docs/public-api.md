@@ -107,6 +107,10 @@ of `EndSweptArea`, which lies in the same plane shifted by `Depth` along `Extrud
 similar profiles is that of a frustum. It needs area profiles without voids that have the same number of vertices
 (16 per circle or ellipse); any other combination, a non-positive depth, or a direction in the profile plane is
 reported in `IfcModel.GeometryImportWarnings` and in `RepresentationImportWarnings` and the item is not imported.
+An AREA `IfcDerivedProfileDef` can also define the end when it directly references the start profile and
+uses a uniform 2D Cartesian transformation operator with default axes and zero translation. Its positive,
+finite scale (1 if omitted) is applied to the already placed profile about the section origin. This form
+also requires a profile without voids.
 
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not

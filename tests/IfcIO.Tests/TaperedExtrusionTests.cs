@@ -205,17 +205,131 @@ public sealed class TaperedExtrusionTests
         Assert.Equal(8, endTriangles);
     }
 
-    [Fact]
-    public void Open_RejectsVoidedTaperWhoseDepthCollapsesAfterPlacement()
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(0.3)]
+    public void Open_RejectsVoidedTaperWhoseDepthCollapsesAfterPlacement(double scale)
     {
         var body = new StepBody();
         int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
         int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},8.,4.,1.,$,$)");
-        var model = Open(body, start, ScaledEnd(body, start, 1), depth: 0.25,
+        var model = Open(body, start, ScaledEnd(body, start, scale), depth: 0.25,
             position: new(0, 0, 9007199254740984d));
 
         Assert.Null(Mesh(model));
         Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, 0.3)]
+    [InlineData(true, false, false, 0.3)]
+    [InlineData(false, true, false, 0.3)]
+    [InlineData(true, true, false, 0.3)]
+    [InlineData(false, false, true, 0.3)]
+    [InlineData(true, true, true, 0.3)]
+    [InlineData(false, false, true, 1.0)]
+    [InlineData(true, true, true, 1.0)]
+    public void Open_RejectsOnlyTheCollapsedInstanceOfASharedRepresentation(
+        bool farFirst, bool useElementPlacement, bool useFallback, double scale)
+    {
+        var body = new StepBody();
+        const double far = 9007199254740984d;
+        int origin = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ);
+        int dir = body.Direction(0, 0, 1);
+        int profile2d = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int hollow = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{profile2d},8.,4.,1.,$,$)");
+        int taper = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{hollow},#{origin},#{dir},4.,#{ScaledEnd(body, hollow, scale)})");
+        int sibling = Box(20);
+        int mappedRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{taper},#{sibling}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{mappedRep})");
+        // Put the taper behind two map cache lookups, not just the top-level one.
+        int innerTarget = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(0, 0, 0)},$,$)");
+        int innerItem = body.Add($"IFCMAPPEDITEM(#{map},#{innerTarget})");
+        int innerRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{innerItem}))");
+        int outerMap = body.Add($"IFCREPRESENTATIONMAP(#{origin},#{innerRep})");
+        int fallback = Box(60);
+        var order = farFirst ? new[] { true, false } : new[] { false, true };
+        int farProduct = 0;
+        foreach (bool isFar in order)
+        {
+            double x = isFar ? far : 0;
+            int position = body.Axis(new(useElementPlacement ? x : 0, 0, 0), IfcVector3.UnitZ);
+            int placement = body.Add($"IFCLOCALPLACEMENT($,#{position})");
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(useElementPlacement ? 0 : x, 0, 0)},$,$)");
+            int item = body.Add($"IFCMAPPEDITEM(#{outerMap},#{target})");
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{item}))");
+            string reps = "#" + rep;
+            if (useFallback)
+                reps += ",#" + body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+            int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,({reps}))");
+            int product = body.Add($"IFCBUILDINGELEMENTPROXY('{(isFar ? "2" : "1")}YvctVUKr0kugbFTf53O9L',$,'{(isFar ? "Far" : "Near")}',$,$,#{placement},#{shape},$,$)");
+            if (isFar) farProduct = product;
+        }
+
+        var model = IfcModel.Open(new StringReader($$"""
+            ISO-10303-21;
+            HEADER;
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #5=IFCCARTESIANPOINT((0.,0.,0.));
+            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
+            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+            {{body}}
+            ENDSEC;
+            END-ISO-10303-21;
+            """));
+        var farMesh = Assert.Single(model.AllElements, e => e.Name == "Far").Mesh;
+        var nearMesh = Assert.Single(model.AllElements, e => e.Name == "Near").Mesh;
+        Assert.NotNull(farMesh);
+        Assert.NotNull(nearMesh);
+        Assert.Equal(44, nearMesh.TriangleCount);
+        AssertClosed(nearMesh);
+        bool collapsed = scale != 1;
+        Assert.Equal(collapsed ? 12 : 44, farMesh.TriangleCount);
+        Assert.Equal(collapsed ? (useFallback ? 58 : 18) : -2, farMesh.BoundingBox.Min.Y, 8);
+        AssertClosed(farMesh);
+        if (collapsed)
+        {
+            var skipped = Assert.Single(model.SkippedRepresentationItems);
+            Assert.Equal(farProduct, skipped.ElementId);
+            Assert.Equal(taper, skipped.ItemId);
+            Assert.Contains("collapsed", skipped.Reason);
+        }
+        else
+        {
+            Assert.Empty(model.SkippedRepresentationItems);
+        }
+
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        var reopenedFar = Assert.Single(reopened.AllElements, e => e.Name == "Far").Mesh;
+        var reopenedNear = Assert.Single(reopened.AllElements, e => e.Name == "Near").Mesh;
+        Assert.NotNull(reopenedFar);
+        Assert.NotNull(reopenedNear);
+        Assert.Equal(farMesh.TriangleCount, reopenedFar.TriangleCount);
+        Assert.Equal(nearMesh.TriangleCount, reopenedNear.TriangleCount);
+        Assert.All(new[] { reopenedFar, reopenedNear }, mesh =>
+        {
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+        });
+
+        int Box(double y)
+        {
+            int at = body.Axis(new(0, y, 0), IfcVector3.UnitZ);
+            return body.Add($"IFCEXTRUDEDAREASOLID(#{Rectangle(body, 8, 4)},#{at},#{dir},3.)");
+        }
     }
 
     private static int ScaledEnd(StepBody body, int start, double scale = 0.5)

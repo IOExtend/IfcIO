@@ -148,6 +148,14 @@ extraction keeps the entries of the source model and merging concatenates them w
 that triggers a protective limit still makes `Open` throw `InvalidDataException`: cyclic or deeply nested mapped
 items and Boolean operands, expansion past the vertex budget, and an invalid Boolean operator.
 
+The repository README tabulates the supported representation items. `tests/IfcIO.Tests/Fixtures/Representations`
+holds a small synthetic IFC file for each reader: a representation map used twice at different transforms, a
+polygonal face set with an opening, a faceted brep with a void, swept disks along a polyline and a curve, tapered
+extrusions, an advanced brep cylinder, one element with several item types, and a file whose CSG solid is
+unsupported. `RepresentationSampleTests` opens each file and checks its bounding box, vertex and triangle counts,
+volume, winding and diagnostics, and `ifcio info` prints the diagnostics for any of them. Each file passes the
+EXPRESS rules of its schema (`python -m ifcopenshell.validate --rules`).
+
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
 misplaced solid. Boolean operands also use placed meshes where necessary. The mesher evaluates `DIFFERENCE`,

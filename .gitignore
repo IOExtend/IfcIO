@@ -20,8 +20,9 @@ test_files/
 *.ifc
 *.ifczip
 *.rvt
-# The one synthetic fixture that is committed on purpose
+# The synthetic fixtures that are committed on purpose
 !tests/IfcIO.Scene.Tests/Fixtures/placement.ifc
+!tests/IfcIO.Tests/Fixtures/Representations/*.ifc
 
 # Local secrets
 .env

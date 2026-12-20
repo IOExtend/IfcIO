@@ -146,7 +146,8 @@ foreach (var topic in archive.Topics)
 Run standard operations from your terminal:
 
 ```bash
-# Display summary info, schema version, and element counts
+# Display summary info, schema version, and element counts (representation items that import
+# skipped are listed on standard error)
 ifcio info Building.ifc
 
 # Run 4D construction schedule simulation at a specific date

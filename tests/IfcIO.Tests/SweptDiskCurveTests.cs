@@ -610,6 +610,47 @@ public partial class SweptDiskImportTests
             """, parameters, radius: "0.1");
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Open_PolylineWithExtraPointAtSeam_WeldsTheFullSweep(bool indexed, bool exactEnd)
+    {
+        var model = indexed
+            ? Open("IFC4", "IFCINDEXEDPOLYCURVE(#21,$,.F.)",
+                "#21=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(10.,0.,0.),(10.,10.,0.),(0.,10.,0.),(0.,5.E-05,0.),(1.E-05,5.E-05,0.)));",
+                "$,$", radius: "0.1")
+            : Open("IFC4", exactEnd ? "IFCPOLYLINE((#21,#22,#23,#24,#26,#21))" : "IFCPOLYLINE((#21,#22,#23,#24,#25,#26))", """
+                #21=IFCCARTESIANPOINT((0.,0.,0.));
+                #22=IFCCARTESIANPOINT((10.,0.,0.));
+                #23=IFCCARTESIANPOINT((10.,10.,0.));
+                #24=IFCCARTESIANPOINT((0.,10.,0.));
+                #25=IFCCARTESIANPOINT((0.,5.E-05,0.));
+                #26=IFCCARTESIANPOINT((1.E-05,5.E-05,0.));
+                """, "$,$", radius: "0.1");
+
+        var mesh = Required(model);
+        Assert.Equal(64, mesh.Vertices.Count);
+        Assert.Equal(128, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertBox(mesh, new(99.9, 199.9, 299.9), new(110.1, 210.1, 300.1));
+    }
+
+    [Fact]
+    public void Open_BentPolylineWithShortLastLeg_KeepsTheExactEnd()
+    {
+        var mesh = Required(Open("IFC4", "IFCPOLYLINE((#21,#22,#23,#24))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((10.,0.,0.));
+            #23=IFCCARTESIANPOINT((10.,10.,0.));
+            #24=IFCCARTESIANPOINT((10.00005,10.,0.));
+            """, "$,$", radius: "0.1"));
+
+        Assert.Equal(96, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertNear(new(110.00005, 210, 300), mesh.Vertices[^1]);
+    }
+
+    [Theory]
     [InlineData("$,$")]
     [InlineData("0.,4.")]
     public void Open_NearlyClosedPolyline_WeldsTheFullSweep(string parameters)

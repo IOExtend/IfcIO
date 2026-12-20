@@ -189,8 +189,20 @@ internal sealed class IfcPathBuilder(double tolerance, Action<int> checkPointCou
     internal void Add(IfcVector3 point, bool preserveEndpoint = false)
     {
         var points = Points;
-        if (points.Count > 0 && (point == points[^1]
-            || (!preserveEndpoint && (point - points[^1]).Length <= tolerance))) return;
+        if (points.Count > 0)
+        {
+            if (point == points[^1]) return;
+            if ((point - points[^1]).Length <= tolerance)
+            {
+                if (!preserveEndpoint) return;
+                // A short sweep needs two endpoints. Otherwise keep the exact end without a tiny last leg.
+                if (points.Count > 1)
+                {
+                    points[^1] = point;
+                    return;
+                }
+            }
+        }
         if (points.Count >= 2)
         {
             var incoming = (points[^1] - points[^2]).Normalized();

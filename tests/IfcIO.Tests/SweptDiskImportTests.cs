@@ -15,7 +15,7 @@ public partial class SweptDiskImportTests
     private static IfcModel Open(
         string schema, string directrix, string points, string parameters, string inner = "$", bool useFallback = false,
         bool mapped = false, string entity = "IFCSWEPTDISKSOLID", string radius = "2.", bool degrees = false,
-        string placementZ = "300.", bool extraBodyItem = false)
+        string placementZ = "300.", bool extraBodyItem = false, string? angleUnit = null)
     {
         string ifc = $$"""
             ISO-10303-21;
@@ -24,7 +24,7 @@ public partial class SweptDiskImportTests
             ENDSEC;
             DATA;
             #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Swept disks',$,$,$,$,(#7),#2);
-            #2=IFCUNITASSIGNMENT((#3{{(degrees ? ",#52" : "")}}));
+            #2=IFCUNITASSIGNMENT((#3{{(degrees || angleUnit is not null ? ",#52" : "")}}));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
             #4=IFCCARTESIANPOINT((100.,200.,{{placementZ}}));
             #5=IFCAXIS2PLACEMENT3D(#4,$,$);
@@ -39,7 +39,7 @@ public partial class SweptDiskImportTests
             #16=IFCAXIS2PLACEMENT3D(#15,$,$);
             #20={{directrix}};
             {{points}}
-            {{(degrees ? DegreeUnit : "")}}
+            {{angleUnit ?? (degrees ? DegreeUnit : "")}}
             ENDSEC;
             END-ISO-10303-21;
             """;

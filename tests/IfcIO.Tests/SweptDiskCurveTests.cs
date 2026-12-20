@@ -209,6 +209,29 @@ public partial class SweptDiskImportTests
         AssertNear(new(100, 210, 300), mesh.Vertices[^1], 1e-9);
     }
 
+    [Theory]
+    [InlineData("0.", "400.", ".T.", "$,$", 384, 768)]
+    [InlineData("0.", "400.", ".F.", "$,$", 384, 768)]
+    [InlineData("1000000.", "1000400.", ".T.", "0.,400.", 384, 768)]
+    [InlineData("0.", "399.999", ".T.", "$,$", 402, 800)]
+    public void Open_GradTrimmedCircle_WeldsOnlyAFullTurn(string first, string last, string sense, string parameters, int vertices, int triangles)
+    {
+        const string GradUnit = """
+            #50=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #51=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #52=IFCCONVERSIONBASEDUNIT(#51,.PLANEANGLEUNIT.,'GRAD',#53);
+            #53=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.01570796326794896),#50);
+            """;
+        var model = Open("IFC4", $"IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE({first})),(IFCPARAMETERVALUE({last})),{sense},.PARAMETER.)",
+            XyCircle, parameters, angleUnit: GradUnit);
+        var mesh = Required(model);
+        Assert.Equal(vertices, mesh.Vertices.Count);
+        Assert.Equal(triangles, mesh.TriangleCount);
+        if (last == "399.999") Assert.InRange((mesh.Vertices[^1] - mesh.Vertices[^2]).Length, 0.00015, 0.00017);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
     [Fact]
     public void Open_NearlyFullSweptCircle_KeepsDistinctTrimEndsInsteadOfWeldingThem()
     {

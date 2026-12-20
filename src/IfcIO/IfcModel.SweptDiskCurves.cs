@@ -198,15 +198,27 @@ public sealed partial class IfcModel
 
         // Walk from Trim1 to Trim2 in the sense given. Equal angles close the circle.
         // A trim spans at most one turn, so wrapping in the opposite sense only takes one addition.
-        double sweep = senseAgrees ? a2 - a1 : a1 - a2;
-        if (!double.IsFinite(sweep) || Math.Abs(sweep) > Math.Tau + 1e-9) return null;
-        if (sweep == 0 || Math.Abs(sweep) >= Math.Tau) sweep = Math.Tau;
+        // Subtract parameters before converting the span, so a large common angle does not
+        // magnify conversion roundoff in the difference.
+        double parameterSpan = !UsePoint(trim1, pointFirst) && !UsePoint(trim2, pointFirst)
+            ? trim2.Parameter.GetValueOrDefault() - trim1.Parameter.GetValueOrDefault() : double.NaN;
+        double delta = double.IsFinite(parameterSpan) ? parameterSpan * radiansPerUnit : a2 - a1;
+        double sweep = senseAgrees ? delta : -delta;
+        double magnitude = Math.Abs(sweep);
+        if (!double.IsFinite(sweep) || magnitude > Math.Tau + 1e-9) return null;
+        // A decimal angle-unit conversion can round a full turn down a few ulps. Recognize
+        // it before wrapping a negative sweep, without applying the geometric merge tolerance.
+        double roundoff = 8 * (Math.Tau - Math.BitDecrement(Math.Tau));
+        bool fullParameterTurn = double.IsFinite(parameterSpan) && Math.Abs(magnitude - Math.Tau) <= roundoff;
+        if (fullParameterTurn || sweep == 0 || magnitude >= Math.Tau) sweep = Math.Tau;
         else if (sweep < 0) sweep += Math.Tau;
 
         var arc = new IfcDirectrixArc(frame.Origin, frame.X, frame.Y, radius,
             Math.Atan2(Math.Sin(a1), Math.Cos(a1)), senseAgrees ? sweep : -sweep);
         var from = arc.At(0);
-        return IfcDirectrix.Create([new IfcDirectrixPiece(0, sweep / radiansPerUnit, from, sweep == Math.Tau ? from : arc.At(1), arc)]);
+        // Keep the declared span when snapping the angle, so an explicit EndParam can still reach the seam.
+        double end = fullParameterTurn ? Math.Abs(parameterSpan) : sweep / radiansPerUnit;
+        return IfcDirectrix.Create([new IfcDirectrixPiece(0, end, from, sweep == Math.Tau ? from : arc.At(1), arc)]);
     }
 
     // A trim given both ways follows the master representation; a trim given one way follows what it has.

@@ -21,4 +21,8 @@
     <EmbeddedResource Include="..\IfcIO.Scene.Tests\Fixtures\placement.ifc" LogicalName="IfcIO.Tests.placement.ifc" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

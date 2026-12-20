@@ -4,6 +4,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Small synthetic sample IFC files in `tests/IfcIO.Tests/Fixtures/Representations` for mapped items, polygonal face
+  sets, faceted breps with voids, swept disks, tapered extrusions, advanced breps, an element with several item
+  types, and a deliberately unsupported CSG solid, with integration tests of their meshes and import diagnostics.
+  The README lists the supported representation items and describes the skipped-representation diagnostics.
+
 ### Fixed
 
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular

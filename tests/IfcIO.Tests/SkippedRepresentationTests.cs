@@ -12,6 +12,7 @@ namespace IfcIO.Tests;
 /// Elements with several representation items import every readable item into one mesh, and the items that
 /// cannot be read are listed per element with a reason while the rest still imports.
 /// </summary>
+[Collection(ConsoleErrorGroup.Name)]
 public sealed class SkippedRepresentationTests
 {
     private const string Guid1 = "1YvctVUKr0kugbFTf53O9L";

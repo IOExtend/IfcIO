@@ -156,7 +156,7 @@ an incomplete `Body`, and the skipped-item diagnostics still list what the `Body
 
 | Item | Imported as | Sample file |
 |---|---|---|
-| `IfcMappedItem` with `IfcRepresentationMap` | The items of the map, placed by the mapping origin and the `MappingTarget` operator (rotation, mirroring and uniform or non-uniform scale); a map used by several elements is read once. Cyclic or deeply nested maps make `IfcModel.Open` throw `InvalidDataException`. | [`mapped-item.ifc`](tests/IfcIO.Tests/Fixtures/Representations/mapped-item.ifc) |
+| `IfcMappedItem` with `IfcRepresentationMap` | The items of the map, placed by the mapping origin and the `MappingTarget` operator (rotation, mirroring and uniform or non-uniform scale). Ordinary maps are cached. Cyclic or deeply nested maps make `IfcModel.Open` throw `InvalidDataException`. | [`mapped-item.ifc`](tests/IfcIO.Tests/Fixtures/Representations/mapped-item.ifc) |
 | `IfcPolygonalFaceSet`, `IfcTriangulatedFaceSet` (IFC4 and later) | Triangles; polygons with holes (`IfcIndexedPolygonalFaceWithVoids`) and `PnIndex` remapping are honoured. | [`polygonal-face-set.ifc`](tests/IfcIO.Tests/Fixtures/Representations/polygonal-face-set.ifc) |
 | `IfcFacetedBrep`, `IfcFacetedBrepWithVoids` | Planar faces with holes, triangulated without new vertices; void shells are merged facing away from the material. | [`faceted-brep-with-voids.ifc`](tests/IfcIO.Tests/Fixtures/Representations/faceted-brep-with-voids.ifc) |
 | `IfcFaceBasedSurfaceModel`, `IfcShellBasedSurfaceModel` | Their faces, like a faceted brep. | |
@@ -183,7 +183,7 @@ limit of its reader. The selected representation keeps its readable items, and t
   A representation that a product lists but the file lacks is listed too. An item of a representation map is listed
   for every element that uses the map.
 - `IfcModel.RepresentationImportSummary` totals the import: elements with geometry, elements with skipped items,
-  items imported and skipped (by entity type) and missing representations. `ToString()` is empty for a clean import.
+  items imported, items skipped by entity type, and missing representations. `ToString()` is empty for a clean import.
 - `IfcModel.RepresentationImportWarnings` names the same items by representation and item only, and
   `IfcModel.GeometryImportWarnings` lists items that were imported only approximately. `Validate()` reports both as
   warnings (`IFC_GEOMETRY_IMPORT`).

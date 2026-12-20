@@ -149,8 +149,10 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 ## Supported geometry representations
 
-Import turns the `Body` representation of each product into one triangle mesh in world coordinates. A body that lists
-several items imports every readable item, each at its own placement, and merges them. These item types are read:
+Import turns the selected geometry representation of each product (its `Body`, or a complete `Body-FallBack` when
+`Body` is incomplete) into one triangle mesh in world coordinates. A representation that lists several items imports
+every readable item, each at its own placement, and merges them into that mesh. A complete `Body-FallBack` can replace
+an incomplete `Body`, and the skipped-item diagnostics still list what the `Body` left out. These item types are read:
 
 | Item | Imported as | Sample file |
 |---|---|---|
@@ -174,7 +176,7 @@ Each file also passes the EXPRESS rules of its schema (`python -m ifcopenshell.v
 ### Skipped representations
 
 Any other item type, such as `IfcCsgSolid`, is not imported, and neither is an item that is malformed or exceeds a
-limit of its reader. The element keeps the rest of its body, and the import says what it left out:
+limit of its reader. The selected representation keeps its readable items, and the import says what it left out:
 
 - `IfcModel.SkippedRepresentationItems` has one entry per element and skipped item: the element's STEP ID, `GlobalId`,
   name and type, the representation's STEP ID, identifier and type, the item's STEP ID and type, and the reason.

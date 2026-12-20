@@ -160,7 +160,7 @@ several items imports every readable item, each at its own placement, and merges
 | `IfcFaceBasedSurfaceModel`, `IfcShellBasedSurfaceModel` | Their faces, like a faceted brep. | |
 | `IfcAdvancedBrep`, `IfcAdvancedBrepWithVoids` (IFC4 and later) | Faces on planes, cylinders and cones follow the surface, with circular and elliptical edges at most 15° per segment. Faces on other surfaces become the polygon of their bounds and are listed in `IfcModel.GeometryImportWarnings`. | [`advanced-brep.ifc`](tests/IfcIO.Tests/Fixtures/Representations/advanced-brep.ifc) |
 | `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
-| `IfcExtrudedAreaSolidTapered` | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
+| `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
 | `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
 | `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
 
@@ -168,7 +168,8 @@ several items imports every readable item, each at its own placement, and merges
 combines an extrusion, a polygonal face set and a swept disk. Details of each reader are in the
 [public API notes](docs/public-api.md#geometry--representation). The sample files are small synthetic IFC files; the
 tests in `tests/IfcIO.Tests/RepresentationSampleTests.cs` open each one and check its bounding box, vertex and
-triangle counts, volume and winding.
+triangle counts, volume and winding, and pin the schema and the `IfcShapeRepresentation` types the files declare.
+Each file also passes the EXPRESS rules of its schema (`python -m ifcopenshell.validate --rules <file>`).
 
 ### Skipped representations
 
@@ -199,7 +200,7 @@ has only a CSG solid and ends up without a mesh. `ifcio info` on it prints these
 model summary:
 
 ```text
-Warning: Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SweptSolid), skipped item #111 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation
+Warning: Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SolidModel), skipped item #111 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation
 Warning: Element #210 'Lone CSG block' (IFCBUILDINGELEMENTPROXY, GlobalId 0SmpUN0000000000000010): representation #214 (Body, CSG), skipped item #112 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation
 Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 item(s) imported into 2 element(s) with geometry.
 ```

@@ -153,7 +153,8 @@ holds a small synthetic IFC file for each reader: a representation map used twic
 polygonal face set with an opening, a faceted brep with a void, swept disks along a polyline and a curve, tapered
 extrusions, an advanced brep cylinder, one element with several item types, and a file whose CSG solid is
 unsupported. `RepresentationSampleTests` opens each file and checks its bounding box, vertex and triangle counts,
-volume, winding and diagnostics, and `ifcio info` prints the diagnostics for any of them.
+volume, winding and diagnostics, and `ifcio info` prints the diagnostics for any of them. Each file passes the
+EXPRESS rules of its schema (`python -m ifcopenshell.validate --rules`).
 
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or

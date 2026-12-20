@@ -2,6 +2,7 @@ using IfcIO.Cli;
 using IfcIO.Geometry;
 using IfcIO.Schema;
 using IfcIO.Validation;
+using System.Text.RegularExpressions;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
 
@@ -192,7 +193,7 @@ public sealed class RepresentationSampleTests
     public void TaperedExtrusion_MovesEachStartVertexToTheMatchingEndVertex()
     {
         var model = OpenSample("tapered-extrusion");
-        Assert.Equal(IfcSchema.Ifc2x3, model.Schema);
+        Assert.Equal(IfcSchema.Ifc4, model.Schema); // IfcExtrudedAreaSolidTapered does not exist in IFC2X3
         Assert.Equal(2, model.AllElements.Count());
 
         // A 6 x 4 rectangle narrows to 3 x 2 over 5, around (2, 3) from z = 1: a frustum of 5/3 (24 + 6 + sqrt(24 * 6)).
@@ -298,7 +299,7 @@ public sealed class RepresentationSampleTests
                     200, "0SmpUN0000000000000009", "Wall with CSG insert", "IFCWALL", 204, 111, "IFCCSGSOLID",
                     "unsupported representation item type IFCCSGSOLID")
                 {
-                    RepresentationIdentifier = "Body", RepresentationType = "SweptSolid", SourceName = "unsupported-representation",
+                    RepresentationIdentifier = "Body", RepresentationType = "SolidModel", SourceName = "unsupported-representation",
                 },
                 new IfcSkippedRepresentationItem(
                     210, "0SmpUN0000000000000010", "Lone CSG block", "IFCBUILDINGELEMENTPROXY", 214, 112, "IFCCSGSOLID",
@@ -309,7 +310,7 @@ public sealed class RepresentationSampleTests
             ],
             model.SkippedRepresentationItems);
         Assert.Equal(
-            "Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SweptSolid), "
+            "Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SolidModel), "
             + "skipped item #111 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation",
             model.SkippedRepresentationItems[0].ToString());
 
@@ -387,6 +388,34 @@ public sealed class RepresentationSampleTests
 
         Assert.Equal(expected.Order(StringComparer.Ordinal), found);
     }
+
+    // The RepresentationType of a shape representation must suit its items (IfcShapeRepresentation.CorrectItemsForType),
+    // and tapered extrusions exist only in IFC4. The reader ignores both, so only a check of the files catches a wrong
+    // one. The files pass `python -m ifcopenshell.validate --rules`; CI has no IfcOpenShell, so the declared schema and
+    // types are pinned here.
+    public static TheoryData<string, string, string> DeclaredSchemaAndRepresentationTypes => new()
+    {
+        { "mapped-item", "IFC4", "SweptSolid MappedRepresentation MappedRepresentation" },
+        { "polygonal-face-set", "IFC4", "Tessellation" },
+        { "faceted-brep-with-voids", "IFC2X3", "Brep" },
+        { "swept-disk", "IFC4", "AdvancedSweptSolid AdvancedSweptSolid" },
+        { "tapered-extrusion", "IFC4", "AdvancedSweptSolid AdvancedSweptSolid" },
+        { "advanced-brep", "IFC4", "AdvancedBrep" },
+        { "multiple-items", "IFC4", "SurfaceOrSolidModel" }, // an extrusion, a polygonal face set and a swept disk
+        { "unsupported-representation", "IFC4", "SolidModel BoundingBox CSG SweptSolid" }, // extrusion plus CSG solid, box, CSG, extrusion
+    };
+
+    [Theory]
+    [MemberData(nameof(DeclaredSchemaAndRepresentationTypes))]
+    public void Sample_DeclaresTheSchemaAndRepresentationTypesItsItemsRequire(string name, string schema, string types)
+    {
+        string step = File.ReadAllText(SamplePath(name));
+
+        Assert.Equal(schema, Regex.Match(step, @"FILE_SCHEMA\(\('([^']+)'\)\)").Groups[1].Value);
+        Assert.Equal(
+            types,
+            string.Join(' ', Regex.Matches(step, @"IFCSHAPEREPRESENTATION\(#\d+,'[^']*','([^']*)'").Select(m => m.Groups[1].Value)));
+    }
 }
 
 /// <summary>The command line prints the same diagnostics for the sample files.</summary>
@@ -415,7 +444,7 @@ public sealed class RepresentationSampleCliTests
         string error = Info("unsupported-representation");
 
         Assert.Contains(
-            "Warning: Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SweptSolid), "
+            "Warning: Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SolidModel), "
             + "skipped item #111 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID.",
             error, StringComparison.Ordinal);
         Assert.Contains(

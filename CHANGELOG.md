@@ -9,6 +9,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Small synthetic sample IFC files in `tests/IfcIO.Tests/Fixtures/Representations` for mapped items, polygonal face
   sets, faceted breps with voids, swept disks, tapered extrusions, advanced breps, an element with several item
   types, and a deliberately unsupported CSG solid, with integration tests of their meshes and import diagnostics.
+  Each file passes the EXPRESS rules of its schema (IfcOpenShell `--rules`); the tapered extrusion is IFC4, as
+  `IfcExtrudedAreaSolidTapered` does not exist in IFC2x3.
   The README lists the supported representation items and describes the skipped-representation diagnostics.
 
 ### Fixed

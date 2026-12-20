@@ -2945,6 +2945,7 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcTransform> Placements { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
+        public Dictionary<int, IfcMesh> MappedSweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];
@@ -3171,10 +3172,11 @@ public sealed partial class IfcModel
             }
             incomplete |= itemIncomplete;
             material ??= itemMaterial;
-            // The Boolean reader already charges leaf meshes and triangles emitted by each clip.
+            // Boolean and swept-disk readers already charge their source meshes.
             // Reused source items were already charged; each mapped instance is still charged
             // when its transformed mesh is consumed by the enclosing representation.
-            if (!reusedStaticItem && itemParametric?.Boolean is null) ctx.ChargeVertices(mesh.Vertices.Count);
+            if (!reusedStaticItem && itemParametric?.Boolean is null && !IsSweptDiskEntity(itemEnt))
+                ctx.ChargeVertices(mesh.Vertices.Count);
             hasBoolean |= itemParametric?.Boolean is not null;
             parametric = parts.Count == 0 ? itemParametric : null;
             parts.Add(mesh);
@@ -3371,6 +3373,7 @@ public sealed partial class IfcModel
     /// <remarks>
     /// Ordinary maps reuse the source mesh and log. Swept disks and scaled voided tapers are
     /// validated per placement, since a rejection depends on the actual instance coordinates.
+    /// A swept disk's unplaced source mesh is cached separately.
     /// </remarks>
     private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete) ParseMappedRepresentation(
         GeometryReadContext ctx, int mapId, string meshName, IfcTransform target, GeometryPlacementPath enclosing)
@@ -3756,7 +3759,7 @@ public sealed partial class IfcModel
                 boolResult.FirstRevolved = revolved;
                 if (extruded is null && revolved is null)
                     boolResult.FirstMesh = sweptMesh ?? ParseMeshEntity(ctx, firstEnt, "Mesh", placementPath, ref incomplete);
-                ctx.ChargeVertices((sweptMesh ?? boolResult.FirstMesh)?.Vertices.Count ?? 0);
+                if (!IsSweptDiskEntity(firstEnt)) ctx.ChargeVertices((sweptMesh ?? boolResult.FirstMesh)?.Vertices.Count ?? 0);
             }
         }
 
@@ -3784,7 +3787,7 @@ public sealed partial class IfcModel
                 boolResult.SecondRevolved = revolved;
                 if (extruded is null)
                     boolResult.SecondMesh = sweptMesh ?? ParseMeshEntity(ctx, secondEnt, "Mesh", placementPath, ref incomplete);
-                ctx.ChargeVertices((sweptMesh ?? boolResult.SecondMesh)?.Vertices.Count ?? 0);
+                if (!IsSweptDiskEntity(secondEnt)) ctx.ChargeVertices((sweptMesh ?? boolResult.SecondMesh)?.Vertices.Count ?? 0);
             }
         }
 

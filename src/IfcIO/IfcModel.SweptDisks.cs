@@ -12,6 +12,32 @@ public sealed partial class IfcModel
 
     private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName, GeometryPlacementPath placementPath)
     {
+        // Cache only the source mesh, even when the first mapped instance collapses.
+        // The full map result and its diagnostics still depend on each placement path.
+        bool mapped = placementPath.Enclosing is not null;
+        var mesh = mapped ? ctx.MappedSweptDiskSources.GetValueOrDefault(item.Id) : null;
+        bool reusedSource = mesh is not null;
+        if (mesh is null)
+        {
+            mesh = BuildSweptDiskSource(ctx, item, meshName);
+            if (mesh is null) return null;
+            ctx.ChargeVertices(mesh.Vertices.Count);
+            if (mapped) ctx.MappedSweptDiskSources.Add(item.Id, mesh);
+        }
+
+        placementPath.MarkInstanceDependent();
+        if (!SweptDiskSurvivesPlacement(mesh, placementPath))
+        {
+            // Failed instances still do placement work but never reach the mapped-output charge.
+            if (reusedSource) ctx.ChargeVertices(mesh.Vertices.Count);
+            placementPath.RejectPlacedOperand(item.Id, "swept-disk");
+            return RejectGeometryItem(ctx, item, "the swept disk collapsed after placement (degenerate triangles or no finite volume)");
+        }
+        return mesh;
+    }
+
+    private static IfcMesh? BuildSweptDiskSource(GeometryReadContext ctx, StepEntity item, string meshName)
+    {
         var step = ctx.Step;
         bool polygonal = item.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase);
         bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
@@ -65,18 +91,11 @@ public sealed partial class IfcModel
         if (closed && path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
 
         var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius, closed, startTangent, endTangent);
-        // The caller charges success. Bound repeated failed attempts that could allocate all the rings.
+        // Charge failed attempts too: the mesher can allocate all the rings before rejecting a path.
         if (mesh is null)
         {
             ctx.ChargeVertices(path.Count * ringVertices);
             return RejectGeometryItem(ctx, item, "the disk cannot be swept along the directrix (it doubles back, or a bend is tighter than the disk radius)");
-        }
-        placementPath.MarkInstanceDependent();
-        if (!SweptDiskSurvivesPlacement(mesh, placementPath))
-        {
-            ctx.ChargeVertices(mesh.Vertices.Count);
-            placementPath.RejectPlacedOperand(item.Id, "swept-disk");
-            return RejectGeometryItem(ctx, item, "the swept disk collapsed after placement (degenerate triangles or no finite volume)");
         }
         return mesh;
     }

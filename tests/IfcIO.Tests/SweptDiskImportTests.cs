@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using Xunit;
 
@@ -139,6 +140,41 @@ public partial class SweptDiskImportTests
         Assert.Equal(64, valid.TriangleCount);
         Assert.Equal(0.001, valid.BoundingBox.Max.Z - valid.BoundingBox.Min.Z, 9);
         Assert.Equal(firstCollapses ? 11 : secondProduct, Assert.Single(model.SkippedRepresentationItems, item => item.ItemId == disk).ElementId);
+    }
+
+    [Fact]
+    public void Open_ManyOccurrencesOfAHollowDiskMap_ReuseTheSourceWithinTheVertexBudget()
+    {
+        const int occurrences = 850;
+        var body = new StepBody();
+        int circleAxis = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ);
+        int circle = body.Add($"IFCCIRCLE(#{circleAxis},10.)");
+        int directrix = body.Add($"IFCTRIMMEDCURVE(#{circle},(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE({StepBody.Real(Math.Tau)})),.T.,.PARAMETER.)");
+        int disk = body.Add($"IFCSWEPTDISKSOLID(#{directrix},2.,1.,$,$)");
+        int source = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#{disk}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{source})");
+        int shift = body.Point(10, 20, 30);
+        int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{shift},$,$)");
+        int mapped = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        for (int i = 1; i < occurrences; i++)
+        {
+            string id = IfcGuid.ToIfcGuid(new Guid(i, 0, 0, new byte[8]));
+            body.Add($"IFCBUILDINGELEMENTPROXY('{id}',$,'Hollow ring',$,$,#8,#10,$,$)");
+        }
+
+        var model = GeometryItemFile.Open("IFC4", body, "MappedRepresentation", mapped);
+        Assert.Equal(occurrences, model.AllElements.Count());
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.GeometryImportWarnings);
+        Assert.All(model.AllElements, element =>
+        {
+            var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+            Assert.Equal(768, mesh.Vertices.Count);
+            Assert.Equal(1536, mesh.TriangleCount);
+            Assert.Equal(28, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(32, mesh.BoundingBox.Max.Z, 9);
+        });
+        AssertClosed(Assert.IsType<IfcMesh>(model.AllElements.First().Mesh));
     }
 
     [Fact]

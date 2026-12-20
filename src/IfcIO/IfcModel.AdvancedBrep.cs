@@ -16,8 +16,9 @@ public sealed partial class IfcModel
     /// and edges on any other curve become straight chords. Such an item is partially supported: it is imported
     /// and reported in <see cref="GeometryImportWarnings"/>. An item without any readable face fails.
     /// </summary>
-    private static IfcMesh? ParseAdvancedBrep(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParseAdvancedBrep(GeometryReadContext ctx, StepEntity item, string meshName, out bool incomplete)
     {
+        incomplete = true;
         var step = ctx.Step;
         if (step.Find(item.GetRef(0)) is not { } outerShell)
             return RejectGeometryItem(ctx, item, "the outer shell is missing");
@@ -40,6 +41,7 @@ public sealed partial class IfcModel
         }
 
         reader.Describe(unreadable);
+        incomplete = reader.HasOmittedFaces || unreadable > 0;
         return CombineShellsWithVoids(item.Id, meshName, outer, voids);
     }
 
@@ -83,6 +85,8 @@ public sealed partial class IfcModel
         private readonly SortedSet<string> _approximatedSurfaces = new(StringComparer.Ordinal);
         private readonly SortedSet<string> _approximatedCurves = new(StringComparer.Ordinal);
         private int _faces, _approximatedFaces, _omittedFaces, _approximatedEdges;
+
+        public bool HasOmittedFaces => _omittedFaces > 0;
 
         public AdvancedBrepReader(GeometryReadContext ctx, StepEntity item, string meshName)
         {
@@ -136,6 +140,7 @@ public sealed partial class IfcModel
             var surface = _step.Find(face.GetRef(1));
             bool sameSense = face.GetBool(2) ?? true;
             string surfaceType = surface?.Type.ToUpperInvariant() ?? "a missing surface";
+            int before = builder.Indices.Count;
             bool exact = surfaceType switch
             {
                 "IFCPLANE" => TessellatePlane(loops, ParseAxis2Placement(_step, surface!.GetRef(0)).Z, sameSense, builder),
@@ -147,20 +152,21 @@ public sealed partial class IfcModel
                         surface.GetReal(1) ?? double.NaN, Math.Tan(semiAngle * _ctx.RadiansPerAngleUnit), sameSense, builder),
                 _ => false,
             };
-            if (exact) return;
+            if (exact && builder.Indices.Count > before) return;
 
             // Keep the face as the polygon of its bounds, whatever surface it lies on.
             if (TriangulateLoops(loops, out var points, out var triangles))
             {
                 for (int i = 0; i + 2 < triangles.Count; i += 3)
                     builder.AddTriangle(points[triangles[i]], points[triangles[i + 1]], points[triangles[i + 2]]);
-                _approximatedFaces++;
-                _approximatedSurfaces.Add(surface is null ? surfaceType : surface.Type);
+                if (builder.Indices.Count > before)
+                {
+                    _approximatedFaces++;
+                    _approximatedSurfaces.Add(surface is null ? surfaceType : surface.Type);
+                    return;
+                }
             }
-            else
-            {
-                _omittedFaces++;
-            }
+            _omittedFaces++;
         }
 
         private List<AdvancedFaceLoop>? ReadLoops(StepEntity face)

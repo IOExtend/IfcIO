@@ -47,6 +47,22 @@ public partial class SweptDiskImportTests
 
     private static IfcMesh? Mesh(IfcModel model) => Assert.Single(model.AllElements).Mesh;
 
+    [Theory]
+    [InlineData("IFCSWEPTDISKSOLID", "0.5,0.5001")]
+    [InlineData("IFCSWEPTDISKSOLIDPOLYGONAL", "0.5,0.5001,2.")]
+    public void Open_ShortTrimmedDisk_KeepsBothCaps(string entity, string parameters)
+    {
+        var model = Open("IFC4", "IFCPOLYLINE((#21,#22))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((0.,0.,10.));
+            """, parameters, entity: entity);
+        var mesh = Required(model);
+        Assert.Equal(64, mesh.TriangleCount);
+        AssertBox(mesh, new(98, 198, 305), new(102, 202, 305.001));
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
     [Fact]
     public void Open_TrimmedIfc2x3Polyline_AppliesBothParametersInTheirSegmentDomain()
     {

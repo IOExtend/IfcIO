@@ -313,6 +313,65 @@ public sealed class AdvancedBrepTests
             && warning.Contains("1 of 60 faces"));
     }
 
+    [Theory]
+    [InlineData(16, false, 60)]
+    [InlineData(32_769, false, 44)]
+    [InlineData(16, true, 44)]
+    public void Open_AdvancedBrepWithOmissions_PrefersOnlyACompleteFacetedFallback(int sides, bool missingVoid, int expectedTriangles)
+    {
+        var body = new StepBody();
+        int primaryShell = CylinderShell(body, withSeam: true, sideSurface: RationalCylinderSurface(body));
+        int primary = body.Add($"IFCADVANCEDBREP(#{primaryShell})");
+        var bottom = new int[sides];
+        var top = new int[sides];
+        for (int i = 0; i < sides; i++)
+        {
+            double angle = i * Math.Tau / sides;
+            double x = 2 * Math.Cos(angle), y = 2 * Math.Sin(angle);
+            bottom[i] = body.Point(x, y, 0);
+            top[i] = body.Point(x, y, 5);
+        }
+
+        var faces = new List<int>(sides + 2);
+        for (int i = 0; i < sides; i++)
+        {
+            int next = (i + 1) % sides;
+            faces.Add(Face([bottom[i], bottom[next], top[next], top[i]]));
+        }
+        faces.Add(Face(bottom.Reverse()));
+        faces.Add(Face(top));
+        int shell = body.Add($"IFCCLOSEDSHELL(({References(faces)}))");
+        int brep = body.Add(missingVoid ? $"IFCFACETEDBREPWITHVOIDS(#{shell},(#9999))" : $"IFCFACETEDBREP(#{shell})");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Brep',(#{brep}))");
+
+        var model = OpenWithFallback("IFC4", body, "AdvancedBrep", fallback, primary);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(expectedTriangles, mesh.TriangleCount);
+        if (expectedTriangles == 60)
+        {
+            AssertClosed(mesh);
+            var reopened = Assert.IsType<IfcMesh>(Mesh(Reopen(model)));
+            AssertClosed(reopened);
+            Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 8);
+            Assert.Single(model.GeometryImportWarnings);
+        }
+        else
+        {
+            Assert.All(Triangles(mesh), triangle => Assert.All(triangle, vertex => Assert.Equal(triangle[0].Z, vertex.Z)));
+            Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains($" #{brep}:")
+                && warning.Contains(missingVoid ? "1 void shell" : "2 of 32771 faces"));
+        }
+
+        int Face(IEnumerable<int> points)
+        {
+            int loop = body.Add($"IFCPOLYLOOP(({References(points)}))");
+            int bound = body.Add($"IFCFACEOUTERBOUND(#{loop},.T.)");
+            return body.Add($"IFCFACE((#{bound}))");
+        }
+
+        static string References(IEnumerable<int> ids) => string.Join(",", ids.Select(id => $"#{id}"));
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var text = new StringWriter();

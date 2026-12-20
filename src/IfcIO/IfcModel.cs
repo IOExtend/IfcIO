@@ -3679,17 +3679,12 @@ public sealed partial class IfcModel
     private static IfcMesh? ParseMeshEntity(GeometryReadContext ctx, StepEntity itemEnt, string meshName,
         GeometryPlacementPath placementPath, ref bool incomplete)
     {
-        var step = ctx.Step;
         // IFCFACETEDBREP (one closed shell), IFCFACEBASEDSURFACEMODEL (connected face sets), IFCSHELLBASEDSURFACEMODEL (shells)
         bool isBrep = itemEnt.Type.Equals("IFCFACETEDBREP", StringComparison.OrdinalIgnoreCase);
         if (isBrep ||
             itemEnt.Type.Equals("IFCFACEBASEDSURFACEMODEL", StringComparison.OrdinalIgnoreCase) ||
             itemEnt.Type.Equals("IFCSHELLBASEDSURFACEMODEL", StringComparison.OrdinalIgnoreCase))
-        {
-            var shellIds = isBrep && itemEnt.GetRef(0) is int shellId ? [shellId] : itemEnt.GetRefList(0);
-            var faceIds = shellIds.SelectMany(id => step.Find(id)?.GetRefList(0) ?? []);
-            return ParseFacetedFaces(step, itemEnt, faceIds, meshName);
-        }
+            return ParseFacetedShells(ctx, itemEnt, meshName, isBrep, ref incomplete);
 
         if (itemEnt.Type.Equals("IFCTRIANGULATEDFACESET", StringComparison.OrdinalIgnoreCase))
             return ParseTriangulatedFaceSet(ctx, itemEnt, meshName, ref incomplete);
@@ -3698,7 +3693,7 @@ public sealed partial class IfcModel
         if (IsSweptDiskEntity(itemEnt))
             return ParseSweptDisk(ctx, itemEnt, meshName, placementPath);
         if (itemEnt.Type.Equals("IFCFACETEDBREPWITHVOIDS", StringComparison.OrdinalIgnoreCase))
-            return ParseFacetedBrepWithVoids(ctx, itemEnt, meshName);
+            return ParseFacetedBrepWithVoids(ctx, itemEnt, meshName, ref incomplete);
         if (itemEnt.Type.Equals("IFCADVANCEDBREP", StringComparison.OrdinalIgnoreCase)
             || itemEnt.Type.Equals("IFCADVANCEDBREPWITHVOIDS", StringComparison.OrdinalIgnoreCase))
         {

@@ -262,6 +262,64 @@ public sealed class AdvancedBrepTests
         Assert.Contains(missingVoid ? "1 void shell" : "1 of 3 faces", Assert.Single(model.GeometryImportWarnings));
     }
 
+    [Theory]
+    [InlineData(16, 60)]
+    [InlineData(32_769, 44)]
+    public void Open_AdvancedBrepWithOmissions_DoesNotYieldToPolygonalFallbackWithDroppedCaps(int sides, int expectedTriangles)
+    {
+        var body = new StepBody();
+        int shell = CylinderShell(body, withSeam: true, sideSurface: RationalCylinderSurface(body));
+        int brep = body.Add($"IFCADVANCEDBREP(#{shell})");
+        var faces = new List<int>(sides + 2);
+        for (int i = 1; i <= sides; i++)
+        {
+            int next = i % sides + 1;
+            faces.Add(body.Add($"IFCINDEXEDPOLYGONALFACE(({i},{next},{next + sides},{i + sides}))"));
+        }
+        faces.Add(body.Add($"IFCINDEXEDPOLYGONALFACE(({string.Join(",", Enumerable.Range(1, sides).Reverse())}))"));
+        faces.Add(body.Add($"IFCINDEXEDPOLYGONALFACE(({string.Join(",", Enumerable.Range(1 + sides, sides))}))"));
+        int coordinates = CylinderCoordinates(body, sides);
+        int tessellation = body.Add($"IFCPOLYGONALFACESET(#{coordinates},.T.,({string.Join(",", faces.Select(id => $"#{id}"))}),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{tessellation}))");
+
+        var model = OpenWithFallback("IFC4", body, "AdvancedBrep", fallback, brep);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(expectedTriangles, mesh.TriangleCount);
+        if (sides == 16)
+        {
+            AssertClosed(mesh);
+            Assert.Equal(60, Assert.IsType<IfcMesh>(Mesh(Reopen(model))).TriangleCount);
+            Assert.Single(model.GeometryImportWarnings);
+        }
+        else
+        {
+            Assert.All(Triangles(mesh), triangle => Assert.All(triangle, vertex => Assert.Equal(triangle[0].Z, vertex.Z)));
+            Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains($"IFCPOLYGONALFACESET #{tessellation}")
+                && warning.Contains("2 of 32771 faces"));
+        }
+    }
+
+    [Fact]
+    public void Open_AdvancedBrepWithOmissions_DoesNotYieldToTriangulatedFallbackWithDroppedTriangle()
+    {
+        var body = new StepBody();
+        int shell = CylinderShell(body, withSeam: true, sideSurface: RationalCylinderSurface(body));
+        int brep = body.Add($"IFCADVANCEDBREP(#{shell})");
+        int tessellation = TessellatedCylinder(body, brokenTriangle: true);
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{tessellation}))");
+        var model = OpenWithFallback("IFC4", body, "AdvancedBrep", fallback, brep);
+        Assert.Equal(44, Assert.IsType<IfcMesh>(Mesh(model)).TriangleCount);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains($"IFCTRIANGULATEDFACESET #{tessellation}")
+            && warning.Contains("1 of 60 faces"));
+    }
+
+    private static IfcModel Reopen(IfcModel model)
+    {
+        using var text = new StringWriter();
+        model.Save(text);
+        return IfcModel.Open(new StringReader(text.ToString()));
+    }
+
     private static int RationalCylinderSurface(StepBody body)
     {
         // Four rational quadratic quarter circles, each duplicated at the opposite end of the cylinder.
@@ -272,14 +330,19 @@ public sealed class AdvancedBrepTests
         return body.Add($"IFCRATIONALBSPLINESURFACEWITHKNOTS(2,1,({points}),.UNSPECIFIED.,.T.,.F.,.F.,(3,2,2,2,3),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.,({weights}))");
     }
 
-    private static int TessellatedCylinder(StepBody body)
+    private static int CylinderCoordinates(StepBody body, int sides)
     {
-        const int sides = 16;
         string points = string.Join(",", Enumerable.Range(0, 2 * sides).Select(i =>
         {
             double angle = (i % sides) * Math.Tau / sides;
             return $"({StepBody.Real(2 * Math.Cos(angle))},{StepBody.Real(2 * Math.Sin(angle))},{(i < sides ? "0." : "5.")})";
         }));
+        return body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+    }
+
+    private static int TessellatedCylinder(StepBody body, bool brokenTriangle = false)
+    {
+        const int sides = 16;
         var triangles = new List<string>();
         for (int i = 1; i <= sides; i++)
         {
@@ -290,7 +353,8 @@ public sealed class AdvancedBrepTests
             triangles.Add($"(1,{next},{i})");
             triangles.Add($"({1 + sides},{i + sides},{next + sides})");
         }
-        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+        if (brokenTriangle) triangles[^1] = "(17,32,33)";
+        int coordinates = CylinderCoordinates(body, sides);
         return body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,({string.Join(",", triangles)}),$)");
     }
 

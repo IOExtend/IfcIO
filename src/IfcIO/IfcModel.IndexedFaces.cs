@@ -6,7 +6,7 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcMesh? ParseTriangulatedFaceSet(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParseTriangulatedFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
     {
         var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
@@ -18,7 +18,8 @@ public sealed partial class IfcModel
         if (pointNumbers.Count > 0 && pointNumbers[0].StartsWith('(')) pointNumbers.Clear();
 
         var indices = new List<int>();
-        foreach (var tuple in ParseStepList(item.GetRaw(3)))
+        var faces = ParseStepList(item.GetRaw(3));
+        foreach (var tuple in faces)
         {
             var parts = ParseStepList(tuple);
             if (parts.Count != 3 || !TryResolveVertex(parts[0], pointNumbers, vertices, out int a)
@@ -29,10 +30,10 @@ public sealed partial class IfcModel
             indices.Add(c);
         }
 
-        return CreateIndexedMesh(item.Id, meshName, vertices, indices);
+        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, faces.Count, indices.Count / 3, ref incomplete);
     }
 
-    private static IfcMesh? ParsePolygonalFaceSet(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParsePolygonalFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
     {
         var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
@@ -46,12 +47,18 @@ public sealed partial class IfcModel
         var bounds = new List<IfcFaceTriangulator.Bound>();
         var seenFaces = new HashSet<int>();
 
-        foreach (string reference in ParseStepList(item.GetRaw(2)))
+        var faces = ParseStepList(item.GetRaw(2));
+        int faceCount = faces.Count, read = 0;
+        foreach (string reference in faces)
         {
             if (!reference.StartsWith('#') || !int.TryParse(reference.AsSpan(1), NumberStyles.None,
                 CultureInfo.InvariantCulture, out int faceId) || faceId <= 0) continue;
             // A repeated face is the same surface; do not triangulate it repeatedly.
-            if (!seenFaces.Add(faceId)) continue;
+            if (!seenFaces.Add(faceId))
+            {
+                faceCount--;
+                continue;
+            }
             var face = ctx.Step.Find(faceId);
             if (face is null) continue;
             bool hasHoles = face.Type.Equals("IFCINDEXEDPOLYGONALFACEWITHVOIDS", StringComparison.OrdinalIgnoreCase);
@@ -67,11 +74,12 @@ public sealed partial class IfcModel
                 if (holes.Count == 0 || !holes.All(hole => ReadRing(hole, isOuter: false))) continue;
             }
 
-            if (IfcFaceTriangulator.Triangulate(faceVertices, bounds, strictPolygon: true) is not { } triangles) continue;
+            if (IfcFaceTriangulator.Triangulate(faceVertices, bounds, strictPolygon: true) is not { Count: > 0 } triangles) continue;
             foreach (int local in triangles) indices.Add(faceToGlobal[local]);
+            read++;
         }
 
-        return CreateIndexedMesh(item.Id, meshName, vertices, indices);
+        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, faceCount, read, ref incomplete);
 
         bool ReadRing(string? raw, bool isOuter)
         {
@@ -88,6 +96,19 @@ public sealed partial class IfcModel
             bounds.Add(new IfcFaceTriangulator.Bound(ring, isOuter));
             return true;
         }
+    }
+
+    private static IfcMesh? FinishIndexedFaces(GeometryReadContext ctx, StepEntity item, string meshName,
+        IfcVector3?[] vertices, List<int> indices, int faceCount, int read, ref bool incomplete)
+    {
+        incomplete |= read < faceCount || indices.Count == 0;
+        if (read < faceCount)
+        {
+            string reason = string.Create(CultureInfo.InvariantCulture, $"{faceCount - read} of {faceCount} faces could not be read");
+            if (indices.Count == 0) return RejectGeometryItem(ctx, item, reason);
+            ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture, $"{item.Type} #{item.Id}: {reason}."));
+        }
+        return CreateIndexedMesh(item.Id, meshName, vertices, indices);
     }
 
     private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false)

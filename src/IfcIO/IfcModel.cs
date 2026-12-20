@@ -3691,9 +3691,9 @@ public sealed partial class IfcModel
         }
 
         if (itemEnt.Type.Equals("IFCTRIANGULATEDFACESET", StringComparison.OrdinalIgnoreCase))
-            return ParseTriangulatedFaceSet(ctx, itemEnt, meshName);
+            return ParseTriangulatedFaceSet(ctx, itemEnt, meshName, ref incomplete);
         if (itemEnt.Type.Equals("IFCPOLYGONALFACESET", StringComparison.OrdinalIgnoreCase))
-            return ParsePolygonalFaceSet(ctx, itemEnt, meshName);
+            return ParsePolygonalFaceSet(ctx, itemEnt, meshName, ref incomplete);
         if (itemEnt.Type.Equals("IFCSWEPTDISKSOLID", StringComparison.OrdinalIgnoreCase)
             || itemEnt.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase))
             return ParseSweptDisk(ctx, itemEnt, meshName);

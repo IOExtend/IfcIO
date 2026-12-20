@@ -66,7 +66,8 @@ For faceted faces, the reader triangulates planar concave bounds and holes witho
 bounds remain separate regions. Invalid contours or faces that exceed the triangulation work limit are omitted.
 IFC4 and IFC4.3 `IfcPolygonalFaceSet` import also triangulates indexed polygons and interior holes,
 honours optional `PnIndex` remapping, and omits malformed faces. It keeps the resulting triangle mesh,
-not the original indexed polygon groups.
+not the original indexed polygon groups. Polygonal and triangulated face sets with omitted faces are
+reported in `IfcModel.GeometryImportWarnings` and do not count as a complete body or fallback.
 
 `IfcSweptDiskSolid` import meshes the circular section with 16 sides along a 3D directrix: `IfcPolyline`,
 `IfcIndexedPolyCurve` (line and arc segments, IFC4 and later), `IfcTrimmedCurve` of an `IfcLine` or `IfcCircle`

@@ -670,8 +670,7 @@ Examples:
         foreach (string warning in model.BooleanImportWarnings)
             Console.Error.WriteLine($"Warning: {warning}");
 
-        // A skipped item is listed with its element and the reason. A model-wide warning that no element line
-        // covers (none arise from the current reader) is still printed as before.
+        // A skipped item is listed with its element and the reason. Keep model-wide warnings that no element line covers.
         var covered = model.SkippedRepresentationItems.Select(item => (item.SourceName, item.RepresentationId, item.ItemId)).ToHashSet();
         foreach (var item in model.RepresentationImportWarnings.Where(item => !covered.Contains((item.SourceName, item.RepresentationId, item.ItemId))))
             Console.Error.WriteLine($"Warning: {item}");
@@ -680,8 +679,17 @@ Examples:
         if (model.SkippedRepresentationItems.Count > MaxSkippedItemLines)
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"Warning: {model.SkippedRepresentationItems.Count - MaxSkippedItemLines} more skipped representation items are not listed."));
-        foreach (string warning in model.GeometryImportWarnings)
-            Console.Error.WriteLine($"Warning: {warning}");
+        if (model.GeometryImportWarnings.Count > 0)
+        {
+            // RejectGeometryItem also records its reason as a geometry warning. Suppress that exact duplicate
+            // even for skips beyond the line cap, but keep partial meshes and rejections without an element line.
+            var coveredRejections = model.SkippedRepresentationItems
+                .Where(item => item.ItemId.HasValue && item.ItemType is not null)
+                .Select(item => string.Create(CultureInfo.InvariantCulture, $"{item.ItemType} #{item.ItemId}: not imported, {item.Reason}."))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (string warning in model.GeometryImportWarnings.Where(warning => !coveredRejections.Contains(warning)))
+                Console.Error.WriteLine($"Warning: {warning}");
+        }
         foreach (var group in model.RepresentationImportWarnings
             .Where(item => item.SweptProfileType is not null)
             .GroupBy(item => item.SweptProfileType!, StringComparer.Ordinal)

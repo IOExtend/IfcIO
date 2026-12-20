@@ -538,4 +538,35 @@ public sealed class SkippedRepresentationTests
 
         Assert.DoesNotContain("skipped", error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Cli_Info_CapsDistinctReaderRejectionsWithoutPrintingThemAgain()
+    {
+        var products = new StringBuilder();
+        var items = new StringBuilder();
+        for (int i = 0; i < 120; i++)
+        {
+            int id = 3000 + i;
+            products.Append(Wall(1000 + 10 * i, Guid1, $"Wall {i}", $"#30,#{id}"));
+            items.AppendLine(FormattableString.Invariant($"#{id}=IFCSWEPTDISKSOLID($,2.,$,$,$);"));
+        }
+
+        string error = Info(Source(products.ToString(), items.ToString()));
+        Assert.Equal(100, error.Split('\n').Count(line => line.Contains("the directrix is missing", StringComparison.Ordinal)));
+        Assert.DoesNotContain("Warning: IFCSWEPTDISKSOLID #", error, StringComparison.Ordinal);
+        Assert.Contains("Warning: 20 more skipped representation items are not listed.", error, StringComparison.Ordinal);
+        Assert.Contains("Warning: 120 representation item(s) skipped (IFCSWEPTDISKSOLID: 120)", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Cli_Info_KeepsReaderRejectionsWithoutASkippedElementItem()
+    {
+        // The Boolean item survives using its first operand; there is no element-level skip for the cutter.
+        string error = Info(Source(Wall(100, Guid1, "Wall 1", "#52"), """
+            #52=IFCBOOLEANRESULT(.DIFFERENCE.,#30,#53);
+            #53=IFCSWEPTDISKSOLID($,2.,$,$,$);
+            """));
+        Assert.Contains("Warning: IFCSWEPTDISKSOLID #53: not imported, the directrix is missing.", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("skipped item #53", error, StringComparison.Ordinal);
+    }
 }

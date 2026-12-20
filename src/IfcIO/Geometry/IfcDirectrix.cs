@@ -77,10 +77,11 @@ internal sealed class IfcDirectrix
     internal double End => _pieces[^1].End;
 
     /// <summary>Validates and wraps pieces that follow each other along an increasing parameter domain.</summary>
-    internal static IfcDirectrix? Create(IEnumerable<IfcDirectrixPiece> pieces)
+    internal static IfcDirectrix? Create(IEnumerable<IfcDirectrixPiece> pieces) => Create(pieces.ToArray());
+
+    private static IfcDirectrix? Create(IfcDirectrixPiece[] array)
     {
-        var array = pieces.ToArray();
-        if (array.Length == 0) return null;
+        if (array.Length == 0 || !double.IsFinite(array[^1].End - array[0].Start)) return null;
         for (int i = 0; i < array.Length; i++)
         {
             var piece = array[i];
@@ -92,25 +93,24 @@ internal sealed class IfcDirectrix
     }
 
     /// <summary>The same curve walked the other way; the parameter domain keeps its extent and increases.</summary>
-    internal IfcDirectrix Reversed()
+    internal IfcDirectrix? Reversed()
     {
-        double sum = Start + End;
         var reversed = new IfcDirectrixPiece[_pieces.Length];
         for (int i = 0; i < _pieces.Length; i++)
         {
             var piece = _pieces[^(i + 1)];
-            reversed[i] = new IfcDirectrixPiece(sum - piece.End, sum - piece.Start, piece.To, piece.From, piece.Arc?.Reversed());
+            reversed[i] = new IfcDirectrixPiece(Start + (End - piece.End), Start + (End - piece.Start), piece.To, piece.From, piece.Arc?.Reversed());
         }
         // Equal boundaries must stay equal after the arithmetic above.
         reversed[0] = reversed[0] with { Start = Start };
         reversed[^1] = reversed[^1] with { End = End };
-        return new IfcDirectrix(reversed);
+        return Create(reversed);
     }
 
-    /// <summary>The same curve with its parameter domain mapped linearly onto [<paramref name="start"/>, <paramref name="end"/>].</summary>
-    internal IfcDirectrix Remapped(double start, double end)
+    /// <summary>The same curve with its parameter domain shifted to begin at <paramref name="start"/>.</summary>
+    internal IfcDirectrix? ShiftedTo(double start)
     {
-        double scale = (end - start) / (End - Start);
+        if (start == Start) return this;
         double origin = Start;
         var mapped = new IfcDirectrixPiece[_pieces.Length];
         for (int i = 0; i < _pieces.Length; i++)
@@ -118,15 +118,20 @@ internal sealed class IfcDirectrix
             var piece = _pieces[i];
             mapped[i] = piece with
             {
-                Start = i == 0 ? start : start + (piece.Start - origin) * scale,
-                End = i == _pieces.Length - 1 ? end : start + (piece.End - origin) * scale,
+                Start = start + (piece.Start - origin),
+                End = start + (piece.End - origin),
             };
         }
-        return new IfcDirectrix(mapped);
+        return Create(mapped);
     }
 
     /// <summary>Joins curves that are already on consecutive parameter ranges.</summary>
-    internal static IfcDirectrix? Join(IEnumerable<IfcDirectrix> parts) => Create(parts.SelectMany(part => part._pieces));
+    internal static IfcDirectrix? Join(List<IfcDirectrix> parts, bool closeSeam)
+    {
+        var pieces = parts.SelectMany(part => part._pieces).ToArray();
+        if (closeSeam) pieces[^1] = pieces[^1] with { To = pieces[0].From };
+        return Create(pieces);
+    }
 
     internal IfcVector3 StartPoint => _pieces[0].From;
 
@@ -134,7 +139,8 @@ internal sealed class IfcDirectrix
 
     /// <summary>
     /// Flattens the part of the curve between two parameters into a path. Points closer than
-    /// <paramref name="tolerance"/> are merged and redundant points on a straight run are dropped.
+    /// <paramref name="tolerance"/> are merged and redundant points on a straight run are dropped, except that
+    /// both distinct trim endpoints are preserved.
     /// <paramref name="checkPointCount"/> sees the number of points as they are produced, so a budget can stop a
     /// runaway expansion.
     /// </summary>
@@ -142,6 +148,7 @@ internal sealed class IfcDirectrix
         out IfcVector3 startTangent, out IfcVector3 endTangent)
     {
         startTangent = endTangent = IfcVector3.Zero;
+        if (!double.IsFinite(start) || !double.IsFinite(end) || end <= start) return null;
         var builder = new IfcPathBuilder(tolerance, checkPointCount);
         bool first = true;
         foreach (var piece in _pieces)
@@ -158,8 +165,11 @@ internal sealed class IfcDirectrix
             for (int step = 0; step <= steps; step++)
             {
                 double f = step == 0 ? f0 : step == steps ? f1 : f0 + (f1 - f0) * step / steps;
-                builder.Add(piece.At(f));
+                var point = piece.At(f);
+                if (!IsFinite(point)) return null;
+                builder.Add(point, preserveEndpoint: step == steps && to == end);
             }
+            if (to == end) break;
         }
         return builder.Points.Count >= 2 ? builder.Points : null;
     }
@@ -176,10 +186,23 @@ internal sealed class IfcPathBuilder(double tolerance, Action<int> checkPointCou
 {
     internal List<IfcVector3> Points { get; } = [];
 
-    internal void Add(IfcVector3 point)
+    internal void Add(IfcVector3 point, bool preserveEndpoint = false)
     {
         var points = Points;
-        if (points.Count > 0 && (point - points[^1]).Length <= tolerance) return;
+        if (points.Count > 0)
+        {
+            if (point == points[^1]) return;
+            if ((point - points[^1]).Length <= tolerance)
+            {
+                if (!preserveEndpoint) return;
+                // A short sweep needs two endpoints. Otherwise keep the exact end without a tiny last leg.
+                if (points.Count > 1)
+                {
+                    points[^1] = point;
+                    return;
+                }
+            }
+        }
         if (points.Count >= 2)
         {
             var incoming = (points[^1] - points[^2]).Normalized();

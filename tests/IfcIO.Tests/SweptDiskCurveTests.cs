@@ -209,6 +209,84 @@ public partial class SweptDiskImportTests
         AssertNear(new(100, 210, 300), mesh.Vertices[^1], 1e-9);
     }
 
+    [Theory]
+    [InlineData("0.", "400.", ".T.", "$,$", 384, 768)]
+    [InlineData("0.", "400.", ".F.", "$,$", 384, 768)]
+    [InlineData("1000000.", "1000400.", ".T.", "0.,400.", 384, 768)]
+    [InlineData("0.", "399.999", ".T.", "$,$", 402, 800)]
+    public void Open_GradTrimmedCircle_WeldsOnlyAFullTurn(string first, string last, string sense, string parameters, int vertices, int triangles)
+    {
+        const string GradUnit = """
+            #50=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #51=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #52=IFCCONVERSIONBASEDUNIT(#51,.PLANEANGLEUNIT.,'GRAD',#53);
+            #53=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.01570796326794896),#50);
+            """;
+        var model = Open("IFC4", $"IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE({first})),(IFCPARAMETERVALUE({last})),{sense},.PARAMETER.)",
+            XyCircle, parameters, angleUnit: GradUnit);
+        var mesh = Required(model);
+        Assert.Equal(vertices, mesh.Vertices.Count);
+        Assert.Equal(triangles, mesh.TriangleCount);
+        if (last == "399.999") Assert.InRange((mesh.Vertices[^1] - mesh.Vertices[^2]).Length, 0.00015, 0.00017);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Fact]
+    public void Open_NearlyFullSweptCircle_KeepsDistinctTrimEndsInsteadOfWeldingThem()
+    {
+        var mesh = Required(Open("IFC4",
+            "IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(360.)),.T.,.PARAMETER.)",
+            XyCircle, "0.,359.999", degrees: true));
+        AssertNear(new(110, 200, 300), mesh.Vertices[^2]);
+        double angle = -Math.PI / 180_000;
+        AssertNear(new(100 + 10 * Math.Cos(angle), 200 + 10 * Math.Sin(angle), 300), mesh.Vertices[^1]);
+        AssertClosed(mesh);
+    }
+
+    [Theory]
+    [InlineData("0.", "-720.", true)]
+    [InlineData("0.", "-1.E100", false)]
+    [InlineData("1.E308", "-1.E308", false)]
+    public void Open_CircleTrimSpanningMultipleTurns_IsRejected(string first, string last, bool degrees)
+    {
+        var model = Open("IFC4",
+            $"IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE({first})),(IFCPARAMETERVALUE({last})),.T.,.PARAMETER.)",
+            XyCircle, "$,$", degrees: degrees);
+        Assert.Null(Mesh(model));
+        Assert.Contains("cannot be read", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData("1.E200")]
+    [InlineData("1.E-200")]
+    public void Open_CartesianLineTrims_DoNotSquareTheVectorMagnitude(string magnitude)
+    {
+        var mesh = Required(Open("IFC4", "IFCTRIMMEDCURVE(#40,(#15),(#43),.T.,.CARTESIAN.)", $$"""
+            #40=IFCLINE(#15,#41);
+            #41=IFCVECTOR(#42,{{magnitude}});
+            #42=IFCDIRECTION((0.,0.,1.));
+            #43=IFCCARTESIANPOINT((0.,0.,10.));
+            """, "$,$"));
+        AssertBox(mesh, new(98, 198, 300), new(102, 202, 310));
+    }
+
+    [Fact]
+    public void Open_CompositeDirectrixWithExcessiveExpandedPieces_IsRejectedEvenWhenTrimmedShort()
+    {
+        var curves = XyCircle + """
+            #41=IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(360.)),.T.,.PARAMETER.);
+            #42=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#41);
+            """ + $"#43=IFCCOMPOSITECURVE(({string.Join(",", Enumerable.Repeat("#42", 512))}),.F.);"
+            + "#44=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#43);";
+        string Curve(int repeats) => $"IFCCOMPOSITECURVE(({string.Join(",", Enumerable.Repeat("#44", repeats))}),.F.)";
+
+        Assert.Equal(64, Required(Open("IFC4", Curve(128), curves, "0.,1.", degrees: true)).TriangleCount);
+        var overBudget = Open("IFC4", Curve(129), curves, "0.,1.", degrees: true);
+        Assert.Null(Mesh(overBudget));
+        Assert.Contains("cannot be read", Assert.Single(overBudget.SkippedRepresentationItems).Reason);
+    }
+
     [Fact]
     public void Open_TrimmedCircleGivenByPoints_MatchesTheParameterForm()
     {
@@ -480,6 +558,19 @@ public partial class SweptDiskImportTests
     }
 
     [Fact]
+    public void Open_ClosedCompositeCircle_WeldsTheNumericalSeam()
+    {
+        var mesh = Required(Open("IFC4", "IFCCOMPOSITECURVE((#43,#44),.F.)", XyCircle + """
+            #41=IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE(180.)),.T.,.PARAMETER.);
+            #42=IFCTRIMMEDCURVE(#40,(IFCPARAMETERVALUE(180.)),(IFCPARAMETERVALUE(360.)),.T.,.PARAMETER.);
+            #43=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENT.,.T.,#41);
+            #44=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENT.,.T.,#42);
+            """, "$,$", degrees: true));
+        Assert.Equal(24 * 16, mesh.Vertices.Count);
+        AssertClosed(mesh);
+    }
+
+    [Fact]
     public void Open_ClosedHollowRing_KeepsBothWallsAndTheSeamWelded()
     {
         var mesh = Required(Open("IFC4",
@@ -507,6 +598,99 @@ public partial class SweptDiskImportTests
         Assert.Equal(5 * 16, mesh.Vertices.Count);
         Assert.Equal(PolygonArea(Radius) * 80, Volume(mesh), 6);
         AssertBox(mesh, new(98, 198, 298), new(122, 222, 302));
+    }
+
+    private static IfcModel OpenNearlyClosedPolyline(string parameters) =>
+        Open("IFC4", "IFCPOLYLINE((#21,#22,#23,#24,#25))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((10.,0.,0.));
+            #23=IFCCARTESIANPOINT((10.,10.,0.));
+            #24=IFCCARTESIANPOINT((0.,10.,0.));
+            #25=IFCCARTESIANPOINT((0.,1.E-06,0.));
+            """, parameters, radius: "0.1");
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Open_PolylineWithExtraPointAtSeam_WeldsTheFullSweep(bool indexed, bool exactEnd)
+    {
+        var model = indexed
+            ? Open("IFC4", "IFCINDEXEDPOLYCURVE(#21,$,.F.)",
+                "#21=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(10.,0.,0.),(10.,10.,0.),(0.,10.,0.),(0.,5.E-05,0.),(1.E-05,5.E-05,0.)));",
+                "$,$", radius: "0.1")
+            : Open("IFC4", exactEnd ? "IFCPOLYLINE((#21,#22,#23,#24,#26,#21))" : "IFCPOLYLINE((#21,#22,#23,#24,#25,#26))", """
+                #21=IFCCARTESIANPOINT((0.,0.,0.));
+                #22=IFCCARTESIANPOINT((10.,0.,0.));
+                #23=IFCCARTESIANPOINT((10.,10.,0.));
+                #24=IFCCARTESIANPOINT((0.,10.,0.));
+                #25=IFCCARTESIANPOINT((0.,5.E-05,0.));
+                #26=IFCCARTESIANPOINT((1.E-05,5.E-05,0.));
+                """, "$,$", radius: "0.1");
+
+        var mesh = Required(model);
+        Assert.Equal(64, mesh.Vertices.Count);
+        Assert.Equal(128, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertBox(mesh, new(99.9, 199.9, 299.9), new(110.1, 210.1, 300.1));
+    }
+
+    [Fact]
+    public void Open_BentPolylineWithShortLastLeg_KeepsTheExactEnd()
+    {
+        var mesh = Required(Open("IFC4", "IFCPOLYLINE((#21,#22,#23,#24))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((10.,0.,0.));
+            #23=IFCCARTESIANPOINT((10.,10.,0.));
+            #24=IFCCARTESIANPOINT((10.00005,10.,0.));
+            """, "$,$", radius: "0.1"));
+
+        Assert.Equal(96, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertNear(new(110.00005, 210, 300), mesh.Vertices[^1]);
+    }
+
+    [Theory]
+    [InlineData("$,$")]
+    [InlineData("0.,4.")]
+    public void Open_NearlyClosedPolyline_WeldsTheFullSweep(string parameters)
+    {
+        var model = OpenNearlyClosedPolyline(parameters);
+        var mesh = Required(model);
+        Assert.Equal(64, mesh.Vertices.Count);
+        Assert.Equal(128, mesh.TriangleCount);
+        AssertClosed(mesh);
+        Assert.Equal(PolygonArea(0.1) * 40, Volume(mesh), 8);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Fact]
+    public void Open_NearlyFullPolylineSweep_KeepsDistinctTrimEnds()
+    {
+        var model = OpenNearlyClosedPolyline("0.,3.999999");
+        var mesh = Required(model);
+        Assert.Equal(82, mesh.Vertices.Count);
+        Assert.Equal(160, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_ShortSweep_KeepsBothCaps(bool trimmed)
+    {
+        var model = trimmed ? OpenNearlyClosedPolyline("0.5,0.500001") : Open("IFC4", "IFCPOLYLINE((#21,#22))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((1.E-05,0.,0.));
+            """, "$,$", radius: "0.1");
+
+        var mesh = Required(model);
+        Assert.Equal(34, mesh.Vertices.Count);
+        Assert.Equal(64, mesh.TriangleCount);
+        Assert.Equal(0.00001, mesh.BoundingBox.Max.X - mesh.BoundingBox.Min.X, 9);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
     }
 
     [Fact]

@@ -23,7 +23,7 @@ public sealed partial class IfcModel
     /// placed profile about the section origin, including any supported holes.
     /// </summary>
     private static IfcMesh? ParseTaperedExtrusion(GeometryReadContext ctx, StepEntity item, string meshName,
-        TaperPlacementPath? enclosing)
+        GeometryPlacementPath? enclosing)
     {
         if (item.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0)
             return RejectGeometryItem(ctx, item, "the depth is not a positive number");
@@ -93,7 +93,7 @@ public sealed partial class IfcModel
     }
 
     private static IfcMesh? ParseScaledVoidedTaper(GeometryReadContext ctx, StepEntity item, string meshName,
-        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion, TaperPlacementPath? enclosing)
+        IfcProfileDef profile, double scale, double depth, IfcVector3 extrusion, GeometryPlacementPath? enclosing)
     {
         enclosing?.MarkInstanceDependent();
         // The supported profile caps already include their 2D placement. A positive uniform scale
@@ -153,7 +153,7 @@ public sealed partial class IfcModel
 
         IfcMesh? RejectPlacedTaper(string reason)
         {
-            enclosing?.RejectTaper(item.Id);
+            enclosing?.RejectPlacedOperand(item.Id, "tapered");
             return RejectGeometryItem(ctx, item, reason);
         }
 

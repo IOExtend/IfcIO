@@ -12,29 +12,31 @@ public sealed partial class IfcModel
     /// be read is left out and reported in <see cref="GeometryImportWarnings"/>; an unreadable outer shell
     /// fails the item.
     /// </summary>
-    private static IfcMesh? ParseFacetedBrepWithVoids(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static IfcMesh? ParseFacetedBrepWithVoids(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
     {
         var step = ctx.Step;
         if (step.Find(item.GetRef(0)) is not { } outerShell)
             return RejectGeometryItem(ctx, item, "the outer shell is missing");
-        if (ParseFacetedFaces(step, item, outerShell.GetRefList(0), meshName) is not { } outer)
+        if (ReadFacetedReferences(ctx, item, outerShell, 0, ref incomplete) is not { Count: > 0 } outerFaces
+            || ParseFacetedFaces(ctx, item, outerFaces, meshName, ref incomplete, outerShell.Id) is not { } outer)
             return RejectGeometryItem(ctx, item, $"the outer shell #{outerShell.Id} has no readable faces");
 
         var voids = new List<IfcMesh>();
         var seen = new HashSet<int> { outerShell.Id };
         var unreadable = new List<int>();
-        foreach (int voidId in item.GetRefList(1))
+        foreach (int voidId in ReadFacetedReferences(ctx, item, item, 1, ref incomplete, reportEmpty: true))
         {
             if (!seen.Add(voidId)) continue;
-            if (step.Find(voidId) is { } shell && ParseFacetedFaces(step, item, shell.GetRefList(0), meshName) is { } mesh)
+            if (step.Find(voidId) is { } shell && ReadFacetedReferences(ctx, item, shell, 0, ref incomplete) is { Count: > 0 } voidFaces
+                && ParseFacetedFaces(ctx, item, voidFaces, meshName, ref incomplete, voidId) is { } mesh)
                 voids.Add(mesh);
             else
                 unreadable.Add(voidId);
         }
 
         if (unreadable.Count > 0)
-            ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{item.Type} #{item.Id}: imported without {unreadable.Count} void shell(s) that have no readable faces ({string.Join(", ", unreadable.Select(id => $"#{id}"))})."));
+            ReportFacetedOmission(ctx, item,
+                $"imported without {unreadable.Count} void shell(s) that have no readable faces ({string.Join(", ", unreadable.Select(id => $"#{id}"))})", ref incomplete);
         return CombineShellsWithVoids(item.Id, meshName, outer, voids);
     }
 

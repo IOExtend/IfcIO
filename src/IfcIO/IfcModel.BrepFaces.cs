@@ -6,14 +6,44 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcMesh? ParseFacetedFaces(StepFile step, StepEntity item, IEnumerable<int> faces, string meshName)
+    private static IfcMesh? ParseFacetedShells(GeometryReadContext ctx, StepEntity item, string meshName,
+        bool isBrep, ref bool incomplete)
     {
+        List<int> shells = isBrep
+            ? item.GetRef(0) is int shellId ? [shellId] : []
+            : ReadFacetedReferences(ctx, item, item, 0, ref incomplete);
+        var faces = new List<int>();
+        int omitted = 0;
+        foreach (int id in shells)
+        {
+            if (ctx.Step.Find(id) is { } shell && ReadFacetedReferences(ctx, item, shell, 0, ref incomplete) is { Count: > 0 } ids)
+                faces.AddRange(ids);
+            else
+                omitted++;
+        }
+
+        if (faces.Count == 0)
+        {
+            incomplete = true;
+            return RejectGeometryItem(ctx, item, "there are no readable shell face lists");
+        }
+        if (omitted > 0)
+            ReportFacetedOmission(ctx, item, $"{omitted} of {shells.Count} shells have no readable face list", ref incomplete);
+        return ParseFacetedFaces(ctx, item, faces, meshName, ref incomplete)
+            ?? RejectGeometryItem(ctx, item, "the shells have no readable faces");
+    }
+
+    private static IfcMesh? ParseFacetedFaces(GeometryReadContext ctx, StepEntity item, List<int> faces,
+        string meshName, ref bool incomplete, int? shellId = null)
+    {
+        var step = ctx.Step;
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
         var globalIndices = new Dictionary<int, int>();
         var faceVertices = new List<IfcVector3>();
         var facePointIds = new List<int>();
         var bounds = new List<IfcFaceTriangulator.Bound>();
+        int read = 0;
 
         foreach (int faceId in faces)
         {
@@ -31,7 +61,8 @@ public sealed partial class IfcModel
                 var loop = step.Find(bound?.GetRef(0));
                 if (bound is null || bound.GetBool(1) is not bool orientation
                     || loop is null || !loop.Type.Equals("IFCPOLYLOOP", StringComparison.OrdinalIgnoreCase)
-                    || ReadReferenceList(loop, 0) is not { Count: >= 3 } pointIds)
+                    || ReadReferenceList(loop, 0) is not { Count: >= 3 } pointIds
+                    || pointIds.Count > IfcFaceTriangulator.MaxFaceVertices - faceVertices.Count)
                 {
                     valid = false;
                     break;
@@ -72,9 +103,37 @@ public sealed partial class IfcModel
                 faceToGlobal[i] = index;
             }
             foreach (int i in triangles) indices.Add(faceToGlobal[i]);
+            read++;
         }
 
-        return indices.Count == 0 ? null : IfcMesh.Create(item.Id, meshName, vertices, indices);
+        if (indices.Count == 0)
+        {
+            incomplete = true;
+            return null;
+        }
+        if (read < faces.Count)
+        {
+            string shell = shellId is int id ? string.Create(CultureInfo.InvariantCulture, $" in shell #{id}") : "";
+            ReportFacetedOmission(ctx, item, $"{faces.Count - read} of {faces.Count} faces could not be read{shell}", ref incomplete);
+        }
+        return IfcMesh.Create(item.Id, meshName, vertices, indices);
+    }
+
+    private static List<int> ReadFacetedReferences(GeometryReadContext ctx, StepEntity item,
+        StepEntity entity, int argument, ref bool incomplete, bool reportEmpty = false)
+    {
+        if (ReadReferenceList(entity, argument) is { } ids) return ids;
+        var readable = entity.GetRefList(argument);
+        // Callers already report an unreadable shell when no face references survive.
+        if ((reportEmpty || readable.Count > 0) && !entity.IsNullParameter(argument))
+            ReportFacetedOmission(ctx, item, $"a shell or face list in #{entity.Id} could not be read in full", ref incomplete);
+        return readable;
+    }
+
+    private static void ReportFacetedOmission(GeometryReadContext ctx, StepEntity item, FormattableString reason, ref bool incomplete)
+    {
+        incomplete = true;
+        ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture, $"{item.Type} #{item.Id}: {reason.ToString(CultureInfo.InvariantCulture)}."));
     }
 
     private static List<int>? ReadReferenceList(StepEntity entity, int argument)

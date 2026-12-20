@@ -7,7 +7,36 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static bool IsSweptDiskEntity(StepEntity item) =>
+        IsEntity(item, "IFCSWEPTDISKSOLID") || IsEntity(item, "IFCSWEPTDISKSOLIDPOLYGONAL");
+
+    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName, GeometryPlacementPath placementPath)
+    {
+        // Cache only the source mesh, even when the first mapped instance collapses.
+        // The full map result and its diagnostics still depend on each placement path.
+        bool mapped = placementPath.Enclosing is not null;
+        var mesh = mapped ? ctx.MappedSweptDiskSources.GetValueOrDefault(item.Id) : null;
+        bool reusedSource = mesh is not null;
+        if (mesh is null)
+        {
+            mesh = BuildSweptDiskSource(ctx, item, meshName);
+            if (mesh is null) return null;
+            ctx.ChargeVertices(mesh.Vertices.Count);
+            if (mapped) ctx.MappedSweptDiskSources.Add(item.Id, mesh);
+        }
+
+        placementPath.MarkInstanceDependent();
+        if (!SweptDiskSurvivesPlacement(mesh, placementPath))
+        {
+            // Failed instances still do placement work but never reach the mapped-output charge.
+            if (reusedSource) ctx.ChargeVertices(mesh.Vertices.Count);
+            placementPath.RejectPlacedOperand(item.Id, "swept-disk");
+            return RejectGeometryItem(ctx, item, "the swept disk collapsed after placement (degenerate triangles or no finite volume)");
+        }
+        return mesh;
+    }
+
+    private static IfcMesh? BuildSweptDiskSource(GeometryReadContext ctx, StepEntity item, string meshName)
     {
         var step = ctx.Step;
         bool polygonal = item.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase);
@@ -36,9 +65,11 @@ public sealed partial class IfcModel
         }
 
         if (step.Find(item.GetRef(0)) is not { } curve) return RejectGeometryItem(ctx, item, "the directrix is missing");
-        // Points closer than this are one point; consecutive pieces of a composite curve must meet within it.
+        // Interior points closer than this are merged; consecutive pieces of a composite curve must meet within it.
         double tolerance = radius * 1e-3;
-        var directrix = polygonal ? ReadPolygonalDirectrix(ctx, curve) : ReadDirectrixCurve(ctx, curve, tolerance, []);
+        int remainingPieces = MaxDirectrixPieces;
+        var directrix = polygonal ? ReadLinearPieces(ctx, curve, polygonal: true, ref remainingPieces)
+            : ReadDirectrixCurve(ctx, curve, tolerance, [], ref remainingPieces);
         if (directrix is null) return RejectGeometryItem(ctx, item, $"the directrix {curve.Type} #{curve.Id} cannot be read (unsupported curve or invalid path)");
 
         double start = !ifc2x3 && item.IsNullParameter(3) ? directrix.Start : item.GetReal(3) ?? double.NaN;
@@ -50,27 +81,72 @@ public sealed partial class IfcModel
 
         int ringVertices = IfcSweptDiskMesher.Sides * (innerRadius > 0 ? 2 : 1);
         void CheckPoints(int count) => ctx.CheckVertexBudget((long)count * ringVertices + 2);
-        var path = directrix.Sample(Math.Max(start, directrix.Start), Math.Min(end, directrix.End), tolerance, CheckPoints,
-            out var startTangent, out var endTangent);
+        start = Math.Max(start, directrix.Start);
+        end = Math.Min(end, directrix.End);
+        var path = directrix.Sample(start, end, tolerance, CheckPoints, out var startTangent, out var endTangent);
         if (path is not null && filletRadius > 0) path = ApplyFillets(path, filletRadius, tolerance, CheckPoints);
         if (path is null) return RejectGeometryItem(ctx, item, "the selected part of the directrix has fewer than two distinct points, or a fillet does not fit on its legs");
 
         // A path that returns to its start is a closed loop; its seam is joined instead of capped.
-        bool closed = (path[0] - path[^1]).Length <= tolerance;
-        if (closed)
+        bool closed = path[0] == path[^1];
+        // Allow a rounded seam on a whole polycurve with enough points to form a loop.
+        // Trimmed curves and composite transitions determine their own closure.
+        if (!closed && path.Count >= 4 && start == directrix.Start && end == directrix.End
+            && (IsEntity(curve, "IFCPOLYLINE") || IsEntity(curve, "IFCINDEXEDPOLYCURVE"))
+            && (directrix.StartPoint - directrix.EndPoint).Length <= tolerance)
         {
             path[^1] = path[0];
-            if (path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
+            closed = true;
         }
+        if (closed && path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
 
         var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius, closed, startTangent, endTangent);
-        // The caller charges success. Bound repeated failed attempts that could allocate all the rings.
+        // Charge failed attempts too: the mesher can allocate all the rings before rejecting a path.
         if (mesh is null)
         {
             ctx.ChargeVertices(path.Count * ringVertices);
             return RejectGeometryItem(ctx, item, "the disk cannot be swept along the directrix (it doubles back, or a bend is tighter than the disk radius)");
         }
         return mesh;
+    }
+
+    private static bool SweptDiskSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath placementPath)
+    {
+        IReadOnlyList<IfcVector3> vertices = mesh.Vertices;
+        IfcVector3[]? placed = null;
+        // Apply the transforms in the order the reader materialises them. A collapsed intermediate
+        // result must not appear solid again due to rounding in a later transform.
+        for (GeometryPlacementPath? path = placementPath; path is not null; path = path.Enclosing)
+            if (!ApplyAndCheck(path.Origin) || !ApplyAndCheck(path.Target)) return false;
+        return placed is not null || HasVolume();
+
+        bool ApplyAndCheck(IfcTransform transform)
+        {
+            if (transform.IsIdentity) return true;
+            placed ??= new IfcVector3[vertices.Count];
+            for (int i = 0; i < placed.Length; i++) placed[i] = transform.Apply(vertices[i]);
+            vertices = placed;
+            return HasVolume();
+        }
+
+        bool HasVolume()
+        {
+            var origin = vertices[0];
+            double volume = 0;
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = vertices[mesh.Indices[i]];
+                var b = vertices[mesh.Indices[i + 1]];
+                var c = vertices[mesh.Indices[i + 2]];
+                var normal = IfcVector3.Cross(b - a, c - a);
+                if (normal == IfcVector3.Zero || !double.IsFinite(normal.X) || !double.IsFinite(normal.Y)
+                    || !double.IsFinite(normal.Z)) return false;
+                // Reference tetrahedra to a mesh vertex, not the world origin. Use no geometric
+                // minimum volume: short sweeps are valid if the placed mesh still encloses volume.
+                volume += IfcVector3.Dot(a - origin, normal);
+            }
+            return double.IsFinite(volume) && volume != 0;
+        }
     }
 
     /// <summary>
@@ -121,26 +197,29 @@ public sealed partial class IfcModel
             }
             builder.Add(path[i] + after * reach[i]);
         }
-        builder.Add(path[^1]);
+        builder.Add(path[^1], preserveEndpoint: true);
         return builder.Points.Count >= 2 ? builder.Points : null;
     }
 
-    private static IfcDirectrix? ReadPolygonalDirectrix(GeometryReadContext ctx, StepEntity curve) =>
-        ReadLinearDirectrix(ctx, curve, polygonal: true) is { } points ? LinePieces(points) : null;
+    private static IfcDirectrix? ReadLinearPieces(GeometryReadContext ctx, StepEntity curve, bool polygonal, ref int remainingPieces) =>
+        ReadLinearDirectrix(ctx, curve, polygonal, remainingPieces + 1) is { } points ? LinePieces(points, ref remainingPieces) : null;
 
-    private static IfcDirectrix? LinePieces(List<IfcVector3> points)
+    private static IfcDirectrix? LinePieces(List<IfcVector3> points, ref int remainingPieces)
     {
-        var pieces = new List<IfcDirectrixPiece>(points.Count - 1);
+        int count = points.Count - 1;
+        if (count < 1 || count > remainingPieces) return null;
+        remainingPieces -= count;
+        var pieces = new List<IfcDirectrixPiece>(count);
         for (int i = 0; i + 1 < points.Count; i++) pieces.Add(new IfcDirectrixPiece(i, i + 1, points[i], points[i + 1], null));
         return IfcDirectrix.Create(pieces);
     }
 
-    private static List<IfcVector3>? ReadLinearDirectrix(GeometryReadContext ctx, StepEntity curve, bool polygonal)
+    private static List<IfcVector3>? ReadLinearDirectrix(GeometryReadContext ctx, StepEntity curve, bool polygonal, int maxPoints)
     {
         var points = new List<IfcVector3>();
         if (curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase))
         {
-            if (ReadReferenceList(curve, 0) is not { Count: >= 2 } ids) return null;
+            if (ReadReferenceList(curve, 0) is not { Count: >= 2 } ids || ids.Count > maxPoints) return null;
             foreach (int id in ids)
             {
                 if (!TryReadFacetedPoint(ctx.Step.Find(id), out var point)) return null;
@@ -153,16 +232,18 @@ public sealed partial class IfcModel
             || ReadCartesianPointList(ctx, curve.GetRef(0)) is not { Length: >= 2 } coordinates
             || (!curve.IsNullParameter(2) && curve.GetBool(2) != false)) return null;
 
-        return ReadIndexedLinearCurve(curve, coordinates, implicitOnly: polygonal);
+        return ReadIndexedLinearCurve(curve, coordinates, implicitOnly: polygonal, maxPoints: maxPoints);
     }
 
     // The same 1-based IfcLineIndex rules apply to a swept disk's directrix and a planar profile.
     private static List<IfcVector3>? ReadIndexedLinearCurve(StepEntity curve, IfcVector3?[] coordinates,
-        bool implicitOnly = false, bool requireClosed = false)
+        bool implicitOnly = false, bool requireClosed = false, int maxPoints = int.MaxValue)
     {
+        if (coordinates.Length < 2) return null;
         var points = new List<IfcVector3>();
         if (curve.IsNullParameter(1))
         {
+            if (coordinates.Length > maxPoints) return null;
             foreach (var point in coordinates)
             {
                 if (point is not IfcVector3 coordinate) return null;
@@ -174,6 +255,7 @@ public sealed partial class IfcModel
 
         int firstIndex = -1, lastIndex = -1;
         var segments = ParseStepList(curve.GetRaw(1));
+        if (segments.Count == 0 || segments.Count >= maxPoints) return null;
         foreach (string segment in segments)
         {
             const string lineIndex = "IFCLINEINDEX";
@@ -181,7 +263,7 @@ public sealed partial class IfcModel
             var wrapper = ParseStepList(segment[lineIndex.Length..].TrimStart());
             if (wrapper.Count != 1) return null;
             var indices = ParseStepList(wrapper[0]);
-            if (indices.Count < 2) return null;
+            if (indices.Count < 2 || indices.Count - (lastIndex == -1 ? 0 : 1) > maxPoints - points.Count) return null;
             for (int i = 0; i < indices.Count; i++)
             {
                 if (!int.TryParse(indices[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)

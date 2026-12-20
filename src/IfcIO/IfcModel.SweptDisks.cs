@@ -7,7 +7,10 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName)
+    private static bool IsSweptDiskEntity(StepEntity item) =>
+        IsEntity(item, "IFCSWEPTDISKSOLID") || IsEntity(item, "IFCSWEPTDISKSOLIDPOLYGONAL");
+
+    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName, GeometryPlacementPath placementPath)
     {
         var step = ctx.Step;
         bool polygonal = item.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase);
@@ -68,7 +71,53 @@ public sealed partial class IfcModel
             ctx.ChargeVertices(path.Count * ringVertices);
             return RejectGeometryItem(ctx, item, "the disk cannot be swept along the directrix (it doubles back, or a bend is tighter than the disk radius)");
         }
+        placementPath.MarkInstanceDependent();
+        if (!SweptDiskSurvivesPlacement(mesh, placementPath))
+        {
+            ctx.ChargeVertices(mesh.Vertices.Count);
+            placementPath.RejectPlacedOperand(item.Id, "swept-disk");
+            return RejectGeometryItem(ctx, item, "the swept disk collapsed after placement (degenerate triangles or no finite volume)");
+        }
         return mesh;
+    }
+
+    private static bool SweptDiskSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath placementPath)
+    {
+        IReadOnlyList<IfcVector3> vertices = mesh.Vertices;
+        IfcVector3[]? placed = null;
+        // Apply the transforms in the order the reader materialises them. A collapsed intermediate
+        // result must not appear solid again due to rounding in a later transform.
+        for (GeometryPlacementPath? path = placementPath; path is not null; path = path.Enclosing)
+            if (!ApplyAndCheck(path.Origin) || !ApplyAndCheck(path.Target)) return false;
+        return placed is not null || HasVolume();
+
+        bool ApplyAndCheck(IfcTransform transform)
+        {
+            if (transform.IsIdentity) return true;
+            placed ??= new IfcVector3[vertices.Count];
+            for (int i = 0; i < placed.Length; i++) placed[i] = transform.Apply(vertices[i]);
+            vertices = placed;
+            return HasVolume();
+        }
+
+        bool HasVolume()
+        {
+            var origin = vertices[0];
+            double volume = 0;
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = vertices[mesh.Indices[i]];
+                var b = vertices[mesh.Indices[i + 1]];
+                var c = vertices[mesh.Indices[i + 2]];
+                var normal = IfcVector3.Cross(b - a, c - a);
+                if (normal == IfcVector3.Zero || !double.IsFinite(normal.X) || !double.IsFinite(normal.Y)
+                    || !double.IsFinite(normal.Z)) return false;
+                // Reference tetrahedra to a mesh vertex, not the world origin. Use no geometric
+                // minimum volume: short sweeps are valid if the placed mesh still encloses volume.
+                volume += IfcVector3.Dot(a - origin, normal);
+            }
+            return double.IsFinite(volume) && volume != 0;
+        }
     }
 
     /// <summary>

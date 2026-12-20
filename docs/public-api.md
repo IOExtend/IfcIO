@@ -82,7 +82,8 @@ disk radius, and short enough to fit on its legs; zero leaves the bends sharp). 
 a closed ring: the seam is joined without caps and the twist that parallel transport accumulates around the loop is
 spread along it. Other curve types (ellipses, B-splines, trimmed polylines, alignment curves), circles in 2D
 placements, disconnected composite curves, paths that double back, and bends tighter than the disk radius are not
-read, and the item is reported as skipped. Distinct trim endpoints are retained even on short disks. Circle trims
+read, and the item is reported as skipped. Distinct trim endpoints are retained even on short disks. A disk
+that collapses under a product placement or representation mapping is reported as skipped. Circle trims
 may span at most one turn, and each directrix is limited to 65,536 expanded line or arc pieces before trimming.
 Input curves must not self-intersect;
 the mesher checks adjacent miters, not intersections between distant parts of the sweep.

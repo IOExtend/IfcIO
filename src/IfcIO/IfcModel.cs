@@ -2903,24 +2903,24 @@ public sealed partial class IfcModel
 
     // Preserve the actual order of materialised transforms: combining them first can hide rounding.
     // The flag keeps instance-dependent geometry/diagnostics out of the reusable map cache.
-    private sealed class TaperPlacementPath(IfcTransform origin, IfcTransform target, TaperPlacementPath? enclosing)
+    private sealed class GeometryPlacementPath(IfcTransform origin, IfcTransform target, GeometryPlacementPath? enclosing)
     {
         public IfcTransform Origin { get; } = origin;
         public IfcTransform Target { get; } = target;
-        public TaperPlacementPath? Enclosing { get; } = enclosing;
+        public GeometryPlacementPath? Enclosing { get; } = enclosing;
         public bool RequiresInstanceValidation { get; private set; }
-        public int RejectedTapers { get; private set; }
-        public int LastRejectedTaper { get; private set; }
+        public int PlacementRejections { get; private set; }
+        public (int Id, string Kind) LastPlacementRejection { get; private set; }
 
-        public void RejectTaper(int itemId)
+        public void RejectPlacedOperand(int itemId, string kind)
         {
-            RejectedTapers++;
-            LastRejectedTaper = itemId;
+            PlacementRejections++;
+            LastPlacementRejection = (itemId, kind);
         }
 
         public void MarkInstanceDependent()
         {
-            for (TaperPlacementPath? path = this; path is not null && !path.RequiresInstanceValidation; path = path.Enclosing)
+            for (GeometryPlacementPath? path = this; path is not null && !path.RequiresInstanceValidation; path = path.Enclosing)
                 path.RequiresInstanceValidation = true;
         }
     }
@@ -3051,13 +3051,13 @@ public sealed partial class IfcModel
         (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
-        var taperPlacement = new TaperPlacementPath(placement, IfcTransform.Identity, null);
+        var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
         foreach (var rep in candidates)
         {
             if (incompleteBody is not null && !IsBody(rep) && !IsFallback(rep)) break;
             IfcMaterial? repMaterial = null;
             var repLog = ctx.ItemLog = new ItemImportLog();
-            var mesh = ParseRepresentationItems(ctx, rep, meshName, taperPlacement, ref repMaterial, out var parametric, out bool hasBoolean, out bool incomplete);
+            var mesh = ParseRepresentationItems(ctx, rep, meshName, placementPath, ref repMaterial, out var parametric, out bool hasBoolean, out bool incomplete);
             ctx.ItemLog = elementLog;
             // Every representation that was read lists its skipped items; only the one that supplies the mesh counts as imported.
             elementLog?.AddSkipped(repLog);
@@ -3102,7 +3102,7 @@ public sealed partial class IfcModel
         GeometryReadContext ctx,
         StepEntity? repEnt,
         string meshName,
-        TaperPlacementPath taperPlacement,
+        GeometryPlacementPath placementPath,
         ref IfcMaterial? material,
         out ParametricBody? parametric,
         out bool hasBoolean,
@@ -3141,11 +3141,11 @@ public sealed partial class IfcModel
             else
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
-                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, taperPlacement, ref itemMaterial, out itemParametric, out itemIncomplete);
+                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete);
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsBooleanEntity(itemEnt))
+                    !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
             }
             if (mesh is null)
@@ -3232,7 +3232,7 @@ public sealed partial class IfcModel
         GeometryReadContext ctx,
         StepEntity itemEnt,
         string meshName,
-        TaperPlacementPath taperPlacement,
+        GeometryPlacementPath placementPath,
         ref IfcMaterial? material,
         out ParametricBody? parametric,
         out bool incomplete)
@@ -3242,7 +3242,7 @@ public sealed partial class IfcModel
         var step = ctx.Step;
 
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
-        var mesh = ParseMeshEntity(ctx, itemEnt, meshName, taperPlacement, ref incomplete);
+        var mesh = ParseMeshEntity(ctx, itemEnt, meshName, placementPath, ref incomplete);
         if (mesh is not null) return mesh;
 
         // Import composite extrusions as disconnected mesh components, not a single parametric loop.
@@ -3263,13 +3263,14 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            int previousRejectedTapers = taperPlacement.RejectedTapers;
-            var boolRes = ParseBooleanResult(ctx, itemEnt, [], taperPlacement, ref incomplete);
-            if (taperPlacement.RejectedTapers != previousRejectedTapers)
+            int previousRejections = placementPath.PlacementRejections;
+            var boolRes = ParseBooleanResult(ctx, itemEnt, [], placementPath, ref incomplete);
+            if (placementPath.PlacementRejections != previousRejections)
             {
                 // A collapsed operand makes the Boolean unsupported. It is not an empty cutter.
+                var (id, kind) = placementPath.LastPlacementRejection;
                 ctx.SkipReasons[itemEnt.Id] = string.Create(CultureInfo.InvariantCulture,
-                    $"tapered operand #{taperPlacement.LastRejectedTaper} collapsed after placement");
+                    $"{kind} operand #{id} collapsed after placement");
                 return null;
             }
             if (itemEnt.GetRef(1) is int firstOperand)
@@ -3289,7 +3290,7 @@ public sealed partial class IfcModel
             }
 
             var target = ParseCartesianTransformationOperator(step, itemEnt.GetRef(1));
-            var (mapMesh, mapMaterial, mapIncomplete) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, taperPlacement);
+            var (mapMesh, mapMaterial, mapIncomplete) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, placementPath);
             incomplete = mapIncomplete;
             material ??= mapMaterial;
             if (mapMesh is null)
@@ -3368,11 +3369,11 @@ public sealed partial class IfcModel
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>
     /// <remarks>
-    /// Ordinary maps reuse the source mesh and log. Maps containing a scaled voided taper are
-    /// read per placement, since a rejection depends on the actual instance coordinates.
+    /// Ordinary maps reuse the source mesh and log. Swept disks and scaled voided tapers are
+    /// validated per placement, since a rejection depends on the actual instance coordinates.
     /// </remarks>
     private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete) ParseMappedRepresentation(
-        GeometryReadContext ctx, int mapId, string meshName, IfcTransform target, TaperPlacementPath enclosing)
+        GeometryReadContext ctx, int mapId, string meshName, IfcTransform target, GeometryPlacementPath enclosing)
     {
         if (ctx.MappedRepresentations.TryGetValue(mapId, out var cached))
         {
@@ -3400,16 +3401,16 @@ public sealed partial class IfcModel
         var outerLog = ctx.ItemLog;
         var mapLog = ctx.ItemLog = new ItemImportLog();
         var origin = ParseAxis2Placement(ctx.Step, mapEnt.GetRef(0));
-        var taperPlacement = new TaperPlacementPath(origin, target, enclosing);
+        var placementPath = new GeometryPlacementPath(origin, target, enclosing);
         var staticItems = ctx.PlacementDependentMapStaticItems.GetValueOrDefault(mapId) ?? [];
-        var mesh = ParseRepresentationItems(ctx, ctx.Step.Find(mapEnt.GetRef(1)), meshName, taperPlacement,
+        var mesh = ParseRepresentationItems(ctx, ctx.Step.Find(mapEnt.GetRef(1)), meshName, placementPath,
             ref material, out _, out _, out bool incomplete, staticItems);
         ctx.ItemLog = outerLog;
         outerLog?.Add(mapLog);
         var placed = mesh is null ? null : origin.ApplyTo(mesh);
 
         ctx.MapsInProgress.Remove(mapId);
-        if (!taperPlacement.RequiresInstanceValidation)
+        if (!placementPath.RequiresInstanceValidation)
             ctx.MappedRepresentations[mapId] = (placed, material, incomplete, mapLog);
         else if (staticItems.Count > 0)
             ctx.PlacementDependentMapStaticItems[mapId] = staticItems;
@@ -3676,7 +3677,7 @@ public sealed partial class IfcModel
     }
 
     private static IfcMesh? ParseMeshEntity(GeometryReadContext ctx, StepEntity itemEnt, string meshName,
-        TaperPlacementPath taperPlacement, ref bool incomplete)
+        GeometryPlacementPath placementPath, ref bool incomplete)
     {
         var step = ctx.Step;
         // IFCFACETEDBREP (one closed shell), IFCFACEBASEDSURFACEMODEL (connected face sets), IFCSHELLBASEDSURFACEMODEL (shells)
@@ -3694,9 +3695,8 @@ public sealed partial class IfcModel
             return ParseTriangulatedFaceSet(ctx, itemEnt, meshName, ref incomplete);
         if (itemEnt.Type.Equals("IFCPOLYGONALFACESET", StringComparison.OrdinalIgnoreCase))
             return ParsePolygonalFaceSet(ctx, itemEnt, meshName, ref incomplete);
-        if (itemEnt.Type.Equals("IFCSWEPTDISKSOLID", StringComparison.OrdinalIgnoreCase)
-            || itemEnt.Type.Equals("IFCSWEPTDISKSOLIDPOLYGONAL", StringComparison.OrdinalIgnoreCase))
-            return ParseSweptDisk(ctx, itemEnt, meshName);
+        if (IsSweptDiskEntity(itemEnt))
+            return ParseSweptDisk(ctx, itemEnt, meshName, placementPath);
         if (itemEnt.Type.Equals("IFCFACETEDBREPWITHVOIDS", StringComparison.OrdinalIgnoreCase))
             return ParseFacetedBrepWithVoids(ctx, itemEnt, meshName);
         if (itemEnt.Type.Equals("IFCADVANCEDBREP", StringComparison.OrdinalIgnoreCase)
@@ -3707,7 +3707,7 @@ public sealed partial class IfcModel
             return mesh;
         }
         if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase))
-            return ParseTaperedExtrusion(ctx, itemEnt, meshName, taperPlacement);
+            return ParseTaperedExtrusion(ctx, itemEnt, meshName, placementPath);
 
         return null;
     }
@@ -3724,7 +3724,7 @@ public sealed partial class IfcModel
         || entity.Type.Equals("IFCBOOLEANCLIPPINGRESULT", StringComparison.OrdinalIgnoreCase);
 
     private static IfcBooleanResult ParseBooleanResult(GeometryReadContext ctx, StepEntity itemEnt, HashSet<int> active,
-        TaperPlacementPath taperPlacement, ref bool incomplete)
+        GeometryPlacementPath placementPath, ref bool incomplete)
     {
         if (active.Contains(itemEnt.Id))
             throw new InvalidDataException($"Boolean operand cycle at #{itemEnt.Id}.");
@@ -3751,7 +3751,7 @@ public sealed partial class IfcModel
         {
             if (IsBooleanEntity(firstEnt))
             {
-                boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, taperPlacement, ref incomplete);
+                boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, placementPath, ref incomplete);
             }
             else
             {
@@ -3760,7 +3760,7 @@ public sealed partial class IfcModel
                 boolResult.FirstSolid = extruded;
                 boolResult.FirstRevolved = revolved;
                 if (extruded is null && revolved is null)
-                    boolResult.FirstMesh = sweptMesh ?? ParseMeshEntity(ctx, firstEnt, "Mesh", taperPlacement, ref incomplete);
+                    boolResult.FirstMesh = sweptMesh ?? ParseMeshEntity(ctx, firstEnt, "Mesh", placementPath, ref incomplete);
                 ctx.ChargeVertices((sweptMesh ?? boolResult.FirstMesh)?.Vertices.Count ?? 0);
             }
         }
@@ -3769,7 +3769,7 @@ public sealed partial class IfcModel
         {
             if (IsBooleanEntity(secondEnt))
             {
-                boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, taperPlacement, ref incomplete);
+                boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, ref incomplete);
             }
             else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
                 || secondEnt.Type.Equals("IFCBOXEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
@@ -3788,7 +3788,7 @@ public sealed partial class IfcModel
                 boolResult.SecondSolid = extruded;
                 boolResult.SecondRevolved = revolved;
                 if (extruded is null)
-                    boolResult.SecondMesh = sweptMesh ?? ParseMeshEntity(ctx, secondEnt, "Mesh", taperPlacement, ref incomplete);
+                    boolResult.SecondMesh = sweptMesh ?? ParseMeshEntity(ctx, secondEnt, "Mesh", placementPath, ref incomplete);
                 ctx.ChargeVertices((sweptMesh ?? boolResult.SecondMesh)?.Vertices.Count ?? 0);
             }
         }

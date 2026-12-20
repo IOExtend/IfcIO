@@ -14,7 +14,8 @@ public partial class SweptDiskImportTests
 
     private static IfcModel Open(
         string schema, string directrix, string points, string parameters, string inner = "$", bool useFallback = false,
-        bool mapped = false, string entity = "IFCSWEPTDISKSOLID", string radius = "2.", bool degrees = false)
+        bool mapped = false, string entity = "IFCSWEPTDISKSOLID", string radius = "2.", bool degrees = false,
+        string placementZ = "300.", bool extraBodyItem = false)
     {
         string ifc = $$"""
             ISO-10303-21;
@@ -25,13 +26,13 @@ public partial class SweptDiskImportTests
             #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Swept disks',$,$,$,$,(#7),#2);
             #2=IFCUNITASSIGNMENT((#3{{(degrees ? ",#52" : "")}}));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
-            #4=IFCCARTESIANPOINT((100.,200.,300.));
+            #4=IFCCARTESIANPOINT((100.,200.,{{placementZ}}));
             #5=IFCAXIS2PLACEMENT3D(#4,$,$);
             #6=IFCLOCALPLACEMENT($,#5);
             #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#16,$);
             #8={{entity}}(#20,{{radius}},{{inner}},{{parameters}});
             #9=IFCSHAPEREPRESENTATION(#7,'Body','{{(mapped ? "MappedRepresentation" : "AdvancedSweptSolid")}}',
-                ({{(mapped ? "#37" : useFallback ? "#8,#30" : "#8")}}));
+                ({{(mapped ? "#37" : extraBodyItem ? "#8,#30" : "#8")}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9{{(useFallback ? ",#31" : "")}}));
             #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Disk',$,$,#6,#10,$,$);
             #15=IFCCARTESIANPOINT((0.,0.,0.));
@@ -61,6 +62,83 @@ public partial class SweptDiskImportTests
         AssertBox(mesh, new(98, 198, 305), new(102, 202, 305.001));
         AssertClosed(mesh);
         AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Open_DiskCollapsedByPlacement_IsSkippedOrReplaced(bool mapped, bool fallback)
+    {
+        IfcModel Read(string end, bool largeTranslation, bool useFallback) => Open("IFC4", "IFCPOLYLINE((#21,#22))", $$"""
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((0.,0.,10.));
+            #31=IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#34));
+            #33=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(0.,10.,10.),(0.,20.,0.)));
+            #34=IFCTRIANGULATEDFACESET(#33,$,.F.,((1,2,3)),$);
+            #35=IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#8));
+            #36=IFCREPRESENTATIONMAP(#16,#35);
+            #37=IFCMAPPEDITEM(#36,#38);
+            #38=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#39,$,$);
+            #39=IFCCARTESIANPOINT((0.,0.,{{(mapped && largeTranslation ? "1.E14" : "0.")}}));
+            """, $"0.5,{end}", useFallback: useFallback, mapped: mapped,
+            placementZ: !mapped && largeTranslation ? "1.E14" : "0.");
+
+        var shortUntranslated = Required(Read("0.5001", largeTranslation: false, useFallback: false));
+        Assert.Equal(0.001, shortUntranslated.BoundingBox.Max.Z - shortUntranslated.BoundingBox.Min.Z, 9);
+
+        var longTranslated = Read("0.6", largeTranslation: true, useFallback: false);
+        var valid = Required(longTranslated);
+        Assert.Equal(64, valid.TriangleCount);
+        Assert.Equal(1, valid.BoundingBox.Max.Z - valid.BoundingBox.Min.Z);
+        var rebased = IfcMesh.Create(valid.Id, "Rebased tube", valid.Vertices.Select(p => p - valid.Vertices[0]).ToArray(), valid.Indices);
+        Assert.Equal(PolygonArea(Radius), GeometryItemFile.Volume(rebased), 8);
+        AssertSameBoundsAfterExport(longTranslated, valid);
+
+        var collapsed = Read("0.5001", largeTranslation: true, useFallback: fallback);
+        Assert.Contains(collapsed.SkippedRepresentationItems, item => item.ItemId == 8 && item.Reason.Contains("collapsed after placement"));
+        var reopened = IfcModel.Open(new StringReader(collapsed.ToStepString()));
+        if (fallback)
+        {
+            Assert.Equal(1, Required(collapsed).TriangleCount);
+            Assert.Equal(1, Required(reopened).TriangleCount);
+        }
+        else
+        {
+            Assert.Null(Mesh(collapsed));
+            Assert.Null(Mesh(reopened));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_SharedNestedDiskMap_ValidatesEachInstance(bool firstCollapses)
+    {
+        var body = new StepBody();
+        int line = body.Add($"IFCPOLYLINE((#5,#{body.Point(0, 0, 10)}))");
+        int disk = body.Add($"IFCSWEPTDISKSOLID(#{line},2.,$,0.5,0.5001)");
+        int source = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#{disk}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{source})");
+        int identity = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)");
+        int nested = body.Add($"IFCMAPPEDITEM(#{map},#{identity})");
+        int nestedSource = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{nested}))");
+        int nestedMap = body.Add($"IFCREPRESENTATIONMAP(#6,#{nestedSource})");
+        int shifted = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(0, 0, 1e14)},$,$)");
+        int first = body.Add($"IFCMAPPEDITEM(#{nestedMap},#{(firstCollapses ? shifted : identity)})");
+        int second = body.Add($"IFCMAPPEDITEM(#{nestedMap},#{(firstCollapses ? identity : shifted)})");
+        int secondRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{second}))");
+        int secondShape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{secondRep}))");
+        int secondProduct = body.Add($"IFCBUILDINGELEMENTPROXY('2YvctVUKr0kugbFTf53O9L',$,'Second item',$,$,#8,#{secondShape},$,$)");
+
+        var model = GeometryItemFile.Open("IFC4", body, "MappedRepresentation", first);
+        Assert.Equal(2, model.AllElements.Count());
+        Assert.Null(model.AllElements.Single(element => element.Name == (firstCollapses ? "Item" : "Second item")).Mesh);
+        var valid = Assert.IsType<IfcMesh>(model.AllElements.Single(element => element.Name == (firstCollapses ? "Second item" : "Item")).Mesh);
+        Assert.Equal(64, valid.TriangleCount);
+        Assert.Equal(0.001, valid.BoundingBox.Max.Z - valid.BoundingBox.Min.Z, 9);
+        Assert.Equal(firstCollapses ? 11 : secondProduct, Assert.Single(model.SkippedRepresentationItems, item => item.ItemId == disk).ElementId);
     }
 
     [Fact]
@@ -167,7 +245,7 @@ public partial class SweptDiskImportTests
             #36=IFCREPRESENTATIONMAP(#16,#35);
             #37=IFCMAPPEDITEM(#36,#38);
             #38=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#15,$,$);
-            """, "$,$", useFallback: true, mapped: mapped);
+            """, "$,$", useFallback: true, mapped: mapped, extraBodyItem: true);
         var mesh = Mesh(model);
         Assert.NotNull(mesh);
         Assert.Equal(1, mesh.TriangleCount);

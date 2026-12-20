@@ -81,13 +81,23 @@ public sealed partial class IfcModel
 
         int ringVertices = IfcSweptDiskMesher.Sides * (innerRadius > 0 ? 2 : 1);
         void CheckPoints(int count) => ctx.CheckVertexBudget((long)count * ringVertices + 2);
-        var path = directrix.Sample(Math.Max(start, directrix.Start), Math.Min(end, directrix.End), tolerance, CheckPoints,
-            out var startTangent, out var endTangent);
+        start = Math.Max(start, directrix.Start);
+        end = Math.Min(end, directrix.End);
+        var path = directrix.Sample(start, end, tolerance, CheckPoints, out var startTangent, out var endTangent);
         if (path is not null && filletRadius > 0) path = ApplyFillets(path, filletRadius, tolerance, CheckPoints);
         if (path is null) return RejectGeometryItem(ctx, item, "the selected part of the directrix has fewer than two distinct points, or a fillet does not fit on its legs");
 
         // A path that returns to its start is a closed loop; its seam is joined instead of capped.
         bool closed = path[0] == path[^1];
+        // Allow a rounded seam on a whole polycurve with enough points to form a loop.
+        // Trimmed curves and composite transitions determine their own closure.
+        if (!closed && path.Count >= 4 && start == directrix.Start && end == directrix.End
+            && (IsEntity(curve, "IFCPOLYLINE") || IsEntity(curve, "IFCINDEXEDPOLYCURVE"))
+            && (directrix.StartPoint - directrix.EndPoint).Length <= tolerance)
+        {
+            path[^1] = path[0];
+            closed = true;
+        }
         if (closed && path.Count < 4) return RejectGeometryItem(ctx, item, "a closed directrix needs at least three distinct points");
 
         var mesh = IfcSweptDiskMesher.Build(item.Id, meshName, path, radius, innerRadius, closed, startTangent, endTangent);

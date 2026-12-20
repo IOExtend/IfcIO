@@ -80,7 +80,9 @@ magnitude for a line). A composite curve adds up the lengths of its segments. A 
 polyline. `IfcSweptDiskSolidPolygonal` rounds each bend of its trimmed polyline with `FilletRadius` (at least the
 disk radius, and short enough to fit on its legs; zero leaves the bends sharp). A path that returns to its start is
 a closed ring: the seam is joined without caps and the twist that parallel transport accumulates around the loop is
-spread along it. Other curve types (ellipses, B-splines, trimmed polylines, alignment curves), circles in 2D
+spread along it. When sweeping a whole `IfcPolyline` or `IfcIndexedPolyCurve` with enough points to form a ring,
+the reader joins its endpoints if the gap is at most one thousandth of the disk radius. Other curve types
+(ellipses, B-splines, trimmed polylines, alignment curves), circles in 2D
 placements, disconnected composite curves, paths that double back, and bends tighter than the disk radius are not
 read, and the item is reported as skipped. Distinct trim endpoints are retained even on short disks. A disk
 that collapses under a product placement or representation mapping is reported as skipped. Circle trims

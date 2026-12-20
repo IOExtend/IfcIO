@@ -600,6 +600,58 @@ public partial class SweptDiskImportTests
         AssertBox(mesh, new(98, 198, 298), new(122, 222, 302));
     }
 
+    private static IfcModel OpenNearlyClosedPolyline(string parameters) =>
+        Open("IFC4", "IFCPOLYLINE((#21,#22,#23,#24,#25))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((10.,0.,0.));
+            #23=IFCCARTESIANPOINT((10.,10.,0.));
+            #24=IFCCARTESIANPOINT((0.,10.,0.));
+            #25=IFCCARTESIANPOINT((0.,1.E-06,0.));
+            """, parameters, radius: "0.1");
+
+    [Theory]
+    [InlineData("$,$")]
+    [InlineData("0.,4.")]
+    public void Open_NearlyClosedPolyline_WeldsTheFullSweep(string parameters)
+    {
+        var model = OpenNearlyClosedPolyline(parameters);
+        var mesh = Required(model);
+        Assert.Equal(64, mesh.Vertices.Count);
+        Assert.Equal(128, mesh.TriangleCount);
+        AssertClosed(mesh);
+        Assert.Equal(PolygonArea(0.1) * 40, Volume(mesh), 8);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Fact]
+    public void Open_NearlyFullPolylineSweep_KeepsDistinctTrimEnds()
+    {
+        var model = OpenNearlyClosedPolyline("0.,3.999999");
+        var mesh = Required(model);
+        Assert.Equal(82, mesh.Vertices.Count);
+        Assert.Equal(160, mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_ShortSweep_KeepsBothCaps(bool trimmed)
+    {
+        var model = trimmed ? OpenNearlyClosedPolyline("0.5,0.500001") : Open("IFC4", "IFCPOLYLINE((#21,#22))", """
+            #21=IFCCARTESIANPOINT((0.,0.,0.));
+            #22=IFCCARTESIANPOINT((1.E-05,0.,0.));
+            """, "$,$", radius: "0.1");
+
+        var mesh = Required(model);
+        Assert.Equal(34, mesh.Vertices.Count);
+        Assert.Equal(64, mesh.TriangleCount);
+        Assert.Equal(0.00001, mesh.BoundingBox.Max.X - mesh.BoundingBox.Min.X, 9);
+        AssertClosed(mesh);
+        AssertSameBoundsAfterExport(model, mesh);
+    }
+
     [Fact]
     public void Open_ClosedSkewLoop_SpreadsTheFrameTwistAlongTheLoop()
     {

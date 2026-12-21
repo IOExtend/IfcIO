@@ -1,0 +1,147 @@
+using System.Globalization;
+using IfcIO.Clash;
+using IfcIO.Geometry;
+using IfcIO.Measure;
+using IfcIO.Model;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+/// <summary>The gap that <see cref="IfcClashType.Clearance"/> measures, on pairs that are small, nearly parallel or nearly touching.</summary>
+public sealed class ClearanceGapTests
+{
+    private static IfcVector3 V(double x, double y, double z) => new(x, y, z);
+
+    private static IfcVector3[] Scaled(double scale, params IfcVector3[] points) => points.Select(p => p * scale).ToArray();
+
+    private static double DistanceToTriangle(IfcVector3 point, IfcVector3[] t) =>
+        (IfcMeasureEngine.ClosestPointOnTriangle(point, t[0], t[1], t[2]) - point).Length;
+
+    /// <summary>A model with one element per triangle list, each element's mesh made of those triangles.</summary>
+    private static IfcModel Model(params IfcVector3[][] meshes)
+    {
+        var model = IfcModel.Create("Model", IfcSchema.Ifc4);
+        var storey = model.AddStorey("Level 1", 0);
+        for (int m = 0; m < meshes.Length; m++)
+        {
+            var vertices = meshes[m];
+            var min = V(vertices.Min(v => v.X), vertices.Min(v => v.Y), vertices.Min(v => v.Z));
+            var max = V(vertices.Max(v => v.X), vertices.Max(v => v.Y), vertices.Max(v => v.Z));
+            var mesh = new IfcMesh
+            {
+                Vertices = vertices,
+                Indices = Enumerable.Range(0, vertices.Length).ToArray(),
+                BoundingBox = new IfcBoundingBox(min, max),
+            };
+            model.AddElement(new IfcElement { Id = 0, Name = "E" + m, IfcType = "IFCWALL", Mesh = mesh }, storey);
+        }
+        return model;
+    }
+
+    private static List<IfcClashResult> Clearance(IfcModel model, double tolerance) =>
+        model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Clearance, Tolerance = tolerance }).Clashes;
+
+    [Fact]
+    public void NearlyParallelEdges_KeepTheGapBetweenTheirMiddles()
+    {
+        // The long edges are almost parallel; their closest points are at their middles, 2e-7 m apart.
+        double h = 2e-7, d = Math.Pow(2, -20);
+        IfcVector3[] a = [V(-100, 0, 0), V(100, 0, 0), V(0, -1, 0)];
+        IfcVector3[] b = [V(-100, h, -d), V(100, h, d), V(0, 1 + h, 0)];
+
+        var (midpoint, gap) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], b[0], b[1], b[2]);
+
+        Assert.Equal(h, gap, 1e-12);
+        Assert.Equal(0.0, midpoint.X, 1e-6);
+        var clash = Assert.Single(Clearance(Model(a, b), 4e-7));
+        Assert.Equal(h, clash.Distance, 1e-12);
+    }
+
+    [Fact]
+    public void SmallCrossingTriangles_HaveNoGap_AtAPointOnBoth()
+    {
+        // B passes through the interior of A; at this size the normals' cross product is tiny.
+        var a = Scaled(1.0 / 1024, V(0, 0, 0), V(4, 0, 0), V(0, 4, 0));
+        var b = Scaled(1.0 / 1024, V(1, 1, -1), V(1, 2, 1), V(1, 3, -1));
+
+        var (point, gap) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], b[0], b[1], b[2]);
+
+        Assert.Equal(0.0, gap);
+        Assert.True(DistanceToTriangle(point, a) < 1e-15, "The point is not on A.");
+        Assert.True(DistanceToTriangle(point, b) < 1e-15, "The point is not on B.");
+        foreach (double tolerance in new[] { 0.0, 1e-5, 1.0 })
+        {
+            var clash = Assert.Single(Clearance(Model(a, b), tolerance));
+            Assert.Equal(0.0, clash.Distance);
+        }
+    }
+
+    [Fact]
+    public void NearlyTouchingTriangles_ReportTheirRealGap()
+    {
+        // B lies about 2.107e-8 m from A's plane; their boxes overlap.
+        double d = Math.Pow(2, -26);
+        IfcVector3[] a = [V(0, 0, 0), V(1, 0, 0), V(0, 1, 1)];
+        IfcVector3[] b = [V(0.25, 0, 0.5), V(0.25, 0.25 - d, 0.25 + d), V(0.25, 0.5 - d, 0.5 + d)];
+
+        var (_, gap) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], b[0], b[1], b[2]);
+
+        Assert.InRange(gap, 2.10e-8, 2.11e-8);
+        Assert.Empty(Clearance(Model(a, b), 0.0));
+        Assert.InRange(Assert.Single(Clearance(Model(a, b), 1e-7)).Distance, 2.10e-8, 2.11e-8);
+    }
+
+    [Fact]
+    public void ParallelGrids_ReportTheGapBetweenThem()
+    {
+        // Two grids of 3,200 triangles each, 0.5 mm apart; only neighbouring triangles are within the tolerance.
+        var model = Model(Grid(0.0), Grid(0.0005));
+
+        var clash = Assert.Single(Clearance(model, 0.00075));
+
+        Assert.Equal(0.0005, clash.Distance, 1e-12);
+        Assert.Equal(0.00025, clash.ClashPoint.Z, 1e-12);
+
+        static IfcVector3[] Grid(double z)
+        {
+            var triangles = new List<IfcVector3>();
+            for (int i = 0; i < 40; i++)
+            {
+                for (int j = 0; j < 40; j++)
+                {
+                    // Small triangles with gaps between them, so that the grid is sparse.
+                    double x = i * 0.1, y = j * 0.1;
+                    triangles.AddRange([V(x, y, z), V(x + 0.05, y, z), V(x, y + 0.05, z)]);
+                    triangles.AddRange([V(x + 0.05, y + 0.05, z), V(x + 0.06, y + 0.05, z), V(x + 0.05, y + 0.06, z)]);
+                }
+            }
+            return [.. triangles];
+        }
+    }
+
+    [Fact]
+    public void HardClashText_FollowsTheCurrentCulture()
+    {
+        var clash = new IfcClashResult
+        {
+            ElementA = new IfcElement { Id = 1, Name = "A", IfcType = "IFCWALL" },
+            ElementB = new IfcElement { Id = 2, Name = "B", IfcType = "IFCWALL" },
+            ClashPoint = IfcVector3.Zero,
+            Distance = -0.125,
+            ClashType = IfcClashType.Hard,
+        };
+
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            Assert.EndsWith("(Penetration: -0,125m)", clash.ToString(), StringComparison.Ordinal);
+            Assert.Equal("Penetration: -0.125m", clash.DistanceText(CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+}

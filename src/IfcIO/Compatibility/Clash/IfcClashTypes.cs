@@ -73,14 +73,17 @@ public sealed class IfcClashResult
     public string? Description { get; set; }
 
     public override string ToString() =>
-        $"[{ClashType}] {ElementA.Name} (#{ElementA.Id}) vs {ElementB.Name} (#{ElementB.Id}) at {ClashPoint} ({DistanceText()})";
+        $"[{ClashType}] {ElementA.Name} (#{ElementA.Id}) vs {ElementB.Name} (#{ElementB.Id}) at {ClashPoint} ({DistanceText(CultureInfo.CurrentCulture)})";
 
-    /// <summary>The distance as the clash type means it: a penetration depth, a gap, or nothing for a duplicate.</summary>
-    internal string DistanceText() => ClashType switch
+    /// <summary>
+    /// The distance as the clash type means it: a penetration depth, a gap, or nothing for a duplicate, with the number
+    /// formatted by <paramref name="provider"/>.
+    /// </summary>
+    internal string DistanceText(IFormatProvider provider) => ClashType switch
     {
-        IfcClashType.Clearance => string.Create(CultureInfo.InvariantCulture, $"Gap: {Distance:F3}m"),
+        IfcClashType.Clearance => string.Create(provider, $"Gap: {Distance:F3}m"),
         IfcClashType.Duplicates => "Duplicate",
-        _ => string.Create(CultureInfo.InvariantCulture, $"Penetration: {Distance:F3}m"),
+        _ => string.Create(provider, $"Penetration: {Distance:F3}m"),
     };
 }
 
@@ -241,7 +244,7 @@ public sealed class IfcClashReport
             if (!string.IsNullOrEmpty(group.Description)) sb.AppendLine(group.Description);
             foreach (var c in group.Clashes.Take(10))
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $" - {c.ElementA.Name} vs {c.ElementB.Name} ({c.DistanceText()})");
+                sb.AppendLine(CultureInfo.InvariantCulture, $" - {c.ElementA.Name} vs {c.ElementB.Name} ({c.DistanceText(CultureInfo.InvariantCulture)})");
             }
 
             var topic = new BcfTopic(title, sb.ToString().TrimEnd(), topicType: "Clash", priority: "High")

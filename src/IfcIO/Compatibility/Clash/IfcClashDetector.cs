@@ -47,6 +47,7 @@ public static class IfcClashDetector
         // in the same (A, B) order.
         var treeB = BuildBoxTree(elemsB);
         var meshIndexCache = new MeshTriangleIndexCache();
+        var triangleBoxes = options.ClashType == IfcClashType.Clearance ? new TriangleBoxCache() : null;
         var candidates = new List<int>();
 
         foreach (var (elemA, meshA) in elemsA)
@@ -75,7 +76,7 @@ public static class IfcClashDetector
                 }
 
                 // Narrow phase: the test of the requested clash type on the triangles
-                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache) is { } clash)
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache, triangleBoxes) is { } clash)
                 {
                     report.Clashes.Add(clash);
                 }
@@ -111,6 +112,7 @@ public static class IfcClashDetector
         // i as the inflated side, exactly as in the all-pairs loop over i < j.
         var tree = BuildBoxTree(elems);
         var meshIndexCache = new MeshTriangleIndexCache();
+        var triangleBoxes = options.ClashType == IfcClashType.Clearance ? new TriangleBoxCache() : null;
         var candidates = new List<int>();
 
         int count = elems.Count;
@@ -143,7 +145,7 @@ public static class IfcClashDetector
                 }
 
                 // Narrow phase: the test of the requested clash type on the triangles
-                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache) is { } clash)
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache, triangleBoxes) is { } clash)
                 {
                     report.Clashes.Add(clash);
                 }
@@ -165,17 +167,13 @@ public static class IfcClashDetector
 
     /// <summary>Runs the narrow phase of one clash type on a pair whose boxes, enlarged by the tolerance, overlap.</summary>
     internal static IfcClashResult? TestPair(IfcElement elemA, IfcMesh meshA, IfcElement elemB, IfcMesh meshB,
-        IfcClashType type, double tolerance, MeshTriangleIndexCache cache)
+        IfcClashType type, double tolerance, MeshTriangleIndexCache cache, TriangleBoxCache? triangleBoxes = null)
     {
         switch (type)
         {
             case IfcClashType.Clearance:
-                // Touching or intersecting surfaces are within any clearance; they report a gap of zero.
-                if (CheckMeshIntersection(meshA, meshB, cache, out var contact, out _))
-                {
-                    return Result(contact, 0.0);
-                }
-                var (midpoint, gap) = MinimumGap(meshA, meshB, tolerance);
+                // Touching or crossing surfaces have a gap of zero, at a point on both of them.
+                var (midpoint, gap) = MinimumGap(meshA, meshB, tolerance, triangleBoxes ?? new TriangleBoxCache());
                 return gap <= tolerance ? Result(midpoint, gap) : null;
 
             case IfcClashType.Duplicates:
@@ -199,25 +197,24 @@ public static class IfcClashDetector
 
     /// <summary>
     /// Returns the shortest distance between the surfaces of two meshes and the midpoint of that gap, looking only for
-    /// gaps up to <paramref name="limit"/>. When there is none, the distance is positive infinity.
+    /// gaps up to <paramref name="limit"/>. Surfaces that touch or cross have a gap of zero, at a point on both. When
+    /// there is no gap up to the limit, the distance is positive infinity.
     /// </summary>
-    private static (IfcVector3 Midpoint, double Distance) MinimumGap(IfcMesh meshA, IfcMesh meshB, double limit)
+    private static (IfcVector3 Midpoint, double Distance) MinimumGap(IfcMesh meshA, IfcMesh meshB, double limit, TriangleBoxCache cache)
     {
+        if (!(limit >= 0)) return (IfcVector3.Zero, double.PositiveInfinity);
+
         var vertsA = meshA.Vertices;
         var idxA = meshA.Indices;
         var vertsB = meshB.Vertices;
         var idxB = meshB.Indices;
         int triCountA = idxA.Count / 3;
-        int triCountB = idxB.Count / 3;
-
-        var boxesB = new IfcBoundingBox[triCountB];
-        for (int j = 0; j < triCountB; j++)
-        {
-            boxesB[j] = TriangleBox(vertsB[idxB[j * 3]], vertsB[idxB[j * 3 + 1]], vertsB[idxB[j * 3 + 2]]);
-        }
+        var (treeB, boxesB) = cache.Get(meshB);
+        if (treeB is null) return (IfcVector3.Zero, double.PositiveInfinity);
 
         double best = double.PositiveInfinity;
         var midpoint = IfcVector3.Zero;
+        var candidates = new List<int>();
         for (int i = 0; i < triCountA; i++)
         {
             var a0 = vertsA[idxA[i * 3]];
@@ -225,9 +222,12 @@ public static class IfcClashDetector
             var a2 = vertsA[idxA[i * 3 + 2]];
             var boxA = TriangleBox(a0, a1, a2);
 
-            for (int j = 0; j < triCountB; j++)
+            // Only triangles whose boxes are within the best gap so far, and the limit, can improve it.
+            candidates.Clear();
+            treeB.Query(boxA, Math.Min(best, limit), candidates);
+            candidates.Sort();
+            foreach (int j in candidates)
             {
-                // A pair whose boxes are farther apart than the best gap so far, or the limit, cannot improve it.
                 if (BoxGap(boxA, boxesB[j]) > Math.Min(best, limit)) continue;
 
                 var (point, distance) = TriangleGap(a0, a1, a2,
@@ -236,6 +236,7 @@ public static class IfcClashDetector
                 {
                     best = distance;
                     midpoint = point;
+                    if (best == 0) return (midpoint, best);
                 }
             }
         }
@@ -243,17 +244,56 @@ public static class IfcClashDetector
         return (midpoint, best);
     }
 
-    /// <summary>The shortest distance between two triangles that do not intersect, and the midpoint of that gap.</summary>
-    private static (IfcVector3 Midpoint, double Distance) TriangleGap(
+    /// <summary>
+    /// The boxes of the triangles of each mesh and a tree over them, built once per mesh for the clearance search.
+    /// </summary>
+    internal sealed class TriangleBoxCache
+    {
+        private readonly Dictionary<IfcMesh, (AabbTree? Tree, IfcBoundingBox[] Boxes)> _meshes = new(ReferenceEqualityComparer.Instance);
+
+        public (AabbTree? Tree, IfcBoundingBox[] Boxes) Get(IfcMesh mesh)
+        {
+            if (_meshes.TryGetValue(mesh, out var entry)) return entry;
+
+            var verts = mesh.Vertices;
+            var idx = mesh.Indices;
+            int count = idx.Count / 3;
+            var boxes = new IfcBoundingBox[count];
+            var ids = new int[count];
+            for (int j = 0; j < count; j++)
+            {
+                boxes[j] = TriangleBox(verts[idx[j * 3]], verts[idx[j * 3 + 1]], verts[idx[j * 3 + 2]]);
+                ids[j] = j;
+            }
+
+            entry = (count == 0 ? null : AabbTree.Build(ids, boxes), boxes);
+            _meshes[mesh] = entry;
+            return entry;
+        }
+    }
+
+    /// <summary>
+    /// The shortest distance between two triangles and the midpoint of that gap. When they touch or cross the distance
+    /// is zero and the point lies on both.
+    /// </summary>
+    internal static (IfcVector3 Midpoint, double Distance) TriangleGap(
         IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
         IfcVector3 b0, IfcVector3 b1, IfcVector3 b2)
     {
+        // Triangles that cross have an edge of one through the other. The test uses no tolerance, so a small or nearly
+        // parallel pair is judged by its own coordinates.
+        if (EdgeThroughTriangle(a0, a1, a2, b0, b1, b2, out var hit) || EdgeThroughTriangle(b0, b1, b2, a0, a1, a2, out hit))
+        {
+            return (hit, 0.0);
+        }
+
         ReadOnlySpan<IfcVector3> first = [a0, a1, a2];
         ReadOnlySpan<IfcVector3> second = [b0, b1, b2];
         double shortest = double.PositiveInfinity;
         var midpoint = IfcVector3.Zero;
 
-        // For disjoint triangles the minimum lies between a vertex and the other face, or between two edges.
+        // Otherwise the minimum lies between a vertex and the other face, or between two edges; coplanar triangles that
+        // overlap meet there too, at a distance of zero.
         for (int i = 0; i < 3; i++)
         {
             Consider(first[i], IfcMeasureEngine.ClosestPointOnTriangle(first[i], b0, b1, b2));
@@ -277,51 +317,85 @@ public static class IfcClashDetector
         }
     }
 
-    /// <summary>Closest points of two segments (Ericson, Real-Time Collision Detection, 5.1.9), degenerate ones included.</summary>
+    /// <summary>True when an edge of the first triangle meets the second one away from its plane's edges, with the point.</summary>
+    private static bool EdgeThroughTriangle(IfcVector3 p0, IfcVector3 p1, IfcVector3 p2,
+        IfcVector3 t0, IfcVector3 t1, IfcVector3 t2, out IfcVector3 hit)
+    {
+        return SegmentThroughTriangle(p0, p1, t0, t1, t2, out hit)
+            || SegmentThroughTriangle(p1, p2, t0, t1, t2, out hit)
+            || SegmentThroughTriangle(p2, p0, t0, t1, t2, out hit);
+    }
+
+    /// <summary>
+    /// True when the segment from <paramref name="p"/> to <paramref name="q"/> crosses or touches the triangle, which it
+    /// does when its ends are not on the same side of the triangle's plane and its line passes the three edges on the
+    /// same side. A segment in the plane is left to the distance test. The point is on the segment and in the triangle.
+    /// </summary>
+    private static bool SegmentThroughTriangle(IfcVector3 p, IfcVector3 q, IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
+    {
+        hit = default;
+        var normal = IfcVector3.Cross(b - a, c - a);
+        double dp = IfcVector3.Dot(normal, p - a);
+        double dq = IfcVector3.Dot(normal, q - a);
+        if ((dp > 0 && dq > 0) || (dp < 0 && dq < 0) || !(dp != dq)) return false;
+
+        double s1 = Orient(p, q, a, b);
+        double s2 = Orient(p, q, b, c);
+        double s3 = Orient(p, q, c, a);
+        if (!((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0))) return false;
+
+        hit = p + (q - p) * (dp / (dp - dq));
+        return true;
+    }
+
+    /// <summary>The side of the line through <paramref name="p"/> and <paramref name="q"/> on which the edge from u to v passes.</summary>
+    private static double Orient(IfcVector3 p, IfcVector3 q, IfcVector3 u, IfcVector3 v) =>
+        IfcVector3.Dot(q - p, IfcVector3.Cross(u - p, v - p));
+
+    /// <summary>
+    /// Closest points of two segments. The interior solution of the two lines counts when it lies on both segments; it
+    /// is computed from cross products, which keep it for nearly parallel segments. Each end against the other segment
+    /// covers the rest, parallel and degenerate segments included.
+    /// </summary>
     private static (IfcVector3 First, IfcVector3 Second) ClosestOnSegments(IfcVector3 p1, IfcVector3 q1, IfcVector3 p2, IfcVector3 q2)
     {
         var d1 = q1 - p1;
         var d2 = q2 - p2;
-        var r = p1 - p2;
-        double a = IfcVector3.Dot(d1, d1);
-        double e = IfcVector3.Dot(d2, d2);
-        double f = IfcVector3.Dot(d2, r);
-        double s, t;
 
-        if (a == 0 && e == 0) return (p1, p2);
-        if (a == 0)
+        var best = (First: p1, Second: ClosestOnSegment(p1, p2, q2));
+        double shortest = (best.First - best.Second).Length;
+        Consider(q1, ClosestOnSegment(q1, p2, q2));
+        Consider(ClosestOnSegment(p2, p1, q1), p2);
+        Consider(ClosestOnSegment(q2, p1, q1), q2);
+
+        var normal = IfcVector3.Cross(d1, d2);
+        double length = IfcVector3.Dot(normal, normal);
+        if (length > 0)
         {
-            s = 0;
-            t = Math.Clamp(f / e, 0, 1);
-        }
-        else
-        {
-            double c = IfcVector3.Dot(d1, r);
-            if (e == 0)
-            {
-                t = 0;
-                s = Math.Clamp(-c / a, 0, 1);
-            }
-            else
-            {
-                double b = IfcVector3.Dot(d1, d2);
-                double denominator = a * e - b * b;
-                s = denominator > 0 ? Math.Clamp((b * f - c * e) / denominator, 0, 1) : 0;
-                t = (b * s + f) / e;
-                if (t < 0)
-                {
-                    t = 0;
-                    s = Math.Clamp(-c / a, 0, 1);
-                }
-                else if (t > 1)
-                {
-                    t = 1;
-                    s = Math.Clamp((b - c) / a, 0, 1);
-                }
-            }
+            var r = p2 - p1;
+            double s = IfcVector3.Dot(IfcVector3.Cross(r, d2), normal) / length;
+            double t = IfcVector3.Dot(IfcVector3.Cross(r, d1), normal) / length;
+            if (s >= 0 && s <= 1 && t >= 0 && t <= 1) Consider(p1 + d1 * s, p2 + d2 * t);
         }
 
-        return (p1 + d1 * s, p2 + d2 * t);
+        return best;
+
+        void Consider(IfcVector3 one, IfcVector3 two)
+        {
+            double distance = (one - two).Length;
+            if (!(distance < shortest)) return;
+            shortest = distance;
+            best = (one, two);
+        }
+    }
+
+    /// <summary>The point of the segment from <paramref name="a"/> to <paramref name="b"/> closest to <paramref name="point"/>.</summary>
+    private static IfcVector3 ClosestOnSegment(IfcVector3 point, IfcVector3 a, IfcVector3 b)
+    {
+        var d = b - a;
+        double length = IfcVector3.Dot(d, d);
+        if (!(length > 0)) return a;
+        return a + d * Math.Clamp(IfcVector3.Dot(point - a, d) / length, 0, 1);
     }
 
     /// <summary>

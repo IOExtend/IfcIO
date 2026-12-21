@@ -32,19 +32,34 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
         (CentreOfGravityInY is null ||
             CentreOfGravityInY is double offset && double.IsFinite(offset) && offset > 0)));
 
+    internal override IfcTransform GetPlacementTransform()
+    {
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        return new IfcTransform(new IfcVector3(cos, sin, 0), new IfcVector3(-sin, cos, 0), IfcVector3.UnitZ,
+            new IfcVector3(Position.X, Position.Y, 0));
+    }
+
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        var local = GetLocalBoundaryPoints(segments);
+        if (local.Count == 0) return [];
+        var placement = GetPlacementTransform();
+        var points = new IfcVector3[local.Count];
+        for (int i = 0; i < points.Length; i++) points[i] = placement.Apply(local[i]);
+        return points;
+    }
+
+    internal override IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16)
     {
         if (!HasValidDimensions || !HasValidPlacement) return [];
         double b = BottomFlangeWidth / 2, t = TopFlangeWidth / 2;
         double h = OverallDepth / 2, w = WebThickness / 2;
         double lowerWeb = -h + BottomFlangeThickness, upperWeb = h - TopFlangeThickness;
-        var (sin, cos) = Math.SinCos(RotationRadians);
-        IfcVector3 Point(double x, double y) => new(Position.X + (x * cos - y * sin), Position.Y + (x * sin + y * cos), 0);
         return
         [
-            Point(-b, -h), Point(b, -h), Point(b, lowerWeb), Point(w, lowerWeb),
-            Point(w, upperWeb), Point(t, upperWeb), Point(t, h), Point(-t, h),
-            Point(-t, upperWeb), Point(-w, upperWeb), Point(-w, lowerWeb), Point(-b, lowerWeb)
+            new(-b, -h, 0), new(b, -h, 0), new(b, lowerWeb, 0), new(w, lowerWeb, 0),
+            new(w, upperWeb, 0), new(t, upperWeb, 0), new(t, h, 0), new(-t, h, 0),
+            new(-t, upperWeb, 0), new(-w, upperWeb, 0), new(-w, lowerWeb, 0), new(-b, lowerWeb, 0)
         ];
     }
 }

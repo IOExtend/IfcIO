@@ -101,6 +101,43 @@ public class AsymmetricIShapeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void LargeProfileAndSolidOffsetsCancelBeforeSectionVerticesAreRounded(IfcSchema schema)
+    {
+        var model = CreateModel(schema);
+        var element = Assert.Single(model.AllElements);
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(element.Solid?.Profile);
+        double offset = Math.Pow(2, 53);
+        profile.Position = new(offset, 0, 0);
+        element.Solid!.Position = new(-offset, 0, 0);
+
+        var direct = element.Solid.ToMesh();
+        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(direct), 10);
+        Assert.Equal(new IfcVector3(-3, -5, 0), direct.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(3, 5, 3), direct.BoundingBox.Max);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var step = model.ToStepString();
+            var reopened = IfcModel.Open(new StringReader(step));
+            Assert.Empty(reopened.RepresentationImportWarnings);
+            var reopenedElement = Assert.Single(reopened.AllElements);
+            var actual = Assert.IsType<IfcAsymmetricIShapeProfileDef>(reopenedElement.Solid?.Profile);
+            Assert.Equal(profile.Position, actual.Position);
+            Assert.Equal(element.Solid.Position, reopenedElement.Solid!.Position);
+            var mesh = Assert.IsType<IfcMesh>(reopenedElement.Mesh);
+            Assert.Equal(44, mesh.TriangleCount);
+            Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(mesh), 10);
+            Assert.Equal(new IfcVector3(-3, -5, 0), mesh.BoundingBox.Min);
+            Assert.Equal(new IfcVector3(3, 5, 3), mesh.BoundingBox.Max);
+            model = reopened;
+            element = reopenedElement;
+            profile = actual;
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, "6.,10.,2.,2.,$,4.,.BAD.,$,$")]
     [InlineData(IfcSchema.Ifc4, "6.,10.,2.,2.,0.,4.,.BAD.,0.,0.,0.,0.,0.")]
     public void Import_RejectsMalformedTopFlangeThickness(IfcSchema schema, string parameters)

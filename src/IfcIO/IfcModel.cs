@@ -3368,8 +3368,8 @@ public sealed partial class IfcModel
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-            var local = new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName);
-            return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
+            return new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
+                position.Multiply(shear).Multiply(profileRotation));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;

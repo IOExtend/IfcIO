@@ -3182,7 +3182,7 @@ public sealed partial class IfcModel
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
                 if (mesh is not null && product is { } frame && !inProductFrame)
                     mesh = frame.ApplyTo(mesh);
@@ -3294,7 +3294,8 @@ public sealed partial class IfcModel
             return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
 
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
-        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved, placementPath.ProductPlacement);
+        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
+            placementPath.ProductPlacement, placementPath.Enclosing is null ? null : placementPath);
         if (swept is not null)
         {
             inProductFrame = placementPath.ProductPlacement is not null;
@@ -3348,6 +3349,10 @@ public sealed partial class IfcModel
         return null;
     }
 
+    private static bool IsAsymmetricExtrusion(StepFile step, StepEntity item) =>
+        item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+        step.Find(item.GetRef(0)) is { } profile && profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
     /// The mesh is in representation coordinates, or in the product's when <paramref name="product"/> is given.
@@ -3358,13 +3363,15 @@ public sealed partial class IfcModel
     /// <param name="extruded">The equivalent parametric extrusion, in representation coordinates, if any.</param>
     /// <param name="revolved">The equivalent parametric revolution, in representation coordinates, if any.</param>
     /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
+    /// <param name="uncomposedPlacement">Enclosing placement applied after meshing inside a map or Boolean.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
         string meshName,
         out IfcExtrudedAreaSolid? extruded,
         out IfcRevolvedAreaSolid? revolved,
-        IfcTransform? product = null)
+        IfcTransform? product = null,
+        GeometryPlacementPath? uncomposedPlacement = null)
     {
         extruded = null;
         revolved = null;
@@ -3387,15 +3394,16 @@ public sealed partial class IfcModel
                 var frame = solid.GetProfileFrame();
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
-                    extruded = solid;
-                    return solid.ToMesh(16, meshName, productFrame);
+                    var mesh = CheckWrappedExtrusion(solid.ToMesh(16, meshName, productFrame));
+                    if (mesh is not null) extruded = solid;
+                    return mesh;
                 }
             }
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-            return new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
-                productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation));
+            return CheckWrappedExtrusion(new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
+                productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation)));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3411,11 +3419,23 @@ public sealed partial class IfcModel
         if (!profileRotation.IsIdentity)
             profile = new IfcArbitraryClosedProfileDef(profile.GetBoundaryPoints().Select(profileRotation.Apply), profile.ProfileName);
         return productFrame.ApplyTo(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
+
+        IfcMesh? CheckWrappedExtrusion(IfcMesh mesh)
+        {
+            if (profile is not IfcAsymmetricIShapeProfileDef || uncomposedPlacement is not { } path) return mesh;
+            // Maps and Boolean evaluation still need source-space meshes. A later translation cannot
+            // recover a section already lost to rounding. Check each stage rather than keeping it.
+            path.MarkInstanceDependent();
+            if (SweepSurvivesPlacement(mesh, path)) return mesh;
+            ctx.ChargeVertices(mesh.Vertices.Count);
+            path.RejectPlacedOperand(ent.Id, "asymmetric I-section extrusion");
+            return RejectGeometryItem(ctx, ent, "the asymmetric I-section extrusion collapsed before or after placement (degenerate triangles or no finite volume)");
+        }
     }
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>
     /// <remarks>
-    /// Ordinary maps reuse the source mesh and log. Swept disks and scaled voided tapers are
+    /// Ordinary maps reuse the source mesh and log. Swept disks, scaled voided tapers and asymmetric I-section extrusions are
     /// validated per placement, since a rejection depends on the actual instance coordinates.
     /// A swept disk's unplaced source mesh is cached separately.
     /// </remarks>
@@ -3798,7 +3818,7 @@ public sealed partial class IfcModel
             else
             {
                 var sweptMesh = ParseSweptSolid(ctx, firstEnt, "BooleanOperand",
-                    out var extruded, out var revolved);
+                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
                 boolResult.FirstSolid = extruded;
                 boolResult.FirstRevolved = revolved;
                 if (extruded is null && revolved is null)
@@ -3826,7 +3846,7 @@ public sealed partial class IfcModel
             else
             {
                 var sweptMesh = ParseSweptSolid(ctx, secondEnt, "BooleanOperand",
-                    out var extruded, out var revolved);
+                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
                 boolResult.SecondSolid = extruded;
                 boolResult.SecondRevolved = revolved;
                 if (extruded is null)

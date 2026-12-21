@@ -151,6 +151,90 @@ public class SweptSolidProductPlacementTests
         Assert.Equal(rotation == 0, element.RevolvedSolid is not null);
     }
 
+    [Theory]
+    [InlineData("MappedRepresentation", 0.0, 90)]
+    [InlineData("MappedRepresentation", 18014398509481984.0, 0)] // 2^54
+    [InlineData("CSG", 0.0, 270)]
+    [InlineData("CSG", 18014398509481984.0, 0)]
+    [InlineData("CSG", 18014398509481984.0, 0, true)]
+    [InlineData("SweptSolid", 18014398509481984.0, 90)]
+    public void WrappedAsymmetricSweep_DoesNotImportCollapsedTriangles(string type, double offset, double expectedVolume, bool swap = false)
+    {
+        const IfcSchema schema = IfcSchema.Ifc4;
+        var body = new StepBody();
+        int sweep = AsymmetricSweep(schema, body, offset, "(0.,0.,1.)");
+        int item;
+        if (type == "CSG")
+        {
+            int box = ExtrudedRectangle(body, 6, 10, offset + 20, 3);
+            item = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : sweep)},#{(swap ? sweep : box)})");
+        }
+        else if (type == "MappedRepresentation")
+        {
+            item = MappedSweep(body, sweep);
+        }
+        else
+        {
+            item = sweep;
+        }
+
+        var model = Open(schema, $"({StepBody.Real(-offset)},0.,0.)", Straight, body, type, item);
+        if (expectedVolume == 0)
+        {
+            Assert.Null(Assert.Single(model.AllElements).Mesh);
+            Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains($" #{sweep}: ") && warning.Contains("collapsed"));
+            Assert.Contains(model.SkippedRepresentationItems, skipped => skipped.ItemId == (type == "CSG" ? item : sweep)
+                && skipped.Reason.Contains("collapsed"));
+        }
+        else
+        {
+            var mesh = Mesh(model);
+            Assert.Empty(model.GeometryImportWarnings);
+            Assert.Equal(expectedVolume, GeometryItemFile.SignedVolume(mesh), 9);
+            Assert.Equal(0, CountZeroAreaTriangles(mesh));
+            var reopened = Mesh(IfcModel.Open(new StringReader(model.ToStepString())));
+            Assert.Equal(expectedVolume, GeometryItemFile.SignedVolume(reopened), 9);
+            Assert.Equal(0, CountZeroAreaTriangles(reopened));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MappedAsymmetricSweep_ChecksEachInstanceWithoutReusingPlacementDiagnostics(bool collapsedFirst)
+    {
+        var body = new StepBody();
+        int sweep = AsymmetricSweep(IfcSchema.Ifc4, body, 0, "(0.,0.,1.)");
+        int mapped = MappedSweep(body, sweep);
+        var far = $"({StepBody.Real(2 * Offset)},0.,0.)";
+        const string near = "(0.,0.,0.)";
+        int otherOrigin = body.Add($"IFCCARTESIANPOINT({(collapsedFirst ? near : far)})");
+        int otherFrame = body.Add($"IFCAXIS2PLACEMENT3D(#{otherOrigin},$,$)");
+        int otherPlacement = body.Add($"IFCLOCALPLACEMENT($,#{otherFrame})");
+        int otherRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{mapped}))");
+        int otherShape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{otherRep}))");
+        body.Add($"IFCBUILDINGELEMENTPROXY('2YvctVUKr0kugbFTf53O9L',$,'Other',$,$,#{otherPlacement},#{otherShape},$,$)");
+        var model = Open(IfcSchema.Ifc4, collapsedFirst ? far : near, Straight, body, "MappedRepresentation", mapped);
+
+        var valid = Assert.Single(model.AllElements, e => e.Name == (collapsedFirst ? "Other" : "Item"));
+        var collapsed = Assert.Single(model.AllElements, e => e.Name != valid.Name);
+        var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
+        Assert.Equal(90, GeometryItemFile.SignedVolume(mesh), 9);
+        Assert.Equal(0, CountZeroAreaTriangles(mesh));
+        Assert.Null(collapsed.Mesh);
+        var skipped = Assert.Single(model.SkippedRepresentationItems, skipped => skipped.ItemId == sweep);
+        Assert.Equal(collapsed.Name, skipped.ElementName);
+        Assert.Contains("collapsed", skipped.Reason);
+    }
+
+    private static int MappedSweep(StepBody body, int sweep)
+    {
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{sweep}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+        int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,1.,$)");
+        return body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+    }
+
     private static IfcMesh ReadObliqueSweep(IfcSchema schema, double profileX, double productX)
     {
         var body = new StepBody();

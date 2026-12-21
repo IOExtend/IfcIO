@@ -2934,6 +2934,9 @@ public sealed partial class IfcModel
         public IfcTransform Origin { get; } = origin;
         public IfcTransform Target { get; } = target;
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
+
+        /// <summary>The product placement while reading the product's own items; null inside a representation map.</summary>
+        public IfcTransform? ProductPlacement => Enclosing is null ? Origin : null;
         public bool RequiresInstanceValidation { get; private set; }
         public int PlacementRejections { get; private set; }
         public (int Id, string Kind) LastPlacementRejection { get; private set; }
@@ -3106,12 +3109,7 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric?.Boolean;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
-        // Compose the product frame into the sweep before its section vertices are rounded.
-        IfcMesh world;
-        if (chosen.Parametric?.Solid is { } sweepSolid)
-            world = sweepSolid.ToMesh(16, meshName, placement);
-        else
-            world = placement.ApplyTo(chosen.Mesh);
+        // The items already carry the product placement (see ParseRepresentationItems).
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsTranslationOnly)
         {
             solid = body.Solid;
@@ -3126,10 +3124,14 @@ public sealed partial class IfcModel
 
         if (booleanResult is not null && !placement.IsIdentity)
             PlaceBooleanOperands(booleanResult, placement);
+        var world = chosen.Mesh;
         return IfcMesh.Create(world.Id, meshName, world.Vertices, world.Indices);
     }
 
-    /// <summary>Merges all readable items of a shape representation into one mesh in the representation's coordinates.</summary>
+    /// <summary>
+    /// Merges all readable items of a shape representation into one mesh. The mesh is in the representation's
+    /// coordinates, or in the product's when the representation is read for the product itself.
+    /// </summary>
     private static IfcMesh? ParseRepresentationItems(
         GeometryReadContext ctx,
         StepEntity? repEnt,
@@ -3148,6 +3150,8 @@ public sealed partial class IfcModel
 
         var itemIds = repEnt.GetRefList(3);
         var parts = new List<IfcMesh>(itemIds.Count);
+        // Only the product's own items are placed here; items of a representation map stay in the map's coordinates.
+        var product = placementPath.ProductPlacement;
         for (int i = 0; i < itemIds.Count; i++)
         {
             int itemId = itemIds[i];
@@ -3173,12 +3177,14 @@ public sealed partial class IfcModel
             else
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
-                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete);
+                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out bool inProductFrame);
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
+                if (mesh is not null && product is { } frame && !inProductFrame)
+                    mesh = frame.ApplyTo(mesh);
             }
             if (mesh is null)
             {
@@ -3268,10 +3274,12 @@ public sealed partial class IfcModel
         GeometryPlacementPath placementPath,
         ref IfcMaterial? material,
         out ParametricBody? parametric,
-        out bool incomplete)
+        out bool incomplete,
+        out bool inProductFrame)
     {
         parametric = null;
         incomplete = false;
+        inProductFrame = false;
         var step = ctx.Step;
 
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
@@ -3284,10 +3292,11 @@ public sealed partial class IfcModel
             composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
 
-        // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID
-        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved);
+        // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
+        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved, placementPath.ProductPlacement);
         if (swept is not null)
         {
+            inProductFrame = placementPath.ProductPlacement is not null;
             if (extruded is not null || revolved is not null)
                 parametric = new ParametricBody(extruded, revolved, null);
             return swept;
@@ -3339,20 +3348,22 @@ public sealed partial class IfcModel
     }
 
     /// <summary>
-    /// Meshes a swept solid in representation coordinates and returns its parametric form
-    /// only when the public solid can reproduce that geometry.
+    /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
+    /// The mesh is in representation coordinates, or in the product's when <paramref name="product"/> is given.
     /// </summary>
     /// <param name="ctx">The STEP file, geometry budgets and project units.</param>
     /// <param name="ent">The IfcExtrudedAreaSolid or IfcRevolvedAreaSolid entity.</param>
     /// <param name="meshName">The name given to the returned mesh.</param>
-    /// <param name="extruded">The equivalent parametric extrusion, if any.</param>
-    /// <param name="revolved">The equivalent parametric revolution, if any.</param>
+    /// <param name="extruded">The equivalent parametric extrusion, in representation coordinates, if any.</param>
+    /// <param name="revolved">The equivalent parametric revolution, in representation coordinates, if any.</param>
+    /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
         string meshName,
         out IfcExtrudedAreaSolid? extruded,
-        out IfcRevolvedAreaSolid? revolved)
+        out IfcRevolvedAreaSolid? revolved,
+        IfcTransform? product = null)
     {
         extruded = null;
         revolved = null;
@@ -3364,6 +3375,7 @@ public sealed partial class IfcModel
         if (profile is null) return null;
 
         var position = ParseAxis2Placement(step, ent.GetRef(1));
+        var productFrame = product ?? IfcTransform.Identity;
         if (isExtruded)
         {
             double depth = ent.GetReal(3) ?? 0.0;
@@ -3375,14 +3387,14 @@ public sealed partial class IfcModel
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
                     extruded = solid;
-                    return solid.ToMesh(16, meshName);
+                    return solid.ToMesh(16, meshName, productFrame);
                 }
             }
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
             return new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
-                position.Multiply(shear).Multiply(profileRotation));
+                productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3392,12 +3404,12 @@ public sealed partial class IfcModel
         {
             axis.Location += position.Origin;
             revolved = new IfcRevolvedAreaSolid(profile, angle, position.Origin, axis);
-            return revolved.ToMesh(16, 24, meshName);
+            return productFrame.ApplyTo(revolved.ToMesh(16, 24, meshName));
         }
 
         if (!profileRotation.IsIdentity)
             profile = new IfcArbitraryClosedProfileDef(profile.GetBoundaryPoints().Select(profileRotation.Apply), profile.ProfileName);
-        return position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName));
+        return productFrame.ApplyTo(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
     }
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>

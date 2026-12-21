@@ -1,0 +1,159 @@
+using IfcIO.Geometry;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+/// <summary>
+/// The product placement is composed into each extrusion before its section vertices are formed,
+/// so offsets that cancel in exact arithmetic do not round away part of the section.
+/// </summary>
+public class SweptSolidProductPlacementTests
+{
+    private const double Offset = 9007199254740992; // 2^53
+    private const string Straight = "(1.,0.,0.)";
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ObliqueSweep_ComposesTheProductPlacementBeforeRounding(IfcSchema schema)
+    {
+        var reference = ReadObliqueSweep(schema, 0, 0);
+        var placed = ReadObliqueSweep(schema, Offset, -Offset);
+
+        Assert.Equal(72, IfcQuantityCalculator.ComputeMeshVolume(reference), 9);
+        Assert.Equal(72, IfcQuantityCalculator.ComputeMeshVolume(placed), 9);
+        Assert.Equal(reference.Vertices, placed.Vertices);
+        Assert.Equal(reference.Indices, placed.Indices);
+        Assert.Equal(0, CountZeroAreaTriangles(placed));
+        FullBox(placed, new(-3, -5, 0), new(4.8, 5, 2.4));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SeveralSweeps_ComposeTheProductPlacementIntoEachItemOnce(IfcSchema schema)
+    {
+        var reference = ReadSweepWithBox(schema, 0, 0);
+        var placed = ReadSweepWithBox(schema, Offset, -Offset);
+
+        // The section is 30 and the 8-by-4 box adds 96, both swept 3 deep.
+        Assert.Equal(186, IfcQuantityCalculator.ComputeMeshVolume(reference), 9);
+        Assert.Equal(186, IfcQuantityCalculator.ComputeMeshVolume(placed), 9);
+        Assert.Equal(reference.Vertices, placed.Vertices);
+        Assert.Equal(reference.Indices, placed.Indices);
+        Assert.Equal(0, CountZeroAreaTriangles(placed));
+        FullBox(placed, new(-3, -5, 0), new(24, 5, 3));
+    }
+
+    [Fact]
+    public void ProductPlacementIsAppliedOnceToSweepsAndOtherItems()
+    {
+        // A translated product with a sweep and a polygonal face set: neither item may be placed twice or not at all.
+        var body = new StepBody();
+        int sweep = ExtrudedRectangle(body, 6, 10, 0, 3);
+        int points = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)))");
+        int faces = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.T.,((1,3,2),(1,2,4),(2,3,4),(1,4,3)),$)");
+        var model = Open(IfcSchema.Ifc4, "(100.,200.,300.)", Straight, body, sweep, faces);
+
+        var mesh = Mesh(model);
+        FullBox(mesh, new(97, 195, 300), new(103, 205, 303));
+        Assert.Contains(mesh.Vertices, v => v == new IfcVector3(100, 200, 301));
+        Assert.Contains(mesh.Vertices, v => v == new IfcVector3(101, 200, 300));
+    }
+
+    private static IfcMesh ReadObliqueSweep(IfcSchema schema, double profileX, double productX)
+    {
+        var body = new StepBody();
+        int sweep = AsymmetricSweep(schema, body, profileX, "(3.,0.,4.)");
+        return Mesh(Open(schema, $"({StepBody.Real(productX)},0.,0.)", Straight, body, sweep));
+    }
+
+    private static IfcMesh ReadSweepWithBox(IfcSchema schema, double profileX, double productX)
+    {
+        var body = new StepBody();
+        int sweep = AsymmetricSweep(schema, body, profileX, "(0.,0.,1.)");
+        int box = ExtrudedRectangle(body, 8, 4, profileX + 20, 3);
+        return Mesh(Open(schema, $"({StepBody.Real(productX)},0.,0.)", Straight, body, sweep, box));
+    }
+
+    private static IfcMesh Mesh(IfcModel model)
+    {
+        Assert.Empty(model.RepresentationImportWarnings);
+        return Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+    }
+
+    /// <summary>The asymmetric I-section of the other tests (flanges 6 and 4 wide, 2 and 1 thick, web 2) swept 3 deep.</summary>
+    private static int AsymmetricSweep(IfcSchema schema, StepBody body, double profileX, string direction)
+    {
+        int point = body.Add($"IFCCARTESIANPOINT(({StepBody.Real(profileX)},0.))");
+        int placement2D = body.Add($"IFCAXIS2PLACEMENT2D(#{point},$)");
+        string parameters = schema == IfcSchema.Ifc2x3 ? "6.,10.,2.,2.,$,4.,1.,$,$" : "6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.,0.";
+        int profile = body.Add($"IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,'I60/40',#{placement2D},{parameters})");
+        return Sweep(body, profile, 0, direction, 3);
+    }
+
+    private static int ExtrudedRectangle(StepBody body, double width, double height, double profileX, double depth, double solidX = 0)
+    {
+        int point = body.Add($"IFCCARTESIANPOINT(({StepBody.Real(profileX)},0.))");
+        int placement2D = body.Add($"IFCAXIS2PLACEMENT2D(#{point},$)");
+        int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'R',#{placement2D},{StepBody.Real(width)},{StepBody.Real(height)})");
+        return Sweep(body, profile, solidX, "(0.,0.,1.)", depth);
+    }
+
+    private static int Sweep(StepBody body, int profile, double solidX, string direction, double depth)
+    {
+        int origin = body.Add($"IFCCARTESIANPOINT(({StepBody.Real(solidX)},0.,0.))");
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{origin},$,$)");
+        int extrusion = body.Add($"IFCDIRECTION({direction})");
+        return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{position},#{extrusion},{StepBody.Real(depth)})");
+    }
+
+    /// <summary>Opens a one-element file whose product is placed at <paramref name="productOrigin"/> with the given reference direction.</summary>
+    private static IfcModel Open(IfcSchema schema, string productOrigin, string refDirection, StepBody body, params int[] items)
+    {
+        string fileSchema = schema == IfcSchema.Ifc2x3 ? "IFC2X3" : "IFC4";
+        string ifc = $$"""
+            ISO-10303-21;
+            HEADER;
+            FILE_SCHEMA(('{{fileSchema}}'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Placement',$,$,$,$,(#7),#2);
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #5=IFCCARTESIANPOINT((0.,0.,0.));
+            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
+            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+            #8=IFCLOCALPLACEMENT($,#14);
+            #9=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',({{string.Join(",", items.Select(id => "#" + id))}}));
+            #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9));
+            #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#8,#10,$,$);
+            #12=IFCCARTESIANPOINT({{productOrigin}});
+            #13=IFCDIRECTION({{refDirection}});
+            #14=IFCAXIS2PLACEMENT3D(#12,#15,#13);
+            #15=IFCDIRECTION((0.,0.,1.));
+            {{body}}
+            ENDSEC;
+            END-ISO-10303-21;
+            """;
+        return IfcModel.Open(new StringReader(ifc));
+    }
+
+    private static int CountZeroAreaTriangles(IfcMesh mesh)
+    {
+        int count = 0;
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (IfcVector3.Cross(b - a, c - a).Length < 1e-9) count++;
+        }
+        return count;
+    }
+
+    private static void FullBox(IfcMesh mesh, IfcVector3 min, IfcVector3 max) =>
+        GeometryItemFile.AssertBox(mesh, min, max, 1e-9);
+}

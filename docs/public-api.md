@@ -66,14 +66,61 @@ For faceted faces, the reader triangulates planar concave bounds and holes witho
 bounds remain separate regions. Invalid contours or faces that exceed the triangulation work limit are omitted.
 IFC4 and IFC4.3 `IfcPolygonalFaceSet` import also triangulates indexed polygons and interior holes,
 honours optional `PnIndex` remapping, and omits malformed faces. It keeps the resulting triangle mesh,
-not the original indexed polygon groups.
+not the original indexed polygon groups. Faceted items with omitted faces or shells, and polygonal and triangulated
+face sets with omitted faces, are reported in `IfcModel.GeometryImportWarnings` and do not count as a complete body or fallback.
 
-`IfcSweptDiskSolid` import supports open 3D `IfcPolyline` and linear `IfcIndexedPolyCurve` paths, and meshes
-the circular section with 16 sides. It honours parameter trims and the optional inner radius, and uses
-mitered joints and end caps. `IfcSweptDiskSolidPolygonal` is read without fillets only. Closed paths,
-arcs and other curved directrices are not read by this path. Input curves must not self-intersect;
-the mesher checks adjacent miters, not intersections between distant parts of the sweep.
+`IfcSweptDiskSolid` import meshes the circular section with 16 sides along a 3D directrix: `IfcPolyline`,
+`IfcIndexedPolyCurve` (line and arc segments, IFC4 and later), `IfcTrimmedCurve` of an `IfcLine` or `IfcCircle`
+(trimmed by parameter or point, either sense), and `IfcCompositeCurve` of those with connected segments and either
+`SameSense`. Arcs are flattened into 24 chords per full turn. The reader honours `StartParam` and `EndParam`, the
+optional `InnerRadius`, mitered joints between chords and legs, and end caps square to the directrix. Parameters
+follow the schema: one unit per polyline leg, one per indexed arc, and for a trimmed curve the distance between its
+trims counted from the first one (angles in the project plane angle unit for a circle, multiples of the vector
+magnitude for a line). A composite curve adds up the lengths of its segments. A collinear `IfcArcIndex` is read as a
+polyline. `IfcSweptDiskSolidPolygonal` rounds each bend of its trimmed polyline with `FilletRadius` (at least the
+disk radius, and short enough to fit on its legs; zero leaves the bends sharp). A path that returns to its start is
+a closed ring: the seam is joined without caps and the twist that parallel transport accumulates around the loop is
+spread along it. When sweeping a whole `IfcPolyline` or `IfcIndexedPolyCurve` with enough points to form a ring,
+the reader joins its endpoints if the gap is at most one thousandth of the disk radius. Other curve types
+(ellipses, B-splines, trimmed polylines, alignment curves), circles in 2D
+placements, disconnected composite curves, paths that double back, and bends tighter than the disk radius are not
+read, and the item is reported as skipped. Distinct trim endpoints are retained even on short disks. A disk
+that collapses under a product placement or representation mapping is reported as skipped. Circle trims
+may span at most one turn. A full parameter turn still closes when angle-unit conversion rounds it slightly
+below one turn; a distinct near-full trim stays open. Each directrix is limited to 65,536 expanded line or arc
+pieces before trimming. Input curves must not self-intersect; the mesher checks adjacent miters, not intersections
+between distant parts of the sweep.
 A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
+
+`IfcFacetedBrepWithVoids` import triangulates the faces of the outer shell and of each void shell like an
+`IfcFacetedBrep` and merges them into one mesh. IFC defines void shell normals to point into the void;
+a void written the other way round is reversed, so the mesh always faces away from the material. A void shell
+without readable faces is left out and reported in `IfcModel.GeometryImportWarnings`, while an unreadable outer
+shell leaves the item unread.
+
+`IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` import tessellates `IfcAdvancedFace` bounds. Faces on an
+`IfcPlane`, `IfcCylindricalSurface` or `IfcConicalSurface` follow their surface, with the edges of
+`IfcLine`, `IfcCircle`, `IfcEllipse` and `IfcPolyline` geometry; circles and ellipses use at most 15° per segment.
+NURBS (including rational B-splines) and other surfaces such as spheres, tori, extrusion and revolution surfaces
+are not tessellated on the surface. If possible, their faces are triangulated as polygons of their bounds, as are
+faces whose bounds do not lie on their cylinder or cone. Unsupported edge curves become straight chords.
+Faces that cannot be triangulated and void shells with no readable faces are omitted. This includes a band bounded
+by two coaxial circles with no seam edge when it cannot be tessellated on its surface or as a boundary polygon.
+An advanced brep with omissions makes its body incomplete, including inside a mapped representation: a complete
+`Body-FallBack` wins, otherwise the reader keeps the usable partial mesh. Omissions and approximations are
+reported in `IfcModel.GeometryImportWarnings`; an advanced brep with no readable outer face is not imported.
+
+`IfcExtrudedAreaSolidTapered` import moves each vertex of the swept area in a straight line to the matching vertex
+of `EndSweptArea`, which lies in the same plane shifted by `Depth` along `ExtrudedDirection`, so the volume of
+similar profiles is that of a frustum. Independently defined profiles must have no voids and the same number of vertices
+(16 per circle or ellipse); any other combination, a non-positive depth, or a direction in the profile plane is
+reported in `IfcModel.GeometryImportWarnings` and in `RepresentationImportWarnings` and the item is not imported.
+An AREA `IfcDerivedProfileDef` can also define the end when it directly references the start profile and
+uses a uniform 2D Cartesian transformation operator with default axes and zero translation. Its positive,
+finite scale (1 if omitted) is applied to the already placed profile about the section origin. That form
+also supports polygonal profiles with voids, sharp rectangular hollow profiles, and circular hollow profiles;
+outer and inner walls are connected to the corresponding scaled edges. Circular hollow profiles use at least
+64 segments, as for ordinary hollow circle extrusions.
 
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not
@@ -82,10 +129,41 @@ source diagnostics rather than revalidating the selected geometry. `SourceName` 
 pass distinct model names when identical filenames need to be distinguished. CLI geometry commands report the
 warnings on standard error, and `Validate()` includes them as `IFC_GEOMETRY_IMPORT`.
 
+`IfcModel.GeometryImportWarnings` adds a sentence for each item that was imported only approximately or not at
+all, with the reason: for example faces of an advanced brep tessellated as their bound polygons, or a tapered
+extrusion whose start and end profiles have different vertex counts. The CLI reports a rejection reason only
+once across its diagnostic streams when it already belongs to an element's skipped item. `Validate()`, extraction
+and merge retain the model-wide warnings.
+
 For skipped area extrusions and revolutions, including tapered solids, `SweptProfileId` records the starting
 profile reference and `SweptProfileType` identifies its type when recognized. Missing and invalid references
 are reported separately. The CLI prints each warning to standard error and totals skipped representation items
 by recognized profile type. An element may still have geometry from another item or a fallback representation.
+
+A body that lists several items imports every readable item into one mesh, each at its own placement; an item
+that cannot be read is left out and the rest of the element is kept. `IfcModel.SkippedRepresentationItems`
+lists each left-out item (and each representation that the product lists but the file lacks) with the product's
+STEP ID, `GlobalId`, name and type, the representation's STEP ID, identifier and type, the item's STEP ID and entity
+type, and the `Reason`: an unsupported entity type, a profile or directrix that cannot be read, or the reader's own
+sentence such as the vertex counts of a tapered extrusion. Unlike `RepresentationImportWarnings`, which names a
+shared item once, it lists the item for every element that uses it, for example through the same
+`IfcRepresentationMap`; the same item is listed once per element however often the element uses the map. Items of
+a `Body` that a complete `Body-FallBack` replaced are listed too. The `ToString()` of an entry is one line.
+`IfcModel.RepresentationImportSummary` totals the import: elements with geometry, elements with skipped items,
+items imported (a map counts its items once per use), items skipped by entity type, and representations that were
+missing. The CLI prints one line per skipped item (the first 100) and the summary line on standard error.
+`Validate()` and the scene adapter still report the per-item warnings only. STEP IDs refer to the source file, so
+extraction keeps the entries of the source model and merging concatenates them with their `SourceName`. Geometry
+that triggers a protective limit still makes `Open` throw `InvalidDataException`: cyclic or deeply nested mapped
+items and Boolean operands, expansion past the vertex budget, and an invalid Boolean operator.
+
+The repository README tabulates the supported representation items. `tests/IfcIO.Tests/Fixtures/Representations`
+holds a small synthetic IFC file for each reader: a representation map used twice at different transforms, a
+polygonal face set with an opening, a faceted brep with a void, swept disks along a polyline and a curve, tapered
+extrusions, an advanced brep cylinder, one element with several item types, and a file whose CSG solid is
+unsupported. `RepresentationSampleTests` opens each file and checks its bounding box, vertex and triangle counts,
+volume, winding and diagnostics, and `ifcio info` prints the diagnostics for any of them. Each file passes the
+EXPRESS rules of its schema (`python -m ifcopenshell.validate --rules`).
 
 Imported meshes use world coordinates. If a swept body cannot be represented by one equivalent parametric
 solid, the reader keeps its placed mesh instead; IFC export writes that mesh rather than a partial or
@@ -152,7 +230,7 @@ of circular hollow profiles as unsupported.
 
 | Type | Description |
 |---|---|
-| `IfcClashDetector` | Checks candidate element pairs with axis-aligned bounding boxes, then tests their triangles: for intersection (`Hard`), for a gap up to the tolerance (`Clearance`), or for the same mesh (`Duplicates`). It does not use a spatial index. |
+| `IfcClashDetector` | Finds candidate element pairs by querying an AABB tree of the element bounding boxes, then tests their triangles: for intersection (`Hard`), for a gap up to the tolerance (`Clearance`), or for the same mesh (`Duplicates`). |
 | `IfcDiffEngine` | Revision comparison engine detecting added, deleted, and modified IFC elements and geometry shifts. |
 | `IfcValidator` | Runs the implemented model validation rules and structural checks on parsed STEP records. It is not a complete IFC schema conformance validator. |
 | `BcfZipExporter` | Reads and writes buildingSMART BCF 2.1 issue archives. |

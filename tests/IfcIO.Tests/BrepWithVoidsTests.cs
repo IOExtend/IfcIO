@@ -1,0 +1,139 @@
+using IfcIO.Geometry;
+using Xunit;
+using static IfcIO.Tests.GeometryItemFile;
+
+namespace IfcIO.Tests;
+
+public sealed class BrepWithVoidsTests
+{
+    // Corner loops of a box whose faces point outwards when read in this vertex order.
+    private static readonly int[][] OutwardFaces =
+        [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [3, 7, 6, 2], [0, 4, 7, 3], [1, 2, 6, 5]];
+
+    /// <summary>Writes the closed shell of an axis-aligned box and returns its id.</summary>
+    private static int Shell(StepBody body, IfcVector3 min, IfcVector3 max, bool pointsOutwards)
+    {
+        var corners = new int[8];
+        for (int i = 0; i < 8; i++)
+            corners[i] = body.Point((i & 1) != ((i >> 1) & 1) ? max.X : min.X, (i & 2) != 0 ? max.Y : min.Y, i >= 4 ? max.Z : min.Z);
+
+        var faces = new List<string>();
+        foreach (var face in OutwardFaces)
+        {
+            var loop = pointsOutwards ? face : face.Reverse().ToArray();
+            int polyLoop = body.Add($"IFCPOLYLOOP(({string.Join(",", loop.Select(c => "#" + corners[c]))}))");
+            int bound = body.Add($"IFCFACEOUTERBOUND(#{polyLoop},.T.)");
+            faces.Add("#" + body.Add($"IFCFACE((#{bound}))"));
+        }
+        return body.Add($"IFCCLOSEDSHELL(({string.Join(",", faces)}))");
+    }
+
+    private static IfcModel BoxWithCavity(string schema, bool voidPointsIntoCavity, bool secondVoid = false)
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(10, 10, 10), pointsOutwards: true);
+        var voids = new List<int> { Shell(body, new(2, 2, 2), new(6, 6, 6), pointsOutwards: !voidPointsIntoCavity) };
+        if (secondVoid) voids.Add(Shell(body, new(7, 7, 7), new(9, 9, 9), pointsOutwards: !voidPointsIntoCavity));
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},({string.Join(",", voids.Select(v => "#" + v))}))");
+        return Open(schema, body, "Brep", brep);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
+    public void Open_SubtractsAVoidWhoseNormalsPointIntoTheCavity(string schema)
+    {
+        var mesh = Mesh(BoxWithCavity(schema, voidPointsIntoCavity: true));
+
+        Assert.NotNull(mesh);
+        Assert.Equal(1000.0 - 64.0, Volume(mesh), 9);
+        AssertBox(mesh, new(0, 0, 0), new(10, 10, 10));
+        Assert.Equal(24, mesh.TriangleCount);
+        AssertClosed(mesh);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
+    public void Export_KeepsTheCavityOfAnImportedBrepWithVoids(string schema)
+    {
+        var model = BoxWithCavity(schema, voidPointsIntoCavity: true);
+        var exported = Mesh(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        Assert.NotNull(exported);
+        Assert.Equal(24, exported.TriangleCount);
+        Assert.Equal(1000.0 - 64.0, Volume(exported), 9);
+        AssertClosed(exported);
+    }
+
+    [Fact]
+    public void Open_ReversesAVoidWrittenWithOutwardNormals()
+    {
+        var model = BoxWithCavity("IFC4", voidPointsIntoCavity: false);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(1000.0 - 64.0, Volume(mesh), 9);
+        Assert.Empty(model.GeometryImportWarnings);
+
+        // The outer shell encloses +1000 and the cavity surface -64, so its triangles face away from the material.
+        static bool InsideCavity(IfcVector3 p) => p.X > 1 && p.X < 7 && p.Y > 1 && p.Y < 7 && p.Z > 1 && p.Z < 7;
+        Assert.Equal(-64.0, SignedVolume(mesh, InsideCavity), 9);
+        Assert.Equal(1000.0, SignedVolume(mesh, p => !InsideCavity(p)), 9);
+    }
+
+    [Fact]
+    public void Open_MergesEveryVoidShell()
+    {
+        var mesh = Mesh(BoxWithCavity("IFC4", voidPointsIntoCavity: true, secondVoid: true));
+
+        Assert.NotNull(mesh);
+        Assert.Equal(1000.0 - 64.0 - 8.0, Volume(mesh), 9);
+        Assert.Equal(36, mesh.TriangleCount);
+        Assert.Equal(24, mesh.Vertices.Count);
+        AssertClosed(mesh);
+    }
+
+    [Fact]
+    public void Open_KeepsTheOuterShellAndReportsAVoidWithoutFaces()
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(10, 10, 10), pointsOutwards: true);
+        int emptyVoid = body.Add("IFCCLOSEDSHELL(($))");
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},(#{emptyVoid}))");
+        var model = Open("IFC4", body, "Brep", brep);
+
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1000.0, Volume(mesh), 9);
+        string warning = Assert.Single(model.GeometryImportWarnings);
+        Assert.Contains($"IFCFACETEDBREPWITHVOIDS #{brep}", warning);
+        Assert.Contains($"#{emptyVoid}", warning);
+    }
+
+    [Fact]
+    public void Open_ReturnsNoMeshWhenTheOuterShellIsMissing()
+    {
+        var body = new StepBody();
+        int cavity = Shell(body, new(2, 2, 2), new(6, 6, 6), pointsOutwards: false);
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS($,(#{cavity}))");
+        var model = Open("IFC4", body, "Brep", brep);
+
+        Assert.Null(Mesh(model));
+        Assert.Contains("outer shell is missing", Assert.Single(model.GeometryImportWarnings));
+        Assert.Contains(model.RepresentationImportWarnings, w => w.ItemId == brep && w.ItemType == "IFCFACETEDBREPWITHVOIDS");
+    }
+
+    [Fact]
+    public void Open_TreatsAShellWithoutVoidsLikeAFacetedBrep()
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(3, 4, 5), pointsOutwards: true);
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},$)");
+
+        var mesh = Mesh(Open("IFC4", body, "Brep", brep));
+
+        Assert.NotNull(mesh);
+        Assert.Equal(60.0, Volume(mesh), 9);
+    }
+}

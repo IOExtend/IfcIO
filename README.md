@@ -6,6 +6,7 @@
 
 [![Docs](https://img.shields.io/badge/Docs-Online-A855F7?style=flat-square&logo=github)](https://ioextend.github.io/IfcIO/)
 [![NuGet](https://img.shields.io/nuget/v/IfcIO?style=flat-square&color=A855F7&logo=nuget)](https://www.nuget.org/packages/IfcIO)
+[![NuGet downloads for all IfcIO packages](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIOExtend%2F.github%2Fnuget-stats%2Fdownloads.json&query=%24.totals.IfcIO&label=NuGet%20downloads&style=flat-square&color=A855F7&logo=nuget)](https://github.com/IOExtend/.github/blob/nuget-stats/README.md#ifcio)
 [![Release](https://img.shields.io/github/v/release/IOExtend/IfcIO?style=flat-square&color=A855F7)](https://github.com/IOExtend/IfcIO/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/.NET-8.0%20%7C%2010.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
@@ -146,6 +147,66 @@ Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordin
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
+## Supported geometry representations
+
+Import turns the selected geometry representation of each product (its `Body`, or a complete `Body-FallBack` when
+`Body` is incomplete) into one triangle mesh in world coordinates. A representation that lists several items imports
+every readable item, each at its own placement, and merges them into that mesh. A complete `Body-FallBack` can replace
+an incomplete `Body`, and the skipped-item diagnostics still list what the `Body` left out. These item types are read:
+
+| Item | Imported as | Sample file |
+|---|---|---|
+| `IfcMappedItem` with `IfcRepresentationMap` | The items of the map, placed by the mapping origin and the `MappingTarget` operator (rotation, mirroring and uniform or non-uniform scale). Ordinary maps are cached. Cyclic or deeply nested maps make `IfcModel.Open` throw `InvalidDataException`. | [`mapped-item.ifc`](tests/IfcIO.Tests/Fixtures/Representations/mapped-item.ifc) |
+| `IfcPolygonalFaceSet`, `IfcTriangulatedFaceSet` (IFC4 and later) | Triangles; polygons with holes (`IfcIndexedPolygonalFaceWithVoids`) and `PnIndex` remapping are honoured. | [`polygonal-face-set.ifc`](tests/IfcIO.Tests/Fixtures/Representations/polygonal-face-set.ifc) |
+| `IfcFacetedBrep`, `IfcFacetedBrepWithVoids` | Planar faces with holes, triangulated without new vertices; void shells are merged facing away from the material. | [`faceted-brep-with-voids.ifc`](tests/IfcIO.Tests/Fixtures/Representations/faceted-brep-with-voids.ifc) |
+| `IfcFaceBasedSurfaceModel`, `IfcShellBasedSurfaceModel` | Their faces, like a faceted brep. | |
+| `IfcAdvancedBrep`, `IfcAdvancedBrepWithVoids` (IFC4 and later) | Faces on planes, cylinders and cones follow the surface, with circular and elliptical edges at most 15° per segment. Faces on other surfaces become the polygon of their bounds and are listed in `IfcModel.GeometryImportWarnings`. | [`advanced-brep.ifc`](tests/IfcIO.Tests/Fixtures/Representations/advanced-brep.ifc) |
+| `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
+| `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
+| `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
+| `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
+
+[`multiple-items.ifc`](tests/IfcIO.Tests/Fixtures/Representations/multiple-items.ifc) holds one element whose body
+combines an extrusion, a polygonal face set and a swept disk. Details of each reader are in the
+[public API notes](docs/public-api.md#geometry--representation). The sample files are small synthetic IFC files; the
+tests in `tests/IfcIO.Tests/RepresentationSampleTests.cs` open each one and check its bounding box, vertex and
+triangle counts, volume and winding, and pin the schema and the `IfcShapeRepresentation` types the files declare.
+Each file also passes the EXPRESS rules of its schema (`python -m ifcopenshell.validate --rules <file>`).
+
+### Skipped representations
+
+Any other item type, such as `IfcCsgSolid`, is not imported, and neither is an item that is malformed or exceeds a
+limit of its reader. The selected representation keeps its readable items, and the import says what it left out:
+
+- `IfcModel.SkippedRepresentationItems` has one entry per element and skipped item: the element's STEP ID, `GlobalId`,
+  name and type, the representation's STEP ID, identifier and type, the item's STEP ID and type, and the reason.
+  A representation that a product lists but the file lacks is listed too. An item of a representation map is listed
+  for every element that uses the map.
+- `IfcModel.RepresentationImportSummary` totals the import: elements with geometry, elements with skipped items,
+  items imported, items skipped by entity type, and missing representations. `ToString()` is empty for a clean import.
+- `IfcModel.RepresentationImportWarnings` names the same items by representation and item only, and
+  `IfcModel.GeometryImportWarnings` lists items that were imported only approximately. `Validate()` reports both as
+  warnings (`IFC_GEOMETRY_IMPORT`).
+- `ifcio info` prints one `Warning:` line on standard error for each skipped item (the first 100) and a summary line.
+
+```csharp
+var model = IfcModel.Open("Building.ifc");
+foreach (var skipped in model.SkippedRepresentationItems)
+    Console.Error.WriteLine(skipped);   // element, representation, item and reason on one line
+Console.Error.WriteLine(model.RepresentationImportSummary);
+```
+
+[`unsupported-representation.ifc`](tests/IfcIO.Tests/Fixtures/Representations/unsupported-representation.ifc) shows the
+behaviour: a wall lists a box and a CSG solid, and the box is imported while the CSG solid is reported; a second element
+has only a CSG solid and ends up without a mesh. `ifcio info` on it prints these lines on standard error, before the
+model summary:
+
+```text
+Warning: Element #200 'Wall with CSG insert' (IFCWALL, GlobalId 0SmpUN0000000000000009): representation #204 (Body, SolidModel), skipped item #111 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation
+Warning: Element #210 'Lone CSG block' (IFCBUILDINGELEMENTPROXY, GlobalId 0SmpUN0000000000000010): representation #214 (Body, CSG), skipped item #112 (IFCCSGSOLID): unsupported representation item type IFCCSGSOLID. Source: unsupported-representation
+Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 item(s) imported into 2 element(s) with geometry.
+```
+
 ## Limitations
 
 - Version 0.12.0 is a preview. The API can evolve before 1.0.
@@ -155,6 +216,14 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 Ordinary extrusions of sharp, untapered `IfcTShapeProfileDef` sections retain the web, flange and section
 placement. Sections with nonzero fillets, edge radii or slopes are not imported by this path.
+
+Sharp, untapered `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
+the web and profile placement in IFC2x3 and IFC4. In IFC2x3 an omitted top flange thickness inherits
+the bottom flange thickness; in IFC4 it must be explicit. In IFC4 an omitted flange fillet, edge radius
+or slope stays omitted on export, separately from an explicit zero; both mesh as sharp, untapered
+flanges. Nonzero fillets, edge radii and slopes are not supported by this path. If an asymmetric I-section
+extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
+rather than keeping the damaged geometry. A Boolean with a collapsed operand is skipped as a whole.
 
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported

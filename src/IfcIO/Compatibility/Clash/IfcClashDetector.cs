@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using IfcIO.Geometry;
 using IfcIO.Measure;
 using IfcIO.Model;
@@ -40,20 +41,29 @@ public static class IfcClashDetector
 
         double tol = Math.Max(0.0, options.Tolerance);
 
+        // Broad phase: the non-empty B boxes go into an AABB tree. Each A box is queried with the
+        // tolerance as inflation, which is the same closed Min - tol / Max + tol overlap test as the
+        // all-pairs loop, and the candidates are visited in ascending B order, so the clashes come out
+        // in the same (A, B) order.
+        var treeB = BuildBoxTree(elemsB);
+        var meshIndexCache = new MeshTriangleIndexCache();
+        var candidates = new List<int>();
+
         foreach (var (elemA, meshA) in elemsA)
         {
             var boxA = meshA.BoundingBox;
             if (boxA.IsEmpty) continue;
 
-            var expandedBoxA = new IfcBoundingBox(
-                new IfcVector3(boxA.Min.X - tol, boxA.Min.Y - tol, boxA.Min.Z - tol),
-                new IfcVector3(boxA.Max.X + tol, boxA.Max.Y + tol, boxA.Max.Z + tol)
-            );
-
             storeyMapA.TryGetValue(elemA, out var sA);
 
-            foreach (var (elemB, meshB) in elemsB)
+            candidates.Clear();
+            treeB.Query(boxA, tol, candidates);
+            candidates.Sort();
+
+            foreach (int j in candidates)
             {
+                var (elemB, meshB) = elemsB[j];
+
                 if (options.ExcludeSameType && elemA.IfcType.Equals(elemB.IfcType, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -64,17 +74,8 @@ public static class IfcClashDetector
                     continue;
                 }
 
-                var boxB = meshB.BoundingBox;
-                if (boxB.IsEmpty) continue;
-
-                // Broad phase: AABB overlap check
-                if (!BoxesOverlap(expandedBoxA, boxB))
-                {
-                    continue;
-                }
-
                 // Narrow phase: the test of the requested clash type on the triangles
-                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache) is { } clash)
                 {
                     report.Clashes.Add(clash);
                 }
@@ -106,6 +107,12 @@ public static class IfcClashDetector
         var storeyMap = BuildStoreyMap(model);
         double tol = Math.Max(0.0, options.Tolerance);
 
+        // Same broad phase as the two-model overload, over one tree. Only candidates j > i are kept, with
+        // i as the inflated side, exactly as in the all-pairs loop over i < j.
+        var tree = BuildBoxTree(elems);
+        var meshIndexCache = new MeshTriangleIndexCache();
+        var candidates = new List<int>();
+
         int count = elems.Count;
         for (int i = 0; i < count; i++)
         {
@@ -113,15 +120,16 @@ public static class IfcClashDetector
             var boxA = meshA.BoundingBox;
             if (boxA.IsEmpty) continue;
 
-            var expandedBoxA = new IfcBoundingBox(
-                new IfcVector3(boxA.Min.X - tol, boxA.Min.Y - tol, boxA.Min.Z - tol),
-                new IfcVector3(boxA.Max.X + tol, boxA.Max.Y + tol, boxA.Max.Z + tol)
-            );
-
             storeyMap.TryGetValue(elemA, out var sA);
 
-            for (int j = i + 1; j < count; j++)
+            candidates.Clear();
+            tree.Query(boxA, tol, candidates);
+            candidates.Sort();
+
+            foreach (int j in candidates)
             {
+                if (j <= i) continue;
+
                 var (elemB, meshB) = elems[j];
 
                 if (options.ExcludeSameType && elemA.IfcType.Equals(elemB.IfcType, StringComparison.OrdinalIgnoreCase))
@@ -134,15 +142,8 @@ public static class IfcClashDetector
                     continue;
                 }
 
-                var boxB = meshB.BoundingBox;
-                if (boxB.IsEmpty) continue;
-
-                if (!BoxesOverlap(expandedBoxA, boxB))
-                {
-                    continue;
-                }
-
-                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
+                // Narrow phase: the test of the requested clash type on the triangles
+                if (TestPair(elemA, meshA, elemB, meshB, options.ClashType, tol, meshIndexCache) is { } clash)
                 {
                     report.Clashes.Add(clash);
                 }
@@ -163,14 +164,14 @@ public static class IfcClashDetector
     }
 
     /// <summary>Runs the narrow phase of one clash type on a pair whose boxes, enlarged by the tolerance, overlap.</summary>
-    private static IfcClashResult? TestPair(IfcElement elemA, IfcMesh meshA, IfcElement elemB, IfcMesh meshB,
-        IfcClashType type, double tolerance)
+    internal static IfcClashResult? TestPair(IfcElement elemA, IfcMesh meshA, IfcElement elemB, IfcMesh meshB,
+        IfcClashType type, double tolerance, MeshTriangleIndexCache cache)
     {
         switch (type)
         {
             case IfcClashType.Clearance:
                 // Touching or intersecting surfaces are within any clearance; they report a gap of zero.
-                if (CheckMeshIntersection(meshA, meshB, out var contact, out _))
+                if (CheckMeshIntersection(meshA, meshB, cache, out var contact, out _))
                 {
                     return Result(contact, 0.0);
                 }
@@ -181,7 +182,7 @@ public static class IfcClashDetector
                 return AreDuplicates(meshA, meshB, tolerance) ? Result(Center(meshA.BoundingBox), 0.0) : null;
 
             default:
-                return CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance)
+                return CheckMeshIntersection(meshA, meshB, cache, out var clashPoint, out double distance)
                     ? Result(clashPoint, distance)
                     : null;
         }
@@ -359,11 +360,23 @@ public static class IfcClashDetector
 
     private static IfcVector3 Center(IfcBoundingBox box) => (box.Min + box.Max) * 0.5;
 
-    private static bool BoxesOverlap(IfcBoundingBox a, IfcBoundingBox b)
+    /// <summary>
+    /// Builds an AABB tree over the bounding boxes of <paramref name="elements"/> that are not empty; the
+    /// ids are positions in <paramref name="elements"/>. <see cref="AabbTree.Query"/> applies the closed
+    /// overlap test <c>a.Min - tol &lt;= b.Max &amp;&amp; a.Max + tol &gt;= b.Min</c> on every axis.
+    /// </summary>
+    private static AabbTree BuildBoxTree(List<(IfcElement Element, IfcMesh Mesh)> elements)
     {
-        return a.Min.X <= b.Max.X && a.Max.X >= b.Min.X &&
-               a.Min.Y <= b.Max.Y && a.Max.Y >= b.Min.Y &&
-               a.Min.Z <= b.Max.Z && a.Max.Z >= b.Min.Z;
+        var ids = new List<int>(elements.Count);
+        var boxes = new List<IfcBoundingBox>(elements.Count);
+        for (int k = 0; k < elements.Count; k++)
+        {
+            var box = elements[k].Mesh.BoundingBox;
+            if (box.IsEmpty) continue;
+            ids.Add(k);
+            boxes.Add(box);
+        }
+        return AabbTree.Build(CollectionsMarshal.AsSpan(ids), CollectionsMarshal.AsSpan(boxes));
     }
 
     private static List<(IfcElement Element, IfcMesh Mesh)> GetParticipatingElements(IfcModel model, string? selector)
@@ -402,41 +415,18 @@ public static class IfcClashDetector
     /// </summary>
     public static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, out IfcVector3 clashPoint, out double distance)
     {
-        var vertsA = meshA.Vertices;
-        var idxA = meshA.Indices;
-        var vertsB = meshB.Vertices;
-        var idxB = meshB.Indices;
+        // The result is the first triangle pair (i, j), in A-major order, for which TrianglesIntersect is true;
+        // small pairs are compared directly, and an index of B only skips pairs that cannot intersect.
+        return MeshTriangleIndex.CheckMeshIntersection(meshA, meshB, null, out clashPoint, out distance);
+    }
 
-        int triCountA = idxA.Count / 3;
-        int triCountB = idxB.Count / 3;
-
-        for (int i = 0; i < triCountA; i++)
-        {
-            var a0 = vertsA[idxA[i * 3]];
-            var a1 = vertsA[idxA[i * 3 + 1]];
-            var a2 = vertsA[idxA[i * 3 + 2]];
-
-            for (int j = 0; j < triCountB; j++)
-            {
-                var b0 = vertsB[idxB[j * 3]];
-                var b1 = vertsB[idxB[j * 3 + 1]];
-                var b2 = vertsB[idxB[j * 3 + 2]];
-
-                if (TrianglesIntersect(a0, a1, a2, b0, b1, b2, out var pt))
-                {
-                    clashPoint = pt;
-                    // Compute penetration depth approximation
-                    var centerA = (a0 + a1 + a2) * (1.0 / 3.0);
-                    var centerB = (b0 + b1 + b2) * (1.0 / 3.0);
-                    distance = -(centerA - centerB).Length;
-                    return true;
-                }
-            }
-        }
-
-        clashPoint = IfcVector3.Zero;
-        distance = 0.0;
-        return false;
+    /// <summary>
+    /// Same as <see cref="CheckMeshIntersection(IfcMesh, IfcMesh, out IfcVector3, out double)"/>, but takes the
+    /// triangle index of <paramref name="meshB"/> from <paramref name="cache"/>, so a mesh is indexed once.
+    /// </summary>
+    internal static bool CheckMeshIntersection(IfcMesh meshA, IfcMesh meshB, MeshTriangleIndexCache cache, out IfcVector3 clashPoint, out double distance)
+    {
+        return MeshTriangleIndex.CheckMeshIntersection(meshA, meshB, cache, out clashPoint, out distance);
     }
 
     /// <summary>

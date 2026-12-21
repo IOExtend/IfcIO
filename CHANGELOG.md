@@ -6,6 +6,45 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Small synthetic sample IFC files in `tests/IfcIO.Tests/Fixtures/Representations` for mapped items, polygonal face
+  sets, faceted breps with voids, swept disks, tapered extrusions, advanced breps, an element with several item
+  types, and a deliberately unsupported CSG solid, with integration tests of their meshes and import diagnostics.
+  Each file passes the EXPRESS rules of its schema (IfcOpenShell `--rules`); the tapered extrusion is IFC4, as
+  `IfcExtrudedAreaSolidTapered` does not exist in IFC2x3.
+  The README lists the supported representation items and describes the skipped-representation diagnostics.
+
+### Fixed
+
+- `IfcClashDetector` runs the `Clearance` and `Duplicates` clash types (#21). They used to run the hard clash
+  test and only copy the type onto the results. `Clearance` reports elements whose surfaces are at most
+  `IfcClashOptions.Tolerance` apart, with the gap as `Distance` (zero when they touch or intersect) and its midpoint as
+  `ClashPoint`. `Duplicates` reports elements with the same mesh, each vertex within the tolerance. Clash reports and
+  BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
+  `IfcClashType` value is rejected.
+
+- Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
+  hollow and circular hollow profiles, instead of dropping the solid.
+
+## [0.13.0] - 2026-12-19
+
+### Added
+
+- IFC import lists every representation item that it leaves out, per element, in the new
+  `IfcModel.SkippedRepresentationItems` (product STEP ID, `GlobalId` and name, representation, item entity type and
+  the reason) and totals the import in `IfcModel.RepresentationImportSummary`. An element whose body holds several
+  items already imported all readable items into one mesh; an unreadable item is now named with its reason instead
+  of only counted. The CLI prints one line per skipped item (at most 100) and a summary line on standard error.
+  Swept disks that cannot be read, and mapped items without a usable map, now state why.
+
+- IFC import reads `IfcFacetedBrepWithVoids` (the void shells are merged with the outer shell, facing away from the
+  material), `IfcAdvancedBrep` and `IfcAdvancedBrepWithVoids` (planar, cylindrical and conical faces follow their
+  surface; other surfaces are tessellated as their bound polygons) and `IfcExtrudedAreaSolidTapered` (profiles with
+  the same number of vertices are interpolated). Items that are only partly supported or cannot be read are listed in
+  the new `IfcModel.GeometryImportWarnings`, which the CLI and `Validate()` report.
+
+- Tapered extrusions can use a uniformly scaled copy of the start profile as their end profile.
+  This covers scale-only 2D operators on profiles without voids.
+
 - IFC import retains transformed sharp U-sections defined by `IfcDerivedProfileDef`. IFC2x3
   and IFC4 export their equivalent polygonal boundaries.
 
@@ -22,14 +61,21 @@ All notable changes to the `IfcIO` library are documented in this file.
   `uncut-opening` warning for each element with openings left uncut. The stored body, IFC export and the frozen
   exporters are unchanged.
 
-### Fixed
+### Changed
 
-- `IfcClashDetector` runs the `Clearance` and `Duplicates` clash types (#21). They used to run the hard clash
-  test and only copy the type onto the results. `Clearance` reports elements whose surfaces are at most
-  `IfcClashOptions.Tolerance` apart, with the gap as `Distance` (zero when they touch or intersect) and its midpoint as
-  `ClashPoint`. `Duplicates` reports elements with the same mesh, each vertex within the tolerance. Clash reports and
-  BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
-  `IfcClashType` value is rejected.
+- Clash detection and proximity grouping use an AABB tree instead of comparing every pair, with identical results:
+  the same clashes in the same order, with the same clash points, distances and groups.
+  `IfcClashDetector.DetectClashes` (both overloads) queries a tree of the element boxes,
+  `IfcClashDetector.CheckMeshIntersection` queries a tree of the triangles of the second mesh where that tree can prune
+  (fine meshes) and otherwise tests every triangle pair with a faster first rejection, and
+  `IfcClashGrouper.GroupByProximity` queries a tree of the clash points. Only malformed input behaves differently:
+  a filter that throws (for example `ExcludeSameType` on an element with a null `IfcType`) is no longer
+  evaluated for pairs whose boxes do not overlap, and a second mesh with an out-of-range triangle index can throw when
+  its triangles are indexed, not when the all-pairs loop first reaches the index. An infinite squared cluster distance
+  keeps the all-pairs loop in `GroupByProximity`, and one cluster in which every clash is within the cluster distance
+  of every other still costs O(n²). `tools/ClashBenchmark` measures the phases against the old all-pairs code.
+
+### Fixed
 
 - Nearly complete revolutions retain their cut faces; STEP export preserves the angle precision near a full turn.
 
@@ -68,6 +114,11 @@ All notable changes to the `IfcIO` library are documented in this file.
   and mapped bodies, through the model, validation, CLI and scene adapter.
 - Import meshes swept disks along open 3D polylines and linear indexed curves, including optional trimming,
   mitered joints and hollow sections.
+- Swept disk import follows curved directrices: `IfcIndexedPolyCurve` arc segments, `IfcTrimmedCurve` of an
+  `IfcLine` or `IfcCircle`, and `IfcCompositeCurve` of those (IFC2x3 too, except the indexed curve), with the
+  swept disk's `StartParam` and `EndParam` read in the curve's parameter space. `IfcSweptDiskSolidPolygonal`
+  rounds its bends with `FilletRadius`. A path that returns to its start becomes a closed ring. Items that cannot
+  be read are still reported as skipped.
 - Import reads IFC4 and IFC4.3 `IfcPolygonalFaceSet` geometry, including concave polygons, holes and `PnIndex`
   point reindexing. Invalid faces are omitted without altering the other faces.
 - Import reads additional concrete IFC products with a `Body` representation, including curtain walls, piles,

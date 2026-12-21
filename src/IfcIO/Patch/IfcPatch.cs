@@ -194,7 +194,10 @@ public static class IfcPatch
             SourceSchemaIdentifier = source.SourceSchemaIdentifier,
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
             BooleanImportWarnings = source.BooleanImportWarnings,
+            GeometryImportWarnings = source.GeometryImportWarnings,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
+            SkippedRepresentationItems = source.SkippedRepresentationItems,
+            RepresentationImportSummary = source.RepresentationImportSummary,
         };
         target.Storeys.Clear();
 
@@ -257,7 +260,10 @@ public static class IfcPatch
             AngleUnit = baseModel.AngleUnit,
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
+            GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
+            SkippedRepresentationItems = Array.AsReadOnly(modelList.SelectMany(m => m.SkippedRepresentationItems).ToArray()),
+            RepresentationImportSummary = IfcRepresentationImportSummary.Combine(modelList.Select(m => m.RepresentationImportSummary)),
         };
         merged.Storeys.Clear();
 

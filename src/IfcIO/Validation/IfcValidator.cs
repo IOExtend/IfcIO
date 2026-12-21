@@ -20,6 +20,7 @@ public static class IfcValidator
         ArgumentNullException.ThrowIfNull(model);
 
         var issues = new List<IfcValidationIssue>();
+        bool ifc2x3 = model.Schema == IfcSchema.Ifc2x3;
 
         // 1. Project & Schema rules
         if (string.IsNullOrWhiteSpace(model.ProjectName))
@@ -77,6 +78,16 @@ public static class IfcValidator
                 RuleId = "IFC_GEOMETRY_IMPORT",
                 Severity = IfcIssueSeverity.Warning,
                 Message = item.ToString(),
+            });
+        }
+
+        foreach (string warning in model.GeometryImportWarnings)
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_GEOMETRY_IMPORT",
+                Severity = IfcIssueSeverity.Warning,
+                Message = warning,
             });
         }
 
@@ -191,7 +202,7 @@ public static class IfcValidator
                 });
             }
 
-            ValidateGeometry(element, elemDesc, issues);
+            ValidateGeometry(element, elemDesc, ifc2x3, issues);
 
             // Openings validation
             if (element.Openings.Count > 0)
@@ -200,7 +211,7 @@ public static class IfcValidator
                 {
                     string opDesc = $"Opening '{opening.Name}' (ID {opening.Id}) in {elemDesc}";
                     CheckGlobalId(opening.GlobalId, opDesc);
-                    ValidateGeometry(opening, opDesc, issues);
+                    ValidateGeometry(opening, opDesc, ifc2x3, issues);
                 }
             }
 
@@ -256,7 +267,7 @@ public static class IfcValidator
                 });
             }
 
-            ValidateGeometry(space, spaceDesc, issues);
+            ValidateGeometry(space, spaceDesc, ifc2x3, issues);
             ValidatePropertySets(space.PropertySets, spaceDesc, issues);
             ValidateQuantitySets(space.QuantitySets, spaceDesc, issues);
         }
@@ -357,7 +368,7 @@ public static class IfcValidator
         return new IfcValidationResult { Issues = issues };
     }
 
-    private static void ValidateGeometry(IfcElement element, string entityName, List<IfcValidationIssue> issues)
+    private static void ValidateGeometry(IfcElement element, string entityName, bool ifc2x3, List<IfcValidationIssue> issues)
     {
         if (element.Mesh is { } mesh)
         {
@@ -367,19 +378,19 @@ public static class IfcValidator
         // Imported swept solids can have a mesh and still be exported as parametric geometry.
         if (element.Solid is { } solid)
         {
-            ValidateSolid(solid, entityName, issues);
+            ValidateSolid(solid, entityName, ifc2x3, issues);
         }
         else if (element.RevolvedSolid is { } revolved)
         {
-            ValidateRevolvedSolid(revolved, entityName, issues);
+            ValidateRevolvedSolid(revolved, entityName, ifc2x3, issues);
         }
         else if (element.Mesh is null && element.BooleanResult is { } csg)
         {
-            ValidateCsg(csg, entityName, issues);
+            ValidateCsg(csg, entityName, ifc2x3, issues);
         }
     }
 
-    private static void ValidateSolid(IfcExtrudedAreaSolid solid, string entityName, List<IfcValidationIssue> issues)
+    private static void ValidateSolid(IfcExtrudedAreaSolid solid, string entityName, bool ifc2x3, List<IfcValidationIssue> issues)
     {
         if (solid.Depth <= 0 || !double.IsFinite(solid.Depth))
         {
@@ -392,10 +403,10 @@ public static class IfcValidator
             });
         }
 
-        ValidateProfile(solid.Profile, entityName, issues);
+        ValidateProfile(solid.Profile, entityName, ifc2x3, issues);
     }
 
-    private static void ValidateRevolvedSolid(IfcRevolvedAreaSolid solid, string entityName, List<IfcValidationIssue> issues)
+    private static void ValidateRevolvedSolid(IfcRevolvedAreaSolid solid, string entityName, bool ifc2x3, List<IfcValidationIssue> issues)
     {
         if (solid.Angle <= 0 || !double.IsFinite(solid.Angle) || solid.Angle > IfcRevolvedAreaSolid.MaxToleratedAngle)
         {
@@ -430,10 +441,10 @@ public static class IfcValidator
             });
         }
 
-        ValidateProfile(solid.Profile, entityName, issues);
+        ValidateProfile(solid.Profile, entityName, ifc2x3, issues);
     }
 
-    private static void ValidateProfile(IfcProfileDef? profile, string entityName, List<IfcValidationIssue> issues)
+    private static void ValidateProfile(IfcProfileDef? profile, string entityName, bool ifc2x3, List<IfcValidationIssue> issues)
     {
         if (profile is null)
         {
@@ -590,6 +601,39 @@ public static class IfcValidator
                 EntityName = entityName
             });
         }
+        else if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
+        {
+            if (!asymmetric.HasValidDimensions || !asymmetric.HasValidPlacement)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_DIMENSIONS",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Asymmetric I-profile requires finite placement and positive dimensions, with room for the web between the flanges.",
+                    EntityName = entityName
+                });
+            }
+            else if (!asymmetric.IsValidFor(ifc2x3))
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "IFC2x3 asymmetric I-profile requires the top flange width not to exceed the bottom flange width, a bottom flange thinner than half the overall depth, and a positive finite centre of gravity when present.",
+                    EntityName = entityName
+                });
+            }
+            else if (!asymmetric.HasSharpFlangeModifiers)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Asymmetric I-profile supports only sharp, untapered flange modifiers.",
+                    EntityName = entityName
+                });
+            }
+        }
         else if (profile is IfcIShapeProfileDef ishape)
         {
             if (ishape.OverallWidth <= 0 || !double.IsFinite(ishape.OverallWidth) ||
@@ -699,7 +743,7 @@ public static class IfcValidator
         }
     }
 
-    private static void ValidateCsg(IfcBooleanResult csg, string entityName, List<IfcValidationIssue> issues)
+    private static void ValidateCsg(IfcBooleanResult csg, string entityName, bool ifc2x3, List<IfcValidationIssue> issues)
     {
         if (csg.FirstSolid is null && csg.FirstRevolved is null && csg.FirstMesh is null && csg.FirstBoolean is null)
         {
@@ -713,11 +757,11 @@ public static class IfcValidator
         }
         else if (csg.FirstSolid is not null)
         {
-            ValidateSolid(csg.FirstSolid, entityName, issues);
+            ValidateSolid(csg.FirstSolid, entityName, ifc2x3, issues);
         }
         else if (csg.FirstBoolean is not null)
         {
-            ValidateCsg(csg.FirstBoolean, entityName, issues);
+            ValidateCsg(csg.FirstBoolean, entityName, ifc2x3, issues);
         }
 
         if (csg.SecondHalfSpace is null && csg.SecondSolid is null && csg.SecondRevolved is null
@@ -733,15 +777,15 @@ public static class IfcValidator
         }
         else if (csg.SecondSolid is not null)
         {
-            ValidateSolid(csg.SecondSolid, entityName, issues);
+            ValidateSolid(csg.SecondSolid, entityName, ifc2x3, issues);
         }
         else if (csg.SecondRevolved is not null)
         {
-            ValidateRevolvedSolid(csg.SecondRevolved, entityName, issues);
+            ValidateRevolvedSolid(csg.SecondRevolved, entityName, ifc2x3, issues);
         }
         else if (csg.SecondBoolean is not null)
         {
-            ValidateCsg(csg.SecondBoolean, entityName, issues);
+            ValidateCsg(csg.SecondBoolean, entityName, ifc2x3, issues);
         }
     }
 

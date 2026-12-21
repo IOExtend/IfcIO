@@ -93,6 +93,91 @@ public sealed class ClearanceGapTests
     }
 
     [Fact]
+    public void FarFromTheOrigin_TheGapIsTheSame()
+    {
+        // The closest points lie inside the last edge of each triangle, h / sqrt(3) apart.
+        double h = Math.Pow(2, -30);
+        IfcVector3[] a = [V(2, 4, 26), V(1, 7, 24), V(10, 1, 21)];
+        IfcVector3[] b = [V(4, 3, 25 + h), V(4, 8, 20 + h), V(7, 8, 17 + h)];
+        var shift = V(1 << 22, 1 << 22, 1 << 22);
+        var far = a.Concat(b).Select(p => p + shift).ToArray();
+
+        var (_, near) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], b[0], b[1], b[2]);
+        var (point, gap) = IfcClashDetector.TriangleGap(far[0], far[1], far[2], far[3], far[4], far[5]);
+
+        Assert.InRange(near, 5.37e-10, 5.38e-10);
+        Assert.InRange(gap, 5.37e-10, 5.38e-10);
+        Assert.True((point - shift).Length < 30, "The point is not near the triangles.");
+        Assert.Empty(Clearance(Model(far[..3], far[3..]), 0.0));
+        Assert.Single(Clearance(Model(far[..3], far[3..]), 1e-9));
+    }
+
+    [Fact]
+    public void CoplanarCrossingEdges_HaveNoGap()
+    {
+        IfcVector3[] a = [V(1, -1, 0), V(-1, -2, 0), V(2, -4, 0)];
+        IfcVector3[] b = [V(3, 2, 0), V(3, 3, 0), V(-2, -4, 0)];
+        IfcVector3[] lifted = b.Select(p => p + V(0, 0, 1e-8)).ToArray();
+
+        var (point, gap) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], b[0], b[1], b[2]);
+        var (_, liftedGap) = IfcClashDetector.TriangleGap(a[0], a[1], a[2], lifted[0], lifted[1], lifted[2]);
+
+        Assert.Equal(0.0, gap);
+        Assert.True(DistanceToTriangle(point, a) < 1e-14 && DistanceToTriangle(point, b) < 1e-14, "The point is not on both triangles.");
+        Assert.Equal(0.0, Assert.Single(Clearance(Model(a, b), 0.0)).Distance);
+        Assert.Equal(1e-8, liftedGap, 1e-15);
+        Assert.Empty(Clearance(Model(a, lifted), 0.0));
+    }
+
+    [Fact]
+    public void CoplanarTriangleInsideAnother_HasNoGap()
+    {
+        IfcVector3[] outer = [V(0, 0, 0), V(4, 0, 0), V(0, 4, 0)];
+        IfcVector3[] inner = [V(1, 1, 0), V(2, 1, 0), V(1, 2, 0)];
+
+        Assert.Equal(0.0, IfcClashDetector.TriangleGap(outer[0], outer[1], outer[2], inner[0], inner[1], inner[2]).Distance);
+        Assert.Equal(0.0, IfcClashDetector.TriangleGap(inner[0], inner[1], inner[2], outer[0], outer[1], outer[2]).Distance);
+    }
+
+    [Fact]
+    public void Duplicates_RejectAVertexThatIsNotANumber()
+    {
+        var model = IfcModel.Create("Model", IfcSchema.Ifc4);
+        var storey = model.AddStorey("Level 1", 0);
+        foreach (double y in new[] { 1.0, double.NaN })
+        {
+            var mesh = new IfcMesh
+            {
+                Vertices = [V(0, 0, 0), V(1, 0, 0), V(0, 1, 0), V(1, y, 0)],
+                Indices = [0, 1, 2, 1, 3, 2],
+                BoundingBox = new IfcBoundingBox(V(0, 0, 0), V(1, 1, 0)),
+            };
+            model.AddElement(new IfcElement { Id = 0, Name = "E", IfcType = "IFCWALL", Mesh = mesh }, storey);
+        }
+
+        Assert.Empty(model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = 0 }).Clashes);
+    }
+
+    [Fact]
+    public void TriangleBoxCache_KeepsAtMostItsBudget()
+    {
+        var cache = new IfcClashDetector.TriangleBoxCache(triangleBudget: 10);
+        IfcMesh Mesh(int triangles) => new()
+        {
+            Vertices = Enumerable.Range(0, triangles * 3).Select(i => V(i, i % 2, 0)).ToArray(),
+            Indices = Enumerable.Range(0, triangles * 3).ToArray(),
+            BoundingBox = new IfcBoundingBox(V(0, 0, 0), V(triangles * 3, 1, 0)),
+        };
+
+        cache.Get(Mesh(8));
+        Assert.Equal(8, cache.RetainedTriangles);
+        cache.Get(Mesh(8));
+        Assert.Equal(8, cache.RetainedTriangles);
+        Assert.NotNull(cache.Get(Mesh(20)).Tree);
+        Assert.Equal(8, cache.RetainedTriangles);
+    }
+
+    [Fact]
     public void ParallelGrids_ReportTheGapBetweenThem()
     {
         // Two grids of 3,200 triangles each, 0.5 mm apart; only neighbouring triangles are within the tolerance.

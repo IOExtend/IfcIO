@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using IfcIO.Clash;
 using IfcIO.Geometry;
@@ -216,7 +217,7 @@ public sealed class ClashDetectorTests
         Assert.Equal(IfcClashType.Clearance, clash.ClashType);
         Assert.Equal(0.05, clash.Distance, 9);
         Assert.Equal(0.125, clash.ClashPoint.Y, 9);
-        Assert.Contains("Gap: 0.050m", clash.ToString());
+        Assert.Contains(string.Create(CultureInfo.CurrentCulture, $"Gap: {0.05:F3}m"), clash.ToString());
     }
 
     [Fact]

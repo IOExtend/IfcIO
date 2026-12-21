@@ -245,15 +245,44 @@ public static class IfcClashDetector
     }
 
     /// <summary>
-    /// The boxes of the triangles of each mesh and a tree over them, built once per mesh for the clearance search.
+    /// The boxes of the triangles of each mesh and a tree over them, for the clearance search. Like
+    /// <see cref="MeshTriangleIndexCache"/>, it keeps the most recently used meshes up to a number of triangles; a mesh
+    /// with more is built and returned but not kept. Not thread-safe; one cache per detection call.
     /// </summary>
     internal sealed class TriangleBoxCache
     {
-        private readonly Dictionary<IfcMesh, (AabbTree? Tree, IfcBoundingBox[] Boxes)> _meshes = new(ReferenceEqualityComparer.Instance);
+        /// <summary>The default number of triangles kept, about 128 MB of boxes and trees.</summary>
+        public const int DefaultTriangleBudget = 1_000_000;
+
+        private readonly Dictionary<IfcMesh, LinkedListNode<(IfcMesh Mesh, AabbTree? Tree, IfcBoundingBox[] Boxes)>> _map =
+            new(ReferenceEqualityComparer.Instance);
+
+        // Most recently used first.
+        private readonly LinkedList<(IfcMesh Mesh, AabbTree? Tree, IfcBoundingBox[] Boxes)> _lru = new();
+
+        public TriangleBoxCache(long triangleBudget = DefaultTriangleBudget)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(triangleBudget);
+            TriangleBudget = triangleBudget;
+        }
+
+        /// <summary>The largest total number of triangles kept.</summary>
+        public long TriangleBudget { get; }
+
+        /// <summary>The total number of triangles currently kept.</summary>
+        internal long RetainedTriangles { get; private set; }
 
         public (AabbTree? Tree, IfcBoundingBox[] Boxes) Get(IfcMesh mesh)
         {
-            if (_meshes.TryGetValue(mesh, out var entry)) return entry;
+            if (_map.TryGetValue(mesh, out var node))
+            {
+                if (!ReferenceEquals(_lru.First, node))
+                {
+                    _lru.Remove(node);
+                    _lru.AddFirst(node);
+                }
+                return (node.Value.Tree, node.Value.Boxes);
+            }
 
             var verts = mesh.Vertices;
             var idx = mesh.Indices;
@@ -265,10 +294,18 @@ public static class IfcClashDetector
                 boxes[j] = TriangleBox(verts[idx[j * 3]], verts[idx[j * 3 + 1]], verts[idx[j * 3 + 2]]);
                 ids[j] = j;
             }
+            var tree = count == 0 ? null : AabbTree.Build(ids, boxes);
+            if (count > TriangleBudget) return (tree, boxes);
 
-            entry = (count == 0 ? null : AabbTree.Build(ids, boxes), boxes);
-            _meshes[mesh] = entry;
-            return entry;
+            while (RetainedTriangles + count > TriangleBudget && _lru.Last is { } last)
+            {
+                _lru.RemoveLast();
+                _map.Remove(last.Value.Mesh);
+                RetainedTriangles -= last.Value.Boxes.Length;
+            }
+            _map[mesh] = _lru.AddFirst((mesh, tree, boxes));
+            RetainedTriangles += count;
+            return (tree, boxes);
         }
     }
 
@@ -280,9 +317,21 @@ public static class IfcClashDetector
         IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
         IfcVector3 b0, IfcVector3 b1, IfcVector3 b2)
     {
-        // Triangles that cross have an edge of one through the other. The test uses no tolerance, so a small or nearly
-        // parallel pair is judged by its own coordinates.
-        if (EdgeThroughTriangle(a0, a1, a2, b0, b1, b2, out var hit) || EdgeThroughTriangle(b0, b1, b2, a0, a1, a2, out hit))
+        // Everything is measured from the first vertex, so that far from the origin the small differences between the
+        // two triangles are not rounded away; only the resulting point goes back to world coordinates.
+        var origin = a0;
+        var (point, distance) = LocalTriangleGap(IfcVector3.Zero, a1 - origin, a2 - origin, b0 - origin, b1 - origin, b2 - origin);
+        return (point + origin, distance);
+    }
+
+    private static (IfcVector3 Midpoint, double Distance) LocalTriangleGap(
+        IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
+        IfcVector3 b0, IfcVector3 b1, IfcVector3 b2)
+    {
+        // Triangles that cross have an edge of one through the other, and coplanar ones overlap in their plane. Both tests
+        // use no tolerance, so a small or nearly parallel pair is judged by its own coordinates.
+        if (EdgeThroughTriangle(a0, a1, a2, b0, b1, b2, out var hit) || EdgeThroughTriangle(b0, b1, b2, a0, a1, a2, out hit)
+            || CoplanarOverlap(a0, a1, a2, b0, b1, b2, out hit))
         {
             return (hit, 0.0);
         }
@@ -346,6 +395,76 @@ public static class IfcClashDetector
 
         hit = p + (q - p) * (dp / (dp - dq));
         return true;
+    }
+
+    /// <summary>
+    /// True when the triangles lie in one plane and overlap there, with a point they share: a vertex of one inside the
+    /// other, or the crossing of two edges. The test runs in the coordinate plane that the triangles' normal is most
+    /// nearly perpendicular to.
+    /// </summary>
+    private static bool CoplanarOverlap(IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
+        IfcVector3 b0, IfcVector3 b1, IfcVector3 b2, out IfcVector3 hit)
+    {
+        hit = default;
+        var normal = IfcVector3.Cross(a1 - a0, a2 - a0);
+        if (!(IfcVector3.Dot(normal, normal) > 0)) return false;
+        if (IfcVector3.Dot(normal, b0 - a0) != 0 || IfcVector3.Dot(normal, b1 - a0) != 0 || IfcVector3.Dot(normal, b2 - a0) != 0)
+            return false;
+
+        double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
+        int drop = nx >= ny && nx >= nz ? 0 : ny >= nz ? 1 : 2;
+        ReadOnlySpan<IfcVector3> a = [a0, a1, a2];
+        ReadOnlySpan<IfcVector3> b = [b0, b1, b2];
+
+        // A triangle with no area in the plane contains nothing; its edges still take part below.
+        bool aHasArea = Orient2D(a0, a1, a2, drop) != 0;
+        bool bHasArea = Orient2D(b0, b1, b2, drop) != 0;
+        for (int i = 0; i < 3; i++)
+        {
+            if (aHasArea && InTriangle2D(b[i], a0, a1, a2, drop)) { hit = b[i]; return true; }
+            if (bHasArea && InTriangle2D(a[i], b0, b1, b2, drop)) { hit = a[i]; return true; }
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            var p = a[i];
+            var q = a[(i + 1) % 3];
+            for (int j = 0; j < 3; j++)
+            {
+                var c = b[j];
+                var d = b[(j + 1) % 3];
+                double o1 = Orient2D(p, q, c, drop), o2 = Orient2D(p, q, d, drop);
+                double o3 = Orient2D(c, d, p, drop), o4 = Orient2D(c, d, q, drop);
+                // Collinear overlapping edges put a vertex of one triangle on the other, which the loop above found.
+                if (Math.Sign(o1) * Math.Sign(o2) > 0 || Math.Sign(o3) * Math.Sign(o4) > 0 || o3 == o4) continue;
+                hit = p + (q - p) * (o3 / (o3 - o4));
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool InTriangle2D(IfcVector3 point, IfcVector3 a, IfcVector3 b, IfcVector3 c, int drop)
+    {
+        double s1 = Orient2D(a, b, point, drop), s2 = Orient2D(b, c, point, drop), s3 = Orient2D(c, a, point, drop);
+        return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0);
+    }
+
+    /// <summary>Twice the signed area of the triangle p, q, r projected along the axis <paramref name="drop"/>.</summary>
+    private static double Orient2D(IfcVector3 p, IfcVector3 q, IfcVector3 r, int drop)
+    {
+        var (pu, pv) = Project(p, drop);
+        var (qu, qv) = Project(q, drop);
+        var (ru, rv) = Project(r, drop);
+        return (qu - pu) * (rv - pv) - (qv - pv) * (ru - pu);
+
+        static (double U, double V) Project(IfcVector3 v, int drop) => drop switch
+        {
+            0 => (v.Y, v.Z),
+            1 => (v.Z, v.X),
+            _ => (v.X, v.Y),
+        };
     }
 
     /// <summary>The side of the line through <paramref name="p"/> and <paramref name="q"/> on which the edge from u to v passes.</summary>
@@ -413,7 +532,7 @@ public static class IfcClashDetector
 
         for (int i = 0; i < meshA.Vertices.Count; i++)
         {
-            if ((meshA.Vertices[i] - meshB.Vertices[i]).Length > tolerance) return false;
+            if (!((meshA.Vertices[i] - meshB.Vertices[i]).Length <= tolerance)) return false;
         }
 
         return true;

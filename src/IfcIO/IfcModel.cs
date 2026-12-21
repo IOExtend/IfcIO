@@ -3098,6 +3098,12 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric?.Boolean;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
+        // Compose the product frame into the sweep before its section vertices are rounded.
+        IfcMesh world;
+        if (chosen.Parametric?.Solid is { } sweepSolid)
+            world = sweepSolid.ToMesh(16, meshName, placement);
+        else
+            world = placement.ApplyTo(chosen.Mesh);
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsTranslationOnly)
         {
             solid = body.Solid;
@@ -3112,7 +3118,6 @@ public sealed partial class IfcModel
 
         if (booleanResult is not null && !placement.IsIdentity)
             PlaceBooleanOperands(booleanResult, placement);
-        var world = placement.ApplyTo(chosen.Mesh);
         return IfcMesh.Create(world.Id, meshName, world.Vertices, world.Indices);
     }
 

@@ -1,3 +1,5 @@
+using System.Globalization;
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Schema;
 using IfcIO.Validation;
@@ -126,31 +128,64 @@ public class AsymmetricIShapeProfileTests
         var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(element.Solid?.Profile);
         double offset = Math.Pow(2, 53);
         profile.Position = new(offset, 0, 0);
-        element.Solid!.Position = new(-offset, 0, 0);
 
-        var direct = element.Solid.ToMesh();
-        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(direct), 10);
-        Assert.Equal(new IfcVector3(-3, -5, 0), direct.BoundingBox.Min);
-        Assert.Equal(new IfcVector3(3, 5, 3), direct.BoundingBox.Max);
+        var step = WithProductPlacementTranslation(model.ToStepString(), new(-offset, 0, 0));
+        var reopened = IfcModel.Open(new StringReader(step));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var reopenedElement = Assert.Single(reopened.AllElements);
+        var actual = Assert.IsType<IfcAsymmetricIShapeProfileDef>(reopenedElement.Solid?.Profile);
+        Assert.Equal(profile.Position, actual.Position);
+        Assert.Equal(-offset, reopenedElement.Solid!.Position.X);
+        var mesh = Assert.IsType<IfcMesh>(reopenedElement.Mesh);
+        Assert.Equal(44, mesh.TriangleCount);
+        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(mesh), 10);
+        Assert.Equal(new IfcVector3(-3, -5, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(3, 5, 3), mesh.BoundingBox.Max);
 
-        for (int pass = 0; pass < 2; pass++)
-        {
-            var step = model.ToStepString();
-            var reopened = IfcModel.Open(new StringReader(step));
-            Assert.Empty(reopened.RepresentationImportWarnings);
-            var reopenedElement = Assert.Single(reopened.AllElements);
-            var actual = Assert.IsType<IfcAsymmetricIShapeProfileDef>(reopenedElement.Solid?.Profile);
-            Assert.Equal(profile.Position, actual.Position);
-            Assert.Equal(element.Solid.Position, reopenedElement.Solid!.Position);
-            var mesh = Assert.IsType<IfcMesh>(reopenedElement.Mesh);
-            Assert.Equal(44, mesh.TriangleCount);
-            Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(mesh), 10);
-            Assert.Equal(new IfcVector3(-3, -5, 0), mesh.BoundingBox.Min);
-            Assert.Equal(new IfcVector3(3, 5, 3), mesh.BoundingBox.Max);
-            model = reopened;
-            element = reopenedElement;
-            profile = actual;
-        }
+        var retained = reopenedElement.Solid.ToMesh();
+        Assert.Equal(mesh.Vertices, retained.Vertices);
+        Assert.Equal(mesh.Indices, retained.Indices);
+        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(retained), 10);
+
+        var savedElement = Assert.Single(IfcModel.Open(new StringReader(reopened.ToStepString())).AllElements);
+        var saved = Assert.IsType<IfcMesh>(savedElement.Mesh);
+        Assert.Equal(mesh.Vertices, saved.Vertices);
+        Assert.Equal(mesh.Indices, saved.Indices);
+        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(saved), 10);
+        Assert.Equal(new IfcVector3(-3, -5, 0), saved.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(3, 5, 3), saved.BoundingBox.Max);
+    }
+
+    private static string WithProductPlacementTranslation(string step, IfcVector3 offset)
+    {
+        var lines = step.Replace("\r\n", "\n").Split('\n').ToList();
+        int elementLine = lines.FindIndex(l => l.Contains("=IFCBUILDINGELEMENTPROXY(", StringComparison.Ordinal));
+        Assert.True(elementLine >= 0);
+        var elementArgs = StepEntity.ParseArguments(BetweenParentheses(lines[elementLine]));
+        int placementId = int.Parse(elementArgs[5][1..], CultureInfo.InvariantCulture);
+        int placementLine = lines.FindIndex(l => l.StartsWith($"#{placementId}=", StringComparison.Ordinal));
+        Assert.True(placementLine >= 0);
+
+        int maxId = lines.Select(l => l.StartsWith('#') && l.Contains('=') &&
+            int.TryParse(l[1..l.IndexOf('=')], NumberStyles.None, CultureInfo.InvariantCulture, out int id) ? id : 0).Max();
+        int pointId = maxId + 1, axisId = maxId + 2;
+        string point = $"{StepWriter.RealRoundTrip(offset.X)},{StepWriter.RealRoundTrip(offset.Y)},{StepWriter.RealRoundTrip(offset.Z)}";
+        int endIndex = lines.FindLastIndex(l => l.Trim().Equals("ENDSEC;", StringComparison.Ordinal));
+        lines.Insert(endIndex, $"#{pointId}=IFCCARTESIANPOINT(({point}));");
+        lines.Insert(endIndex + 1, $"#{axisId}=IFCAXIS2PLACEMENT3D(#{pointId},$,$);");
+        lines[placementLine] = ReplaceArgument(lines[placementLine], 1, $"#{axisId}");
+        return string.Join("\n", lines);
+    }
+
+    private static string BetweenParentheses(string line) => line[(line.IndexOf('(') + 1)..line.LastIndexOf(')')];
+
+    private static string ReplaceArgument(string line, int index, string value)
+    {
+        int open = line.IndexOf('(');
+        int close = line.LastIndexOf(')');
+        var args = StepEntity.ParseArguments(line[(open + 1)..close]);
+        args[index] = value;
+        return line[..(open + 1)] + string.Join(",", args) + line[close..];
     }
 
     [Fact]

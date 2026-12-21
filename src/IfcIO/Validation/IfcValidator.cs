@@ -600,6 +600,17 @@ public static class IfcValidator
                 EntityName = entityName
             });
         }
+        else if (profile is IfcAsymmetricIShapeProfileDef asymmetric &&
+            (!asymmetric.HasValidDimensions || !asymmetric.HasValidPlacement))
+        {
+            issues.Add(new IfcValidationIssue
+            {
+                RuleId = "IFC_PROFILE_DIMENSIONS",
+                Severity = IfcIssueSeverity.Error,
+                Message = "Asymmetric I-profile requires finite placement and positive dimensions, with room for the web between the flanges.",
+                EntityName = entityName
+            });
+        }
         else if (profile is IfcIShapeProfileDef ishape)
         {
             if (ishape.OverallWidth <= 0 || !double.IsFinite(ishape.OverallWidth) ||

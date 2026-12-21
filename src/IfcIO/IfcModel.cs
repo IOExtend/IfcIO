@@ -2714,6 +2714,24 @@ public sealed partial class IfcModel
                 $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},$,$,$,$,${centre}");
         }
 
+        if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
+        {
+            if (!asymmetric.IsValidFor(ifc2x3))
+                throw new InvalidDataException("Asymmetric I-profile dimensions and placement must be valid for the target schema.");
+
+            string tail = ifc2x3
+                ? (asymmetric.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$")
+                : "0.,0.,0.,0.";
+            string sharpFillet = ifc2x3 ? "$" : "0.";
+            string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
+            return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},{sharpFillet}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)}," +
+                $"{sharpFillet},{tail}");
+        }
+
         if (profile is IfcIShapeProfileDef ishape)
         {
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
@@ -4033,6 +4051,35 @@ public sealed partial class IfcModel
             };
             rotation = IfcTransform.Identity;
             return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre ? tee : null;
+        }
+
+        if (profEnt.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3) ||
+                !Sharp(7) || !Sharp(10) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
+                ifc2x3 && !profEnt.IsNullParameter(11) && profEnt.GetReal(11) is null)
+                return null;
+
+            bool Sharp(int i) => profEnt.IsNullParameter(i) || profEnt.GetReal(i) == 0;
+
+            var asymmetric = new IfcAsymmetricIShapeProfileDef
+            {
+                ProfileName = pName,
+                Position = pos2d,
+                RotationRadians = Math.Atan2(placement.X.Y, placement.X.X),
+                BottomFlangeWidth = profEnt.GetReal(3) ?? 0,
+                OverallDepth = profEnt.GetReal(4) ?? 0,
+                WebThickness = profEnt.GetReal(5) ?? 0,
+                BottomFlangeThickness = profEnt.GetReal(6) ?? 0,
+                TopFlangeWidth = profEnt.GetReal(8) ?? 0,
+                // The optional STEP value is not a defined geometric default.
+                TopFlangeThickness = profEnt.GetReal(9) ?? 0,
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
+            };
+            rotation = IfcTransform.Identity;
+            return asymmetric.IsValidFor(ifc2x3) ? asymmetric : null;
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

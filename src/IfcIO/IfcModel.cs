@@ -2716,20 +2716,28 @@ public sealed partial class IfcModel
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
         {
-            if (!asymmetric.IsValidFor(ifc2x3))
-                throw new InvalidDataException("Asymmetric I-profile dimensions and placement must be valid for the target schema.");
+            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSharpFlangeModifiers)
+                throw new InvalidDataException("Asymmetric I-profile dimensions, placement and sharp flange modifiers must be valid for the target schema.");
 
-            string tail = ifc2x3
-                ? (asymmetric.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$")
-                : "0.,0.,0.,0.";
-            string sharpFillet = ifc2x3 ? "$" : "0.";
             string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
+            if (ifc2x3)
+            {
+                string centre = asymmetric.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$";
+                return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
+                    $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},$," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)},$,{centre}");
+            }
+
+            static string Modifier(double? value) => value is double v ? StepWriter.RealRoundTrip(v) : "$";
             return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
                 $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
                 $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
-                $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},{sharpFillet}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},{Modifier(asymmetric.BottomFlangeFilletRadius)}," +
                 $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)}," +
-                $"{sharpFillet},{tail}");
+                $"{Modifier(asymmetric.TopFlangeFilletRadius)},{Modifier(asymmetric.BottomFlangeEdgeRadius)}," +
+                $"{Modifier(asymmetric.BottomFlangeSlope)},{Modifier(asymmetric.TopFlangeEdgeRadius)},{Modifier(asymmetric.TopFlangeSlope)}");
         }
 
         if (profile is IfcIShapeProfileDef ishape)
@@ -4074,6 +4082,7 @@ public sealed partial class IfcModel
             if (!topFlangeThicknessOmitted && profEnt.GetReal(9) is null)
                 return null;
 
+            double? Modifier(int i) => profEnt.IsNullParameter(i) ? null : profEnt.GetReal(i);
             var asymmetric = new IfcAsymmetricIShapeProfileDef
             {
                 ProfileName = pName,
@@ -4083,11 +4092,17 @@ public sealed partial class IfcModel
                 OverallDepth = profEnt.GetReal(4) ?? 0,
                 WebThickness = profEnt.GetReal(5) ?? 0,
                 BottomFlangeThickness = bottomFlangeThickness,
+                BottomFlangeFilletRadius = Modifier(7),
                 TopFlangeWidth = profEnt.GetReal(8) ?? 0,
                 // IFC2x3 inherits the bottom flange thickness; IFC4 defines no default.
                 TopFlangeThickness = topFlangeThicknessOmitted
                     ? (ifc2x3 ? bottomFlangeThickness : 0)
                     : profEnt.GetReal(9)!.Value,
+                TopFlangeFilletRadius = Modifier(10),
+                BottomFlangeEdgeRadius = ifc2x3 ? null : Modifier(11),
+                BottomFlangeSlope = ifc2x3 ? null : Modifier(12),
+                TopFlangeEdgeRadius = ifc2x3 ? null : Modifier(13),
+                TopFlangeSlope = ifc2x3 ? null : Modifier(14),
                 CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
             };
             rotation = IfcTransform.Identity;

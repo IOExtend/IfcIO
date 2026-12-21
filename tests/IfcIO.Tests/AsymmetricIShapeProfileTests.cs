@@ -156,6 +156,62 @@ public class AsymmetricIShapeProfileTests
         Assert.Equal(new IfcVector3(3, 5, 3), saved.BoundingBox.Max);
     }
 
+    [Fact]
+    public void Ifc4_RoundTripsOmittedAndExplicitZeroFlangeModifiers()
+    {
+        var explicitZero = CreateModel(IfcSchema.Ifc4);
+        Assert.Contains("6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.,0.", explicitZero.ToStepString());
+        AssertFlangeModifiers(ReopenProfile(explicitZero.ToStepString()), 0, 0, 0, 0, 0, 0);
+
+        var mixed = CreateModel(IfcSchema.Ifc4);
+        var mixedProfile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(mixed.AllElements).Solid!.Profile);
+        mixedProfile.BottomFlangeFilletRadius = null;
+        mixedProfile.TopFlangeFilletRadius = 0;
+        mixedProfile.BottomFlangeEdgeRadius = null;
+        mixedProfile.BottomFlangeSlope = 0;
+        mixedProfile.TopFlangeEdgeRadius = null;
+        mixedProfile.TopFlangeSlope = 0;
+        var mixedStep = mixed.ToStepString();
+        Assert.Contains("6.,10.,2.,2.,$,4.,1.,0.,$,0.,$,0.", mixedStep);
+        AssertFlangeModifiers(ReopenProfile(mixedStep), null, 0, null, 0, null, 0);
+
+        var omitted = CreateModel(IfcSchema.Ifc4);
+        var omittedProfile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(omitted.AllElements).Solid!.Profile);
+        omittedProfile.BottomFlangeFilletRadius = null;
+        omittedProfile.TopFlangeFilletRadius = null;
+        omittedProfile.BottomFlangeEdgeRadius = null;
+        omittedProfile.BottomFlangeSlope = null;
+        omittedProfile.TopFlangeEdgeRadius = null;
+        omittedProfile.TopFlangeSlope = null;
+        var omittedStep = omitted.ToStepString();
+        Assert.Contains("6.,10.,2.,2.,$,4.,1.,$,$,$,$,$", omittedStep);
+        var omittedReopened = IfcModel.Open(new StringReader(omittedStep));
+        Assert.Empty(omittedReopened.RepresentationImportWarnings);
+        var omittedElement = Assert.Single(omittedReopened.AllElements);
+        AssertFlangeModifiers(Assert.IsType<IfcAsymmetricIShapeProfileDef>(omittedElement.Solid!.Profile), null, null, null, null, null, null);
+        var omittedMesh = Assert.IsType<IfcMesh>(omittedElement.Mesh);
+        Assert.Equal(44, omittedMesh.TriangleCount);
+        Assert.Equal(90, IfcQuantityCalculator.ComputeMeshVolume(omittedMesh), 10);
+    }
+
+    private static IfcAsymmetricIShapeProfileDef ReopenProfile(string step)
+    {
+        var reopened = IfcModel.Open(new StringReader(step));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        return Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(reopened.AllElements).Solid!.Profile);
+    }
+
+    private static void AssertFlangeModifiers(IfcAsymmetricIShapeProfileDef profile,
+        double? bottomFillet, double? topFillet, double? bottomEdge, double? bottomSlope, double? topEdge, double? topSlope)
+    {
+        Assert.Equal(bottomFillet, profile.BottomFlangeFilletRadius);
+        Assert.Equal(topFillet, profile.TopFlangeFilletRadius);
+        Assert.Equal(bottomEdge, profile.BottomFlangeEdgeRadius);
+        Assert.Equal(bottomSlope, profile.BottomFlangeSlope);
+        Assert.Equal(topEdge, profile.TopFlangeEdgeRadius);
+        Assert.Equal(topSlope, profile.TopFlangeSlope);
+    }
+
     private static string WithProductPlacementTranslation(string step, IfcVector3 offset)
     {
         var lines = step.Replace("\r\n", "\n").Split('\n').ToList();
@@ -204,7 +260,7 @@ public class AsymmetricIShapeProfileTests
     private static IfcModel CreateModel(IfcSchema schema, double bottomFlangeThickness = 2, double topFlangeThickness = 1)
     {
         var model = IfcModel.Create("Asymmetric I-section", schema);
-        model.AddExtrudedRectangle("Section", 6, 10, 3).Solid!.Profile = new IfcAsymmetricIShapeProfileDef
+        var profile = new IfcAsymmetricIShapeProfileDef
         {
             ProfileName = "I60/40",
             BottomFlangeWidth = 6,
@@ -214,6 +270,16 @@ public class AsymmetricIShapeProfileTests
             TopFlangeWidth = 4,
             TopFlangeThickness = topFlangeThickness,
         };
+        if (schema == IfcSchema.Ifc4)
+        {
+            profile.BottomFlangeFilletRadius = 0;
+            profile.TopFlangeFilletRadius = 0;
+            profile.BottomFlangeEdgeRadius = 0;
+            profile.BottomFlangeSlope = 0;
+            profile.TopFlangeEdgeRadius = 0;
+            profile.TopFlangeSlope = 0;
+        }
+        model.AddExtrudedRectangle("Section", 6, 10, 3).Solid!.Profile = profile;
         return model;
     }
 }

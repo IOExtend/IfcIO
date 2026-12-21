@@ -623,6 +623,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+            else if (!asymmetric.HasSharpFlangeModifiers)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "Asymmetric I-profile supports only sharp, untapered flange modifiers.",
+                    EntityName = entityName
+                });
+            }
         }
         else if (profile is IfcIShapeProfileDef ishape)
         {

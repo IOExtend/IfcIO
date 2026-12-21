@@ -9,6 +9,18 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
     public double WebThickness { get; set; }
     public double BottomFlangeThickness { get; set; }
     public double TopFlangeThickness { get; set; }
+    /// <summary>IFC4 bottom flange fillet radius; null when omitted, zero for a sharp flange.</summary>
+    public double? BottomFlangeFilletRadius { get; set; }
+    /// <summary>IFC4 top flange fillet radius; null when omitted, zero for a sharp flange.</summary>
+    public double? TopFlangeFilletRadius { get; set; }
+    /// <summary>IFC4 bottom flange edge radius; null when omitted, zero for a sharp flange.</summary>
+    public double? BottomFlangeEdgeRadius { get; set; }
+    /// <summary>IFC4 bottom flange slope; null when omitted, zero for a parallel flange.</summary>
+    public double? BottomFlangeSlope { get; set; }
+    /// <summary>IFC4 top flange edge radius; null when omitted, zero for a sharp flange.</summary>
+    public double? TopFlangeEdgeRadius { get; set; }
+    /// <summary>IFC4 top flange slope; null when omitted, zero for a parallel flange.</summary>
+    public double? TopFlangeSlope { get; set; }
     /// <summary>The bounding-box centre in the swept solid's profile plane.</summary>
     public IfcVector3 Position { get; set; }
     /// <summary>Rotation about the profile centre, in radians.</summary>
@@ -17,6 +29,13 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
     public double? CentreOfGravityInY { get; set; }
 
     internal double OverallWidth => Math.Max(BottomFlangeWidth, TopFlangeWidth);
+
+    internal bool HasSharpFlangeModifiers =>
+        IsSharp(BottomFlangeFilletRadius) && IsSharp(TopFlangeFilletRadius) &&
+        IsSharp(BottomFlangeEdgeRadius) && IsSharp(BottomFlangeSlope) &&
+        IsSharp(TopFlangeEdgeRadius) && IsSharp(TopFlangeSlope);
+
+    private static bool IsSharp(double? value) => value is not double radius || radius == 0;
 
     internal bool HasValidDimensions =>
         double.IsFinite(BottomFlangeWidth) && double.IsFinite(TopFlangeWidth) && double.IsFinite(OverallDepth) &&

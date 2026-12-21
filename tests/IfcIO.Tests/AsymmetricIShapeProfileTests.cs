@@ -81,6 +81,41 @@ public class AsymmetricIShapeProfileTests
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
 
+    [Fact]
+    public void Import_Ifc2x3_OmittedTopFlangeThicknessInheritsBottomFlangeThickness()
+    {
+        var model = CreateModel(IfcSchema.Ifc2x3);
+        var step = model.ToStepString();
+        const string original = "6.,10.,2.,2.,$,4.,1.,$,$";
+        Assert.Contains(original, step);
+        var reopened = IfcModel.Open(new StringReader(step.Replace(
+            original, "6.,10.,2.,2.,$,4.,$,$,$", StringComparison.Ordinal)));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var element = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(element.Solid?.Profile);
+        Assert.Equal(2, profile.BottomFlangeThickness);
+        Assert.Equal(2, profile.TopFlangeThickness);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        Assert.Equal(44, mesh.TriangleCount);
+        Assert.Equal(96, IfcQuantityCalculator.ComputeMeshVolume(mesh), 10);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "6.,10.,2.,2.,$,4.,.BAD.,$,$")]
+    [InlineData(IfcSchema.Ifc4, "6.,10.,2.,2.,0.,4.,.BAD.,0.,0.,0.,0.,0.")]
+    public void Import_RejectsMalformedTopFlangeThickness(IfcSchema schema, string parameters)
+    {
+        var step = CreateModel(schema).ToStepString();
+        const string original = "6.,10.,2.,2.,$,4.,1.,$,$";
+        const string original4 = "6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.,0.";
+        string actualOriginal = schema == IfcSchema.Ifc2x3 ? original : original4;
+        Assert.Contains(actualOriginal, step);
+        var reopened = IfcModel.Open(new StringReader(step.Replace(
+            actualOriginal, parameters, StringComparison.Ordinal)));
+        Assert.Null(Assert.Single(reopened.AllElements).Mesh);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+    }
+
     private static IfcModel CreateModel(IfcSchema schema)
     {
         var model = IfcModel.Create("Asymmetric I-section", schema);

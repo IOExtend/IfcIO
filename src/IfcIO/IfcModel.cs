@@ -4064,6 +4064,11 @@ public sealed partial class IfcModel
 
             bool Sharp(int i) => profEnt.IsNullParameter(i) || profEnt.GetReal(i) == 0;
 
+            double bottomFlangeThickness = profEnt.GetReal(6) ?? 0;
+            bool topFlangeThicknessOmitted = profEnt.IsNullParameter(9);
+            if (!topFlangeThicknessOmitted && profEnt.GetReal(9) is null)
+                return null;
+
             var asymmetric = new IfcAsymmetricIShapeProfileDef
             {
                 ProfileName = pName,
@@ -4072,10 +4077,12 @@ public sealed partial class IfcModel
                 BottomFlangeWidth = profEnt.GetReal(3) ?? 0,
                 OverallDepth = profEnt.GetReal(4) ?? 0,
                 WebThickness = profEnt.GetReal(5) ?? 0,
-                BottomFlangeThickness = profEnt.GetReal(6) ?? 0,
+                BottomFlangeThickness = bottomFlangeThickness,
                 TopFlangeWidth = profEnt.GetReal(8) ?? 0,
-                // The optional STEP value is not a defined geometric default.
-                TopFlangeThickness = profEnt.GetReal(9) ?? 0,
+                // IFC2x3 inherits the bottom flange thickness; IFC4 defines no default.
+                TopFlangeThickness = topFlangeThicknessOmitted
+                    ? (ifc2x3 ? bottomFlangeThickness : 0)
+                    : profEnt.GetReal(9)!.Value,
                 CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
             };
             rotation = IfcTransform.Identity;

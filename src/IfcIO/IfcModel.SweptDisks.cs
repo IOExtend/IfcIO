@@ -122,7 +122,7 @@ public sealed partial class IfcModel
 
         bool ApplyAndCheck(IfcTransform transform)
         {
-            if (transform.IsIdentity) return true;
+            if (transform.IsExactIdentity) return true;
             placed ??= new IfcVector3[vertices.Count];
             for (int i = 0; i < placed.Length; i++) placed[i] = transform.Apply(vertices[i]);
             vertices = placed;

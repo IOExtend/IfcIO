@@ -63,6 +63,41 @@ public class SweptSolidProductPlacementTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public void NearIdentityProductRotation_KeepsExtrusionAndBrepSharedCornersCoincident(int productX)
+    {
+        const double x = 6_400_000;
+        var body = new StepBody();
+        int sweep = ExtrudedRectangle(body, 6, 10, 0, 3, solidX: x);
+        int[] corners = [
+            body.Point(x - 3, -5, 3), body.Point(x + 3, -5, 3), body.Point(x + 3, 5, 3), body.Point(x - 3, 5, 3),
+            body.Point(x - 3, -5, 6), body.Point(x + 3, -5, 6), body.Point(x + 3, 5, 6), body.Point(x - 3, 5, 6)];
+        int[] faces = [Face(0, 3, 2, 1), Face(4, 5, 6, 7), Face(0, 1, 5, 4),
+            Face(1, 2, 6, 5), Face(2, 3, 7, 6), Face(3, 0, 4, 7)];
+        int shell = body.Add($"IFCCLOSEDSHELL(({References(faces)}))");
+        int brep = body.Add($"IFCFACETEDBREP(#{shell})");
+        var model = Open(IfcSchema.Ifc4, $"({StepBody.Real(productX)},0.,0.)", "(1.,5.E-10,0.)", body, "SolidModel", sweep, brep);
+
+        var mesh = Mesh(model);
+        var sweepCorners = mesh.Vertices.Take(8).Where(v => v.Z == 3).ToArray();
+        var brepCorners = mesh.Vertices.Skip(8).Where(v => v.Z == 3).Distinct().ToArray();
+        Assert.Equal(4, sweepCorners.Length);
+        Assert.Equal(4, brepCorners.Length);
+        Assert.Equal(-4.9968, sweepCorners.Min(v => v.Y), 4);
+        Assert.All(sweepCorners, corner => Assert.Contains(brepCorners, other => (corner - other).Length < 1e-8));
+
+        int Face(params int[] indices)
+        {
+            int loop = body.Add($"IFCPOLYLOOP(({References(indices.Select(i => corners[i]))}))");
+            int bound = body.Add($"IFCFACEOUTERBOUND(#{loop},.T.)");
+            return body.Add($"IFCFACE((#{bound}))");
+        }
+
+        static string References(IEnumerable<int> ids) => string.Join(",", ids.Select(id => "#" + id));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void RotationBelowTheTranslationTolerance_IsNotRetainedAsATranslationOnlySolid(IfcSchema schema)
@@ -92,9 +127,10 @@ public class SweptSolidProductPlacementTests
     }
 
     [Theory]
-    [InlineData("(1.,5.E-10,0.)", false)]
-    [InlineData("(1.,0.,0.)", true)]
-    public void RevolvedSolid_IsRetainedOnlyForAnExactTranslation(string refDirection, bool retained)
+    [InlineData(0, 5e-10)]
+    [InlineData(10, 5e-10)]
+    [InlineData(10, 0)]
+    public void RevolvedSolid_UsesTheFullPlacementAndIsRetainedOnlyForAnExactTranslation(int productX, double rotation)
     {
         var body = new StepBody();
         int point = body.Add("IFCCARTESIANPOINT((5.,0.))");
@@ -106,11 +142,13 @@ public class SweptSolidProductPlacementTests
         int axisDirection = body.Add("IFCDIRECTION((0.,1.,0.))");
         int axis = body.Add($"IFCAXIS1PLACEMENT(#{axisPoint},#{axisDirection})");
         int revolved = body.Add($"IFCREVOLVEDAREASOLID(#{profile},#{position},#{axis},6.283185307179586)");
-        var model = Open(IfcSchema.Ifc4, "(10.,0.,0.)", refDirection, body, revolved);
+        var model = Open(IfcSchema.Ifc4, $"({StepBody.Real(productX)},0.,0.)", $"(1.,{StepBody.Real(rotation)},0.)", body, revolved);
 
         var element = Assert.Single(model.AllElements);
-        Assert.NotNull(element.Mesh);
-        Assert.Equal(retained, element.RevolvedSolid is not null);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        var corner = new IfcVector3(productX + 6 - 2 * rotation, 2 + 6 * rotation, 0);
+        Assert.Contains(mesh.Vertices, vertex => (vertex - corner).Length < 1e-10);
+        Assert.Equal(rotation == 0, element.RevolvedSolid is not null);
     }
 
     private static IfcMesh ReadObliqueSweep(IfcSchema schema, double profileX, double productX)
@@ -168,7 +206,10 @@ public class SweptSolidProductPlacementTests
     }
 
     /// <summary>Opens a one-element file whose product is placed at <paramref name="productOrigin"/> with the given reference direction.</summary>
-    private static IfcModel Open(IfcSchema schema, string productOrigin, string refDirection, StepBody body, params int[] items)
+    private static IfcModel Open(IfcSchema schema, string productOrigin, string refDirection, StepBody body, params int[] items) =>
+        Open(schema, productOrigin, refDirection, body, "SweptSolid", items);
+
+    private static IfcModel Open(IfcSchema schema, string productOrigin, string refDirection, StepBody body, string representationType, params int[] items)
     {
         string fileSchema = schema == IfcSchema.Ifc2x3 ? "IFC2X3" : "IFC4";
         string ifc = $$"""
@@ -185,7 +226,7 @@ public class SweptSolidProductPlacementTests
             #6=IFCAXIS2PLACEMENT3D(#5,$,$);
             #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
             #8=IFCLOCALPLACEMENT($,#14);
-            #9=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',({{string.Join(",", items.Select(id => "#" + id))}}));
+            #9=IFCSHAPEREPRESENTATION(#7,'Body','{{representationType}}',({{string.Join(",", items.Select(id => "#" + id))}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9));
             #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#8,#10,$,$);
             #12=IFCCARTESIANPOINT({{productOrigin}});

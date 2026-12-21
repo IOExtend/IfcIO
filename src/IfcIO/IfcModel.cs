@@ -3123,7 +3123,7 @@ public sealed partial class IfcModel
             }
         }
 
-        if (booleanResult is not null && !placement.IsIdentity)
+        if (booleanResult is not null && !placement.IsExactIdentity)
             PlaceBooleanOperands(booleanResult, placement);
         var world = chosen.Mesh;
         return IfcMesh.Create(world.Id, meshName, world.Vertices, world.Indices);
@@ -3855,7 +3855,7 @@ public sealed partial class IfcModel
     private static void PlaceBooleanOperands(IfcBooleanResult result, IfcTransform placement)
     {
         // The exporter writes identity product placements, so both operands need the same world transform.
-        if (placement.IsTranslationOnly)
+        if (placement.IsExactTranslation)
         {
             if (result.FirstSolid is { } first) first.Position += placement.Origin;
             if (result.SecondSolid is { } second) second.Position += placement.Origin;

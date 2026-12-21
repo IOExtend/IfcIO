@@ -168,7 +168,7 @@ public sealed partial class IfcModel
 
         void ApplyForValidation(IfcTransform transform)
         {
-            if (transform.IsIdentity) return;
+            if (transform.IsExactIdentity) return;
             if (transform.Determinant < 0) enclosingFlips = !enclosingFlips;
             x = transform.ApplyVector(x);
             y = transform.ApplyVector(y);

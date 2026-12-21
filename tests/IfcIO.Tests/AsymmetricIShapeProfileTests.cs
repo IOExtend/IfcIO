@@ -101,6 +101,22 @@ public class AsymmetricIShapeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "6.,10.,2.,2.,$,4.,.BAD.,$,$")]
+    [InlineData(IfcSchema.Ifc4, "6.,10.,2.,2.,0.,4.,.BAD.,0.,0.,0.,0.,0.")]
+    public void Import_RejectsMalformedTopFlangeThickness(IfcSchema schema, string parameters)
+    {
+        var step = CreateModel(schema).ToStepString();
+        const string original = "6.,10.,2.,2.,$,4.,1.,$,$";
+        const string original4 = "6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.,0.";
+        string actualOriginal = schema == IfcSchema.Ifc2x3 ? original : original4;
+        Assert.Contains(actualOriginal, step);
+        var reopened = IfcModel.Open(new StringReader(step.Replace(
+            actualOriginal, parameters, StringComparison.Ordinal)));
+        Assert.Null(Assert.Single(reopened.AllElements).Mesh);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void LargeProfileAndSolidOffsetsCancelBeforeSectionVerticesAreRounded(IfcSchema schema)
@@ -137,23 +153,20 @@ public class AsymmetricIShapeProfileTests
         }
     }
 
-    [Theory]
-    [InlineData(IfcSchema.Ifc2x3, "6.,10.,2.,2.,$,4.,.BAD.,$,$")]
-    [InlineData(IfcSchema.Ifc4, "6.,10.,2.,2.,0.,4.,.BAD.,0.,0.,0.,0.,0.")]
-    public void Import_RejectsMalformedTopFlangeThickness(IfcSchema schema, string parameters)
+    [Fact]
+    public void Validate_ReportsIfc2x3SectionConstraintsThatExportEnforces()
     {
-        var step = CreateModel(schema).ToStepString();
-        const string original = "6.,10.,2.,2.,$,4.,1.,$,$";
-        const string original4 = "6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.,0.";
-        string actualOriginal = schema == IfcSchema.Ifc2x3 ? original : original4;
-        Assert.Contains(actualOriginal, step);
-        var reopened = IfcModel.Open(new StringReader(step.Replace(
-            actualOriginal, parameters, StringComparison.Ordinal)));
-        Assert.Null(Assert.Single(reopened.AllElements).Mesh);
-        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+        var ifc2x3 = CreateModel(IfcSchema.Ifc2x3, bottomFlangeThickness: 6, topFlangeThickness: 1);
+        var issue = Assert.Single(IfcValidator.Validate(ifc2x3).Issues, i => i.RuleId == "IFC_PROFILE_SECTION");
+        Assert.Equal(IfcIssueSeverity.Error, issue.Severity);
+        Assert.Throws<InvalidDataException>(() => ifc2x3.ToStepString());
+
+        var ifc4 = CreateModel(IfcSchema.Ifc4, bottomFlangeThickness: 6, topFlangeThickness: 1);
+        Assert.DoesNotContain(IfcValidator.Validate(ifc4).Issues, i => i.RuleId.StartsWith("IFC_PROFILE", StringComparison.Ordinal));
+        Assert.Contains("IFCASYMMETRICISHAPEPROFILEDEF", ifc4.ToStepString());
     }
 
-    private static IfcModel CreateModel(IfcSchema schema)
+    private static IfcModel CreateModel(IfcSchema schema, double bottomFlangeThickness = 2, double topFlangeThickness = 1)
     {
         var model = IfcModel.Create("Asymmetric I-section", schema);
         model.AddExtrudedRectangle("Section", 6, 10, 3).Solid!.Profile = new IfcAsymmetricIShapeProfileDef
@@ -162,9 +175,9 @@ public class AsymmetricIShapeProfileTests
             BottomFlangeWidth = 6,
             OverallDepth = 10,
             WebThickness = 2,
-            BottomFlangeThickness = 2,
+            BottomFlangeThickness = bottomFlangeThickness,
             TopFlangeWidth = 4,
-            TopFlangeThickness = 1,
+            TopFlangeThickness = topFlangeThickness,
         };
         return model;
     }

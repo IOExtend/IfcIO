@@ -26,7 +26,7 @@ public sealed partial class IfcModel
         }
 
         placementPath.MarkInstanceDependent();
-        if (!SweptDiskSurvivesPlacement(mesh, placementPath))
+        if (!SweepSurvivesPlacement(mesh, placementPath))
         {
             // Failed instances still do placement work but never reach the mapped-output charge.
             if (reusedSource) ctx.ChargeVertices(mesh.Vertices.Count);
@@ -110,19 +110,20 @@ public sealed partial class IfcModel
         return mesh;
     }
 
-    private static bool SweptDiskSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath placementPath)
+    private static bool SweepSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath placementPath)
     {
         IReadOnlyList<IfcVector3> vertices = mesh.Vertices;
         IfcVector3[]? placed = null;
         // Apply the transforms in the order the reader materialises them. A collapsed intermediate
         // result must not appear solid again due to rounding in a later transform.
+        if (mesh.TriangleCount == 0 || !HasVolume()) return false;
         for (GeometryPlacementPath? path = placementPath; path is not null; path = path.Enclosing)
             if (!ApplyAndCheck(path.Origin) || !ApplyAndCheck(path.Target)) return false;
-        return placed is not null || HasVolume();
+        return true;
 
         bool ApplyAndCheck(IfcTransform transform)
         {
-            if (transform.IsIdentity) return true;
+            if (transform.IsExactIdentity) return true;
             placed ??= new IfcVector3[vertices.Count];
             for (int i = 0; i < placed.Length; i++) placed[i] = transform.Apply(vertices[i]);
             vertices = placed;

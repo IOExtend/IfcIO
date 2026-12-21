@@ -12,6 +12,17 @@ public abstract class IfcProfileDef
     internal virtual bool HasVoids => false;
 
     /// <summary>
+    /// The placement of section-local coordinates in the swept solid's profile plane.
+    /// Profiles that already place their boundary points return the identity.
+    /// </summary>
+    internal virtual IfcTransform GetPlacementTransform() => IfcTransform.Identity;
+
+    /// <summary>
+    /// Boundary points before the profile placement is applied, for meshing that composes transforms first.
+    /// </summary>
+    internal virtual IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16) => GetBoundaryPoints(segments);
+
+    /// <summary>
     /// Computes the 2D boundary points of the profile in its local coordinate system.
     /// </summary>
     public abstract IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16);
@@ -356,42 +367,87 @@ public sealed class IfcExtrudedAreaSolid
     /// <summary>
     /// Converts the extruded swept solid into a triangulated 3D polygon mesh.
     /// </summary>
-    public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid")
+    public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid") =>
+        ToMesh(segments, meshName, IfcTransform.Identity);
+
+    internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform)
+    {
+        var frame = transform.Multiply(GetProfileFrame()).Multiply(Profile.GetPlacementTransform());
+        var mesh = ExtrudeWithFrame(segments, meshName, frame);
+        return frame.Determinant < 0 ? FlipWinding(mesh) : mesh;
+    }
+
+    private static IfcMesh FlipWinding(IfcMesh mesh)
+    {
+        var flipped = mesh.Indices.ToArray();
+        for (int i = 0; i + 2 < flipped.Length; i += 3)
+            (flipped[i + 1], flipped[i + 2]) = (flipped[i + 2], flipped[i + 1]);
+        return IfcMesh.Create(mesh.Id, mesh.Name, mesh.Vertices, flipped);
+    }
+
+    private IfcMesh ExtrudeWithFrame(int segments, string meshName, IfcTransform frame)
     {
         if (Profile is IfcCircleHollowProfileDef tube)
             return tube.IsValid
-                ? ExtrudeCap(tube.CreateCap(segments), GetProfileFrame(), Depth, meshName)
+                ? ExtrudeCap(tube.CreateCap(segments), frame, Depth, meshName)
                 : IfcMesh.Create(0, meshName, [], []);
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
-            return ExtrudeVoidedProfile(voided, meshName);
+            return ExtrudeVoidedProfile(voided, frame, meshName);
         if (Profile is IfcRectangleHollowProfileDef hollow)
             return hollow.TriangulateCap() is { } cap
-                ? ExtrudeCap(cap, GetProfileFrame(), Depth, meshName)
+                ? ExtrudeCap(cap, frame, Depth, meshName)
                 : IfcMesh.Create(0, meshName, [], []);
 
-        var boundary2D = GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(segments));
+        var boundary2D = GetCounterClockwiseBoundary(Profile.GetLocalBoundaryPoints(segments));
         int n = boundary2D.Count;
         if (n < 3)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
         }
 
-        var frame = GetProfileFrame();
         var vertices = new List<IfcVector3>(n * 2);
         var indices = new List<int>(n * 6 + (n - 2) * 6);
 
-        // Transform 2D profile points to 3D base and top vertices
+        // Rebase an offset boundary before rotating it if its offset cancels the placement.
+        // Otherwise keep the original section coordinates and add the placement last, so a
+        // large (non-cancelling) translation does not round the sweep twice.
+        var anchor = IfcVector3.Zero;
+        var origin = frame.Origin;
+        if (origin != IfcVector3.Zero)
+        {
+            double minX = boundary2D[0].X, maxX = minX, minY = boundary2D[0].Y, maxY = minY;
+            foreach (var p in boundary2D)
+            {
+                minX = Math.Min(minX, p.X);
+                maxX = Math.Max(maxX, p.X);
+                minY = Math.Min(minY, p.Y);
+                maxY = Math.Max(maxY, p.Y);
+            }
+            var centre = new IfcVector3(minX / 2 + maxX / 2, minY / 2 + maxY / 2, 0);
+            var shift = centre.X * frame.X + centre.Y * frame.Y;
+            var combined = shift + origin;
+            if (Cancels(shift.X, origin.X, combined.X) || Cancels(shift.Y, origin.Y, combined.Y)
+                || Cancels(shift.Z, origin.Z, combined.Z))
+            {
+                anchor = centre;
+                origin = combined;
+            }
+        }
+
+        static bool Cancels(double a, double b, double sum) => Math.Abs(sum) < Math.Min(Math.Abs(a), Math.Abs(b));
+
+        var localPoints = new IfcVector3[n];
         for (int i = 0; i < n; i++)
         {
-            var p2 = boundary2D[i];
-            var basePt = frame.Origin + (p2.X * frame.X) + (p2.Y * frame.Y);
-            vertices.Add(basePt);
+            var p2 = boundary2D[i] - anchor;
+            localPoints[i] = (p2.X * frame.X) + (p2.Y * frame.Y);
+            vertices.Add(localPoints[i] + origin);
         }
 
         var extrudeOffset = frame.Z * Depth;
         for (int i = 0; i < n; i++)
         {
-            vertices.Add(vertices[i] + extrudeOffset);
+            vertices.Add(localPoints[i] + extrudeOffset + origin);
         }
 
         // Side walls (connecting bottom loop [0..n-1] to top loop [n..2n-1])
@@ -436,12 +492,12 @@ public sealed class IfcExtrudedAreaSolid
         return IfcMesh.Create(0, meshName, vertices, indices);
     }
 
-    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, string meshName)
+    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, IfcTransform frame, string meshName)
     {
         if (profile.TriangulatedCap is not { } cap)
             return IfcMesh.Create(0, meshName, [], []);
 
-        return ExtrudeCap(cap, GetProfileFrame(), Depth, meshName);
+        return ExtrudeCap(cap, frame, Depth, meshName);
     }
 
     internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth,
@@ -449,18 +505,23 @@ public sealed class IfcExtrudedAreaSolid
     {
         int n = cap.Vertices.Count;
         var vertices = new List<IfcVector3>(2 * n);
-        foreach (var p in cap.Vertices)
-            vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
+        var localPoints = new IfcVector3[n];
+        for (int i = 0; i < n; i++)
+        {
+            var p = cap.Vertices[i];
+            localPoints[i] = (p.X * frame.X) + (p.Y * frame.Y);
+            vertices.Add(localPoints[i] + frame.Origin);
+        }
 
         var offset = frame.Z * depth;
         if (endScale == 1)
         {
-            for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+            for (int i = 0; i < n; i++) vertices.Add(localPoints[i] + offset + frame.Origin);
         }
         else
         {
             foreach (var p in cap.Vertices)
-                vertices.Add(frame.Origin + (p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset);
+                vertices.Add((p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset + frame.Origin);
         }
 
         var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);
@@ -686,7 +747,7 @@ public sealed class IfcRevolvedAreaSolid
         if (Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
-        var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetBoundaryPoints(profileSegments));
+        var boundary2D = IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(Profile.GetLocalBoundaryPoints(profileSegments));
         int n = boundary2D.Count;
         if (n < 3)
         {
@@ -714,11 +775,12 @@ public sealed class IfcRevolvedAreaSolid
         }
         var axisLoc = Axis.Location;
 
+        var placement = IfcTransform.Translation(Position).Multiply(Profile.GetPlacementTransform());
         var basePoints = new List<IfcVector3>(n);
         for (int i = 0; i < n; i++)
         {
             var p = boundary2D[i];
-            basePoints.Add(Position + new IfcVector3(p.X, p.Y, 0));
+            basePoints.Add(placement.Apply(new IfcVector3(p.X, p.Y, 0)));
         }
 
         // A profile may touch the axis; each stationary point needs only one vertex.

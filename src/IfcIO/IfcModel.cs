@@ -2714,6 +2714,32 @@ public sealed partial class IfcModel
                 $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},$,$,$,$,${centre}");
         }
 
+        if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
+        {
+            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSharpFlangeModifiers)
+                throw new InvalidDataException("Asymmetric I-profile dimensions, placement and sharp flange modifiers must be valid for the target schema.");
+
+            string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
+            if (ifc2x3)
+            {
+                string centre = asymmetric.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$";
+                return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
+                    $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},$," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)},$,{centre}");
+            }
+
+            static string Modifier(double? value) => value is double v ? StepWriter.RealRoundTrip(v) : "$";
+            return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
+                $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},{Modifier(asymmetric.BottomFlangeFilletRadius)}," +
+                $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)}," +
+                $"{Modifier(asymmetric.TopFlangeFilletRadius)},{Modifier(asymmetric.BottomFlangeEdgeRadius)}," +
+                $"{Modifier(asymmetric.BottomFlangeSlope)},{Modifier(asymmetric.TopFlangeEdgeRadius)},{Modifier(asymmetric.TopFlangeSlope)}");
+        }
+
         if (profile is IfcIShapeProfileDef ishape)
         {
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
@@ -2908,6 +2934,9 @@ public sealed partial class IfcModel
         public IfcTransform Origin { get; } = origin;
         public IfcTransform Target { get; } = target;
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
+
+        /// <summary>The product placement while reading the product's own items; null inside a representation map.</summary>
+        public IfcTransform? ProductPlacement => Enclosing is null ? Origin : null;
         public bool RequiresInstanceValidation { get; private set; }
         public int PlacementRejections { get; private set; }
         public (int Id, string Kind) LastPlacementRejection { get; private set; }
@@ -3080,7 +3109,9 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric?.Boolean;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
-        if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsTranslationOnly)
+        // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
+        // the translation, so keep it when the mesh used nothing more than that translation.
+        if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
         {
             solid = body.Solid;
             if (solid is not null) solid.Position += placement.Origin;
@@ -3092,13 +3123,16 @@ public sealed partial class IfcModel
             }
         }
 
-        if (booleanResult is not null && !placement.IsIdentity)
+        if (booleanResult is not null && !placement.IsExactIdentity)
             PlaceBooleanOperands(booleanResult, placement);
-        var world = placement.ApplyTo(chosen.Mesh);
+        var world = chosen.Mesh;
         return IfcMesh.Create(world.Id, meshName, world.Vertices, world.Indices);
     }
 
-    /// <summary>Merges all readable items of a shape representation into one mesh in the representation's coordinates.</summary>
+    /// <summary>
+    /// Merges all readable items of a shape representation into one mesh. The mesh is in the representation's
+    /// coordinates, or in the product's when the representation is read for the product itself.
+    /// </summary>
     private static IfcMesh? ParseRepresentationItems(
         GeometryReadContext ctx,
         StepEntity? repEnt,
@@ -3117,6 +3151,8 @@ public sealed partial class IfcModel
 
         var itemIds = repEnt.GetRefList(3);
         var parts = new List<IfcMesh>(itemIds.Count);
+        // Only the product's own items are placed here; items of a representation map stay in the map's coordinates.
+        var product = placementPath.ProductPlacement;
         for (int i = 0; i < itemIds.Count; i++)
         {
             int itemId = itemIds[i];
@@ -3142,12 +3178,14 @@ public sealed partial class IfcModel
             else
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
-                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete);
+                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out bool inProductFrame);
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
+                if (mesh is not null && product is { } frame && !inProductFrame)
+                    mesh = frame.ApplyTo(mesh);
             }
             if (mesh is null)
             {
@@ -3237,10 +3275,12 @@ public sealed partial class IfcModel
         GeometryPlacementPath placementPath,
         ref IfcMaterial? material,
         out ParametricBody? parametric,
-        out bool incomplete)
+        out bool incomplete,
+        out bool inProductFrame)
     {
         parametric = null;
         incomplete = false;
+        inProductFrame = false;
         var step = ctx.Step;
 
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
@@ -3253,10 +3293,12 @@ public sealed partial class IfcModel
             composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
 
-        // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID
-        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved);
+        // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
+        var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
+            placementPath.ProductPlacement, placementPath.Enclosing is null ? null : placementPath);
         if (swept is not null)
         {
+            inProductFrame = placementPath.ProductPlacement is not null;
             if (extruded is not null || revolved is not null)
                 parametric = new ParametricBody(extruded, revolved, null);
             return swept;
@@ -3307,21 +3349,29 @@ public sealed partial class IfcModel
         return null;
     }
 
+    private static bool IsAsymmetricExtrusion(StepFile step, StepEntity item) =>
+        item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+        step.Find(item.GetRef(0)) is { } profile && profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Meshes a swept solid in representation coordinates and returns its parametric form
-    /// only when the public solid can reproduce that geometry.
+    /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
+    /// The mesh is in representation coordinates, or in the product's when <paramref name="product"/> is given.
     /// </summary>
     /// <param name="ctx">The STEP file, geometry budgets and project units.</param>
     /// <param name="ent">The IfcExtrudedAreaSolid or IfcRevolvedAreaSolid entity.</param>
     /// <param name="meshName">The name given to the returned mesh.</param>
-    /// <param name="extruded">The equivalent parametric extrusion, if any.</param>
-    /// <param name="revolved">The equivalent parametric revolution, if any.</param>
+    /// <param name="extruded">The equivalent parametric extrusion, in representation coordinates, if any.</param>
+    /// <param name="revolved">The equivalent parametric revolution, in representation coordinates, if any.</param>
+    /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
+    /// <param name="uncomposedPlacement">Enclosing placement applied after meshing inside a map or Boolean.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
         string meshName,
         out IfcExtrudedAreaSolid? extruded,
-        out IfcRevolvedAreaSolid? revolved)
+        out IfcRevolvedAreaSolid? revolved,
+        IfcTransform? product = null,
+        GeometryPlacementPath? uncomposedPlacement = null)
     {
         extruded = null;
         revolved = null;
@@ -3333,6 +3383,7 @@ public sealed partial class IfcModel
         if (profile is null) return null;
 
         var position = ParseAxis2Placement(step, ent.GetRef(1));
+        var productFrame = product ?? IfcTransform.Identity;
         if (isExtruded)
         {
             double depth = ent.GetReal(3) ?? 0.0;
@@ -3343,15 +3394,16 @@ public sealed partial class IfcModel
                 var frame = solid.GetProfileFrame();
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
-                    extruded = solid;
-                    return solid.ToMesh(16, meshName);
+                    var mesh = CheckWrappedExtrusion(solid.ToMesh(16, meshName, productFrame));
+                    if (mesh is not null) extruded = solid;
+                    return mesh;
                 }
             }
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-            var local = new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName);
-            return position.Multiply(shear).Multiply(profileRotation).ApplyTo(local);
+            return CheckWrappedExtrusion(new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
+                productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation)));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3361,17 +3413,29 @@ public sealed partial class IfcModel
         {
             axis.Location += position.Origin;
             revolved = new IfcRevolvedAreaSolid(profile, angle, position.Origin, axis);
-            return revolved.ToMesh(16, 24, meshName);
+            return productFrame.ApplyTo(revolved.ToMesh(16, 24, meshName));
         }
 
         if (!profileRotation.IsIdentity)
             profile = new IfcArbitraryClosedProfileDef(profile.GetBoundaryPoints().Select(profileRotation.Apply), profile.ProfileName);
-        return position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName));
+        return productFrame.ApplyTo(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
+
+        IfcMesh? CheckWrappedExtrusion(IfcMesh mesh)
+        {
+            if (profile is not IfcAsymmetricIShapeProfileDef || uncomposedPlacement is not { } path) return mesh;
+            // Maps and Boolean evaluation still need source-space meshes. A later translation cannot
+            // recover a section already lost to rounding. Check each stage rather than keeping it.
+            path.MarkInstanceDependent();
+            if (SweepSurvivesPlacement(mesh, path)) return mesh;
+            ctx.ChargeVertices(mesh.Vertices.Count);
+            path.RejectPlacedOperand(ent.Id, "asymmetric I-section extrusion");
+            return RejectGeometryItem(ctx, ent, "the asymmetric I-section extrusion collapsed before or after placement (degenerate triangles or no finite volume)");
+        }
     }
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>
     /// <remarks>
-    /// Ordinary maps reuse the source mesh and log. Swept disks and scaled voided tapers are
+    /// Ordinary maps reuse the source mesh and log. Swept disks, scaled voided tapers and asymmetric I-section extrusions are
     /// validated per placement, since a rejection depends on the actual instance coordinates.
     /// A swept disk's unplaced source mesh is cached separately.
     /// </remarks>
@@ -3754,7 +3818,7 @@ public sealed partial class IfcModel
             else
             {
                 var sweptMesh = ParseSweptSolid(ctx, firstEnt, "BooleanOperand",
-                    out var extruded, out var revolved);
+                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
                 boolResult.FirstSolid = extruded;
                 boolResult.FirstRevolved = revolved;
                 if (extruded is null && revolved is null)
@@ -3782,7 +3846,7 @@ public sealed partial class IfcModel
             else
             {
                 var sweptMesh = ParseSweptSolid(ctx, secondEnt, "BooleanOperand",
-                    out var extruded, out var revolved);
+                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
                 boolResult.SecondSolid = extruded;
                 boolResult.SecondRevolved = revolved;
                 if (extruded is null)
@@ -3811,7 +3875,7 @@ public sealed partial class IfcModel
     private static void PlaceBooleanOperands(IfcBooleanResult result, IfcTransform placement)
     {
         // The exporter writes identity product placements, so both operands need the same world transform.
-        if (placement.IsTranslationOnly)
+        if (placement.IsExactTranslation)
         {
             if (result.FirstSolid is { } first) first.Position += placement.Origin;
             if (result.SecondSolid is { } second) second.Position += placement.Origin;
@@ -4033,6 +4097,49 @@ public sealed partial class IfcModel
             };
             rotation = IfcTransform.Identity;
             return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre ? tee : null;
+        }
+
+        if (profEnt.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+                !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3) ||
+                !Sharp(7) || !Sharp(10) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
+                ifc2x3 && !profEnt.IsNullParameter(11) && profEnt.GetReal(11) is null)
+                return null;
+
+            bool Sharp(int i) => profEnt.IsNullParameter(i) || profEnt.GetReal(i) == 0;
+
+            double bottomFlangeThickness = profEnt.GetReal(6) ?? 0;
+            bool topFlangeThicknessOmitted = profEnt.IsNullParameter(9);
+            if (!topFlangeThicknessOmitted && profEnt.GetReal(9) is null)
+                return null;
+
+            double? Modifier(int i) => profEnt.IsNullParameter(i) ? null : profEnt.GetReal(i);
+            var asymmetric = new IfcAsymmetricIShapeProfileDef
+            {
+                ProfileName = pName,
+                Position = pos2d,
+                RotationRadians = Math.Atan2(placement.X.Y, placement.X.X),
+                BottomFlangeWidth = profEnt.GetReal(3) ?? 0,
+                OverallDepth = profEnt.GetReal(4) ?? 0,
+                WebThickness = profEnt.GetReal(5) ?? 0,
+                BottomFlangeThickness = bottomFlangeThickness,
+                BottomFlangeFilletRadius = Modifier(7),
+                TopFlangeWidth = profEnt.GetReal(8) ?? 0,
+                // IFC2x3 inherits the bottom flange thickness; IFC4 defines no default.
+                TopFlangeThickness = topFlangeThicknessOmitted
+                    ? (ifc2x3 ? bottomFlangeThickness : 0)
+                    : profEnt.GetReal(9)!.Value,
+                TopFlangeFilletRadius = Modifier(10),
+                BottomFlangeEdgeRadius = ifc2x3 ? null : Modifier(11),
+                BottomFlangeSlope = ifc2x3 ? null : Modifier(12),
+                TopFlangeEdgeRadius = ifc2x3 ? null : Modifier(13),
+                TopFlangeSlope = ifc2x3 ? null : Modifier(14),
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
+            };
+            rotation = IfcTransform.Identity;
+            return asymmetric.IsValidFor(ifc2x3) ? asymmetric : null;
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

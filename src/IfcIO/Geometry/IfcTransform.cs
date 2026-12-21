@@ -23,6 +23,13 @@ internal readonly record struct IfcTransform(IfcVector3 X, IfcVector3 Y, IfcVect
 
     public bool IsIdentity => IsTranslationOnly && Near(Origin, IfcVector3.Zero);
 
+    /// <summary>
+    /// True only when the axes are exactly the unit axes, so that a translation alone reproduces
+    /// the transform; <see cref="IsTranslationOnly"/> also accepts a rotation below its tolerance.
+    /// </summary>
+    public bool IsExactTranslation => X == IfcVector3.UnitX && Y == IfcVector3.UnitY && Z == IfcVector3.UnitZ;
+    public bool IsExactIdentity => IsExactTranslation && Origin == IfcVector3.Zero;
+
     public IfcVector3 Apply(IfcVector3 p) => (X * p.X) + (Y * p.Y) + (Z * p.Z) + Origin;
 
     public IfcVector3 ApplyVector(IfcVector3 v) => (X * v.X) + (Y * v.Y) + (Z * v.Z);
@@ -37,7 +44,8 @@ internal readonly record struct IfcTransform(IfcVector3 X, IfcVector3 Y, IfcVect
     /// </summary>
     public IfcMesh ApplyTo(IfcMesh mesh)
     {
-        if (IsIdentity) return mesh;
+        // Even a tiny rotation can move vertices far from the placement origin.
+        if (IsExactIdentity) return mesh;
 
         var vertices = new IfcVector3[mesh.Vertices.Count];
         for (int i = 0; i < vertices.Length; i++)

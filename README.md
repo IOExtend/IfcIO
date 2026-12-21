@@ -217,6 +217,14 @@ Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 it
 Ordinary extrusions of sharp, untapered `IfcTShapeProfileDef` sections retain the web, flange and section
 placement. Sections with nonzero fillets, edge radii or slopes are not imported by this path.
 
+Sharp, untapered `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
+the web and profile placement in IFC2x3 and IFC4. In IFC2x3 an omitted top flange thickness inherits
+the bottom flange thickness; in IFC4 it must be explicit. In IFC4 an omitted flange fillet, edge radius
+or slope stays omitted on export, separately from an explicit zero; both mesh as sharp, untapered
+flanges. Nonzero fillets, edge radii and slopes are not supported by this path. If an asymmetric I-section
+extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
+rather than keeping the damaged geometry. A Boolean with a collapsed operand is skipped as a whole.
+
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
 by this path.

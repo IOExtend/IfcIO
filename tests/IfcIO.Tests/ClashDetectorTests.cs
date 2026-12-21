@@ -7,6 +7,8 @@ using Xunit;
 
 namespace IfcIO.Tests;
 
+// Runs the command-line tool, which writes warnings to Console.Error; see ConsoleErrorGroup.
+[Collection(ConsoleErrorGroup.Name)]
 public sealed class ClashDetectorTests
 {
     [Fact]

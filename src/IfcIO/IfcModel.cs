@@ -3109,8 +3109,9 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric?.Boolean;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
-        // The items already carry the product placement (see ParseRepresentationItems).
-        if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsTranslationOnly)
+        // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
+        // the translation, so keep it when the mesh used nothing more than that translation.
+        if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
         {
             solid = body.Solid;
             if (solid is not null) solid.Position += placement.Origin;

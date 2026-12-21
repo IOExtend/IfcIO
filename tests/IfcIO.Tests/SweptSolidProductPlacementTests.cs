@@ -62,6 +62,57 @@ public class SweptSolidProductPlacementTests
         Assert.Contains(mesh.Vertices, v => v == new IfcVector3(101, 200, 300));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RotationBelowTheTranslationTolerance_IsNotRetainedAsATranslationOnlySolid(IfcSchema schema)
+    {
+        // Rotating a solid 6.4 million units from the product origin by 5e-10 radians moves it by 3.2 mm.
+        var rotated = ReadRectangle(schema, "(1.,5.E-10,0.)");
+        var rotatedElement = Assert.Single(rotated.AllElements);
+        var mesh = Assert.IsType<IfcMesh>(rotatedElement.Mesh);
+        Assert.Equal(-4.9968, mesh.BoundingBox.Min.Y, 4);
+        Assert.Equal(5.0032, mesh.BoundingBox.Max.Y, 4);
+        Assert.Null(rotatedElement.Solid);
+
+        var saved = Assert.IsType<IfcMesh>(Assert.Single(IfcModel.Open(new StringReader(rotated.ToStepString())).AllElements).Mesh);
+        Assert.Equal(mesh.BoundingBox.Min.Y, saved.BoundingBox.Min.Y, 6);
+        Assert.Equal(mesh.BoundingBox.Max.Y, saved.BoundingBox.Max.Y, 6);
+
+        // Without rotation the solid stands for the body exactly: the mesh, the solid and the saved file agree.
+        var straight = ReadRectangle(schema, "(1.,0.,0.)");
+        var straightElement = Assert.Single(straight.AllElements);
+        var straightMesh = Assert.IsType<IfcMesh>(straightElement.Mesh);
+        var retained = straightElement.Solid ?? throw new Xunit.Sdk.XunitException("The translation-only solid was not retained.");
+        Assert.Equal(-5, straightMesh.BoundingBox.Min.Y, 9);
+        Assert.Equal(5, straightMesh.BoundingBox.Max.Y, 9);
+        Assert.Equal(straightMesh.Vertices, retained.ToMesh().Vertices);
+        var straightSaved = Assert.IsType<IfcMesh>(Assert.Single(IfcModel.Open(new StringReader(straight.ToStepString())).AllElements).Mesh);
+        Assert.Equal(straightMesh.Vertices, straightSaved.Vertices);
+    }
+
+    [Theory]
+    [InlineData("(1.,5.E-10,0.)", false)]
+    [InlineData("(1.,0.,0.)", true)]
+    public void RevolvedSolid_IsRetainedOnlyForAnExactTranslation(string refDirection, bool retained)
+    {
+        var body = new StepBody();
+        int point = body.Add("IFCCARTESIANPOINT((5.,0.))");
+        int placement2D = body.Add($"IFCAXIS2PLACEMENT2D(#{point},$)");
+        int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'R',#{placement2D},2.,4.)");
+        int origin = body.Add("IFCCARTESIANPOINT((0.,0.,0.))");
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{origin},$,$)");
+        int axisPoint = body.Add("IFCCARTESIANPOINT((0.,0.,0.))");
+        int axisDirection = body.Add("IFCDIRECTION((0.,1.,0.))");
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#{axisPoint},#{axisDirection})");
+        int revolved = body.Add($"IFCREVOLVEDAREASOLID(#{profile},#{position},#{axis},6.283185307179586)");
+        var model = Open(IfcSchema.Ifc4, "(10.,0.,0.)", refDirection, body, revolved);
+
+        var element = Assert.Single(model.AllElements);
+        Assert.NotNull(element.Mesh);
+        Assert.Equal(retained, element.RevolvedSolid is not null);
+    }
+
     private static IfcMesh ReadObliqueSweep(IfcSchema schema, double profileX, double productX)
     {
         var body = new StepBody();
@@ -75,6 +126,13 @@ public class SweptSolidProductPlacementTests
         int sweep = AsymmetricSweep(schema, body, profileX, "(0.,0.,1.)");
         int box = ExtrudedRectangle(body, 8, 4, profileX + 20, 3);
         return Mesh(Open(schema, $"({StepBody.Real(productX)},0.,0.)", Straight, body, sweep, box));
+    }
+
+    private static IfcModel ReadRectangle(IfcSchema schema, string refDirection)
+    {
+        var body = new StepBody();
+        int sweep = ExtrudedRectangle(body, 6, 10, 0, 3, solidX: 6_400_000);
+        return Open(schema, "(0.,0.,0.)", refDirection, body, sweep);
     }
 
     private static IfcMesh Mesh(IfcModel model)

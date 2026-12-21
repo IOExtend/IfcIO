@@ -109,6 +109,13 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
+        if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
+            return asymmetric.HasValidDimensions
+                ? asymmetric.BottomFlangeWidth * asymmetric.BottomFlangeThickness +
+                    asymmetric.TopFlangeWidth * asymmetric.TopFlangeThickness +
+                    asymmetric.WebThickness * (asymmetric.OverallDepth - asymmetric.BottomFlangeThickness - asymmetric.TopFlangeThickness)
+                : 0.0;
+
         if (profile is IfcTShapeProfileDef tee)
             return tee.HasValidDimensions
                 ? tee.FlangeWidth * tee.FlangeThickness + tee.WebThickness * (tee.Depth - tee.FlangeThickness)
@@ -182,6 +189,11 @@ public static class IfcQuantityCalculator
                 ? 2.0 * (rounded.XDim - 2.0 * rounded.RoundingRadius + rounded.YDim - 2.0 * rounded.RoundingRadius) + 2.0 * Math.PI * rounded.RoundingRadius
                 : 0.0;
         }
+
+        if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
+            return asymmetric.HasValidDimensions
+                ? 2 * (asymmetric.OverallDepth + asymmetric.BottomFlangeWidth + asymmetric.TopFlangeWidth - asymmetric.WebThickness)
+                : 0.0;
 
         if (profile is IfcTShapeProfileDef tee)
             return tee.HasValidDimensions ? 2.0 * (tee.Depth + tee.FlangeWidth) : 0.0;
@@ -283,6 +295,11 @@ public static class IfcQuantityCalculator
                     - Math.Min(0, trapezium.TopXOffset);
                 length = Math.Max(xExtent, trapezium.YDim);
                 width = Math.Min(xExtent, trapezium.YDim);
+            }
+            else if (solid.Profile is IfcAsymmetricIShapeProfileDef asymmetric && asymmetric.HasValidDimensions)
+            {
+                length = Math.Max(asymmetric.OverallWidth, asymmetric.OverallDepth);
+                width = Math.Min(asymmetric.OverallWidth, asymmetric.OverallDepth);
             }
             else if (solid.Profile is IfcZShapeProfileDef zed && zed.HasValidDimensions)
             {

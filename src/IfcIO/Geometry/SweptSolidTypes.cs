@@ -408,20 +408,46 @@ public sealed class IfcExtrudedAreaSolid
         var vertices = new List<IfcVector3>(n * 2);
         var indices = new List<int>(n * 6 + (n - 2) * 6);
 
-        // Form each ring from section-local coordinates so a large placement offset
-        // cannot round away the sweep before the top vertices are created.
+        // Rebase an offset boundary before rotating it if its offset cancels the placement.
+        // Otherwise keep the original section coordinates and add the placement last, so a
+        // large (non-cancelling) translation does not round the sweep twice.
+        var anchor = IfcVector3.Zero;
+        var origin = frame.Origin;
+        if (origin != IfcVector3.Zero)
+        {
+            double minX = boundary2D[0].X, maxX = minX, minY = boundary2D[0].Y, maxY = minY;
+            foreach (var p in boundary2D)
+            {
+                minX = Math.Min(minX, p.X);
+                maxX = Math.Max(maxX, p.X);
+                minY = Math.Min(minY, p.Y);
+                maxY = Math.Max(maxY, p.Y);
+            }
+            var centre = new IfcVector3(minX / 2 + maxX / 2, minY / 2 + maxY / 2, 0);
+            var shift = centre.X * frame.X + centre.Y * frame.Y;
+            var combined = shift + origin;
+            if (Cancels(shift.X, origin.X, combined.X) || Cancels(shift.Y, origin.Y, combined.Y)
+                || Cancels(shift.Z, origin.Z, combined.Z))
+            {
+                anchor = centre;
+                origin = combined;
+            }
+        }
+
+        static bool Cancels(double a, double b, double sum) => Math.Abs(sum) < Math.Min(Math.Abs(a), Math.Abs(b));
+
         var localPoints = new IfcVector3[n];
         for (int i = 0; i < n; i++)
         {
-            var p2 = boundary2D[i];
+            var p2 = boundary2D[i] - anchor;
             localPoints[i] = (p2.X * frame.X) + (p2.Y * frame.Y);
-            vertices.Add(localPoints[i] + frame.Origin);
+            vertices.Add(localPoints[i] + origin);
         }
 
         var extrudeOffset = frame.Z * Depth;
         for (int i = 0; i < n; i++)
         {
-            vertices.Add(localPoints[i] + extrudeOffset + frame.Origin);
+            vertices.Add(localPoints[i] + extrudeOffset + origin);
         }
 
         // Side walls (connecting bottom loop [0..n-1] to top loop [n..2n-1])

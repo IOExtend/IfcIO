@@ -427,6 +427,31 @@ public class SweptSolidTests
         Assert.Equal(6, RelativeVolume(OpenObliqueBox(schema, 0)), 10);
     }
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(9007199254740992.0)] // 2^53
+    public void ObliqueExtrusion_PreservesThinSweepWhenBoundaryAndPlacementOffsetsCancel(double offset)
+    {
+        var direction = new IfcVector3(1, 1, 0);
+        var profileX = IfcVector3.Cross(IfcVector3.UnitZ, direction.Normalized()).Normalized();
+        var profile = new IfcArbitraryClosedProfileDef([
+            new(offset - 4, -0.25, 0), new(offset + 4, -0.25, 0),
+            new(offset + 4, 0.25, 0), new(offset - 4, 0.25, 0)]);
+        var mesh = new IfcExtrudedAreaSolid(profile, 0.25, -offset * profileX, direction).ToMesh();
+
+        Assert.Equal(12, mesh.TriangleCount);
+        Assert.Equal(1, RelativeVolume(mesh), 10);
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(0.25, (mesh.Vertices[i + 4] - mesh.Vertices[i]).Length, 10);
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+        }
+    }
+
     private static IfcMesh OpenObliqueBox(IfcSchema schema, double offset)
     {
         var model = IfcModel.Create("Oblique", schema);

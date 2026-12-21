@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using IfcIO.Core;
 using IfcIO.Geometry;
@@ -404,5 +405,66 @@ public class SweptSolidTests
         Assert.False(result.IsValid);
         Assert.Contains(result.Issues, i => i.RuleId == "IFC_SOLID_DEPTH");
         Assert.Contains(result.Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ObliqueExtrusion_FormsBothRingsBeforeAddingThePlacementTranslation(IfcSchema schema)
+    {
+        double offset = Math.Pow(2, 53);
+        var offsetMesh = OpenObliqueBox(schema, offset);
+        Assert.Equal(12, offsetMesh.TriangleCount);
+        Assert.Equal(6, RelativeVolume(offsetMesh), 10);
+        for (int i = 0; i < offsetMesh.Indices.Count; i += 3)
+        {
+            var a = offsetMesh.Vertices[offsetMesh.Indices[i]];
+            var b = offsetMesh.Vertices[offsetMesh.Indices[i + 1]];
+            var c = offsetMesh.Vertices[offsetMesh.Indices[i + 2]];
+            Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+        }
+
+        Assert.Equal(6, RelativeVolume(OpenObliqueBox(schema, 0)), 10);
+    }
+
+    private static IfcMesh OpenObliqueBox(IfcSchema schema, double offset)
+    {
+        var model = IfcModel.Create("Oblique", schema);
+        model.AddExtrudedRectangle("Box", 1.5, 4, 1.25, new IfcVector3(offset, 0, 0));
+        var lines = model.ToStepString().Replace("\r\n", "\n").Split('\n').ToList();
+        int maxId = lines.Select(l => l.StartsWith('#') && l.Contains('=') &&
+            int.TryParse(l[1..l.IndexOf('=')], NumberStyles.None, CultureInfo.InvariantCulture, out int id) ? id : 0).Max();
+        int directionId = maxId + 1;
+        int endIndex = lines.FindLastIndex(l => l.Trim().Equals("ENDSEC;", StringComparison.Ordinal));
+        lines.Insert(endIndex, $"#{directionId}=IFCDIRECTION((3.,0.,4.));");
+        int solidLine = lines.FindIndex(l => l.Contains("=IFCEXTRUDEDAREASOLID(", StringComparison.Ordinal));
+        Assert.True(solidLine >= 0);
+        lines[solidLine] = ReplaceArgument(lines[solidLine], 2, $"#{directionId}");
+        var reopened = IfcModel.Open(new StringReader(string.Join("\n", lines)));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        return Assert.IsType<IfcMesh>(Assert.Single(reopened.AllElements).Mesh);
+    }
+
+    private static string ReplaceArgument(string line, int index, string value)
+    {
+        int open = line.IndexOf('(');
+        int close = line.LastIndexOf(')');
+        var args = StepEntity.ParseArguments(line[(open + 1)..close]);
+        args[index] = value;
+        return line[..(open + 1)] + string.Join(",", args) + line[close..];
+    }
+
+    private static double RelativeVolume(IfcMesh mesh)
+    {
+        var reference = mesh.Vertices[0];
+        double total = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]] - reference;
+            var b = mesh.Vertices[mesh.Indices[i + 1]] - reference;
+            var c = mesh.Vertices[mesh.Indices[i + 2]] - reference;
+            total += IfcVector3.Dot(a, IfcVector3.Cross(b, c));
+        }
+        return Math.Abs(total) / 6.0;
     }
 }

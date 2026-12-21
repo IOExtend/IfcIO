@@ -408,18 +408,20 @@ public sealed class IfcExtrudedAreaSolid
         var vertices = new List<IfcVector3>(n * 2);
         var indices = new List<int>(n * 6 + (n - 2) * 6);
 
-        // Transform 2D profile points to 3D base and top vertices
+        // Form each ring from section-local coordinates so a large placement offset
+        // cannot round away the sweep before the top vertices are created.
+        var localPoints = new IfcVector3[n];
         for (int i = 0; i < n; i++)
         {
             var p2 = boundary2D[i];
-            var basePt = frame.Origin + (p2.X * frame.X) + (p2.Y * frame.Y);
-            vertices.Add(basePt);
+            localPoints[i] = (p2.X * frame.X) + (p2.Y * frame.Y);
+            vertices.Add(localPoints[i] + frame.Origin);
         }
 
         var extrudeOffset = frame.Z * Depth;
         for (int i = 0; i < n; i++)
         {
-            vertices.Add(vertices[i] + extrudeOffset);
+            vertices.Add(localPoints[i] + extrudeOffset + frame.Origin);
         }
 
         // Side walls (connecting bottom loop [0..n-1] to top loop [n..2n-1])
@@ -477,18 +479,23 @@ public sealed class IfcExtrudedAreaSolid
     {
         int n = cap.Vertices.Count;
         var vertices = new List<IfcVector3>(2 * n);
-        foreach (var p in cap.Vertices)
-            vertices.Add(frame.Origin + p.X * frame.X + p.Y * frame.Y);
+        var localPoints = new IfcVector3[n];
+        for (int i = 0; i < n; i++)
+        {
+            var p = cap.Vertices[i];
+            localPoints[i] = (p.X * frame.X) + (p.Y * frame.Y);
+            vertices.Add(localPoints[i] + frame.Origin);
+        }
 
         var offset = frame.Z * depth;
         if (endScale == 1)
         {
-            for (int i = 0; i < n; i++) vertices.Add(vertices[i] + offset);
+            for (int i = 0; i < n; i++) vertices.Add(localPoints[i] + offset + frame.Origin);
         }
         else
         {
             foreach (var p in cap.Vertices)
-                vertices.Add(frame.Origin + (p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset);
+                vertices.Add((p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset + frame.Origin);
         }
 
         var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);

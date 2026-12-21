@@ -217,6 +217,10 @@ Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 it
 Ordinary extrusions of sharp, untapered `IfcTShapeProfileDef` sections retain the web, flange and section
 placement. Sections with nonzero fillets, edge radii or slopes are not imported by this path.
 
+Sharp, untapered `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
+the web and profile placement in IFC2x3 and IFC4. The top flange thickness must be explicit; nonzero
+fillets, edge radii and slopes are not supported by this path.
+
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
 by this path.

@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using IfcIO.Geometry;
 using IfcIO.Model;
-using static IfcIO.Clash.ClearancePredicates;
 
 namespace IfcIO.Clash;
 
@@ -311,126 +310,221 @@ public static class IfcClashDetector
 
     /// <summary>
     /// The shortest distance between two triangles and the midpoint of that gap. When they touch or cross the distance
-    /// is zero and the point lies on both.
+    /// is zero and the point lies on both. A triangle with a coordinate that is not a number, or is infinite, has no
+    /// gap to anything: the distance is positive infinity.
     /// </summary>
     internal static (IfcVector3 Midpoint, double Distance) TriangleGap(
         IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
         IfcVector3 b0, IfcVector3 b1, IfcVector3 b2)
     {
         if (!IsFinite(a0) || !IsFinite(a1) || !IsFinite(a2) || !IsFinite(b0) || !IsFinite(b1) || !IsFinite(b2))
-            return (default, double.PositiveInfinity);
+            return (IfcVector3.Zero, double.PositiveInfinity);
 
-        // Use the original coordinates in the predicates. Translating every vertex by a common anchor can
-        // round away the gap before the test. Only the final witness is formed from rounded closest points.
-        if (EdgeThroughTriangle(a0, a1, a2, b0, b1, b2, out var hit, out bool coplanarWithB)
-            || EdgeThroughTriangle(b0, b1, b2, a0, a1, a2, out hit, out bool coplanarWithA)
-            || (coplanarWithA && CoplanarOverlap(a0, a1, a2, b0, b1, b2, out hit))
-            || (coplanarWithB && CoplanarOverlap(b0, b1, b2, a0, a1, a2, out hit)))
-        {
-            return (hit, 0.0);
-        }
+        var boxA = TriangleBox(a0, a1, a2);
+        var boxB = TriangleBox(b0, b1, b2);
+        if (!Disjoint(boxA, boxB) && Contact(a0, a1, a2, b0, b1, b2, out var hit)) return (hit, 0.0);
 
         ReadOnlySpan<IfcVector3> first = [a0, a1, a2];
         ReadOnlySpan<IfcVector3> second = [b0, b1, b2];
         double shortest = double.PositiveInfinity;
         var midpoint = IfcVector3.Zero;
 
-        // Otherwise the minimum is a vertex-to-face or an edge-to-edge distance. The edge pairs also
-        // cover a vertex whose orthogonal projection is outside the other triangle, and degenerate faces.
+        // Otherwise the minimum lies between a vertex and the inside of the other face, or between two edges, which
+        // includes a vertex against an edge. Each gap is measured as a vector from the coordinates it joins, without
+        // going through world coordinates, so a gap much smaller than the coordinates keeps its value. A candidate whose
+        // boxes are already farther apart than the shortest gap so far is skipped.
+        var faceA = new Face(a0, a1, a2);
+        var faceB = new Face(b0, b1, b2);
         for (int i = 0; i < 3; i++)
         {
-            Consider(VertexFaceGap(first[i], b0, b1, b2));
-            Consider(VertexFaceGap(second[i], a0, a1, a2));
+            if (faceB.HasArea && Within(PointBox(first[i]), boxB) && VertexOverFace(first[i], faceB, out var toFace))
+                Consider(first[i], toFace);
+            if (faceA.HasArea && Within(PointBox(second[i]), boxA) && VertexOverFace(second[i], faceA, out toFace))
+                Consider(second[i] + toFace, -toFace);
         }
         for (int i = 0; i < 3; i++)
         {
             for (int j = 0; j < 3; j++)
             {
-                Consider(SegmentGap(first[i], first[(i + 1) % 3], second[j], second[(j + 1) % 3]));
+                var (p1, q1, p2, q2) = (first[i], first[(i + 1) % 3], second[j], second[(j + 1) % 3]);
+                if (!Within(SegmentBox(p1, q1), SegmentBox(p2, q2))) continue;
+                if (SegmentGap(p1, q1, p2, q2, shortest, out var from, out var gap)) Consider(from, gap);
             }
         }
 
         return (midpoint, shortest);
 
-        void Consider((IfcVector3 Midpoint, double Distance) candidate)
+        void Consider(IfcVector3 from, IfcVector3 gap)
         {
-            if (!(candidate.Distance < shortest)) return;
-            (midpoint, shortest) = candidate;
+            double distance = gap.Length;
+            if (!(distance < shortest)) return;
+            shortest = distance;
+            midpoint = from + gap * 0.5;
         }
 
-        static bool IsFinite(IfcVector3 p) => double.IsFinite(p.X) && double.IsFinite(p.Y) && double.IsFinite(p.Z);
+        // The box gap is a lower bound of the gap; the factor covers its rounding.
+        bool Within(IfcBoundingBox one, IfcBoundingBox two) => !(BoxGap(one, two) * (1 - 1e-9) > shortest);
     }
 
-    private static (IfcVector3 Midpoint, double Distance) VertexFaceGap(IfcVector3 p, IfcVector3 a, IfcVector3 b, IfcVector3 c)
-    {
-        Delta ab = new(a, b), ac = new(a, c), ap = new(a, p);
-        var normal = Cross(ab, ac);
-        double length = normal.Length;
-        // Dotting the edge cross products with the face normal tests the orthogonal projection
-        // without constructing (and rounding) that projection in world coordinates.
-        if (!(length > 0)
-            || CrossDot(ab, ac, normal, ab, ap) < 0
-            || CrossDot(ab, ac, normal, new(b, c), new(b, p)) < 0
-            || CrossDot(ab, ac, normal, new(c, a), new(c, p)) < 0)
-            return (default, double.PositiveInfinity);
+    private static IfcBoundingBox PointBox(IfcVector3 p) => new(p, p);
 
-        double signedDistance = Triple(ab, ac, ap) / length;
-        var midpoint = p - (normal * (1.0 / length)) * (signedDistance * 0.5);
-        return (midpoint, Math.Abs(signedDistance));
+    /// <summary>True when the boxes have no point in common, compared exactly.</summary>
+    private static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
+        a.Min.X > b.Max.X || b.Min.X > a.Max.X || a.Min.Y > b.Max.Y || b.Min.Y > a.Max.Y || a.Min.Z > b.Max.Z || b.Min.Z > a.Max.Z;
+
+    private static IfcBoundingBox SegmentBox(IfcVector3 p, IfcVector3 q) => new(
+        new IfcVector3(Math.Min(p.X, q.X), Math.Min(p.Y, q.Y), Math.Min(p.Z, q.Z)),
+        new IfcVector3(Math.Max(p.X, q.X), Math.Max(p.Y, q.Y), Math.Max(p.Z, q.Z)));
+
+    /// <summary>
+    /// True when the triangles cross or touch, with a point on both. Triangles that cross have an edge of one through
+    /// the other, and coplanar ones overlap in their plane. Both tests use orientation signs that are exact for the input
+    /// coordinates, so a small, thin or nearly parallel pair, or one far from the origin, is judged by its own
+    /// coordinates. A plane with all of the other triangle strictly on one side rules both out.
+    /// </summary>
+    private static bool Contact(IfcVector3 a0, IfcVector3 a1, IfcVector3 a2, IfcVector3 b0, IfcVector3 b1, IfcVector3 b2,
+        out IfcVector3 hit)
+    {
+        hit = default;
+        int a0Side = RobustGeometry.Orient3D(b0, b1, b2, a0, out double a0Value);
+        int a1Side = RobustGeometry.Orient3D(b0, b1, b2, a1, out double a1Value);
+        int a2Side = RobustGeometry.Orient3D(b0, b1, b2, a2, out double a2Value);
+        if (a0Side != 0 && a0Side == a1Side && a1Side == a2Side) return false;
+
+        int b0Side = RobustGeometry.Orient3D(a0, a1, a2, b0, out double b0Value);
+        int b1Side = RobustGeometry.Orient3D(a0, a1, a2, b1, out double b1Value);
+        int b2Side = RobustGeometry.Orient3D(a0, a1, a2, b2, out double b2Value);
+        if (b0Side != 0 && b0Side == b1Side && b1Side == b2Side) return false;
+
+        bool inPlane = (a0Side == 0 && a1Side == 0 && a2Side == 0) || (b0Side == 0 && b1Side == 0 && b2Side == 0);
+        return (inPlane && CoplanarOverlap(a0, a1, a2, b0, b1, b2, out hit))
+            || EdgeThroughTriangle(a0, a1, a2, a0Side, a1Side, a2Side, a0Value, a1Value, a2Value, b0, b1, b2, out hit)
+            || EdgeThroughTriangle(b0, b1, b2, b0Side, b1Side, b2Side, b0Value, b1Value, b2Value, a0, a1, a2, out hit);
     }
 
-    /// <summary>True when an edge of the first triangle crosses or touches the second triangle out of its plane.</summary>
-    private static bool EdgeThroughTriangle(IfcVector3 p0, IfcVector3 p1, IfcVector3 p2,
-        IfcVector3 t0, IfcVector3 t1, IfcVector3 t2, out IfcVector3 hit, out bool coplanar)
+    private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
+
+    /// <summary>A triangle with its normal and, for each edge, the direction in its plane that points out across it.</summary>
+    private readonly struct Face
     {
-        double d0 = Orient(t0, t1, t2, p0), d1 = Orient(t0, t1, t2, p1), d2 = Orient(t0, t1, t2, p2);
-        coplanar = d0 == 0 && d1 == 0 && d2 == 0;
-        return SegmentThroughTriangle(p0, p1, d0, d1, t0, t1, t2, out hit)
-            || SegmentThroughTriangle(p1, p2, d1, d2, t0, t1, t2, out hit)
-            || SegmentThroughTriangle(p2, p0, d2, d0, t0, t1, t2, out hit);
+        public readonly IfcVector3 T0, T1, T2, Normal, Out01, Out12, Out20;
+        public readonly double NormalSquared;
+
+        public Face(IfcVector3 t0, IfcVector3 t1, IfcVector3 t2)
+        {
+            (T0, T1, T2) = (t0, t1, t2);
+            Normal = IfcVector3.Cross(t1 - t0, t2 - t0);
+            NormalSquared = IfcVector3.Dot(Normal, Normal);
+            Out01 = IfcVector3.Cross(t1 - t0, Normal);
+            Out12 = IfcVector3.Cross(t2 - t1, Normal);
+            Out20 = IfcVector3.Cross(t0 - t2, Normal);
+        }
+
+        public bool HasArea => NormalSquared > 0 && double.IsFinite(NormalSquared);
     }
 
     /// <summary>
-    /// True when the segment from <paramref name="p"/> to <paramref name="q"/> crosses or touches the triangle, which it
-    /// does when its ends are not on the same side of the triangle's plane and its line passes the three edges on the
-    /// same side. A segment in the plane is left to the distance test. The point is on the segment and in the triangle.
+    /// True when the foot of <paramref name="point"/> on the plane of the face lies inside the face, with the vector
+    /// from the point to that foot. The inside test asks on which side of each edge the point lies, within the plane
+    /// through the edge along the normal; a foot outside is left to the edges.
     /// </summary>
-    private static bool SegmentThroughTriangle(IfcVector3 p, IfcVector3 q, double dp, double dq,
+    private static bool VertexOverFace(IfcVector3 point, in Face face, out IfcVector3 toFace)
+    {
+        toFace = default;
+        if (RobustGeometry.OffsetSign(face.Out01, point, face.T0) > 0
+            || RobustGeometry.OffsetSign(face.Out12, point, face.T1) > 0
+            || RobustGeometry.OffsetSign(face.Out20, point, face.T2) > 0)
+        {
+            return false;
+        }
+
+        // The distance to the plane is measured from the nearest vertex, where the rounding of the normal matters least.
+        var nearest = face.T0;
+        double nearestSquared = SquaredDistance(point, face.T0);
+        double squared = SquaredDistance(point, face.T1);
+        if (squared < nearestSquared) (nearest, nearestSquared) = (face.T1, squared);
+        if (SquaredDistance(point, face.T2) < nearestSquared) nearest = face.T2;
+
+        toFace = face.Normal * (-RobustGeometry.Offset(face.Normal, point, nearest) / face.NormalSquared);
+        return double.IsFinite(toFace.X) && double.IsFinite(toFace.Y) && double.IsFinite(toFace.Z);
+    }
+
+    private static double SquaredDistance(IfcVector3 a, IfcVector3 b)
+    {
+        var d = a - b;
+        return IfcVector3.Dot(d, d);
+    }
+
+    /// <summary>
+    /// True when an edge of the first triangle crosses or touches the second one, with the point. An edge does when its
+    /// ends are not on the same side of the triangle's plane and its line passes the three edges on the same side. An
+    /// edge in the plane is left to the coplanar test. The sides are exact signs of the first triangle's vertices against
+    /// the second one's plane; the point on the edge is interpolated from their rounded values.
+    /// </summary>
+    private static bool EdgeThroughTriangle(IfcVector3 p0, IfcVector3 p1, IfcVector3 p2, int s0, int s1, int s2,
+        double d0, double d1, double d2, IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
+    {
+        return SegmentThroughTriangle(p0, p1, s0, s1, d0, d1, a, b, c, out hit)
+            || SegmentThroughTriangle(p1, p2, s1, s2, d1, d2, a, b, c, out hit)
+            || SegmentThroughTriangle(p2, p0, s2, s0, d2, d0, a, b, c, out hit);
+    }
+
+    private static bool SegmentThroughTriangle(IfcVector3 p, IfcVector3 q, int sp, int sq, double dp, double dq,
         IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
     {
         hit = default;
-        if ((dp > 0 && dq > 0) || (dp < 0 && dq < 0) || dp == dq) return false;
+        if (sp == sq) return false;
 
-        double s1 = Orient(p, q, a, b);
-        double s2 = Orient(p, q, b, c);
-        double s3 = Orient(p, q, c, a);
+        int s1 = RobustGeometry.Orient3D(p, q, a, b, out _);
+        int s2 = RobustGeometry.Orient3D(p, q, b, c, out _);
+        if (s1 * s2 < 0) return false;
+        int s3 = RobustGeometry.Orient3D(p, q, c, a, out _);
         if (!((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0))) return false;
 
-        hit = CrossingPoint(p, q, dp, dq);
+        double t = sp == 0 ? 0 : sq == 0 ? 1 : dp / (dp - dq);
+        hit = p + (q - p) * Fraction(t);
         return true;
     }
 
+    /// <summary>The value clamped to [0, 1], with a value that is not a number taken as one half.</summary>
+    private static double Fraction(double t) => double.IsNaN(t) ? 0.5 : Math.Clamp(t, 0, 1);
+
     /// <summary>
-    /// Tests already coplanar triangles for a vertex of one inside the other, or for crossing edges. The first
-    /// triangle must have area. Drop the coordinate of the largest normal component.
+    /// True when the triangles lie in one plane and overlap there, with a point they share: a vertex of one inside the
+    /// other, or the crossing of two edges. The plane is that of the triangle with the larger area; the test runs in the
+    /// coordinate plane that its normal is most nearly perpendicular to, where exact orientation signs carry over.
     /// </summary>
     private static bool CoplanarOverlap(IfcVector3 a0, IfcVector3 a1, IfcVector3 a2,
         IfcVector3 b0, IfcVector3 b1, IfcVector3 b2, out IfcVector3 hit)
     {
         hit = default;
-        var normal = Cross(new(a0, a1), new(a0, a2));
-        if (normal == IfcVector3.Zero) return false;
+        var normalA = IfcVector3.Cross(a1 - a0, a2 - a0);
+        var normalB = IfcVector3.Cross(b1 - b0, b2 - b0);
+        bool onA = IfcVector3.Dot(normalA, normalA) >= IfcVector3.Dot(normalB, normalB);
+        var normal = onA ? normalA : normalB;
+        if (!(IfcVector3.Dot(normal, normal) > 0)) return false;
 
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         int drop = nx >= ny && nx >= nz ? 0 : ny >= nz ? 1 : 2;
         ReadOnlySpan<IfcVector3> a = [a0, a1, a2];
         ReadOnlySpan<IfcVector3> b = [b0, b1, b2];
 
-        // A triangle with no area in the plane contains nothing; its edges still take part below.
-        bool bHasArea = Orient2D(b0, b1, b2, drop) != 0;
+        var plane = onA ? a : b;
+        var other = onA ? b : a;
         for (int i = 0; i < 3; i++)
         {
-            if (InTriangle2D(b[i], a0, a1, a2, drop)) { hit = b[i]; return true; }
+            if (RobustGeometry.Orient3D(plane[0], plane[1], plane[2], other[i], out _) != 0) return false;
+        }
+
+        // The triangle that gives the plane must have area there, or every point would count as in its plane.
+        bool aHasArea = Orient2D(a0, a1, a2, drop, out _) != 0;
+        bool bHasArea = Orient2D(b0, b1, b2, drop, out _) != 0;
+        if (!(onA ? aHasArea : bHasArea)) return false;
+
+        // A triangle with no area in the plane contains nothing; its edges still take part below.
+        for (int i = 0; i < 3; i++)
+        {
+            if (aHasArea && InTriangle2D(b[i], a0, a1, a2, drop)) { hit = b[i]; return true; }
             if (bHasArea && InTriangle2D(a[i], b0, b1, b2, drop)) { hit = a[i]; return true; }
         }
 
@@ -442,11 +536,12 @@ public static class IfcClashDetector
             {
                 var c = b[j];
                 var d = b[(j + 1) % 3];
-                double o1 = Orient2D(p, q, c, drop), o2 = Orient2D(p, q, d, drop);
-                double o3 = Orient2D(c, d, p, drop), o4 = Orient2D(c, d, q, drop);
-                // Collinear overlapping edges put a vertex of one triangle on the other, which the loop above found.
-                if (Math.Sign(o1) * Math.Sign(o2) > 0 || Math.Sign(o3) * Math.Sign(o4) > 0 || o3 == o4) continue;
-                hit = CrossingPoint(p, q, o3, o4);
+                int o1 = Orient2D(p, q, c, drop, out _), o2 = Orient2D(p, q, d, drop, out _);
+                int o3 = Orient2D(c, d, p, drop, out double v3), o4 = Orient2D(c, d, q, drop, out double v4);
+                // Collinear edges that overlap put a vertex of one triangle on the other, which the loop above found.
+                if (o1 * o2 > 0 || o3 * o4 > 0 || (o3 == 0 && o4 == 0) || (o1 == 0 && o2 == 0)) continue;
+                double t = o3 == 0 ? 0 : o4 == 0 ? 1 : v3 / (v3 - v4);
+                hit = p + (q - p) * Fraction(t);
                 return true;
             }
         }
@@ -456,78 +551,121 @@ public static class IfcClashDetector
 
     private static bool InTriangle2D(IfcVector3 point, IfcVector3 a, IfcVector3 b, IfcVector3 c, int drop)
     {
-        double s1 = Orient2D(a, b, point, drop), s2 = Orient2D(b, c, point, drop), s3 = Orient2D(c, a, point, drop);
+        int s1 = Orient2D(a, b, point, drop, out _), s2 = Orient2D(b, c, point, drop, out _), s3 = Orient2D(c, a, point, drop, out _);
         return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0);
     }
 
-    /// <summary>Twice the signed area of the triangle p, q, r projected along the axis <paramref name="drop"/>.</summary>
-    private static double Orient2D(IfcVector3 p, IfcVector3 q, IfcVector3 r, int drop) => Minor(new(p, q), new(p, r), drop);
+    /// <summary>The exact sign of the signed area of p, q, r projected along the axis <paramref name="drop"/>.</summary>
+    private static int Orient2D(IfcVector3 p, IfcVector3 q, IfcVector3 r, int drop, out double value)
+    {
+        var (pu, pv) = Project(p, drop);
+        var (qu, qv) = Project(q, drop);
+        var (ru, rv) = Project(r, drop);
+        return RobustGeometry.Orient2D(pu, pv, qu, qv, ru, rv, out value);
+
+        static (double U, double V) Project(IfcVector3 v, int drop) => drop switch
+        {
+            0 => (v.Y, v.Z),
+            1 => (v.Z, v.X),
+            _ => (v.X, v.Y),
+        };
+    }
 
     /// <summary>
-    /// Closest points of two segments. The interior solution of the two lines counts when it lies on both segments; it
-    /// is computed from cross products, which keep it for nearly parallel segments. Each end against the other segment
-    /// covers the rest, parallel and degenerate segments included.
+    /// The closest points of two segments, as the point on the first and the vector from it to the point on the
+    /// second; false when the gap is certainly longer than <paramref name="limit"/>. Each end against the other segment
+    /// covers parallel and degenerate segments; the interior solution of the two lines counts when it lies on both, and
+    /// comes from cross products, which keep it for nearly parallel segments. The gap vector is summed from the nearer
+    /// end of each segment with the rounding errors kept.
     /// </summary>
-    private static (IfcVector3 Midpoint, double Distance) SegmentGap(IfcVector3 p1, IfcVector3 q1, IfcVector3 p2, IfcVector3 q2)
+    private static bool SegmentGap(IfcVector3 p1, IfcVector3 q1, IfcVector3 p2, IfcVector3 q2, double limit,
+        out IfcVector3 from, out IfcVector3 gap)
     {
-        Delta d1 = new(p1, q1), d2 = new(p2, q2), r = new(p1, p2);
+        (from, gap) = (default, default);
+        var d1 = q1 - p1;
+        var d2 = q2 - p2;
+        double length1 = IfcVector3.Dot(d1, d1), length2 = IfcVector3.Dot(d2, d2);
 
-        var best = VertexSegmentGap(p1, p2, q2, d2);
-        Consider(VertexSegmentGap(q1, p2, q2, d2));
-        Consider(VertexSegmentGap(p2, p1, q1, d1));
-        Consider(VertexSegmentGap(q2, p1, q1, d1));
-
-        var normal = Cross(d1, d2);
-        double lengthSquared = IfcVector3.Dot(normal, normal);
-        if (lengthSquared > 0
-            && InteriorPoint(p1, q1, p2, d1, d2, normal, lengthSquared, out var one)
-            && InteriorPoint(p2, q2, p1, d2, d1, normal * -1, lengthSquared, out var two))
+        // Each end against the other segment, then the interior solution when it lies on both.
+        double s0 = 0, t0 = Parameter(p1, p2, d2, length2);
+        double s1 = 1, t1 = Parameter(q1, p2, d2, length2);
+        double s2 = Parameter(p2, p1, d1, length1), t2 = 0;
+        double s3 = Parameter(q2, p1, d1, length1), t3 = 1;
+        double s4 = 0, t4 = 0;
+        bool interior = false;
+        var normal = IfcVector3.Cross(d1, d2);
+        double normalSquared = IfcVector3.Dot(normal, normal);
+        if (normalSquared > 0)
         {
-            double distance = Math.Abs(Triple(d1, d2, r)) / Math.Sqrt(lengthSquared);
-            Consider((Midpoint(one, two), distance));
+            var r = p2 - p1;
+            s4 = IfcVector3.Dot(IfcVector3.Cross(r, d2), normal) / normalSquared;
+            t4 = IfcVector3.Dot(IfcVector3.Cross(r, d1), normal) / normalSquared;
+            interior = s4 >= 0 && s4 <= 1 && t4 >= 0 && t4 <= 1;
         }
 
-        return best;
+        // The rounded gap of each candidate is within the radius of the true one, as the points lie between the ends.
+        // Only the candidates that can still be the shortest get the compensated sums; usually that is one.
+        double radius = 8 * RobustGeometry.Epsilon * (Abs(p1) + Abs(q1) + Abs(p2) + Abs(q2));
+        double g0 = RoundedSquared(p1, d1, p2, d2, s0, t0), g1 = RoundedSquared(p1, d1, p2, d2, s1, t1);
+        double g2 = RoundedSquared(p1, d1, p2, d2, s2, t2), g3 = RoundedSquared(p1, d1, p2, d2, s3, t3);
+        double g4 = interior ? RoundedSquared(p1, d1, p2, d2, s4, t4) : double.PositiveInfinity;
+        double reach = Math.Sqrt(Math.Min(Math.Min(Math.Min(g0, g1), Math.Min(g2, g3)), g4)) + 2 * radius;
+        if (reach - 4 * radius > limit) return false;
+        reach *= reach;
 
-        void Consider((IfcVector3 Midpoint, double Distance) candidate)
-        {
-            if (candidate.Distance < best.Distance) best = candidate;
-        }
+        var best = (From: p1, Gap: new IfcVector3(double.PositiveInfinity, 0, 0));
+        double shortest = double.PositiveInfinity;
+        if (g0 <= reach) Keep(GapAt(p1, q1, d1, p2, q2, d2, s0, t0), ref best, ref shortest);
+        if (g1 <= reach) Keep(GapAt(p1, q1, d1, p2, q2, d2, s1, t1), ref best, ref shortest);
+        if (g2 <= reach) Keep(GapAt(p1, q1, d1, p2, q2, d2, s2, t2), ref best, ref shortest);
+        if (g3 <= reach) Keep(GapAt(p1, q1, d1, p2, q2, d2, s3, t3), ref best, ref shortest);
+        if (g4 <= reach) Keep(GapAt(p1, q1, d1, p2, q2, d2, s4, t4), ref best, ref shortest);
+        (from, gap) = best;
+        return shortest < double.PositiveInfinity;
 
-        static bool InteriorPoint(IfcVector3 p, IfcVector3 q, IfcVector3 other, Delta edge, Delta otherEdge,
-            IfcVector3 normal, double lengthSquared, out IfcVector3 point)
+        static double Abs(IfcVector3 v) => Math.Abs(v.X) + Math.Abs(v.Y) + Math.Abs(v.Z);
+
+        static void Keep((IfcVector3 From, IfcVector3 Gap) candidate, ref (IfcVector3 From, IfcVector3 Gap) best, ref double shortest)
         {
-            point = default;
-            // Test the parameter from each end independently: subtracting a rounded parameter from 1
-            // could admit a closest point outside the segment or discard a small offset from the end.
-            double fromStart = CrossDot(edge, otherEdge, normal, new(p, other), otherEdge);
-            if (!(fromStart > 0)) return false;
-            double fromEnd = CrossDot(edge, otherEdge, normal, new(other, q), otherEdge);
-            if (!(fromEnd > 0)) return false;
-            point = fromStart <= fromEnd ? p + edge.Value * (fromStart / lengthSquared)
-                                        : q - edge.Value * (fromEnd / lengthSquared);
-            return true;
+            double distance = candidate.Gap.Length;
+            if (!(distance < shortest)) return;
+            shortest = distance;
+            best = candidate;
         }
     }
 
-    private static (IfcVector3 Midpoint, double Distance) VertexSegmentGap(IfcVector3 p, IfcVector3 a, IfcVector3 b, Delta ab)
+    /// <summary>The squared length of the rounded gap between the points at s and t of the two segments.</summary>
+    private static double RoundedSquared(IfcVector3 p1, IfcVector3 d1, IfcVector3 p2, IfcVector3 d2, double s, double t)
     {
-        Delta ap = new(a, p);
-        double fromStart = Dot(ap, ab);
-        if (!(fromStart > 0)) return (Midpoint(p, a), ap.Value.Length);
-        Delta pb = new(p, b);
-        double fromEnd = Dot(pb, ab);
-        if (!(fromEnd > 0)) return (Midpoint(p, b), pb.Value.Length);
-        double lengthSquared = IfcVector3.Dot(ab.Value, ab.Value);
-        var closest = fromStart <= fromEnd ? a + ab.Value * (fromStart / lengthSquared)
-                                          : b - ab.Value * (fromEnd / lengthSquared);
-        return (Midpoint(p, closest), Cross(ab, ap).Length / Math.Sqrt(lengthSquared));
+        double x = (p2.X + d2.X * t) - (p1.X + d1.X * s);
+        double y = (p2.Y + d2.Y * t) - (p1.Y + d1.Y * s);
+        double z = (p2.Z + d2.Z * t) - (p1.Z + d1.Z * s);
+        return x * x + y * y + z * z;
     }
 
-    private static IfcVector3 CrossingPoint(IfcVector3 a, IfcVector3 b, double da, double db) =>
-        Math.Abs(da) <= Math.Abs(db) ? a + (b - a) * (da / (da - db)) : b + (a - b) * (db / (db - da));
+    /// <summary>
+    /// The point at s on the first segment and the gap vector to the point at t on the second. Each point is measured
+    /// from the nearer end of its segment, and the sum keeps its rounding errors.
+    /// </summary>
+    private static (IfcVector3 From, IfcVector3 Gap) GapAt(IfcVector3 p1, IfcVector3 q1, IfcVector3 d1,
+        IfcVector3 p2, IfcVector3 q2, IfcVector3 d2, double s, double t)
+    {
+        var (fromA, sa) = s <= 0.5 ? (p1, s) : (q1, s - 1);
+        var (fromB, tb) = t <= 0.5 ? (p2, t) : (q2, t - 1);
+        var gap = new IfcVector3(
+            RobustGeometry.Combine(fromB.X, fromA.X, d2.X, tb, d1.X, sa),
+            RobustGeometry.Combine(fromB.Y, fromA.Y, d2.Y, tb, d1.Y, sa),
+            RobustGeometry.Combine(fromB.Z, fromA.Z, d2.Z, tb, d1.Z, sa));
+        return (fromA + d1 * sa, gap);
+    }
 
-    private static IfcVector3 Midpoint(IfcVector3 a, IfcVector3 b) => a * 0.5 + b * 0.5;
+    /// <summary>The parameter in [0, 1] of the point of the segment from <paramref name="start"/> along <paramref name="direction"/> closest to <paramref name="point"/>.</summary>
+    private static double Parameter(IfcVector3 point, IfcVector3 start, IfcVector3 direction, double lengthSquared)
+    {
+        if (!(lengthSquared > 0)) return 0;
+        double t = IfcVector3.Dot(point - start, direction) / lengthSquared;
+        return double.IsNaN(t) ? 0 : Math.Clamp(t, 0, 1);
+    }
 
     /// <summary>
     /// True when both meshes have the same triangles: the same vertex and index counts, the same indices in the same

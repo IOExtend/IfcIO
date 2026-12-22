@@ -247,6 +247,12 @@ Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straig
 centerline and thickness without baking the boundary into a closed profile. Curved and
 self-intersecting paths, or thicknesses that fold the offset strip, remain unsupported.
 
+Symmetric, untapered I-sections (`IfcIShapeProfileDef`) mesh all four inner fillets and calculate the
+section area and perimeter analytically. Flange edge radii and flange slopes remain approximated.
+A fillet radius that does not fit between the web and flanges is kept on export, but the section is meshed and
+measured with sharp corners; import and validation report it. A tapered extrusion whose end outlines match only
+without fillets is also meshed with sharp corners and reported.
+
 `IfcLShapeProfileDef.Position` locates the outer corner of the angle. IFC2x3 and IFC4 read and write convert
 between this corner and the section's bounding-box centre, and a placement rotation turns the angle about that
 centre. The mesh uses a sharp-cornered approximation for fillet and edge radii and leg slope. The

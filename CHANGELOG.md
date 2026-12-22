@@ -15,8 +15,26 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Symmetric I-section profiles now include the four web-to-flange fillets in the mesh and analytic section quantities.
+  A radius that does not fit, or a tapered extrusion whose end outlines match only without fillets, keeps sharp
+  corners and is reported in `IfcModel.GeometryImportWarnings`.
+
+- CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
+  row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws
+  `FormatException` with its starting line, and the model is left unchanged. A `"` inside an unquoted field is an
+  ordinary character. CSV export quotes values that contain the chosen delimiter.
+
+- `IfcClashDetector` runs the `Clearance` and `Duplicates` clash types (#21). They used to run the hard clash
+  test and only copy the type onto the results. `Clearance` reports elements whose surfaces are at most
+  `IfcClashOptions.Tolerance` apart, with the gap as `Distance` (zero when they touch or intersect) and its midpoint as
+  `ClashPoint`. `Duplicates` reports elements with the same mesh, each vertex within the tolerance. Clash reports and
+  BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
+  `IfcClashType` value is rejected.
+
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
+- `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or
+  a line break, as `ifcio export-csv` does, so such a name no longer breaks its row.
 
 ## [0.13.0] - 2026-12-19
 

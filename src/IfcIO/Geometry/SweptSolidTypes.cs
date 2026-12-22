@@ -899,6 +899,20 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
     public double? FilletRadius { get; set; }
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
 
+    // Absorbs rounding in the fillet limits and in coincident outline points without hiding real dimensions.
+    private double LengthTolerance => 1e-9 * Math.Max(Math.Abs(OverallWidth), Math.Abs(OverallDepth));
+
+    private double MaxFilletRadius =>
+        Math.Min((OverallWidth - WebThickness) * 0.5, OverallDepth * 0.5 - FlangeThickness);
+
+    internal bool HasValidFillet => FilletRadius is null or 0 ||
+        (double.IsFinite(FilletRadius.Value) && FilletRadius.Value > 0 &&
+         FilletRadius.Value <= MaxFilletRadius + LengthTolerance);
+
+    /// <summary>The fillet radius used for geometry: zero (sharp corners) when the stored radius is absent or does not fit.</summary>
+    internal double EffectiveFilletRadius =>
+        FilletRadius is double radius && HasValidFillet ? Math.Max(0, Math.Min(radius, MaxFilletRadius)) : 0;
+
     public IfcIShapeProfileDef() { }
 
     public IfcIShapeProfileDef(
@@ -920,6 +934,56 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
     }
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        double r = EffectiveFilletRadius;
+        if (r <= 0) return GetSharpBoundaryPoints();
+
+        double hB = OverallWidth * 0.5;
+        double hH = OverallDepth * 0.5;
+        double hTw = WebThickness * 0.5;
+        double px = Position.X;
+        double py = Position.Y;
+        int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        double innerY = hH - FlangeThickness;
+        double tolerance = LengthTolerance;
+        double lastX = double.NaN, lastY = double.NaN;
+        var points = new List<IfcVector3>(12 + 4 * perCorner);
+        void Add(double x, double y)
+        {
+            // At the maximum radius a straight side shrinks to zero, up to rounding.
+            if (Math.Abs(x - lastX) <= tolerance && Math.Abs(y - lastY) <= tolerance) return;
+            var point = new IfcVector3(px + x, py + y, 0);
+            if (points.Count > 0 && point == points[^1]) return;
+            points.Add(point);
+            (lastX, lastY) = (x, y);
+        }
+        void Fillet(double cx, double cy, int startQuarter)
+        {
+            for (int i = 0; i <= perCorner; i++)
+            {
+                var (sin, cos) = double.SinCosPi((startQuarter + (double)i / perCorner) * 0.5);
+                Add(cx + r * cos, cy + r * sin);
+            }
+        }
+
+        // The clockwise outline turns counterclockwise at each concave web/flange junction.
+        Add(-hB, hH);
+        Add(hB, hH);
+        Add(hB, innerY);
+        Fillet(hTw + r, innerY - r, 1);
+        Fillet(hTw + r, -innerY + r, 2);
+        Add(hB, -innerY);
+        Add(hB, -hH);
+        Add(-hB, -hH);
+        Add(-hB, -innerY);
+        Fillet(-hTw - r, -innerY + r, 3);
+        Fillet(-hTw - r, innerY - r, 0);
+        Add(-hB, innerY);
+        return points;
+    }
+
+    /// <summary>The 12-point outline without fillets.</summary>
+    internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
     {
         double hB = OverallWidth * 0.5;
         double hH = OverallDepth * 0.5;

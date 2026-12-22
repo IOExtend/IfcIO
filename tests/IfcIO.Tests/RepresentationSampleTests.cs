@@ -8,7 +8,10 @@ using static IfcIO.Tests.GeometryItemFile;
 
 namespace IfcIO.Tests;
 
-/// <summary>Keeps the tests that replace <see cref="Console.Error"/> from running at the same time.</summary>
+/// <summary>
+/// Keeps the tests that replace <see cref="Console.Error"/>, and the tests that run the command-line tool, which writes
+/// to it, from running at the same time.
+/// </summary>
 [CollectionDefinition(Name)]
 public sealed class ConsoleErrorGroup
 {

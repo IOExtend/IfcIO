@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using IfcIO.Bcf;
 using IfcIO.Cli;
@@ -5,10 +6,13 @@ using IfcIO.Model;
 using IfcIO.Model.Cost;
 using IfcIO.Model.Sequence;
 using IfcIO.Schema;
+using Microsoft.VisualBasic.FileIO;
 using Xunit;
 
 namespace IfcIO.Tests;
 
+// Runs the command-line tool, which writes warnings to Console.Error; see ConsoleErrorGroup.
+[Collection(ConsoleErrorGroup.Name)]
 public class CliExtendedTests
 {
     private static string CreateModelWithScheduleAndCost()
@@ -37,17 +41,23 @@ public class CliExtendedTests
     {
         string ifcPath = CreateModelWithScheduleAndCost();
         string csvPath = Path.Combine(Path.GetTempPath(), $"schedule_{Guid.NewGuid():N}.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             int code = Program.Main(["schedule", ifcPath, "--sim-date", "2026-02-15", "--export-csv", csvPath]);
             Assert.Equal(0, code);
             Assert.True(File.Exists(csvPath));
-            string csvContent = File.ReadAllText(csvPath);
-            Assert.Contains("Tower Schedule", csvContent);
-            Assert.Contains("Construct Walls", csvContent);
+            Assert.Equal(
+                [
+                    "Schedule;TaskName;WBS;TaskType;StartDate;FinishDate;AssignedElements",
+                    "Tower Schedule;Construct Walls;WBS-1.1;Construction;2026-02-01;2026-03-01;1"
+                ],
+                File.ReadAllLines(csvPath));
         }
         finally
         {
+            CultureInfo.CurrentCulture = originalCulture;
             if (File.Exists(ifcPath)) File.Delete(ifcPath);
             if (File.Exists(csvPath)) File.Delete(csvPath);
         }
@@ -58,21 +68,96 @@ public class CliExtendedTests
     {
         string ifcPath = CreateModelWithScheduleAndCost();
         string csvPath = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             int code = Program.Main(["cost", ifcPath, "--export-csv", csvPath]);
             Assert.Equal(0, code);
             Assert.True(File.Exists(csvPath));
-            string csvContent = File.ReadAllText(csvPath);
-            Assert.Contains("Master Budget", csvContent);
-            Assert.Contains("Wall Masonry", csvContent);
-            Assert.Contains("30000", csvContent); // 150 * 200
+            Assert.Equal(
+                [
+                    "Schedule;CostCode;Name;UnitRate;Quantity;UnitBasis;TotalCost;Currency;AssignedElements",
+                    "Master Budget;04.20.00;Wall Masonry;150;200;m2;30000;USD;1"
+                ],
+                File.ReadAllLines(csvPath));
         }
         finally
         {
+            CultureInfo.CurrentCulture = originalCulture;
             if (File.Exists(ifcPath)) File.Delete(ifcPath);
             if (File.Exists(csvPath)) File.Delete(csvPath);
         }
+    }
+
+    // One case per character that forces quoting, and one with a CRLF next to quotes and the delimiter.
+    [Theory]
+    [InlineData("Walls; north")]
+    [InlineData("Walls, north")]
+    [InlineData("Walls \"north\"")]
+    [InlineData("Walls\rnorth")]
+    [InlineData("Walls\nnorth")]
+    [InlineData("Walls; \"north\"\r\nside")]
+    public void Cli_ScheduleAndCost_ExportCsv_KeepsSpecialCharactersInTextFields(string text)
+    {
+        var model = IfcModel.Create("Scheduled Tower", IfcSchema.Ifc4);
+        var wall = model.AddStorey("L1", 0.0).AddWall("Exterior Wall");
+        model.AddWorkSchedule(text)
+            .AddTask(text, text, new DateTime(2026, 2, 1), new DateTime(2026, 3, 1))
+            .AssignElement(wall);
+        model.AddCostSchedule(text, text, IfcCostScheduleType.Budget)
+            .AddCostItem(text, text, unitRate: 150.0, quantity: 200.0, unitBasis: text)
+            .AssignElement(wall);
+
+        string ifcPath = Path.Combine(Path.GetTempPath(), $"special_{Guid.NewGuid():N}.ifc");
+        string schedulePath = Path.ChangeExtension(ifcPath, ".schedule.csv");
+        string costPath = Path.ChangeExtension(ifcPath, ".cost.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            model.Save(ifcPath);
+            Assert.Equal(0, Program.Main(["schedule", ifcPath, "--export-csv", schedulePath]));
+            Assert.Equal(0, Program.Main(["cost", ifcPath, "--export-csv", costPath]));
+
+            var scheduleRows = ReadCsv(schedulePath);
+            Assert.Equal(2, scheduleRows.Count);
+            Assert.Equal(7, scheduleRows[0].Length);
+            Assert.Equal([text, text, text, "Construction", "2026-02-01", "2026-03-01", "1"], scheduleRows[1]);
+
+            var costRows = ReadCsv(costPath);
+            Assert.Equal(2, costRows.Count);
+            Assert.Equal(9, costRows[0].Length);
+            Assert.Equal([text, text, text, "150", "200", text, "30000", text, "1"], costRows[1]);
+
+            // The parser also accepts some unquoted commas and quotes, so check the written form too.
+            string quoted = $"\"{text.Replace("\"", "\"\"")}\"";
+            Assert.Contains($"{quoted};{quoted};{quoted};Construction;", File.ReadAllText(schedulePath));
+            Assert.Contains($"{quoted};{quoted};{quoted};150;200;{quoted};30000;{quoted};1", File.ReadAllText(costPath));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            if (File.Exists(ifcPath)) File.Delete(ifcPath);
+            if (File.Exists(schedulePath)) File.Delete(schedulePath);
+            if (File.Exists(costPath)) File.Delete(costPath);
+        }
+    }
+
+    // A parser from the .NET runtime, so the export is not checked by IfcIO's own CSV code.
+    private static List<string[]> ReadCsv(string path)
+    {
+        using var parser = new TextFieldParser(path)
+        {
+            TextFieldType = FieldType.Delimited,
+            HasFieldsEnclosedInQuotes = true,
+            TrimWhiteSpace = false
+        };
+        parser.SetDelimiters(";");
+
+        var rows = new List<string[]>();
+        while (!parser.EndOfData) rows.Add(parser.ReadFields()!);
+        return rows;
     }
 
     [Fact]

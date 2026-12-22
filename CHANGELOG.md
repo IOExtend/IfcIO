@@ -15,6 +15,11 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
+  row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws
+  `FormatException` with its starting line, and the model is left unchanged. A `"` inside an unquoted field is an
+  ordinary character. CSV export quotes values that contain the chosen delimiter.
+
 - `IfcClashDetector` runs the `Clearance` and `Duplicates` clash types (#21). They used to run the hard clash
   test and only copy the type onto the results. `Clearance` reports elements whose surfaces are at most
   `IfcClashOptions.Tolerance` apart, with the gap as `Distance` (zero when they touch or intersect) and its midpoint as

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace IfcIO.Model;
@@ -42,7 +43,7 @@ public static class IfcCsvBridge
         // 1. Header row
         var header = new List<string> { "Id", "GlobalId", "Type", "Name", "Storey" };
         header.AddRange(props);
-        writer.WriteLine(string.Join(delimiter, header.Select(EscapeCsv)));
+        writer.WriteLine(string.Join(delimiter, header.Select(h => EscapeCsv(h, delimiter))));
 
         // 2. Data rows
         foreach (var storey in model.Storeys)
@@ -63,7 +64,7 @@ public static class IfcCsvBridge
                     row.Add(GetPropertyValue(elem, propKey));
                 }
 
-                writer.WriteLine(string.Join(delimiter, row.Select(EscapeCsv)));
+                writer.WriteLine(string.Join(delimiter, row.Select(v => EscapeCsv(v, delimiter))));
             }
         }
     }
@@ -87,7 +88,13 @@ public static class IfcCsvBridge
 
     /// <summary>
     /// Imports tabular CSV properties from a <see cref="TextReader"/> into matching model elements.
+    /// A quoted field may hold line breaks and the delimiter. Readers that supply only lines are limited to
+    /// single-line records. The whole input is read before the model is changed.
     /// </summary>
+    /// <exception cref="FormatException">
+    /// The header has no 'GlobalId' or 'Id' column, or the character-based reader encounters an unclosed quoted
+    /// field or text after the closing quote of a multiline field. The model is not changed.
+    /// </exception>
     public static (int ElementsUpdated, int PropertiesUpdated) Import(
         IfcModel model,
         TextReader reader,
@@ -96,10 +103,10 @@ public static class IfcCsvBridge
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(reader);
 
-        string? headerLine = reader.ReadLine();
-        if (string.IsNullOrWhiteSpace(headerLine)) return (0, 0);
+        using var records = ReadRecords(reader, delimiter).GetEnumerator();
+        if (!records.MoveNext() || records.Current.Count == 0) return (0, 0);
 
-        var headers = ParseCsvLine(headerLine, delimiter);
+        var headers = records.Current;
         int idCol = headers.FindIndex(h => h.Equals("Id", StringComparison.OrdinalIgnoreCase));
         int guidCol = headers.FindIndex(h => h.Equals("GlobalId", StringComparison.OrdinalIgnoreCase));
 
@@ -142,14 +149,16 @@ public static class IfcCsvBridge
             elementsById[e.Id] = e;
         }
 
+        // Only the first and the last value of each cell target are kept, so repeated rows do not add to memory.
+        var stagedByCell = new Dictionary<(IfcElement Element, int Column), StagedUpdate>(CellComparer.Instance);
+        var stagedUpdates = new List<StagedUpdate>(); // In the order of the first write
         int elementsUpdated = 0;
         int propsUpdated = 0;
-        string? line;
 
-        while ((line = reader.ReadLine()) is not null)
+        while (records.MoveNext())
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var fields = ParseCsvLine(line, delimiter);
+            var fields = records.Current;
+            if (fields.Count == 0) continue; // Blank line
 
             IfcElement? targetElem = null;
             if (guidCol >= 0 && guidCol < fields.Count && !string.IsNullOrEmpty(fields[guidCol]))
@@ -172,15 +181,56 @@ public static class IfcCsvBridge
                 if (string.IsNullOrEmpty(rawVal)) continue;
 
                 object typedVal = ParseTypedValue(rawVal);
-                SetElementProperty(targetElem, psetName, propName, typedVal);
                 elemModified = true;
                 propsUpdated++;
+
+                if (!stagedByCell.TryGetValue((targetElem, colIdx), out var update))
+                {
+                    update = new StagedUpdate(targetElem, psetName, propName, typedVal);
+                    stagedByCell.Add((targetElem, colIdx), update);
+                    stagedUpdates.Add(update);
+                }
+                update.LastValue = typedVal;
+                update.LastWrite = propsUpdated;
             }
 
             if (elemModified) elementsUpdated++;
         }
 
+        // Apply only after the whole input was read without error. The first values create the missing sets and
+        // properties in the order and with the types that writing every row would give. The last values follow in
+        // the order of the rows, because elements can share a property set.
+        foreach (var update in stagedUpdates)
+        {
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.FirstValue);
+        }
+        foreach (var update in stagedUpdates.OrderBy(u => u.LastWrite))
+        {
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.LastValue);
+        }
+
         return (elementsUpdated, propsUpdated);
+    }
+
+    private sealed class CellComparer : IEqualityComparer<(IfcElement Element, int Column)>
+    {
+        public static CellComparer Instance { get; } = new();
+
+        public bool Equals((IfcElement Element, int Column) x, (IfcElement Element, int Column) y) =>
+            ReferenceEquals(x.Element, y.Element) && x.Column == y.Column;
+
+        public int GetHashCode((IfcElement Element, int Column) cell) =>
+            HashCode.Combine(RuntimeHelpers.GetHashCode(cell.Element), cell.Column);
+    }
+
+    private sealed class StagedUpdate(IfcElement element, string? psetName, string propName, object firstValue)
+    {
+        public IfcElement Element { get; } = element;
+        public string? PsetName { get; } = psetName;
+        public string PropName { get; } = propName;
+        public object FirstValue { get; } = firstValue;
+        public object LastValue { get; set; } = firstValue;
+        public int LastWrite { get; set; }
     }
 
     private static string GetPropertyValue(IfcElement element, string propKey)
@@ -273,22 +323,181 @@ public static class IfcCsvBridge
         return raw;
     }
 
-    private static string EscapeCsv(string value)
+    private static string EscapeCsv(string value, string delimiter)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
-        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
+
+        // Searching value + delimiter also finds a delimiter such as "||" that starts at the end of the value.
+        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r')
+            || (!string.IsNullOrEmpty(delimiter)
+                && (value + delimiter).IndexOf(delimiter, StringComparison.Ordinal) < value.Length))
         {
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
         return value;
     }
 
-    private static List<string> ParseCsvLine(string line, string delimiter)
+    // Reads the input record by record; a blank line gives a record without fields. A line break ends
+    // a record only outside quotes. A quote opens a quoted field only at the start of a field (white space may
+    // precede it). Anywhere else it is an ordinary character, so that it cannot swallow the following rows.
+    private static IEnumerable<List<string>> ReadRecords(TextReader reader, string delimiter)
     {
-        var result = new List<string>();
-        bool insideQuotes = false;
-        var cur = new StringBuilder();
+        var input = new CharReader(reader);
+        if (input.Peek() < 0)
+        {
+            // TextReader's default character reads also report EOF for adapters that override only ReadLine.
+            while (reader.ReadLine() is { } physicalLine)
+            {
+                yield return string.IsNullOrWhiteSpace(physicalLine) ? [] : ParseLegacyLine(physicalLine, delimiter);
+            }
+            yield break;
+        }
 
+        var fields = new List<string>();
+        var cur = new StringBuilder();
+        bool insideQuotes = false;
+        bool atFieldStart = true;
+        bool closedMultiLine = false; // The current field had a quoted part with a line break
+        bool quoteHadLineBreak = false;
+        bool lastWasCr = false;
+        int line = 1;
+        int quoteStartLine = 0;
+        bool recordHasChars = false;
+        bool recordIsWhiteSpace = true;
+
+        void AdvanceLine(char c)
+        {
+            if (c == '\r')
+            {
+                line++;
+                lastWasCr = true;
+            }
+            else if (c == '\n')
+            {
+                if (!lastWasCr) line++;
+                lastWasCr = false;
+            }
+            else
+            {
+                lastWasCr = false;
+            }
+        }
+
+        void MarkRecordChar(char c)
+        {
+            recordHasChars = true;
+            if (!char.IsWhiteSpace(c)) recordIsWhiteSpace = false;
+        }
+
+        void EndField()
+        {
+            fields.Add(cur.ToString());
+            cur.Clear();
+            atFieldStart = true;
+            closedMultiLine = false;
+        }
+
+        while (true)
+        {
+            int next = input.Peek();
+            if (next < 0) break;
+            char c = (char)next;
+
+            if (insideQuotes)
+            {
+                input.Read();
+                MarkRecordChar(c);
+                if (c != '"')
+                {
+                    if (c is '\r' or '\n') quoteHadLineBreak = true;
+                    cur.Append(c);
+                }
+                else if (input.Peek() == '"')
+                {
+                    input.Read();
+                    MarkRecordChar('"');
+                    cur.Append('"');
+                }
+                else
+                {
+                    insideQuotes = false;
+                    closedMultiLine = quoteHadLineBreak;
+                }
+                AdvanceLine(c);
+                continue;
+            }
+
+            if (c == '"' && atFieldStart)
+            {
+                input.Read();
+                MarkRecordChar(c);
+                insideQuotes = true;
+                atFieldStart = false;
+                quoteHadLineBreak = false;
+                quoteStartLine = line;
+                AdvanceLine(c);
+                continue;
+            }
+
+            if (delimiter.Length > 0 && c == delimiter[0] && DelimiterAt(input, delimiter))
+            {
+                EndField();
+                foreach (char d in delimiter)
+                {
+                    input.Read();
+                    MarkRecordChar(d);
+                    AdvanceLine(d);
+                }
+                continue;
+            }
+
+            if (c is '\r' or '\n')
+            {
+                input.Read();
+                AdvanceLine(c);
+                if (c == '\r' && input.NextIsLineFeed())
+                {
+                    input.Read();
+                    AdvanceLine('\n');
+                }
+                EndField();
+                List<string> record = recordIsWhiteSpace ? [] : fields;
+                fields = new List<string>();
+                recordHasChars = false;
+                recordIsWhiteSpace = true;
+                yield return record;
+                input.ReadAhead = true; // The caller asks for more only after it has accepted the header
+                continue;
+            }
+
+            input.Read();
+            MarkRecordChar(c);
+            bool isWhiteSpace = char.IsWhiteSpace(c);
+            if (closedMultiLine && !isWhiteSpace)
+            {
+                // Most likely a quote is missing and the field has taken in the following rows.
+                throw QuotedFieldError(quoteStartLine, "has a line break and text after its closing quote");
+            }
+            atFieldStart &= isWhiteSpace;
+            cur.Append(c);
+            AdvanceLine(c);
+        }
+
+        if (insideQuotes) throw QuotedFieldError(quoteStartLine, "is never closed");
+        if (recordHasChars)
+        {
+            EndField();
+            List<string> record = recordIsWhiteSpace ? [] : fields;
+            yield return record;
+        }
+    }
+
+    // A line-only reader cannot supply the original line breaks. Keep the legacy per-line quote rules.
+    private static List<string> ParseLegacyLine(string line, string delimiter)
+    {
+        var fields = new List<string>();
+        var field = new StringBuilder();
+        bool insideQuotes = false;
         for (int i = 0; i < line.Length; i++)
         {
             char c = line[i];
@@ -296,7 +505,7 @@ public static class IfcCsvBridge
             {
                 if (insideQuotes && i + 1 < line.Length && line[i + 1] == '"')
                 {
-                    cur.Append('"');
+                    field.Append('"');
                     i++;
                 }
                 else
@@ -304,19 +513,71 @@ public static class IfcCsvBridge
                     insideQuotes = !insideQuotes;
                 }
             }
-            else if (!insideQuotes && line.AsSpan(i).StartsWith(delimiter.AsSpan(), StringComparison.Ordinal))
+            else if (!insideQuotes && delimiter.Length > 0 && line.AsSpan(i).StartsWith(delimiter, StringComparison.Ordinal))
             {
-                result.Add(cur.ToString());
-                cur.Clear();
+                fields.Add(field.ToString());
+                field.Clear();
                 i += delimiter.Length - 1;
             }
             else
             {
-                cur.Append(c);
+                field.Append(c);
             }
         }
 
-        result.Add(cur.ToString());
-        return result;
+        fields.Add(field.ToString());
+        return fields;
+    }
+
+    private static bool DelimiterAt(CharReader input, string delimiter)
+    {
+        for (int i = 0; i < delimiter.Length; i++)
+        {
+            if (input.Peek(i) != delimiter[i]) return false;
+        }
+        return true;
+    }
+
+    private static FormatException QuotedFieldError(int line, string problem)
+    {
+        return new FormatException($"The CSV quoted field that starts on line {line} {problem}.");
+    }
+
+    private sealed class CharReader(TextReader reader)
+    {
+        private char[] _buffer = new char[4096];
+        private int _pos;
+        private int _len;
+
+        // Off for the header: if the import stops there, the caller's reader has to be left right after it.
+        public bool ReadAhead { get; set; }
+
+        public int Peek(int offset = 0)
+        {
+            while (_len - _pos <= offset)
+            {
+                if (_pos > 0)
+                {
+                    Array.Copy(_buffer, _pos, _buffer, 0, _len - _pos);
+                    _len -= _pos;
+                    _pos = 0;
+                }
+                if (_len == _buffer.Length) Array.Resize(ref _buffer, _buffer.Length * 2);
+                int read = reader.Read(_buffer, _len, ReadAhead ? _buffer.Length - _len : 1);
+                if (read == 0) return -1;
+                _len += read;
+            }
+            return _buffer[_pos + offset];
+        }
+
+        // Without read-ahead, the character after a CR stays in the caller's reader unless it is the LF.
+        public bool NextIsLineFeed() => (ReadAhead || _pos < _len ? Peek() : reader.Peek()) == '\n';
+
+        public int Read()
+        {
+            int c = Peek();
+            if (c >= 0) _pos++;
+            return c;
+        }
     }
 }

@@ -2742,13 +2742,14 @@ public sealed partial class IfcModel
 
         if (profile is IfcIShapeProfileDef ishape)
         {
-            if (!ishape.HasValidFillet)
-                throw new InvalidDataException("I-profile fillet radius must fit between the web and flanges.");
+            // Validation reports a radius that does not fit, but it must not block saving a file that was read with it.
+            // STEP cannot hold a non-finite radius, so that one is omitted, matching the sharp mesh.
+            double? filletRadius = ishape.FilletRadius is double radius && double.IsFinite(radius) ? radius : null;
 
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
             string flange = ifc2x3 ? "" : ",$,$";
             return w.Add("IFCISHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ishape.ProfileName)},{Placement(ishape.Position)},{StepWriter.Real(ishape.OverallWidth)},{StepWriter.Real(ishape.OverallDepth)},{StepWriter.Real(ishape.WebThickness)},{StepWriter.Real(ishape.FlangeThickness)},{Fillet(ishape.FilletRadius)}{flange}");
+                $".AREA.,{StepWriter.Str(ishape.ProfileName)},{Placement(ishape.Position)},{StepWriter.Real(ishape.OverallWidth)},{StepWriter.Real(ishape.OverallDepth)},{StepWriter.Real(ishape.WebThickness)},{StepWriter.Real(ishape.FlangeThickness)},{Fillet(filletRadius)}{flange}");
         }
         if (profile is IfcLShapeProfileDef lshape)
         {
@@ -4152,7 +4153,11 @@ public sealed partial class IfcModel
             double webThickness = profEnt.GetReal(5) ?? 0.0;
             double flangeThickness = profEnt.GetReal(6) ?? 0.0;
             double? filletRadius = profEnt.GetReal(7);
-            return new IfcIShapeProfileDef(overallWidth, overallDepth, webThickness, flangeThickness, filletRadius, pos2d, pName);
+            var ishape = new IfcIShapeProfileDef(overallWidth, overallDepth, webThickness, flangeThickness, filletRadius, pos2d, pName);
+            if (!ishape.HasValidFillet)
+                ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{profEnt.Type} #{profEnt.Id}: partially supported, the fillet radius does not fit between the web and flanges, so the section has sharp corners."));
+            return ishape;
         }
 
         if (profEnt.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

@@ -109,12 +109,10 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
-        if (profile is IfcIShapeProfileDef { FilletRadius: > 0 } iShape)
-            return iShape.HasValidFillet
-                ? 2 * iShape.OverallWidth * iShape.FlangeThickness +
-                    iShape.WebThickness * (iShape.OverallDepth - 2 * iShape.FlangeThickness) +
-                    (4 - Math.PI) * iShape.FilletRadius.Value * iShape.FilletRadius.Value
-                : 0.0;
+        if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
+            return 2 * iShape.OverallWidth * iShape.FlangeThickness +
+                iShape.WebThickness * (iShape.OverallDepth - 2 * iShape.FlangeThickness) +
+                (4 - Math.PI) * filletRadius * filletRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions
@@ -197,11 +195,9 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
-        if (profile is IfcIShapeProfileDef { FilletRadius: > 0 } iShape)
-            return iShape.HasValidFillet
-                ? 2 * (iShape.OverallDepth + 2 * iShape.OverallWidth - iShape.WebThickness) -
-                    (8 - 2 * Math.PI) * iShape.FilletRadius.Value
-                : 0.0;
+        if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
+            return 2 * (iShape.OverallDepth + 2 * iShape.OverallWidth - iShape.WebThickness) -
+                (8 - 2 * Math.PI) * filletRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions

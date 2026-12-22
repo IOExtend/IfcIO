@@ -1382,7 +1382,7 @@ Examples:
                 {
                     var start = t.Time?.ActualStartDate ?? t.Time?.PlannedStartDate;
                     var finish = t.Time?.ActualFinishDate ?? t.Time?.PlannedFinishDate;
-                    writer.WriteLine($"{ws.Name};{t.Name};{t.Identification};{t.TaskType};{start:yyyy-MM-dd};{finish:yyyy-MM-dd};{t.AssignedElements.Count}");
+                    writer.WriteLine($"{EscapeCsv(ws.Name)};{EscapeCsv(t.Name)};{EscapeCsv(t.Identification)};{t.TaskType};{start:yyyy-MM-dd};{finish:yyyy-MM-dd};{t.AssignedElements.Count}");
                 }
             }
             Console.WriteLine($"Schedule exported to CSV: '{exportCsvPath}'");
@@ -1443,13 +1443,24 @@ Examples:
             {
                 foreach (var item in cs.AllCostItems)
                 {
-                    writer.WriteLine($"{cs.Name};{item.CostCode};{item.Name};{item.UnitRate?.ToString(CultureInfo.InvariantCulture)};{item.Quantity?.ToString(CultureInfo.InvariantCulture)};{item.UnitBasis};{item.TotalCost.ToString(CultureInfo.InvariantCulture)};{cs.Currency};{item.AssignedElements.Count}");
+                    writer.WriteLine($"{EscapeCsv(cs.Name)};{EscapeCsv(item.CostCode)};{EscapeCsv(item.Name)};{item.UnitRate?.ToString(CultureInfo.InvariantCulture)};{item.Quantity?.ToString(CultureInfo.InvariantCulture)};{EscapeCsv(item.UnitBasis)};{item.TotalCost.ToString(CultureInfo.InvariantCulture)};{EscapeCsv(cs.Currency)};{item.AssignedElements.Count}");
                 }
             }
             Console.WriteLine($"Cost schedule exported to CSV: '{exportCsvPath}'");
         }
 
         return 0;
+    }
+
+    // Same quoting rule as IfcCsvBridge, which 'export-csv' uses.
+    private static string EscapeCsv(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
+        {
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        }
+        return value;
     }
 
     private static int ExecuteBcf(string[] args)

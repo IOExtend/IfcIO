@@ -131,8 +131,9 @@ public static class IfcQuantityCalculator
                 : 0.0;
 
         if (profile is IfcTShapeProfileDef tee)
-            return tee.HasValidDimensions
-                ? tee.FlangeWidth * tee.FlangeThickness + tee.WebThickness * (tee.Depth - tee.FlangeThickness)
+            return tee.HasValidDimensions && tee.HasValidFillet
+                ? tee.FlangeWidth * tee.FlangeThickness + tee.WebThickness * (tee.Depth - tee.FlangeThickness) +
+                    (2 - Math.PI / 2) * tee.EffectiveFilletRadius * tee.EffectiveFilletRadius
                 : 0.0;
 
         if (profile is IfcCircleProfileDef circle)
@@ -221,7 +222,9 @@ public static class IfcQuantityCalculator
                 : 0.0;
 
         if (profile is IfcTShapeProfileDef tee)
-            return tee.HasValidDimensions ? 2.0 * (tee.Depth + tee.FlangeWidth) : 0.0;
+            return tee.HasValidDimensions && tee.HasValidFillet
+                ? 2.0 * (tee.Depth + tee.FlangeWidth) - (4 - Math.PI) * tee.EffectiveFilletRadius
+                : 0.0;
 
         if (profile is IfcCircleProfileDef circle)
         {

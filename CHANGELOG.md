@@ -15,6 +15,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Symmetric I-section profiles now include the four web-to-flange fillets in the mesh and analytic section quantities.
+
 - CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
   row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws
   `FormatException` with its starting line, and the model is left unchanged. A `"` inside an unquoted field is an

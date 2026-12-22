@@ -88,11 +88,12 @@ public static class IfcCsvBridge
 
     /// <summary>
     /// Imports tabular CSV properties from a <see cref="TextReader"/> into matching model elements.
-    /// A quoted field may hold line breaks and the delimiter. The whole input is read before the model is changed.
+    /// A quoted field may hold line breaks and the delimiter. Readers that supply only lines are limited to
+    /// single-line records. The whole input is read before the model is changed.
     /// </summary>
     /// <exception cref="FormatException">
-    /// The header has no 'GlobalId' or 'Id' column, a quoted field is never closed, or a quoted field with a line
-    /// break has text after its closing quote. The model is not changed.
+    /// The header has no 'GlobalId' or 'Id' column, or the character-based reader encounters an unclosed quoted
+    /// field or text after the closing quote of a multiline field. The model is not changed.
     /// </exception>
     public static (int ElementsUpdated, int PropertiesUpdated) Import(
         IfcModel model,
@@ -342,6 +343,16 @@ public static class IfcCsvBridge
     private static IEnumerable<List<string>> ReadRecords(TextReader reader, string delimiter)
     {
         var input = new CharReader(reader);
+        if (input.Peek() < 0)
+        {
+            // TextReader's default character reads also report EOF for adapters that override only ReadLine.
+            while (reader.ReadLine() is { } physicalLine)
+            {
+                yield return string.IsNullOrWhiteSpace(physicalLine) ? [] : ParseLegacyLine(physicalLine, delimiter);
+            }
+            yield break;
+        }
+
         var fields = new List<string>();
         var cur = new StringBuilder();
         bool insideQuotes = false;
@@ -479,6 +490,43 @@ public static class IfcCsvBridge
             List<string> record = recordIsWhiteSpace ? [] : fields;
             yield return record;
         }
+    }
+
+    // A line-only reader cannot supply the original line breaks. Keep the legacy per-line quote rules.
+    private static List<string> ParseLegacyLine(string line, string delimiter)
+    {
+        var fields = new List<string>();
+        var field = new StringBuilder();
+        bool insideQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '"')
+            {
+                if (insideQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                {
+                    field.Append('"');
+                    i++;
+                }
+                else
+                {
+                    insideQuotes = !insideQuotes;
+                }
+            }
+            else if (!insideQuotes && delimiter.Length > 0 && line.AsSpan(i).StartsWith(delimiter, StringComparison.Ordinal))
+            {
+                fields.Add(field.ToString());
+                field.Clear();
+                i += delimiter.Length - 1;
+            }
+            else
+            {
+                field.Append(c);
+            }
+        }
+
+        fields.Add(field.ToString());
+        return fields;
     }
 
     private static bool DelimiterAt(CharReader input, string delimiter)

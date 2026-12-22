@@ -18,6 +18,7 @@ public sealed partial class IfcModel
         IfcCsvBridge.ImportFile(this, path, delimiter);
 
     /// <summary>Imports tabular CSV property values into matching elements by GlobalId or Id from a <see cref="TextReader"/>.</summary>
+    /// <remarks>Readers that supply only lines are limited to single-line records.</remarks>
     public (int ElementsUpdated, int PropertiesUpdated) ImportCsv(TextReader reader, string delimiter = ";") =>
         IfcCsvBridge.Import(this, reader, delimiter);
 

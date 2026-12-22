@@ -308,6 +308,42 @@ public class CsvBridgeTests
         Assert.Equal("next", reader.ReadLine());
     }
 
+    [Theory]
+    [InlineData("Id;Pset.Note\r\n1;new\r\n", ";", "new")]
+    [InlineData("Id||Pset.Note\r\n\r\n1||\"a||\"\"b\"\"\"", "||", "a||\"b\"")]
+    [InlineData("Id;Pset.Note\n1;one\";two\n", ";", "one;two")]
+    public void ImportCsv_ReadLineOnlyReader_UpdatesProperties(string csv, string delimiter, string expected)
+    {
+        var (model, psets) = CreateWalls(1);
+        using var reader = new LineOnlyReader(csv);
+
+        Assert.Equal((1, 1), model.ImportCsv(reader, delimiter));
+        Assert.Equal(expected, psets[0].GetValue("Note"));
+    }
+
+    [Fact]
+    public void ImportCsv_ReadLineOnlyReader_LeavesLaterLinesAfterRejectedHeader()
+    {
+        var (model, _) = CreateWalls(1);
+        using var reader = new LineOnlyReader("Name;Pset.Note\r\nnext\r\n");
+
+        Assert.Throws<FormatException>(() => model.ImportCsv(reader, ";"));
+        Assert.Equal("next", reader.ReadLine());
+    }
+
+    private sealed class LineOnlyReader(string content) : TextReader
+    {
+        private readonly StringReader _reader = new(content);
+
+        public override string? ReadLine() => _reader.ReadLine();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _reader.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     [Fact]
     public void ImportCsv_RepeatedRows_KeepTheFirstTypeAndOrderAndTheLastValue()
     {

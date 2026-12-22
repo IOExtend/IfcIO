@@ -1129,6 +1129,22 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
     internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
         double.IsFinite(RotationRadians);
 
+    private double LengthTolerance => 1e-9 * Math.Max(Math.Abs(FlangeWidth), Math.Abs(Depth));
+    private double MaxFilletRadius => Math.Min(FlangeWidth - WebThickness, Depth * 0.5 - FlangeThickness);
+
+    internal bool HasValidFillet => FilletRadius is null or 0 ||
+        (double.IsFinite(FilletRadius.Value) && FilletRadius.Value > 0 &&
+         FilletRadius.Value <= MaxFilletRadius + LengthTolerance);
+
+    internal double EffectiveFilletRadius =>
+        HasValidFillet && FilletRadius is double radius && Math.Min(radius, MaxFilletRadius) > LengthTolerance
+            ? Math.Min(radius, MaxFilletRadius) : 0;
+
+    // Tapered sections must lose the same tangent legs at both ends, not merely have equal point counts.
+    internal int FilletTangentMask =>
+        (FlangeWidth - WebThickness - EffectiveFilletRadius <= LengthTolerance ? 1 : 0) |
+        (Depth * 0.5 - FlangeThickness - EffectiveFilletRadius <= LengthTolerance ? 2 : 0);
+
     public IfcUShapeProfileDef() { }
 
     public IfcUShapeProfileDef(
@@ -1158,6 +1174,48 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
     }
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        if (!HasValidPlacement) return [];
+        double r = EffectiveFilletRadius;
+        if (r <= LengthTolerance) return GetSharpBoundaryPoints();
+
+        double width = FlangeWidth, y = Depth * 0.5;
+        double tw = WebThickness, innerY = y - FlangeThickness;
+        int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        double tolerance = LengthTolerance;
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        var points = new List<IfcVector3>(8 + 2 * perCorner);
+        double lastX = double.NaN, lastY = double.NaN;
+        void Add(double x, double py)
+        {
+            if (Math.Abs(x - lastX) <= tolerance && Math.Abs(py - lastY) <= tolerance) return;
+            var point = new IfcVector3(Position.X + x * cos - py * sin, Position.Y + x * sin + py * cos, 0);
+            if (points.Count > 0 && point == points[^1]) return;
+            points.Add(point);
+            (lastX, lastY) = (x, py);
+        }
+        void Arc(double cy, double startQuarter)
+        {
+            for (int i = 0; i <= perCorner; i++)
+            {
+                var (arcSin, arcCos) = double.SinCosPi((startQuarter - (double)i / perCorner) * 0.5);
+                Add(tw + r + r * arcCos, cy + r * arcSin);
+            }
+        }
+
+        // Both concave fillets turn clockwise along the CCW outline.
+        Add(0, -y);
+        Add(width, -y);
+        Add(width, -innerY);
+        Arc(-innerY + r, 3);
+        Arc(innerY - r, 2);
+        Add(width, innerY);
+        Add(width, y);
+        Add(0, y);
+        return points;
+    }
+
+    internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
     {
         if (!HasValidPlacement) return [];
         double width = FlangeWidth, y = Depth * 0.5;

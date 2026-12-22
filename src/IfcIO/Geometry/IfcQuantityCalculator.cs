@@ -114,6 +114,11 @@ public static class IfcQuantityCalculator
                 iShape.WebThickness * (iShape.OverallDepth - 2 * iShape.FlangeThickness) +
                 (4 - Math.PI) * filletRadius * filletRadius;
 
+        if (profile is IfcUShapeProfileDef { EffectiveFilletRadius: > 0 and var channelRadius, HasValidPlacement: true } channelSection)
+            return 2 * channelSection.FlangeWidth * channelSection.FlangeThickness +
+                channelSection.WebThickness * (channelSection.Depth - 2 * channelSection.FlangeThickness) +
+                (2 - Math.PI / 2) * channelRadius * channelRadius;
+
         if (profile is IfcLShapeProfileDef { EffectiveFilletRadius: > 0 and var rootRadius } angle)
             return angle.Thickness * (angle.Width + angle.Depth - angle.Thickness) +
                 (1 - Math.PI / 4) * rootRadius * rootRadius;
@@ -202,6 +207,10 @@ public static class IfcQuantityCalculator
         if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
             return 2 * (iShape.OverallDepth + 2 * iShape.OverallWidth - iShape.WebThickness) -
                 (8 - 2 * Math.PI) * filletRadius;
+
+        if (profile is IfcUShapeProfileDef { EffectiveFilletRadius: > 0 and var channelRadius, HasValidPlacement: true } channelSection)
+            return 2 * (channelSection.Depth + 2 * channelSection.FlangeWidth - channelSection.WebThickness) -
+                (4 - Math.PI) * channelRadius;
 
         if (profile is IfcLShapeProfileDef { EffectiveFilletRadius: > 0 and var rootRadius } angle)
             return 2 * (angle.Width + angle.Depth) - (2 - Math.PI / 2) * rootRadius;

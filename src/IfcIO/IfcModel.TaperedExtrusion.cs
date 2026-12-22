@@ -58,6 +58,21 @@ public sealed partial class IfcModel
                 return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
             start = TaperedProfileRing(startProfile, startRotation);
             end = TaperedProfileRing(endProfile, endRotation);
+
+            // Fillets add outline points, so an I-section may match the other end only without them.
+            if (start.Count != end.Count &&
+                (startProfile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 } ||
+                 endProfile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 }))
+            {
+                var sharpStart = TaperedProfileRing(startProfile, startRotation, sharpFillets: true);
+                var sharpEnd = TaperedProfileRing(endProfile, endRotation, sharpFillets: true);
+                if (sharpStart.Count == sharpEnd.Count)
+                {
+                    (start, end) = (sharpStart, sharpEnd);
+                    ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"{item.Type} #{item.Id}: partially supported, I-section fillets are meshed as sharp corners because the start and end outlines do not match."));
+                }
+            }
         }
 
         if (start.Count != end.Count)
@@ -211,9 +226,12 @@ public sealed partial class IfcModel
         return double.IsFinite(scale) && scale > 0 ? scale : null;
     }
 
-    private static List<IfcVector3> TaperedProfileRing(IfcProfileDef profile, IfcTransform rotation)
+    private static List<IfcVector3> TaperedProfileRing(IfcProfileDef profile, IfcTransform rotation, bool sharpFillets = false)
     {
-        var boundary = profile.GetBoundaryPoints(TaperedProfileSegments).Select(rotation.Apply).ToArray();
+        var points = sharpFillets && profile is IfcIShapeProfileDef ishape
+            ? ishape.GetSharpBoundaryPoints()
+            : profile.GetBoundaryPoints(TaperedProfileSegments);
+        var boundary = points.Select(rotation.Apply).ToArray();
         var ring = new List<IfcVector3>(boundary.Length);
         foreach (var point in IfcExtrudedAreaSolid.GetCounterClockwiseBoundary(boundary))
         {

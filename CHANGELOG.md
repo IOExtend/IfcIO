@@ -16,6 +16,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 ### Fixed
 
 - Symmetric I-section profiles now include the four web-to-flange fillets in the mesh and analytic section quantities.
+  A radius that does not fit, or a tapered extrusion whose end outlines match only without fillets, keeps sharp
+  corners and is reported in `IfcModel.GeometryImportWarnings`.
 
 - CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
   row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws

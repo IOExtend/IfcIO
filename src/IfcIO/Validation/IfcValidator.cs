@@ -659,6 +659,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+            else if (!ishape.HasValidFillet)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "I-Shape fillet radius must fit between the web and flanges.",
+                    EntityName = entityName
+                });
+            }
         }
         else if (profile is IfcLShapeProfileDef lshape)
         {

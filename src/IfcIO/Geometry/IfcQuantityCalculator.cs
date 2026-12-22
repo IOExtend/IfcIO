@@ -109,6 +109,11 @@ public static class IfcQuantityCalculator
                 : 0.0;
         }
 
+        if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
+            return 2 * iShape.OverallWidth * iShape.FlangeThickness +
+                iShape.WebThickness * (iShape.OverallDepth - 2 * iShape.FlangeThickness) +
+                (4 - Math.PI) * filletRadius * filletRadius;
+
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions
                 ? asymmetric.BottomFlangeWidth * asymmetric.BottomFlangeThickness +
@@ -189,6 +194,10 @@ public static class IfcQuantityCalculator
                 ? 2.0 * (rounded.XDim - 2.0 * rounded.RoundingRadius + rounded.YDim - 2.0 * rounded.RoundingRadius) + 2.0 * Math.PI * rounded.RoundingRadius
                 : 0.0;
         }
+
+        if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
+            return 2 * (iShape.OverallDepth + 2 * iShape.OverallWidth - iShape.WebThickness) -
+                (8 - 2 * Math.PI) * filletRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions

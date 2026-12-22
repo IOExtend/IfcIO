@@ -12,6 +12,9 @@ public sealed class TaperedExtrusionTests
     private static int Circle(StepBody body, double radius) =>
         body.Add($"IFCCIRCLEPROFILEDEF(.AREA.,$,#{body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)")},{StepBody.Real(radius)})");
 
+    private static int IShape(StepBody body, double width, double depth, string fillet) =>
+        body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,$,{StepBody.Real(width)},{StepBody.Real(depth)},0.01,0.015,{fillet},$,$)");
+
     private static IfcModel Open(
         StepBody body, int start, int end, double depth, IfcVector3? position = null, IfcVector3? direction = null,
         IfcVector3? referenceDirection = null, string schema = "IFC4")
@@ -44,6 +47,41 @@ public sealed class TaperedExtrusionTests
         AssertClosed(mesh);
         Assert.Empty(model.GeometryImportWarnings);
         Assert.Empty(model.RepresentationImportWarnings);
+    }
+
+    [Theory]
+    [InlineData("0.015", "$")]
+    [InlineData("$", "0.015")]
+    [InlineData("0.015", "0.")]
+    [InlineData("0.015", "0.085")] // The end is at the depth limit, where its fillets meet.
+    [InlineData("0.015", "0.5")] // The end radius does not fit.
+    public void Open_ISectionsWithDifferentFilletOutlinesUseSharpCorners(string startFillet, string endFillet)
+    {
+        var body = new StepBody();
+        var model = Open(body, IShape(body, 0.2, 0.3, startFillet), IShape(body, 0.2, 0.2, endFillet), depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(24, mesh.Vertices.Count);
+        Assert.Equal(44, mesh.TriangleCount);
+        AssertClosed(mesh);
+        // Only the web depth changes, so the section area is linear along the sweep.
+        Assert.Equal(2 * (2 * 0.2 * 0.015 + 0.01 * (0.27 + 0.17) / 2), SignedVolume(mesh), 9);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.StartsWith("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.Ordinal));
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    [Fact]
+    public void Open_ISectionsWithMatchingFilletOutlinesKeepTheFillets()
+    {
+        var body = new StepBody();
+        var model = Open(body, IShape(body, 0.2, 0.3, "0.015"), IShape(body, 0.2, 0.2, "0.01"), depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(56, mesh.Vertices.Count);
+        AssertClosed(mesh);
+        Assert.Empty(model.GeometryImportWarnings);
     }
 
     [Fact]

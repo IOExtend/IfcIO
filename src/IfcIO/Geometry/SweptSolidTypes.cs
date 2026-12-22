@@ -1030,8 +1030,11 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
         (double.IsFinite(FilletRadius.Value) && FilletRadius.Value > 0 &&
          FilletRadius.Value <= MaxFilletRadius + LengthTolerance);
 
+    // A radius within rounding noise is a sharp corner, otherwise the arc collapses to sub-tolerance segments.
     internal double EffectiveFilletRadius =>
-        FilletRadius is double radius && HasValidFillet ? Math.Max(0, Math.Min(radius, MaxFilletRadius)) : 0;
+        FilletRadius is double radius && HasValidFillet && radius > LengthTolerance
+            ? Math.Max(0, Math.Min(radius, MaxFilletRadius))
+            : 0;
 
     // At a limiting radius the horizontal or vertical straight inner leg disappears.
     internal (bool Width, bool Depth) FilletTangentLimits =>

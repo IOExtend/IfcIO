@@ -70,6 +70,24 @@ public class LShapeFilletTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 8.2e-14)]
+    [InlineData(IfcSchema.Ifc4, 8.2e-14)]
+    [InlineData(IfcSchema.Ifc4, 1e-14)]
+    public void RoundingNoiseRadius_MeshesAsSharpCorner(IfcSchema schema, double radius)
+    {
+        var model = IfcModel.Create("Noise angle", schema);
+        model.AddExtrudedRectangle("Angle", 1, 1, 1).Solid!.Profile = new IfcLShapeProfileDef(150, 100, 10, radius);
+        var restoredModel = IfcModel.Open(new StringReader(model.ToStepString()));
+        var restored = Assert.Single(restoredModel.AllElements);
+        var section = Assert.IsType<IfcLShapeProfileDef>(restored.Solid!.Profile);
+        Assert.Equal(radius, section.FilletRadius);
+        Assert.Equal(6, section.GetBoundaryPoints().Count);
+        Assert.Equal(20, restored.Mesh!.TriangleCount);
+        Assert.Equal(2400, IfcQuantityCalculator.ComputeProfileArea(section), 9);
+        Assert.Empty(restoredModel.GeometryImportWarnings);
+    }
+
     [Fact]
     public void NonFiniteRadius_IsReportedAndOmittedOnSave()
     {

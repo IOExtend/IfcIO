@@ -2703,15 +2703,16 @@ public sealed partial class IfcModel
         }
         if (profile is IfcTShapeProfileDef tee)
         {
-            if (!tee.HasValidDimensions || !tee.HasValidPlacement || ifc2x3 && !tee.HasValidCentre)
-                throw new InvalidDataException("T-profile dimensions and placement must be valid.");
+            if (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidFillet || ifc2x3 && !tee.HasValidCentre)
+                throw new InvalidDataException("T-profile dimensions, placement and root fillet must be valid.");
 
             string centre = ifc2x3
                 ? "," + (tee.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$")
                 : "";
             string position = Placement(tee.Position, tee.RotationRadians, exactOffset: true);
+            string fillet = tee.FilletRadius is double radius && (!ifc2x3 || radius > 0) ? StepWriter.RealRoundTrip(radius) : "$";
             return w.Add("IFCTSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},$,$,$,$,${centre}");
+                $".AREA.,{StepWriter.Str(tee.ProfileName)},{position},{StepWriter.RealRoundTrip(tee.Depth)},{StepWriter.RealRoundTrip(tee.FlangeWidth)},{StepWriter.RealRoundTrip(tee.WebThickness)},{StepWriter.RealRoundTrip(tee.FlangeThickness)},{fillet},$,$,$,${centre}");
         }
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
@@ -4093,17 +4094,19 @@ public sealed partial class IfcModel
             if (ifc2x3 && !profEnt.IsNullParameter(12) && profEnt.GetReal(12) is null)
                 return null;
 
-            // The public profile models a sharp section without flange or web taper.
-            for (int i = 7; i <= 11; i++)
+            // Root fillets are supported; edge radii and web or flange taper are not.
+            if (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) return null;
+            for (int i = 8; i <= 11; i++)
                 if (!profEnt.IsNullParameter(i) && profEnt.GetReal(i) != 0) return null;
 
             var tee = new IfcTShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
                 profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
                 CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(12) : null,
+                FilletRadius = profEnt.GetReal(7),
             };
             rotation = IfcTransform.Identity;
-            return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre ? tee : null;
+            return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre && tee.HasValidFillet ? tee : null;
         }
 
         if (profEnt.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

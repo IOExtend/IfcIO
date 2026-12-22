@@ -139,6 +139,91 @@ public sealed class ClearanceGapTests
         Assert.Equal(0.0, IfcClashDetector.TriangleGap(inner[0], inner[1], inner[2], outer[0], outer[1], outer[2]).Distance);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParallelPlanesWithARoundedZeroDeterminant_DoNotTouch(bool reverse)
+    {
+        // The planes are x + y + z = 0 and x + y + z = h, even in the stored coordinates.
+        double h = Math.ScaleB(1, -55);
+        IfcVector3[] a = [V(0, 0, 0), V(2, 0, -2), V(0, 4, -4)];
+        IfcVector3[] b = [V(h, 1, -1), V(0.125 + h, 1, -1.125), V(h, 1.5, -1.5)];
+        var model = reverse ? Model(b, a) : Model(a, b);
+
+        Assert.Empty(Clearance(model, 0));
+        double expected = h / Math.Sqrt(3);
+        Assert.Equal(expected, Assert.Single(Clearance(model, 2 * expected)).Distance, expected * 1e-9);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CoplanarTrianglesWithRoundedNonzeroDeterminants_Touch(bool reverse)
+    {
+        var u = V(3679890, -8603051, -9544894) * Math.ScaleB(1, -22);
+        var v = V(-1375968, 4906353, 7969147) * Math.ScaleB(1, -22);
+        IfcVector3[] a = [IfcVector3.Zero, u, v];
+        IfcVector3[] b = [(u + v) * 0.25, u * 0.5 + v * 0.25, u * 0.25 + v * 0.5];
+        var model = reverse ? Model(b, a) : Model(a, b);
+
+        var clash = Assert.Single(Clearance(model, 0));
+        Assert.Equal(0, clash.Distance);
+        Assert.Contains(clash.ClashPoint, b);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DistantVertex_DoesNotEraseTheGap(bool reverse)
+    {
+        double h = Math.ScaleB(1, -32);
+        double expected = h / Math.Sqrt(2);
+        IfcVector3[] b = [V(0, h, 1), V(1, -1 + h, 1), V(0, h, 2)];
+        foreach (double m in new[] { (double)(1 << 22), 1.0 })
+        {
+            IfcVector3[] a = [V(-m, m, 0), V(2, -2, 0), V(2, -2, 4)];
+            var model = reverse ? Model(b, a) : Model(a, b);
+
+            Assert.Empty(Clearance(model, 1e-10));
+            var clash = Assert.Single(Clearance(model, 2e-10));
+            Assert.Equal(expected, clash.Distance, expected * 1e-9);
+            Assert.Equal(h * 0.5, clash.ClashPoint.X + clash.ClashPoint.Y, h * 1e-5);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThinTriangle_MeasuresTheGapToTheFace(bool reverse)
+    {
+        const double h = 1e-8;
+        IfcVector3[] a = [V(0, 0, 0), V(1000, 0, 0), V(1000, 1e-6, 0)];
+        IfcVector3[] b = [V(499, 2e-7, h), V(501, 2e-7, h), V(500, 3e-7, h)];
+        var model = reverse ? Model(b, a) : Model(a, b);
+
+        Assert.Empty(Clearance(model, h * 0.5));
+        var clash = Assert.Single(Clearance(model, 2 * h));
+        Assert.Equal(h, clash.Distance, 1e-15);
+        Assert.Equal(h * 0.5, clash.ClashPoint.Z, 1e-15);
+    }
+
+    [Fact]
+    public void ProjectionOutsideThinTriangle_MeasuresTheGapToTheEdge()
+    {
+        const double h = 1e-8;
+        IfcVector3[] a = [V(0, 0, 0), V(1000, 0, 0), V(1000, 1e-6, 0)];
+        IfcVector3[] b = [V(499, 7e-7, h), V(501, 7e-7, h), V(500, 8e-7, h)];
+
+        // B is beyond A's slanted edge, although their XY boxes overlap. Its nearest vertex is b[1].
+        double inPlaneGap = (7e-7 - 501e-9) / Math.Sqrt(1 + 1e-18);
+        double expected = double.Hypot(h, inPlaneGap);
+        var model = Model(a, b);
+        Assert.Empty(Clearance(model, 2 * h));
+        var clash = Assert.Single(Clearance(model, 2 * expected));
+        Assert.Equal(expected, clash.Distance, 1e-15);
+        Assert.Equal(h * 0.5, clash.ClashPoint.Z, 1e-15);
+    }
+
     [Fact]
     public void Duplicates_RejectAVertexThatIsNotANumber()
     {

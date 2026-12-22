@@ -236,6 +236,9 @@ of circular hollow profiles as unsupported.
 | `BcfZipExporter` | Reads and writes buildingSMART BCF 2.1 issue archives. |
 | `BcfArchive` | Bidirectional BCF 2.1 archive container for reading, querying, editing, and saving `.bcfzip` files. |
 
+`Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
+it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
+
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 
 ## 4D Construction Sequencing & Temporal Simulation

@@ -221,26 +221,54 @@ public static class IfcClashDetector
             var a2 = vertsA[idxA[i * 3 + 2]];
             var boxA = TriangleBox(a0, a1, a2);
 
-            // Only triangles whose boxes are within the best gap so far, and the limit, can improve it.
+            // Only triangles whose boxes are within the best gap so far, and the limit, can improve it. The box gap is
+            // a lower bound of the gap; the factor covers its rounding.
+            double reach = Math.Min(best, limit) * (1 + 1e-12);
             candidates.Clear();
-            treeB.Query(boxA, Math.Min(best, limit), candidates);
+            treeB.Query(boxA, reach, candidates);
             candidates.Sort();
             foreach (int j in candidates)
             {
-                if (BoxGap(boxA, boxesB[j]) > Math.Min(best, limit)) continue;
+                if (BoxGap(boxA, boxesB[j]) > reach) continue;
 
-                var (point, distance) = TriangleGap(a0, a1, a2,
-                    vertsB[idxB[j * 3]], vertsB[idxB[j * 3 + 1]], vertsB[idxB[j * 3 + 2]]);
-                if (distance < best)
+                var b0 = vertsB[idxB[j * 3]];
+                var b1 = vertsB[idxB[j * 3 + 1]];
+                var b2 = vertsB[idxB[j * 3 + 2]];
+                var (point, distance) = TriangleGap(a0, a1, a2, b0, b1, b2);
+                if (!(distance < best)) continue;
+
+                // Zero means the triangles touch, decided exactly. A rounded gap this close to the limit is compared
+                // with it exactly, so a gap equal to the tolerance counts and one just above it does not.
+                if (distance != 0 && double.IsFinite(limit) && !(distance <= limit - Window(limit, boxA, boxesB[j])))
                 {
-                    best = distance;
-                    midpoint = point;
-                    if (best == 0) return (midpoint, best);
+                    if (distance > limit + Window(limit, boxA, boxesB[j])
+                        || !RobustGeometry.GapWithin(a0, a1, a2, b0, b1, b2, limit))
+                    {
+                        continue;
+                    }
+                    distance = Math.Min(distance, limit);
+                    if (!(distance < best)) continue;
                 }
+
+                best = distance;
+                midpoint = point;
+                if (best == 0) return (midpoint, best);
             }
+
         }
 
         return (midpoint, best);
+    }
+
+    /// <summary>
+    /// How far a rounded gap can be from the exact one: well above the rounding error of the gap computation, relative
+    /// to the tolerance and the size of the two triangles.
+    /// </summary>
+    private static double Window(double limit, IfcBoundingBox a, IfcBoundingBox b)
+    {
+        double size = Math.Max(Math.Max(a.Max.X, b.Max.X) - Math.Min(a.Min.X, b.Min.X),
+            Math.Max(Math.Max(a.Max.Y, b.Max.Y) - Math.Min(a.Min.Y, b.Min.Y), Math.Max(a.Max.Z, b.Max.Z) - Math.Min(a.Min.Z, b.Min.Z)));
+        return 1e-6 * (limit + size);
     }
 
     /// <summary>
@@ -354,9 +382,10 @@ public static class IfcClashDetector
 
         return (midpoint, shortest);
 
+        // Zero is kept for triangles that touch, as decided exactly above; a gap that rounds to zero stays positive.
         void Consider(IfcVector3 from, IfcVector3 gap)
         {
-            double distance = gap.Length;
+            double distance = Math.Max(RobustGeometry.Norm(gap), double.Epsilon);
             if (!(distance < shortest)) return;
             shortest = distance;
             midpoint = from + gap * 0.5;
@@ -386,20 +415,20 @@ public static class IfcClashDetector
         out IfcVector3 hit)
     {
         hit = default;
-        int a0Side = RobustGeometry.Orient3D(b0, b1, b2, a0, out double a0Value);
-        int a1Side = RobustGeometry.Orient3D(b0, b1, b2, a1, out double a1Value);
-        int a2Side = RobustGeometry.Orient3D(b0, b1, b2, a2, out double a2Value);
+        int a0Side = RobustGeometry.Orient3D(b0, b1, b2, a0, out _);
+        int a1Side = RobustGeometry.Orient3D(b0, b1, b2, a1, out _);
+        int a2Side = RobustGeometry.Orient3D(b0, b1, b2, a2, out _);
         if (a0Side != 0 && a0Side == a1Side && a1Side == a2Side) return false;
 
-        int b0Side = RobustGeometry.Orient3D(a0, a1, a2, b0, out double b0Value);
-        int b1Side = RobustGeometry.Orient3D(a0, a1, a2, b1, out double b1Value);
-        int b2Side = RobustGeometry.Orient3D(a0, a1, a2, b2, out double b2Value);
+        int b0Side = RobustGeometry.Orient3D(a0, a1, a2, b0, out _);
+        int b1Side = RobustGeometry.Orient3D(a0, a1, a2, b1, out _);
+        int b2Side = RobustGeometry.Orient3D(a0, a1, a2, b2, out _);
         if (b0Side != 0 && b0Side == b1Side && b1Side == b2Side) return false;
 
         bool inPlane = (a0Side == 0 && a1Side == 0 && a2Side == 0) || (b0Side == 0 && b1Side == 0 && b2Side == 0);
         return (inPlane && CoplanarOverlap(a0, a1, a2, b0, b1, b2, out hit))
-            || EdgeThroughTriangle(a0, a1, a2, a0Side, a1Side, a2Side, a0Value, a1Value, a2Value, b0, b1, b2, out hit)
-            || EdgeThroughTriangle(b0, b1, b2, b0Side, b1Side, b2Side, b0Value, b1Value, b2Value, a0, a1, a2, out hit);
+            || EdgeThroughTriangle(a0, a1, a2, a0Side, a1Side, a2Side, b0, b1, b2, out hit)
+            || EdgeThroughTriangle(b0, b1, b2, b0Side, b1Side, b2Side, a0, a1, a2, out hit);
     }
 
     private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
@@ -462,14 +491,14 @@ public static class IfcClashDetector
     /// the second one's plane; the point on the edge is interpolated from their rounded values.
     /// </summary>
     private static bool EdgeThroughTriangle(IfcVector3 p0, IfcVector3 p1, IfcVector3 p2, int s0, int s1, int s2,
-        double d0, double d1, double d2, IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
+        IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
     {
-        return SegmentThroughTriangle(p0, p1, s0, s1, d0, d1, a, b, c, out hit)
-            || SegmentThroughTriangle(p1, p2, s1, s2, d1, d2, a, b, c, out hit)
-            || SegmentThroughTriangle(p2, p0, s2, s0, d2, d0, a, b, c, out hit);
+        return SegmentThroughTriangle(p0, p1, s0, s1, a, b, c, out hit)
+            || SegmentThroughTriangle(p1, p2, s1, s2, a, b, c, out hit)
+            || SegmentThroughTriangle(p2, p0, s2, s0, a, b, c, out hit);
     }
 
-    private static bool SegmentThroughTriangle(IfcVector3 p, IfcVector3 q, int sp, int sq, double dp, double dq,
+    private static bool SegmentThroughTriangle(IfcVector3 p, IfcVector3 q, int sp, int sq,
         IfcVector3 a, IfcVector3 b, IfcVector3 c, out IfcVector3 hit)
     {
         hit = default;
@@ -481,13 +510,9 @@ public static class IfcClashDetector
         int s3 = RobustGeometry.Orient3D(p, q, c, a, out _);
         if (!((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0))) return false;
 
-        double t = sp == 0 ? 0 : sq == 0 ? 1 : dp / (dp - dq);
-        hit = p + (q - p) * Fraction(t);
+        hit = sp == 0 ? p : sq == 0 ? q : RobustGeometry.SegmentPlanePoint(p, q, a, b, c);
         return true;
     }
-
-    /// <summary>The value clamped to [0, 1], with a value that is not a number taken as one half.</summary>
-    private static double Fraction(double t) => double.IsNaN(t) ? 0.5 : Math.Clamp(t, 0, 1);
 
     /// <summary>
     /// True when the triangles lie in one plane and overlap there, with a point they share: a vertex of one inside the
@@ -537,11 +562,10 @@ public static class IfcClashDetector
                 var c = b[j];
                 var d = b[(j + 1) % 3];
                 int o1 = Orient2D(p, q, c, drop, out _), o2 = Orient2D(p, q, d, drop, out _);
-                int o3 = Orient2D(c, d, p, drop, out double v3), o4 = Orient2D(c, d, q, drop, out double v4);
+                int o3 = Orient2D(c, d, p, drop, out _), o4 = Orient2D(c, d, q, drop, out _);
                 // Collinear edges that overlap put a vertex of one triangle on the other, which the loop above found.
                 if (o1 * o2 > 0 || o3 * o4 > 0 || (o3 == 0 && o4 == 0) || (o1 == 0 && o2 == 0)) continue;
-                double t = o3 == 0 ? 0 : o4 == 0 ? 1 : v3 / (v3 - v4);
-                hit = p + (q - p) * Fraction(t);
+                hit = o3 == 0 ? p : o4 == 0 ? q : RobustGeometry.SegmentLinePoint(p, q, c, d, drop);
                 return true;
             }
         }
@@ -627,7 +651,7 @@ public static class IfcClashDetector
 
         static void Keep((IfcVector3 From, IfcVector3 Gap) candidate, ref (IfcVector3 From, IfcVector3 Gap) best, ref double shortest)
         {
-            double distance = candidate.Gap.Length;
+            double distance = RobustGeometry.Norm(candidate.Gap);
             if (!(distance < shortest)) return;
             shortest = distance;
             best = candidate;
@@ -682,7 +706,7 @@ public static class IfcClashDetector
 
         for (int i = 0; i < meshA.Vertices.Count; i++)
         {
-            if (!((meshA.Vertices[i] - meshB.Vertices[i]).Length <= tolerance)) return false;
+            if (!(tolerance >= 0) || RobustGeometry.CompareDistance(meshA.Vertices[i], meshB.Vertices[i], tolerance) > 0) return false;
         }
 
         return true;

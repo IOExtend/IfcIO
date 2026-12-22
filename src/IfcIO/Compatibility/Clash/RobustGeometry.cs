@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using IfcIO.Geometry;
 
 namespace IfcIO.Clash;
@@ -123,6 +124,200 @@ internal static class RobustGeometry
         return w + error;
     }
 
+    /// <summary>
+    /// The length of the vector, scaled by its largest component first so that squaring a tiny or huge component
+    /// cannot underflow or overflow.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Norm(IfcVector3 v)
+    {
+        double squared = v.X * v.X + v.Y * v.Y + v.Z * v.Z;
+        return squared >= 1e-290 && squared <= 1e290 ? Math.Sqrt(squared) : ScaledNorm(v);
+    }
+
+    private static double ScaledNorm(IfcVector3 v)
+    {
+        double m = Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        if (!(m > 0) || double.IsInfinity(m)) return m;
+        double x = v.X / m, y = v.Y / m, z = v.Z / m;
+        return m * Math.Sqrt(x * x + y * y + z * z);
+    }
+
+    /// <summary>
+    /// The sign of |p - q|² - tolerance², exactly: the rounded length decides when it is clearly away from the
+    /// tolerance, and exact integer arithmetic otherwise.
+    /// </summary>
+    public static int CompareDistance(IfcVector3 p, IfcVector3 q, double tolerance)
+    {
+        double length = Norm(p - q);
+        double margin = 1e-12 * (length + Math.Abs(tolerance));
+        if (length < tolerance - margin) return -1;
+        if (length > tolerance + margin) return 1;
+        var v = ToIntegers([p.X, p.Y, p.Z, q.X, q.Y, q.Z, tolerance]);
+        if (v is null) return 1;
+        BigInteger dx = v[0] - v[3], dy = v[1] - v[4], dz = v[2] - v[5];
+        return (dx * dx + dy * dy + dz * dz).CompareTo(v[6] * v[6]);
+    }
+
+    /// <summary>
+    /// The point where the segment from p to q meets the plane through a, b and c, computed exactly and then rounded.
+    /// The segment must cross the plane, with its ends not both in it.
+    /// </summary>
+    public static IfcVector3 SegmentPlanePoint(IfcVector3 p, IfcVector3 q, IfcVector3 a, IfcVector3 b, IfcVector3 c)
+    {
+        var v = ToIntegers([p.X, p.Y, p.Z, q.X, q.Y, q.Z, a.X, a.Y, a.Z, b.X, b.Y, b.Z, c.X, c.Y, c.Z], out int scale);
+        if (v is null) return (p + q) * 0.5;
+        var (P, Q, A, B, C) = (Vec(v, 0), Vec(v, 3), Vec(v, 6), Vec(v, 9), Vec(v, 12));
+        var n = BigVec.Cross(B - A, C - A);
+        BigInteger dp = BigVec.Dot(n, P - A), dq = BigVec.Dot(n, Q - A);
+        return Weighted(P, Q, dp, dq, scale);
+    }
+
+    /// <summary>
+    /// The point where the segment from p to q crosses the line through c and d, both lying in one plane, computed
+    /// exactly from the signed areas in the coordinate plane that leaves out the axis <paramref name="drop"/>.
+    /// </summary>
+    public static IfcVector3 SegmentLinePoint(IfcVector3 p, IfcVector3 q, IfcVector3 c, IfcVector3 d, int drop)
+    {
+        var v = ToIntegers([p.X, p.Y, p.Z, q.X, q.Y, q.Z, c.X, c.Y, c.Z, d.X, d.Y, d.Z], out int scale);
+        if (v is null) return (p + q) * 0.5;
+        var (P, Q, C, D) = (Vec(v, 0), Vec(v, 3), Vec(v, 6), Vec(v, 9));
+        BigInteger dp = Area(C, D, P, drop), dq = Area(C, D, Q, drop);
+        return Weighted(P, Q, dp, dq, scale);
+
+        static BigInteger Area(BigVec c, BigVec d, BigVec r, int drop)
+        {
+            var (cu, cv) = c.Project(drop);
+            var (du, dv) = d.Project(drop);
+            var (ru, rv) = r.Project(drop);
+            return (du - cu) * (rv - cv) - (dv - cv) * (ru - cu);
+        }
+    }
+
+    /// <summary>
+    /// True when two triangles that do not touch are at most <paramref name="tolerance"/> apart, decided exactly. The
+    /// shortest distance is between a vertex and the inside of the other face or between two edges, and each candidate
+    /// is compared with the tolerance through squared integer quantities, with no square root or division.
+    /// </summary>
+    public static bool GapWithin(IfcVector3 a0, IfcVector3 a1, IfcVector3 a2, IfcVector3 b0, IfcVector3 b1, IfcVector3 b2,
+        double tolerance)
+    {
+        var v = ToIntegers([a0.X, a0.Y, a0.Z, a1.X, a1.Y, a1.Z, a2.X, a2.Y, a2.Z,
+            b0.X, b0.Y, b0.Z, b1.X, b1.Y, b1.Z, b2.X, b2.Y, b2.Z, tolerance]);
+        if (v is null || v[18].Sign < 0) return false;
+        BigVec[] a = [Vec(v, 0), Vec(v, 3), Vec(v, 6)];
+        BigVec[] b = [Vec(v, 9), Vec(v, 12), Vec(v, 15)];
+        var t2 = v[18] * v[18];
+
+        for (int i = 0; i < 3; i++)
+        {
+            if (VertexFaceWithin(a[i], b[0], b[1], b[2], t2) || VertexFaceWithin(b[i], a[0], a[1], a[2], t2)) return true;
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++)
+            {
+                if (SegmentsWithin(a[i], a[(i + 1) % 3], b[j], b[(j + 1) % 3], t2)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool VertexFaceWithin(BigVec p, BigVec t0, BigVec t1, BigVec t2, BigInteger tolerance2)
+    {
+        var n = BigVec.Cross(t1 - t0, t2 - t0);
+        var nn = BigVec.Dot(n, n);
+        if (nn.IsZero) return false;
+        if (BigVec.Dot(BigVec.Cross(t1 - t0, n), p - t0).Sign > 0
+            || BigVec.Dot(BigVec.Cross(t2 - t1, n), p - t1).Sign > 0
+            || BigVec.Dot(BigVec.Cross(t0 - t2, n), p - t2).Sign > 0)
+        {
+            return false;
+        }
+        var offset = BigVec.Dot(n, p - t0);
+        return offset * offset <= tolerance2 * nn;
+    }
+
+    private static bool SegmentsWithin(BigVec p1, BigVec q1, BigVec p2, BigVec q2, BigInteger tolerance2)
+    {
+        if (PointSegmentWithin(p1, p2, q2, tolerance2) || PointSegmentWithin(q1, p2, q2, tolerance2)
+            || PointSegmentWithin(p2, p1, q1, tolerance2) || PointSegmentWithin(q2, p1, q1, tolerance2))
+        {
+            return true;
+        }
+
+        var d1 = q1 - p1;
+        var d2 = q2 - p2;
+        var n = BigVec.Cross(d1, d2);
+        var nn = BigVec.Dot(n, n);
+        if (nn.IsZero) return false;
+        var r = p2 - p1;
+        var s = BigVec.Dot(BigVec.Cross(r, d2), n);
+        var t = BigVec.Dot(BigVec.Cross(r, d1), n);
+        if (s.Sign < 0 || s > nn || t.Sign < 0 || t > nn) return false;
+        var offset = BigVec.Dot(r, n);
+        return offset * offset <= tolerance2 * nn;
+    }
+
+    private static bool PointSegmentWithin(BigVec p, BigVec a, BigVec b, BigInteger tolerance2)
+    {
+        var d = b - a;
+        var w = p - a;
+        var dd = BigVec.Dot(d, d);
+        var t = BigVec.Dot(w, d);
+        if (dd.IsZero || t.Sign <= 0) return BigVec.Dot(w, w) <= tolerance2;
+        if (t >= dd)
+        {
+            var e = p - b;
+            return BigVec.Dot(e, e) <= tolerance2;
+        }
+        var c = BigVec.Cross(d, w);
+        return BigVec.Dot(c, c) <= tolerance2 * dd;
+    }
+
+    private static BigVec Vec(BigInteger[] v, int i) => new(v[i], v[i + 1], v[i + 2]);
+
+    /// <summary>(Q·dp - P·dq) / (dp - dq), the point of the segment where a quantity that is dp at P and dq at Q is zero.</summary>
+    private static IfcVector3 Weighted(BigVec p, BigVec q, BigInteger dp, BigInteger dq, int scale)
+    {
+        var den = dp - dq;
+        if (den.IsZero) return new IfcVector3(ToDouble(p.X, 1, scale), ToDouble(p.Y, 1, scale), ToDouble(p.Z, 1, scale));
+        return new IfcVector3(
+            ToDouble(q.X * dp - p.X * dq, den, scale),
+            ToDouble(q.Y * dp - p.Y * dq, den, scale),
+            ToDouble(q.Z * dp - p.Z * dq, den, scale));
+    }
+
+    /// <summary>num / den × 2^scale as a double, within one unit in the last place.</summary>
+    private static double ToDouble(BigInteger num, BigInteger den, int scale)
+    {
+        if (num.IsZero) return 0;
+        int sign = num.Sign * den.Sign;
+        num = BigInteger.Abs(num);
+        den = BigInteger.Abs(den);
+        int shift = 64 - (int)(num.GetBitLength() - den.GetBitLength());
+        var quotient = shift >= 0 ? (num << shift) / den : num / (den << -shift);
+        return sign * Math.ScaleB((double)quotient, scale - shift);
+    }
+
+    /// <summary>A vector of integers, for the exact tests.</summary>
+    private readonly record struct BigVec(BigInteger X, BigInteger Y, BigInteger Z)
+    {
+        public static BigVec operator -(BigVec a, BigVec b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+
+        public static BigInteger Dot(BigVec a, BigVec b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+        public static BigVec Cross(BigVec a, BigVec b) =>
+            new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+
+        public (BigInteger U, BigInteger V) Project(int drop) => drop switch
+        {
+            0 => (Y, Z),
+            1 => (Z, X),
+            _ => (X, Y),
+        };
+    }
+
     /// <summary>n · (p - a), computed from the coordinates of p and a without first rounding their difference.</summary>
     public static double Offset(IfcVector3 n, IfcVector3 p, IfcVector3 a) =>
         Dot([n.X, n.Y, n.Z, n.X, n.Y, n.Z], [p.X, p.Y, p.Z, -a.X, -a.Y, -a.Z]);
@@ -174,8 +369,11 @@ internal static class RobustGeometry
     /// The values as integers on one scale: each double is an integer times a power of two, and all are multiplied by
     /// the power of two that makes the smallest of those powers one. Null when a value is not finite.
     /// </summary>
-    private static BigInteger[]? ToIntegers(ReadOnlySpan<double> values)
+    private static BigInteger[]? ToIntegers(ReadOnlySpan<double> values) => ToIntegers(values, out _);
+
+    private static BigInteger[]? ToIntegers(ReadOnlySpan<double> values, out int scale)
     {
+        scale = 0;
         Span<long> mantissas = stackalloc long[values.Length];
         Span<int> exponents = stackalloc int[values.Length];
         int minExponent = int.MaxValue;
@@ -194,6 +392,8 @@ internal static class RobustGeometry
             if (mantissa != 0) minExponent = Math.Min(minExponent, exponent);
         }
 
+        if (minExponent == int.MaxValue) minExponent = 0;
+        scale = minExponent;
         var result = new BigInteger[values.Length];
         for (int i = 0; i < values.Length; i++)
             result[i] = mantissas[i] == 0 ? BigInteger.Zero : new BigInteger(mantissas[i]) << (exponents[i] - minExponent);

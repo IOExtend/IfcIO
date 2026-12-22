@@ -225,6 +225,55 @@ public sealed class ClearanceGapTests
     }
 
     [Fact]
+    public void AGapEqualToTheTolerance_Counts_AndOneStepBelowItDoesNot()
+    {
+        // The lowest vertex of b is exactly 0.001 above the inside of a.
+        IfcVector3[] a = [V(0, 0, 0), V(0.1, 0, 0), V(0, 0.7, 0)];
+        IfcVector3[] b = [V(0.03, 0.13, 0.001), V(0.04, 0.13, 0.01), V(0.03, 0.14, 0.01)];
+
+        foreach (var (x, y) in new[] { (a, b), (b, a) })
+        {
+            Assert.Single(Clearance(Model(x, y), 0.001));
+            Assert.Empty(Clearance(Model(x, y), Math.BitDecrement(0.001)));
+        }
+    }
+
+    [Theory]
+    [InlineData(18014398509481984.0, 0.5)] // 2^54
+    [InlineData(4194304.0, 2.3283064365386963e-10)] // 2^22 and 2^-32
+    public void ACrossingFarFromItsEdgeEnds_GivesAPointOnBoth(double m, double x)
+    {
+        // A long edge of a passes through b, which lies in the plane X = x; they share the segment from (x, 0, 0) to
+        // (x, 1, 0).
+        IfcVector3[] a = [V(-m, 0, 0), V(m, 0, 0), V(0, 2, 0)];
+        IfcVector3[] b = [V(x, -1, -1), V(x, 1, -1), V(x, 1, 1)];
+
+        foreach (var (p, q) in new[] { (a, b), (b, a) })
+        {
+            var (point, gap) = IfcClashDetector.TriangleGap(p[0], p[1], p[2], q[0], q[1], q[2]);
+            Assert.Equal(0.0, gap);
+            Assert.Equal(x, point.X);
+            Assert.Equal(0.0, point.Z);
+            Assert.InRange(point.Y, 0.0, 1.0);
+        }
+    }
+
+    [Fact]
+    public void ATinyGap_IsNotRoundedToContact()
+    {
+        // b's closest vertex is h above a's face, so the gap is h / sqrt(2); its square would underflow.
+        double h = 1e-170;
+        IfcVector3[] a = [V(0, 0, 0), V(2, 0, 0), V(1, 1, -1)];
+        IfcVector3[] b = [V(1, h, 0), V(1, -0.5, 1), V(1, 1, -0.5)];
+
+        foreach (var (x, y) in new[] { (a, b), (b, a) })
+        {
+            Assert.Equal(h / Math.Sqrt(2), IfcClashDetector.TriangleGap(x[0], x[1], x[2], y[0], y[1], y[2]).Distance, h * 1e-12);
+            Assert.Empty(Clearance(Model(x, y), 0.0));
+        }
+    }
+
+    [Fact]
     public void Duplicates_RejectAVertexThatIsNotANumber()
     {
         var model = IfcModel.Create("Model", IfcSchema.Ifc4);
@@ -241,6 +290,20 @@ public sealed class ClearanceGapTests
         }
 
         Assert.Empty(model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = 0 }).Clashes);
+    }
+
+    [Fact]
+    public void Duplicates_CompareAVertexWithTheToleranceExactly()
+    {
+        // The moved vertex is within 0.11942252718813147 of the origin, though its rounded distance is above it.
+        double tolerance = 0.11942252718813147;
+        var moved = Model([V(0, 0, 0), V(1, 0, 0), V(0, 1, 0)], [V(0.0562, 0.0819, 0.0663), V(1, 0, 0), V(0, 1, 0)]);
+
+        IfcClashResult[] Duplicates(double t) =>
+            [.. moved.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = t }).Clashes];
+
+        Assert.Single(Duplicates(tolerance));
+        Assert.Empty(Duplicates(Math.BitDecrement(tolerance)));
     }
 
     [Fact]

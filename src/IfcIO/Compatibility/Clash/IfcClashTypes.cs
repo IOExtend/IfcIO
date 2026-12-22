@@ -12,8 +12,20 @@ namespace IfcIO.Clash;
 /// </summary>
 public enum IfcClashType
 {
+    /// <summary>Triangles of the two elements intersect. <see cref="IfcClashResult.Distance"/> is negative.</summary>
     Hard,
+
+    /// <summary>
+    /// The surfaces of the two elements are at most <see cref="IfcClashOptions.Tolerance"/> apart.
+    /// <see cref="IfcClashResult.Distance"/> is the gap, zero for touching or intersecting surfaces, and
+    /// <see cref="IfcClashResult.ClashPoint"/> is the midpoint of the gap.
+    /// </summary>
     Clearance,
+
+    /// <summary>
+    /// The two elements have the same mesh: the same triangles, indexed in the same order, with each vertex at most
+    /// <see cref="IfcClashOptions.Tolerance"/> from its counterpart. <see cref="IfcClashResult.Distance"/> is zero.
+    /// </summary>
     Duplicates,
 }
 
@@ -22,7 +34,10 @@ public enum IfcClashType
 /// </summary>
 public sealed class IfcClashOptions
 {
-    /// <summary>Tolerance / clearance threshold in meters (default: 0.001m = 1mm).</summary>
+    /// <summary>
+    /// Tolerance in meters (default: 0.001m = 1mm). For <see cref="IfcClashType.Clearance"/> it is the largest gap
+    /// reported, and for <see cref="IfcClashType.Duplicates"/> the largest distance between matching vertices.
+    /// </summary>
     public double Tolerance { get; set; } = 0.001;
 
     /// <summary>Type of clash detection to perform.</summary>
@@ -58,7 +73,18 @@ public sealed class IfcClashResult
     public string? Description { get; set; }
 
     public override string ToString() =>
-        $"[{ClashType}] {ElementA.Name} (#{ElementA.Id}) vs {ElementB.Name} (#{ElementB.Id}) at {ClashPoint} (Penetration: {Distance:F3}m)";
+        $"[{ClashType}] {ElementA.Name} (#{ElementA.Id}) vs {ElementB.Name} (#{ElementB.Id}) at {ClashPoint} ({DistanceText(CultureInfo.CurrentCulture)})";
+
+    /// <summary>
+    /// The distance as the clash type means it: a penetration depth, a gap, or nothing for a duplicate, with the number
+    /// formatted by <paramref name="provider"/>.
+    /// </summary>
+    internal string DistanceText(IFormatProvider provider) => ClashType switch
+    {
+        IfcClashType.Clearance => string.Create(provider, $"Gap: {Distance:F3}m"),
+        IfcClashType.Duplicates => "Duplicate",
+        _ => string.Create(provider, $"Penetration: {Distance:F3}m"),
+    };
 }
 
 /// <summary>
@@ -218,7 +244,7 @@ public sealed class IfcClashReport
             if (!string.IsNullOrEmpty(group.Description)) sb.AppendLine(group.Description);
             foreach (var c in group.Clashes.Take(10))
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $" - {c.ElementA.Name} vs {c.ElementB.Name} (Penetration: {c.Distance:F3}m)");
+                sb.AppendLine(CultureInfo.InvariantCulture, $" - {c.ElementA.Name} vs {c.ElementB.Name} ({c.DistanceText(CultureInfo.InvariantCulture)})");
             }
 
             var topic = new BcfTopic(title, sb.ToString().TrimEnd(), topicType: "Clash", priority: "High")
@@ -253,8 +279,14 @@ public sealed class IfcClashReport
         foreach (var clash in Clashes)
         {
             string title = string.Create(CultureInfo.InvariantCulture, $"[Clash] {clash.ElementA.Name} vs {clash.ElementB.Name}");
+            string measure = clash.ClashType switch
+            {
+                IfcClashType.Clearance => string.Create(CultureInfo.InvariantCulture, $"Gap: {clash.Distance:F3} m"),
+                IfcClashType.Duplicates => "Duplicate geometry",
+                _ => string.Create(CultureInfo.InvariantCulture, $"Penetration depth: {clash.Distance:F3} m"),
+            };
             string desc = string.Create(CultureInfo.InvariantCulture,
-                $"Geometric conflict between {clash.ElementA.IfcType} '{clash.ElementA.Name}' (#{clash.ElementA.Id}) and {clash.ElementB.IfcType} '{clash.ElementB.Name}' (#{clash.ElementB.Id}). Penetration depth: {clash.Distance:F3} m.");
+                $"Geometric conflict between {clash.ElementA.IfcType} '{clash.ElementA.Name}' (#{clash.ElementA.Id}) and {clash.ElementB.IfcType} '{clash.ElementB.Name}' (#{clash.ElementB.Id}). {measure}.");
 
             var topic = new BcfTopic(title, desc, topicType: "Clash", priority: "High")
             {

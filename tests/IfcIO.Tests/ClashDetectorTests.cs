@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using IfcIO.Clash;
 using IfcIO.Geometry;
@@ -203,5 +204,102 @@ public sealed class ClashDetectorTests
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
+    }
+    [Fact]
+    public void DetectClashes_Clearance_ReportsTheGapBetweenNearbyElements()
+    {
+        var modelA = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        modelA.AddExtrudedRectangle("Beam", 2.0, 0.2, 0.3, position: new IfcVector3(0, 0, 0));
+        var modelB = IfcModel.Create("Services", IfcSchema.Ifc4);
+        modelB.AddExtrudedRectangle("Duct", 2.0, 0.2, 0.3, position: new IfcVector3(0, 0.25, 0));
+
+        var report = modelA.DetectClashes(modelB, new IfcClashOptions { ClashType = IfcClashType.Clearance, Tolerance = 0.1 });
+
+        var clash = Assert.Single(report.Clashes);
+        Assert.Equal(IfcClashType.Clearance, clash.ClashType);
+        Assert.Equal(0.05, clash.Distance, 9);
+        Assert.Equal(0.125, clash.ClashPoint.Y, 9);
+        Assert.Contains(string.Create(CultureInfo.CurrentCulture, $"Gap: {0.05:F3}m"), clash.ToString());
+    }
+
+    [Fact]
+    public void DetectClashes_Clearance_IgnoresGapsLargerThanTheTolerance()
+    {
+        var modelA = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        modelA.AddExtrudedRectangle("Beam", 2.0, 0.2, 0.3, position: new IfcVector3(0, 0, 0));
+        var modelB = IfcModel.Create("Services", IfcSchema.Ifc4);
+        modelB.AddExtrudedRectangle("Duct", 2.0, 0.2, 0.3, position: new IfcVector3(0, 0.25, 0));
+
+        var report = modelA.DetectClashes(modelB, new IfcClashOptions { ClashType = IfcClashType.Clearance, Tolerance = 0.04 });
+
+        Assert.Empty(report.Clashes);
+    }
+
+    [Fact]
+    public void DetectClashes_Clearance_MeasuresTheGapBetweenCrossingEdges()
+    {
+        // Two bars cross 2 cm apart. No vertex of either is near the other's faces: the gap lies between two edges.
+        var modelA = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        modelA.AddExtrudedRectangle("Beam", 2.0, 0.2, 0.1, position: new IfcVector3(0, 0, 0));
+        var modelB = IfcModel.Create("Services", IfcSchema.Ifc4);
+        modelB.AddExtrudedRectangle("Pipe", 0.2, 2.0, 0.1, position: new IfcVector3(0, 0, 0.12));
+
+        var report = modelA.DetectClashes(modelB, new IfcClashOptions { ClashType = IfcClashType.Clearance, Tolerance = 0.05 });
+
+        var clash = Assert.Single(report.Clashes);
+        Assert.Equal(0.02, clash.Distance, 9);
+        Assert.Equal(0.11, clash.ClashPoint.Z, 9);
+    }
+
+    [Fact]
+    public void DetectClashes_Clearance_ReportsIntersectingElementsWithZeroGap()
+    {
+        var model = IfcModel.Create("Model", IfcSchema.Ifc4);
+        model.AddExtrudedRectangle("Wall", 6.0, 0.4, 3.0, position: new IfcVector3(0, 0, 0), ifcType: "IFCWALL");
+        model.AddExtrudedRectangle("Duct", 0.6, 2.0, 0.5, position: new IfcVector3(0, 0, 1.2), ifcType: "IFCFLOWSEGMENT");
+
+        var report = model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Clearance, Tolerance = 0.01 });
+
+        var clash = Assert.Single(report.Clashes);
+        Assert.Equal(0.0, clash.Distance);
+    }
+
+    [Fact]
+    public void DetectClashes_Duplicates_FindsCopiesWithinTheTolerance()
+    {
+        var model = IfcModel.Create("Model", IfcSchema.Ifc4);
+        model.AddExtrudedRectangle("Column", 0.4, 0.4, 3.0, position: new IfcVector3(1, 1, 0), ifcType: "IFCCOLUMN");
+        model.AddExtrudedRectangle("Column copy", 0.4, 0.4, 3.0, position: new IfcVector3(1.0004, 1, 0), ifcType: "IFCCOLUMN");
+        // Overlaps both columns but has other geometry: a hard clash, not a duplicate.
+        model.AddExtrudedRectangle("Beam", 2.0, 0.2, 0.3, position: new IfcVector3(1, 1, 2), ifcType: "IFCBEAM");
+
+        var report = model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = 0.001 });
+
+        var clash = Assert.Single(report.Clashes);
+        Assert.Equal(IfcClashType.Duplicates, clash.ClashType);
+        Assert.Equal(["Column", "Column copy"], new[] { clash.ElementA.Name, clash.ElementB.Name });
+        Assert.Equal(0.0, clash.Distance);
+        Assert.Equal(1.0, clash.ClashPoint.X, 9);
+        Assert.Contains("(Duplicate)", clash.ToString());
+    }
+
+    [Fact]
+    public void DetectClashes_Duplicates_IgnoresCopiesMovedBeyondTheTolerance()
+    {
+        var modelA = IfcModel.Create("Architecture", IfcSchema.Ifc4);
+        modelA.AddExtrudedRectangle("Column", 0.4, 0.4, 3.0, position: new IfcVector3(1, 1, 0));
+        var modelB = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        modelB.AddExtrudedRectangle("Column", 0.4, 0.4, 3.0, position: new IfcVector3(1.01, 1, 0));
+
+        Assert.Empty(modelA.DetectClashes(modelB, new IfcClashOptions { ClashType = IfcClashType.Duplicates }).Clashes);
+        Assert.Single(modelA.DetectClashes(modelB, new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = 0.02 }).Clashes);
+    }
+
+    [Fact]
+    public void DetectClashes_RejectsAnUndefinedClashType()
+    {
+        var model = IfcModel.Create("Model", IfcSchema.Ifc4);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.DetectClashes(new IfcClashOptions { ClashType = (IfcClashType)7 }));
     }
 }

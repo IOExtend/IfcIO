@@ -70,17 +70,10 @@ internal static class ClashReference
                     continue;
                 }
 
-                // Narrow phase: triangle-to-triangle intersection test
-                if (CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance))
+                // Narrow phase
+                if (NarrowPhase(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
                 {
-                    report.Clashes.Add(new IfcClashResult
-                    {
-                        ElementA = elemA,
-                        ElementB = elemB,
-                        ClashPoint = clashPoint,
-                        Distance = distance,
-                        ClashType = options.ClashType,
-                    });
+                    report.Clashes.Add(clash);
                 }
             }
         }
@@ -143,16 +136,9 @@ internal static class ClashReference
                     continue;
                 }
 
-                if (CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance))
+                if (NarrowPhase(elemA, meshA, elemB, meshB, options.ClashType, tol) is { } clash)
                 {
-                    report.Clashes.Add(new IfcClashResult
-                    {
-                        ElementA = elemA,
-                        ElementB = elemB,
-                        ClashPoint = clashPoint,
-                        Distance = distance,
-                        ClashType = options.ClashType,
-                    });
+                    report.Clashes.Add(clash);
                 }
             }
         }
@@ -160,6 +146,29 @@ internal static class ClashReference
         sw.Stop();
         report.Elapsed = sw.Elapsed;
         return report;
+    }
+
+    /// <summary>
+    /// The narrow phase of one pair. A hard clash uses the brute-force triangle test below. <c>Clearance</c> and
+    /// <c>Duplicates</c> use the detector's own test, which <c>IfcClashDetectorTests</c> covers: this class checks the
+    /// broad phase, which only decides which pairs reach that test.
+    /// </summary>
+    private static IfcClashResult? NarrowPhase(IfcElement elemA, IfcMesh meshA, IfcElement elemB, IfcMesh meshB,
+        IfcClashType type, double tolerance)
+    {
+        if (type != IfcClashType.Hard)
+            return IfcClashDetector.TestPair(elemA, meshA, elemB, meshB, type, tolerance, new MeshTriangleIndexCache());
+
+        return CheckMeshIntersection(meshA, meshB, out var clashPoint, out double distance)
+            ? new IfcClashResult
+            {
+                ElementA = elemA,
+                ElementB = elemB,
+                ClashPoint = clashPoint,
+                Distance = distance,
+                ClashType = type,
+            }
+            : null;
     }
 
     /// <summary>Brute-force copy of <see cref="IfcClashDetector.CheckMeshIntersection"/>.</summary>

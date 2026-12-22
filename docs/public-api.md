@@ -230,11 +230,14 @@ of circular hollow profiles as unsupported.
 
 | Type | Description |
 |---|---|
-| `IfcClashDetector` | Finds candidate element pairs by querying an AABB tree of the element bounding boxes, then tests triangles for intersection. |
+| `IfcClashDetector` | Finds candidate element pairs by querying an AABB tree of the element bounding boxes, then tests their triangles: for intersection (`Hard`), for a gap up to the tolerance (`Clearance`), or for the same mesh (`Duplicates`). |
 | `IfcDiffEngine` | Revision comparison engine detecting added, deleted, and modified IFC elements and geometry shifts. |
 | `IfcValidator` | Runs the implemented model validation rules and structural checks on parsed STEP records. It is not a complete IFC schema conformance validator. |
 | `BcfZipExporter` | Reads and writes buildingSMART BCF 2.1 issue archives. |
 | `BcfArchive` | Bidirectional BCF 2.1 archive container for reading, querying, editing, and saving `.bcfzip` files. |
+
+`Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
+it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
 
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 

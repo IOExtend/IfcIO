@@ -62,7 +62,13 @@ public sealed partial class IfcModel
             // A filleted section may match the other end only without the added outline points.
             bool differentAngleTangents = startProfile is IfcLShapeProfileDef startAngle &&
                 endProfile is IfcLShapeProfileDef endAngle && startAngle.FilletTangentLimits != endAngle.FilletTangentLimits;
-            if ((start.Count != end.Count || differentAngleTangents) && (HasFillet(startProfile) || HasFillet(endProfile)))
+            bool startChannelFillet = startProfile is IfcUShapeProfileDef { EffectiveFilletRadius: > 0 };
+            bool endChannelFillet = endProfile is IfcUShapeProfileDef { EffectiveFilletRadius: > 0 };
+            bool differentChannelTangents = (startChannelFillet || endChannelFillet) &&
+                (!startChannelFillet || !endChannelFillet ||
+                 ((IfcUShapeProfileDef)startProfile).FilletTangentMask != ((IfcUShapeProfileDef)endProfile).FilletTangentMask);
+            if ((start.Count != end.Count || differentAngleTangents || differentChannelTangents) &&
+                (HasFillet(startProfile) || HasFillet(endProfile)))
             {
                 var sharpStart = TaperedProfileRing(startProfile, startRotation, sharpFillets: true);
                 var sharpEnd = TaperedProfileRing(endProfile, endRotation, sharpFillets: true);
@@ -72,6 +78,8 @@ public sealed partial class IfcModel
                     ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
                         $"{item.Type} #{item.Id}: partially supported, section fillets are meshed as sharp corners because the start and end outlines do not match."));
                 }
+                else if (differentChannelTangents && start.Count == end.Count)
+                    return RejectGeometryItem(ctx, item, "the U-section fillet outlines do not correspond");
             }
         }
 
@@ -227,7 +235,8 @@ public sealed partial class IfcModel
     }
 
     private static bool HasFillet(IfcProfileDef profile) =>
-        profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 } or IfcLShapeProfileDef { EffectiveFilletRadius: > 0 };
+        profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 } or IfcLShapeProfileDef { EffectiveFilletRadius: > 0 }
+            or IfcUShapeProfileDef { EffectiveFilletRadius: > 0 };
 
     private static List<IfcVector3> TaperedProfileRing(IfcProfileDef profile, IfcTransform rotation, bool sharpFillets = false)
     {
@@ -235,6 +244,7 @@ public sealed partial class IfcModel
         {
             IfcIShapeProfileDef ishape => ishape.GetSharpBoundaryPoints(),
             IfcLShapeProfileDef lshape => lshape.GetSharpBoundaryPoints(),
+            IfcUShapeProfileDef ushape => ushape.GetSharpBoundaryPoints(),
             _ => profile.GetBoundaryPoints(TaperedProfileSegments),
         } : profile.GetBoundaryPoints(TaperedProfileSegments);
         var boundary = points.Select(rotation.Apply).ToArray();

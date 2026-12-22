@@ -2769,8 +2769,9 @@ public sealed partial class IfcModel
 
             // EdgeRadius and FlangeSlope exist in both schemas, CentreOfGravityInX only in IFC2x3.
             string centreOfGravity = ifc2x3 ? ",$" : "";
+            double? filletRadius = ushape.FilletRadius is double radius && double.IsFinite(radius) ? radius : null;
             return w.Add("IFCUSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(centre, ushape.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(ushape.Depth)},{StepWriter.RealRoundTrip(ushape.FlangeWidth)},{StepWriter.RealRoundTrip(ushape.WebThickness)},{StepWriter.RealRoundTrip(ushape.FlangeThickness)},{Fillet(ushape.FilletRadius)},$,${centreOfGravity}");
+                $".AREA.,{StepWriter.Str(ushape.ProfileName)},{Placement(centre, ushape.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(ushape.Depth)},{StepWriter.RealRoundTrip(ushape.FlangeWidth)},{StepWriter.RealRoundTrip(ushape.WebThickness)},{StepWriter.RealRoundTrip(ushape.FlangeThickness)},{Fillet(filletRadius, roundTrip: true)},$,${centreOfGravity}");
         }
 
         if (profile is IfcZShapeProfileDef zed)
@@ -4188,10 +4189,14 @@ public sealed partial class IfcModel
             double angle = Math.Atan2(placement.X.Y, placement.X.X);
             var webPosition = pos2d - IfcUShapeProfileDef.CentreOffset(flangeWidth, angle);
             rotation = IfcTransform.Identity;
-            return new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, webPosition, pName)
+            var section = new IfcUShapeProfileDef(depth, flangeWidth, webThickness, flangeThickness, filletRadius, webPosition, pName)
             {
                 RotationRadians = angle,
             };
+            if (!section.HasValidFillet)
+                ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{profEnt.Type} #{profEnt.Id}: partially supported, the fillet radius does not fit between the web and flanges, so the section has sharp corners."));
+            return section;
         }
 
         if (profEnt.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

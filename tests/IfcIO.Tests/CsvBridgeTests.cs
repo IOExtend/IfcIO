@@ -205,6 +205,7 @@ public class CsvBridgeTests
     [InlineData("Id;Pset.Note\r\n1;\"new\r\nvalue\"\r\n2;\"never closed\r\n", 4)]
     [InlineData("Id;Pset.Note\r1;new\r2;\"never closed\r", 3)]
     [InlineData("Id;Pset.Note\n1;new\n2;\"quote missing\n1;\"a;b\"\n", 3)]
+    [InlineData("Id;Pset.Note\n1;\"not closed", 2)]
     public void ImportCsv_MalformedQuotedField_ThrowsAndLeavesModelUnchanged(string csv, int line)
     {
         var (model, psets) = CreateWalls(2);
@@ -258,6 +259,8 @@ public class CsvBridgeTests
     [Theory]
     [InlineData("")]
     [InlineData("\nId;Pset.Note\n1;new\n")]
+    [InlineData("\n1;\"not closed")]
+    [InlineData("\r\n1;\"not closed")]
     public void ImportCsv_WithoutHeaderLine_ImportsNothing(string csv)
     {
         var (model, psets) = CreateWalls(1);

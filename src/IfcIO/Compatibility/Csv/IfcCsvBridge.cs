@@ -101,10 +101,10 @@ public static class IfcCsvBridge
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(reader);
 
-        var records = ParseCsv(reader.ReadToEnd(), delimiter);
-        if (records.Count == 0 || records[0].Count == 0) return (0, 0);
+        using var records = ReadRecords(reader, delimiter).GetEnumerator();
+        if (!records.MoveNext() || records.Current.Count == 0) return (0, 0);
 
-        var headers = records[0];
+        var headers = records.Current;
         int idCol = headers.FindIndex(h => h.Equals("Id", StringComparison.OrdinalIgnoreCase));
         int guidCol = headers.FindIndex(h => h.Equals("GlobalId", StringComparison.OrdinalIgnoreCase));
 
@@ -147,11 +147,13 @@ public static class IfcCsvBridge
             elementsById[e.Id] = e;
         }
 
+        var stagedUpdates = new List<(IfcElement Element, string? PsetName, string PropName, object Value)>();
         int elementsUpdated = 0;
         int propsUpdated = 0;
 
-        foreach (var fields in records.Skip(1))
+        while (records.MoveNext())
         {
+            var fields = records.Current;
             if (fields.Count == 0) continue; // Blank line
 
             IfcElement? targetElem = null;
@@ -175,12 +177,18 @@ public static class IfcCsvBridge
                 if (string.IsNullOrEmpty(rawVal)) continue;
 
                 object typedVal = ParseTypedValue(rawVal);
-                SetElementProperty(targetElem, psetName, propName, typedVal);
+                stagedUpdates.Add((targetElem, psetName, propName, typedVal));
                 elemModified = true;
                 propsUpdated++;
             }
 
             if (elemModified) elementsUpdated++;
+        }
+
+        // Apply the updates only after the whole input was read without error.
+        foreach (var (element, psetName, propName, value) in stagedUpdates)
+        {
+            SetElementProperty(element, psetName, propName, value);
         }
 
         return (elementsUpdated, propsUpdated);
@@ -290,19 +298,47 @@ public static class IfcCsvBridge
         return value;
     }
 
-    // Splits the input into records of fields; a blank line gives a record without fields. A line break ends
+    // Reads the input record by record; a blank line gives a record without fields. A line break ends
     // a record only outside quotes. A quote opens a quoted field only at the start of a field (white space may
     // precede it). Anywhere else it is an ordinary character, so that it cannot swallow the following rows.
-    private static List<List<string>> ParseCsv(string text, string delimiter)
+    private static IEnumerable<List<string>> ReadRecords(TextReader reader, string delimiter)
     {
-        var records = new List<List<string>>();
+        var input = new CharReader(reader);
         var fields = new List<string>();
         var cur = new StringBuilder();
         bool insideQuotes = false;
         bool atFieldStart = true;
         bool closedMultiLine = false; // The current field had a quoted part with a line break
-        int quoteStart = 0;
-        int recordStart = 0;
+        bool quoteHadLineBreak = false;
+        bool lastWasCr = false;
+        int line = 1;
+        int quoteStartLine = 0;
+        bool recordHasChars = false;
+        bool recordIsWhiteSpace = true;
+
+        void AdvanceLine(char c)
+        {
+            if (c == '\r')
+            {
+                line++;
+                lastWasCr = true;
+            }
+            else if (c == '\n')
+            {
+                if (!lastWasCr) line++;
+                lastWasCr = false;
+            }
+            else
+            {
+                lastWasCr = false;
+            }
+        }
+
+        void MarkRecordChar(char c)
+        {
+            recordHasChars = true;
+            if (!char.IsWhiteSpace(c)) recordIsWhiteSpace = false;
+        }
 
         void EndField()
         {
@@ -312,72 +348,143 @@ public static class IfcCsvBridge
             closedMultiLine = false;
         }
 
-        void EndRecord(int end)
+        while (true)
         {
-            EndField();
-            records.Add(text.AsSpan(recordStart, end - recordStart).IsWhiteSpace() ? [] : fields);
-            fields = [];
-        }
+            int next = input.Peek();
+            if (next < 0) break;
+            char c = (char)next;
 
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
             if (insideQuotes)
             {
+                input.Read();
+                MarkRecordChar(c);
                 if (c != '"')
                 {
+                    if (c is '\r' or '\n') quoteHadLineBreak = true;
                     cur.Append(c);
                 }
-                else if (i + 1 < text.Length && text[i + 1] == '"')
+                else if (input.Peek() == '"')
                 {
+                    input.Read();
+                    MarkRecordChar('"');
                     cur.Append('"');
-                    i++;
                 }
                 else
                 {
                     insideQuotes = false;
-                    closedMultiLine = text.AsSpan(quoteStart, i - quoteStart).IndexOfAny('\r', '\n') >= 0;
+                    closedMultiLine = quoteHadLineBreak;
                 }
+                AdvanceLine(c);
+                continue;
             }
-            else if (c == '"' && atFieldStart)
+
+            if (c == '"' && atFieldStart)
             {
+                input.Read();
+                MarkRecordChar(c);
                 insideQuotes = true;
                 atFieldStart = false;
-                quoteStart = i;
+                quoteHadLineBreak = false;
+                quoteStartLine = line;
+                AdvanceLine(c);
+                continue;
             }
-            else if (text.AsSpan(i).StartsWith(delimiter.AsSpan(), StringComparison.Ordinal))
+
+            if (delimiter.Length > 0 && c == delimiter[0] && DelimiterAt(input, delimiter))
             {
                 EndField();
-                i += delimiter.Length - 1;
-            }
-            else if (c is '\r' or '\n')
-            {
-                EndRecord(i);
-                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
-                recordStart = i + 1;
-            }
-            else
-            {
-                bool isWhiteSpace = char.IsWhiteSpace(c);
-                if (closedMultiLine && !isWhiteSpace)
+                foreach (char d in delimiter)
                 {
-                    // Most likely a quote is missing and the field has taken in the following rows.
-                    throw QuotedFieldError(text, quoteStart, "has a line break and text after its closing quote");
+                    input.Read();
+                    MarkRecordChar(d);
+                    AdvanceLine(d);
                 }
-                atFieldStart &= isWhiteSpace;
-                cur.Append(c);
+                continue;
             }
+
+            if (c is '\r' or '\n')
+            {
+                input.Read();
+                AdvanceLine(c);
+                if (c == '\r' && input.Peek() == '\n')
+                {
+                    input.Read();
+                    AdvanceLine('\n');
+                }
+                EndField();
+                List<string> record = recordIsWhiteSpace ? [] : fields;
+                fields = new List<string>();
+                recordHasChars = false;
+                recordIsWhiteSpace = true;
+                yield return record;
+                continue;
+            }
+
+            input.Read();
+            MarkRecordChar(c);
+            bool isWhiteSpace = char.IsWhiteSpace(c);
+            if (closedMultiLine && !isWhiteSpace)
+            {
+                // Most likely a quote is missing and the field has taken in the following rows.
+                throw QuotedFieldError(quoteStartLine, "has a line break and text after its closing quote");
+            }
+            atFieldStart &= isWhiteSpace;
+            cur.Append(c);
+            AdvanceLine(c);
         }
 
-        if (insideQuotes) throw QuotedFieldError(text, quoteStart, "is never closed");
-        if (recordStart < text.Length) EndRecord(text.Length); // The last line has no line break
-
-        return records;
+        if (insideQuotes) throw QuotedFieldError(quoteStartLine, "is never closed");
+        if (recordHasChars)
+        {
+            EndField();
+            List<string> record = recordIsWhiteSpace ? [] : fields;
+            yield return record;
+        }
     }
 
-    private static FormatException QuotedFieldError(string text, int quoteStart, string problem)
+    private static bool DelimiterAt(CharReader input, string delimiter)
     {
-        int line = 1 + text[..quoteStart].Replace("\r\n", "\n", StringComparison.Ordinal).Count(c => c is '\r' or '\n');
+        for (int i = 0; i < delimiter.Length; i++)
+        {
+            if (input.Peek(i) != delimiter[i]) return false;
+        }
+        return true;
+    }
+
+    private static FormatException QuotedFieldError(int line, string problem)
+    {
         return new FormatException($"The CSV quoted field that starts on line {line} {problem}.");
+    }
+
+    private sealed class CharReader(TextReader reader)
+    {
+        private char[] _buffer = new char[4096];
+        private int _pos;
+        private int _len;
+
+        public int Peek(int offset = 0)
+        {
+            while (_len - _pos <= offset)
+            {
+                if (_pos > 0)
+                {
+                    Array.Copy(_buffer, _pos, _buffer, 0, _len - _pos);
+                    _len -= _pos;
+                    _pos = 0;
+                }
+                if (_len == _buffer.Length) Array.Resize(ref _buffer, _buffer.Length * 2);
+                int read = reader.Read(_buffer, _len, _buffer.Length - _len);
+                if (read == 0) return -1;
+                _len += read;
+            }
+            return _buffer[_pos + offset];
+        }
+
+        public int Read()
+        {
+            int c = Peek();
+            if (c >= 0) _pos++;
+            return c;
+        }
     }
 }

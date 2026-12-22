@@ -274,7 +274,21 @@ public sealed class ClearanceGapTests
     }
 
     [Fact]
-    public void Duplicates_RejectAVertexThatIsNotANumber()
+    public void UnlimitedClearance_RequiresAMeasurableGap()
+    {
+        IfcVector3[] a = [V(0, 0, 0), V(1, 0, 0), V(0, 1, 0)];
+        IfcVector3[] b = [V(0, 0, 1), V(1, 0, 1), V(0, 1, 1)];
+        var model = Model(a, b);
+
+        Assert.Equal(1, Assert.Single(Clearance(model, double.PositiveInfinity)).Distance);
+        b[1] = V(1, double.NaN, 1);
+        Assert.Empty(Clearance(model, double.PositiveInfinity));
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(double.PositiveInfinity)]
+    public void Duplicates_RejectAVertexThatIsNotANumber(double tolerance)
     {
         var model = IfcModel.Create("Model", IfcSchema.Ifc4);
         var storey = model.AddStorey("Level 1", 0);
@@ -289,7 +303,7 @@ public sealed class ClearanceGapTests
             model.AddElement(new IfcElement { Id = 0, Name = "E", IfcType = "IFCWALL", Mesh = mesh }, storey);
         }
 
-        Assert.Empty(model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = 0 }).Clashes);
+        Assert.Empty(model.DetectClashes(new IfcClashOptions { ClashType = IfcClashType.Duplicates, Tolerance = tolerance }).Clashes);
     }
 
     [Fact]
@@ -304,6 +318,7 @@ public sealed class ClearanceGapTests
 
         Assert.Single(Duplicates(tolerance));
         Assert.Empty(Duplicates(Math.BitDecrement(tolerance)));
+        Assert.Single(Duplicates(double.PositiveInfinity));
     }
 
     [Fact]

@@ -173,7 +173,7 @@ public static class IfcClashDetector
             case IfcClashType.Clearance:
                 // Touching or crossing surfaces have a gap of zero, at a point on both of them.
                 var (midpoint, gap) = MinimumGap(meshA, meshB, tolerance, triangleBoxes ?? new TriangleBoxCache());
-                return gap <= tolerance ? Result(midpoint, gap) : null;
+                return double.IsFinite(gap) && gap <= tolerance ? Result(midpoint, gap) : null;
 
             case IfcClashType.Duplicates:
                 return AreDuplicates(meshA, meshB, tolerance) ? Result(Center(meshA.BoundingBox), 0.0) : null;
@@ -703,6 +703,9 @@ public static class IfcClashDetector
         {
             if (meshA.Indices[i] != meshB.Indices[i]) return false;
         }
+
+        if (double.IsPositiveInfinity(tolerance))
+            return meshA.Vertices.All(IsFinite) && meshB.Vertices.All(IsFinite);
 
         for (int i = 0; i < meshA.Vertices.Count; i++)
         {

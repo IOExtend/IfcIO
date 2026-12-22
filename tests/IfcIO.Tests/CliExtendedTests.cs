@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using IfcIO.Bcf;
 using IfcIO.Cli;
@@ -40,8 +41,10 @@ public class CliExtendedTests
     {
         string ifcPath = CreateModelWithScheduleAndCost();
         string csvPath = Path.Combine(Path.GetTempPath(), $"schedule_{Guid.NewGuid():N}.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             int code = Program.Main(["schedule", ifcPath, "--sim-date", "2026-02-15", "--export-csv", csvPath]);
             Assert.Equal(0, code);
             Assert.True(File.Exists(csvPath));
@@ -54,6 +57,7 @@ public class CliExtendedTests
         }
         finally
         {
+            CultureInfo.CurrentCulture = originalCulture;
             if (File.Exists(ifcPath)) File.Delete(ifcPath);
             if (File.Exists(csvPath)) File.Delete(csvPath);
         }
@@ -64,8 +68,10 @@ public class CliExtendedTests
     {
         string ifcPath = CreateModelWithScheduleAndCost();
         string csvPath = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             int code = Program.Main(["cost", ifcPath, "--export-csv", csvPath]);
             Assert.Equal(0, code);
             Assert.True(File.Exists(csvPath));
@@ -78,6 +84,7 @@ public class CliExtendedTests
         }
         finally
         {
+            CultureInfo.CurrentCulture = originalCulture;
             if (File.Exists(ifcPath)) File.Delete(ifcPath);
             if (File.Exists(csvPath)) File.Delete(csvPath);
         }
@@ -105,8 +112,10 @@ public class CliExtendedTests
         string ifcPath = Path.Combine(Path.GetTempPath(), $"special_{Guid.NewGuid():N}.ifc");
         string schedulePath = Path.ChangeExtension(ifcPath, ".schedule.csv");
         string costPath = Path.ChangeExtension(ifcPath, ".cost.csv");
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             model.Save(ifcPath);
             Assert.Equal(0, Program.Main(["schedule", ifcPath, "--export-csv", schedulePath]));
             Assert.Equal(0, Program.Main(["cost", ifcPath, "--export-csv", costPath]));
@@ -128,6 +137,7 @@ public class CliExtendedTests
         }
         finally
         {
+            CultureInfo.CurrentCulture = originalCulture;
             if (File.Exists(ifcPath)) File.Delete(ifcPath);
             if (File.Exists(schedulePath)) File.Delete(schedulePath);
             if (File.Exists(costPath)) File.Delete(costPath);

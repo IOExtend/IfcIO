@@ -114,6 +114,10 @@ public static class IfcQuantityCalculator
                 iShape.WebThickness * (iShape.OverallDepth - 2 * iShape.FlangeThickness) +
                 (4 - Math.PI) * filletRadius * filletRadius;
 
+        if (profile is IfcLShapeProfileDef { EffectiveFilletRadius: > 0 and var rootRadius } angle)
+            return angle.Thickness * (angle.Width + angle.Depth - angle.Thickness) +
+                (1 - Math.PI / 4) * rootRadius * rootRadius;
+
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions
                 ? asymmetric.BottomFlangeWidth * asymmetric.BottomFlangeThickness +
@@ -198,6 +202,9 @@ public static class IfcQuantityCalculator
         if (profile is IfcIShapeProfileDef { EffectiveFilletRadius: > 0 and var filletRadius } iShape)
             return 2 * (iShape.OverallDepth + 2 * iShape.OverallWidth - iShape.WebThickness) -
                 (8 - 2 * Math.PI) * filletRadius;
+
+        if (profile is IfcLShapeProfileDef { EffectiveFilletRadius: > 0 and var rootRadius } angle)
+            return 2 * (angle.Width + angle.Depth) - (2 - Math.PI / 2) * rootRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
             return asymmetric.HasValidDimensions

@@ -1023,6 +1023,24 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
     /// <summary>Outer corner of the angle, where the backs of the two legs meet, in the swept solid's XY plane.</summary>
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
 
+    private double LengthTolerance => 1e-9 * Math.Max(Math.Abs(Width), Math.Abs(Depth));
+    private double MaxFilletRadius => Math.Min(Width, Depth) - Thickness;
+
+    internal bool HasValidFillet => FilletRadius is null or 0 ||
+        (double.IsFinite(FilletRadius.Value) && FilletRadius.Value > 0 &&
+         FilletRadius.Value <= MaxFilletRadius + LengthTolerance);
+
+    // A radius within rounding noise is a sharp corner, otherwise the arc collapses to sub-tolerance segments.
+    internal double EffectiveFilletRadius =>
+        FilletRadius is double radius && HasValidFillet && radius > LengthTolerance
+            ? Math.Max(0, Math.Min(radius, MaxFilletRadius))
+            : 0;
+
+    // At a limiting radius the horizontal or vertical straight inner leg disappears.
+    internal (bool Width, bool Depth) FilletTangentLimits =>
+        (EffectiveFilletRadius > 0 && Width - (Thickness + EffectiveFilletRadius) <= LengthTolerance,
+         EffectiveFilletRadius > 0 && Depth - (Thickness + EffectiveFilletRadius) <= LengthTolerance);
+
     public IfcLShapeProfileDef() { }
 
     public IfcLShapeProfileDef(
@@ -1045,6 +1063,36 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
     internal static IfcVector3 CentreOffset(double width, double depth) => new(width * 0.5, depth * 0.5, 0);
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        double r = EffectiveFilletRadius;
+        if (r <= 0) return GetSharpBoundaryPoints();
+        double t = Thickness, centre = t + r;
+        int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        var points = new List<IfcVector3>(6 + perCorner);
+        void Add(double x, double y)
+        {
+            var point = new IfcVector3(Position.X + x, Position.Y + y, 0);
+            if (points.Count == 0 || point != points[^1]) points.Add(point);
+        }
+
+        // The counterclockwise boundary turns clockwise around the concave root fillet.
+        Add(0, 0);
+        Add(Width, 0);
+        Add(Width, t);
+        var limits = FilletTangentLimits;
+        Add(limits.Width ? Width : centre, t);
+        for (int i = 1; i < perCorner; i++)
+        {
+            var (sin, cos) = double.SinCosPi(0.5 * i / perCorner);
+            Add(centre - r * sin, centre - r * cos);
+        }
+        Add(t, limits.Depth ? Depth : centre);
+        Add(t, Depth);
+        Add(0, Depth);
+        return points;
+    }
+
+    internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
     {
         double px = Position.X;
         double py = Position.Y;

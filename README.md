@@ -255,7 +255,9 @@ without fillets is also meshed with sharp corners and reported.
 
 `IfcLShapeProfileDef.Position` locates the outer corner of the angle. IFC2x3 and IFC4 read and write convert
 between this corner and the section's bounding-box centre, and a placement rotation turns the angle about that
-centre. The mesh uses a sharp-cornered approximation for fillet and edge radii and leg slope. The
+centre. The root fillet is included in mesh geometry and analytic section quantities; edge radii and leg slope
+remain approximated. A root radius that does not fit keeps sharp corners and is reported. Tapered angles
+whose fillet outlines do not match use the sharp outlines when those match. The
 [legacy import option](docs/public-api.md#core-model--hierarchy) preserves the geometry of older IfcIO L-sections.
 
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children

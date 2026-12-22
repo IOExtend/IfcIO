@@ -84,6 +84,60 @@ public sealed class TaperedExtrusionTests
         Assert.Empty(model.GeometryImportWarnings);
     }
 
+    [Theory]
+    [InlineData("0.01", "$")]
+    [InlineData("$", "0.01")]
+    [InlineData("0.01", "0.09")]
+    public void Open_AnglesWithDifferentFilletOutlinesUseSharpCorners(string startFillet, string endFillet)
+    {
+        var body = new StepBody();
+        int start = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.1,0.01,{startFillet},$,$)");
+        int end = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.1,0.01,{endFillet},$,$)");
+        var model = Open(body, start, end, depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(12, mesh.Vertices.Count);
+        Assert.Equal(20, mesh.TriangleCount);
+        AssertClosed(mesh);
+        Assert.Equal(2 * 0.01 * (0.15 + 0.1 - 0.01), SignedVolume(mesh), 9);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.StartsWith("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.Ordinal));
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    [Fact]
+    public void Open_AnglesWithEqualPointCountsButDifferentLimitingLegsUseSharpCorners()
+    {
+        var body = new StepBody();
+        int start = body.Add("IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.1,0.01,0.09,$,$)");
+        int end = body.Add("IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.1,0.15,0.01,0.09,$,$)");
+        var model = Open(body, start, end, depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(12, mesh.Vertices.Count);
+        AssertClosed(mesh);
+        Assert.Equal(2 * 0.01 * (0.15 + 0.1 - 0.01), SignedVolume(mesh), 9);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.StartsWith("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.Ordinal));
+        Assert.Empty(model.SkippedRepresentationItems);
+    }
+
+    [Fact]
+    public void Open_AnglesWithMatchingFilletOutlinesKeepTheirFillets()
+    {
+        var body = new StepBody();
+        int start = body.Add("IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.1,0.01,0.01,$,$)");
+        int end = body.Add("IFCLSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.1,0.01,0.02,$,$)");
+        var model = Open(body, start, end, depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(20, mesh.Vertices.Count);
+        AssertClosed(mesh);
+        Assert.True(SignedVolume(mesh) > 2 * 0.01 * (0.15 + 0.1 - 0.01));
+        Assert.Empty(model.GeometryImportWarnings);
+    }
+
     [Fact]
     public void Open_NarrowsTheEndCapAndLeavesTheStartCapUntouched()
     {

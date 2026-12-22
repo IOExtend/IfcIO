@@ -2617,10 +2617,10 @@ public sealed partial class IfcModel
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
-        string Fillet(double? radius)
+        string Fillet(double? radius, bool roundTrip = false)
         {
             if (radius is not double value || ifc2x3 && value == 0) return "$";
-            string formatted = StepWriter.Real(value);
+            string formatted = roundTrip ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
             return value > 0 && formatted == "0."
                 ? value.ToString("0.0##############E+0", CultureInfo.InvariantCulture)
                 : formatted;
@@ -2756,8 +2756,10 @@ public sealed partial class IfcModel
             // CentreOfGravityInX/Y are present only in IFC2x3.
             string centre = ifc2x3 ? ",$,$" : "";
             var origin = lshape.Position + IfcLShapeProfileDef.CentreOffset(lshape.Width, lshape.Depth);
+            // Match I-sections: keep finite invalid radii for validation, omit non-finite values that STEP cannot hold.
+            double? filletRadius = lshape.FilletRadius is double radius && double.IsFinite(radius) ? radius : null;
             return w.Add("IFCLSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(filletRadius, roundTrip: true)},$,${centre}");
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
@@ -4169,7 +4171,11 @@ public sealed partial class IfcModel
             // Standard IFC rotates about the centre. Legacy IfcIO placements and rotations use the corner.
             var corner = ctx.LegacyIfcIoLShapePositionIsCorner ? pos2d
                 : pos2d - IfcLShapeProfileDef.CentreOffset(width, depth);
-            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
+            var lshape = new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
+            if (!lshape.HasValidFillet)
+                ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{profEnt.Type} #{profEnt.Id}: partially supported, the fillet radius does not fit between the legs, so the section has sharp corners."));
+            return lshape;
         }
 
         if (profEnt.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

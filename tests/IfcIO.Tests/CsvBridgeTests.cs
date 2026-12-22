@@ -337,6 +337,30 @@ public class CsvBridgeTests
         Assert.Equal(expected, psets[0].GetValue("Note"));
     }
 
+    [Fact]
+    public void ImportCsv_UpdatesDistinctElementsThatCompareEqual()
+    {
+        var model = IfcModel.Create("CSV Records Test", IfcSchema.Ifc4);
+        var storey = model.AddStorey("Level 1", 0.0);
+        var first = new SourceElement(42) { Id = 1, Name = "First", GlobalId = "G1" };
+        var second = new SourceElement(42) { Id = 2, Name = "Second", GlobalId = "G2" };
+        storey.Elements.Add(first);
+        storey.Elements.Add(second);
+
+        using var reader = new StringReader("GlobalId;Pset.Note\nG1;first\nG2;second\n");
+        Assert.Equal((2, 2), model.ImportCsv(reader, ";"));
+        Assert.Equal("first", Assert.Single(first.PropertySets).GetValue("Note"));
+        Assert.Equal("second", Assert.Single(second.PropertySets).GetValue("Note"));
+    }
+
+    private sealed class SourceElement(int sourceId) : IfcElement
+    {
+        private int SourceId { get; } = sourceId;
+
+        public override bool Equals(object? obj) => obj is SourceElement other && SourceId == other.SourceId;
+        public override int GetHashCode() => SourceId;
+    }
+
     private static (IfcModel Model, IfcPropertySet[] Psets) CreateWalls(int count)
     {
         var model = IfcModel.Create("CSV Records Test", IfcSchema.Ifc4);

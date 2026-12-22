@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace IfcIO.Model;
@@ -148,7 +149,7 @@ public static class IfcCsvBridge
         }
 
         // Only the first and the last value of each cell target are kept, so repeated rows do not add to memory.
-        var stagedByCell = new Dictionary<(IfcElement Element, int Column), StagedUpdate>();
+        var stagedByCell = new Dictionary<(IfcElement Element, int Column), StagedUpdate>(CellComparer.Instance);
         var stagedUpdates = new List<StagedUpdate>(); // In the order of the first write
         int elementsUpdated = 0;
         int propsUpdated = 0;
@@ -208,6 +209,17 @@ public static class IfcCsvBridge
         }
 
         return (elementsUpdated, propsUpdated);
+    }
+
+    private sealed class CellComparer : IEqualityComparer<(IfcElement Element, int Column)>
+    {
+        public static CellComparer Instance { get; } = new();
+
+        public bool Equals((IfcElement Element, int Column) x, (IfcElement Element, int Column) y) =>
+            ReferenceEquals(x.Element, y.Element) && x.Column == y.Column;
+
+        public int GetHashCode((IfcElement Element, int Column) cell) =>
+            HashCode.Combine(RuntimeHelpers.GetHashCode(cell.Element), cell.Column);
     }
 
     private sealed class StagedUpdate(IfcElement element, string? psetName, string propName, object firstValue)

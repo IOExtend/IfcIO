@@ -56,6 +56,11 @@ public sealed partial class IfcModel
                 return RejectGeometryItem(ctx, item, "the end swept area is not a supported profile");
             if (startProfile.HasVoids || endProfile.HasVoids)
                 return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+            bool startTeeFillet = startProfile is IfcTShapeProfileDef { EffectiveFilletRadius: > 0 };
+            bool endTeeFillet = endProfile is IfcTShapeProfileDef { EffectiveFilletRadius: > 0 };
+            if ((startTeeFillet || endTeeFillet) && (!startTeeFillet || !endTeeFillet ||
+                ((IfcTShapeProfileDef)startProfile).FilletTangentMask != ((IfcTShapeProfileDef)endProfile).FilletTangentMask))
+                return RejectGeometryItem(ctx, item, "the T-section fillet outlines do not correspond");
             start = TaperedProfileRing(startProfile, startRotation);
             end = TaperedProfileRing(endProfile, endRotation);
 

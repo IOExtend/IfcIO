@@ -214,8 +214,10 @@ Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 it
 - Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
   `UNION` with a half-space is not evaluated.
 
-Ordinary extrusions of sharp, untapered `IfcTShapeProfileDef` sections retain the web, flange and section
-placement. Sections with nonzero fillets, edge radii or slopes are not imported by this path.
+Ordinary extrusions of untapered `IfcTShapeProfileDef` sections retain the web, flange, section placement
+and both web-to-flange root fillets. Section area and perimeter include the fillets analytically.
+Sections with an unfitting root radius, nonzero edge radii or slopes are not imported by this path.
+Independent tapered T-sections with root fillets require corresponding tangent limits.
 
 Sharp, untapered `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
 the web and profile placement in IFC2x3 and IFC4. In IFC2x3 an omitted top flange thickness inherits

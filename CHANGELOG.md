@@ -15,6 +15,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- T-section profiles preserve both root fillets in IFC2x3 and IFC4, including mesh and analytic section quantities.
+  Nonzero edge radii and slopes remain unsupported.
+
 - L-angle profiles now mesh the root fillet and calculate analytic area and perimeter. As for symmetric I-sections,
   an unfitting radius or mismatched tapered fillet outlines use sharp corners and report the approximation.
 

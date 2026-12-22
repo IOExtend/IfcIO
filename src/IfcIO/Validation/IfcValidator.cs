@@ -591,13 +591,13 @@ public static class IfcValidator
                 });
             }
         }
-        else if (profile is IfcTShapeProfileDef tee && (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidCentre))
+        else if (profile is IfcTShapeProfileDef tee && (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidCentre || !tee.HasValidFillet))
         {
             issues.Add(new IfcValidationIssue
             {
                 RuleId = "IFC_PROFILE_DIMENSIONS",
                 Severity = IfcIssueSeverity.Error,
-                Message = "T-profile dimensions and placement must be finite, and each thickness must be positive and smaller than its corresponding overall dimension.",
+                Message = "T-profile dimensions and placement must be finite, each thickness must be positive and smaller than its corresponding overall dimension, and the root fillet must fit.",
                 EntityName = entityName
             });
         }

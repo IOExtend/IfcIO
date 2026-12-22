@@ -18,6 +18,10 @@ All notable changes to the `IfcIO` library are documented in this file.
 - L-angle profiles now mesh the root fillet and calculate analytic area and perimeter. As for symmetric I-sections,
   an unfitting radius or mismatched tapered fillet outlines use sharp corners and report the approximation.
 
+- U-section profiles mesh both inner fillets and calculate their section quantities analytically, preserving
+  the radius at round-trip precision. Invalid or incompatible tapered fillets retain matching sharp geometry
+  when possible and are reported.
+
 - Symmetric I-section profiles now include the four web-to-flange fillets in the mesh and analytic section quantities.
   A radius that does not fit, or a tapered extrusion whose end outlines match only without fillets, keeps sharp
   corners and is reported in `IfcModel.GeometryImportWarnings`.

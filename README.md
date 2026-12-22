@@ -235,7 +235,10 @@ the extrusion is represented parametrically. Nonzero corner fillets and revoluti
 
 `IfcUShapeProfileDef.Position` locates the midpoint of the back of the web, and `RotationRadians` rotates
 about that point. IFC2x3 and IFC4 read and write convert between this anchor and the section's bounding-box
-centre and preserve the planar rotation. The mesh uses a sharp-sided approximation for radius and slope.
+centre and preserve the planar rotation. Both inner web-to-flange fillets are meshed and their area
+and perimeter are included analytically. A radius that does not fit keeps a sharp section and is
+reported; a tapered section with incompatible fillet outlines uses matching sharp outlines when possible.
+Edge radii and flange slope still use a sharp-sided approximation.
 
 `IfcDerivedProfileDef` can transform a sharp, untapered U-section with a 2D operator, including
 mirroring and unequal scale factors. The derived section is exported as an equivalent closed

@@ -42,7 +42,7 @@ public static class IfcCsvBridge
         // 1. Header row
         var header = new List<string> { "Id", "GlobalId", "Type", "Name", "Storey" };
         header.AddRange(props);
-        writer.WriteLine(string.Join(delimiter, header.Select(EscapeCsv)));
+        writer.WriteLine(string.Join(delimiter, header.Select(h => EscapeCsv(h, delimiter))));
 
         // 2. Data rows
         foreach (var storey in model.Storeys)
@@ -63,7 +63,7 @@ public static class IfcCsvBridge
                     row.Add(GetPropertyValue(elem, propKey));
                 }
 
-                writer.WriteLine(string.Join(delimiter, row.Select(EscapeCsv)));
+                writer.WriteLine(string.Join(delimiter, row.Select(v => EscapeCsv(v, delimiter))));
             }
         }
     }
@@ -87,7 +87,12 @@ public static class IfcCsvBridge
 
     /// <summary>
     /// Imports tabular CSV properties from a <see cref="TextReader"/> into matching model elements.
+    /// A quoted field may hold line breaks and the delimiter. The whole input is read before the model is changed.
     /// </summary>
+    /// <exception cref="FormatException">
+    /// The header has no 'GlobalId' or 'Id' column, a quoted field is never closed, or a quoted field with a line
+    /// break has text after its closing quote. The model is not changed.
+    /// </exception>
     public static (int ElementsUpdated, int PropertiesUpdated) Import(
         IfcModel model,
         TextReader reader,
@@ -96,10 +101,10 @@ public static class IfcCsvBridge
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(reader);
 
-        string? headerLine = reader.ReadLine();
-        if (string.IsNullOrWhiteSpace(headerLine)) return (0, 0);
+        var records = ParseCsv(reader.ReadToEnd(), delimiter);
+        if (records.Count == 0 || records[0].Count == 0) return (0, 0);
 
-        var headers = ParseCsvLine(headerLine, delimiter);
+        var headers = records[0];
         int idCol = headers.FindIndex(h => h.Equals("Id", StringComparison.OrdinalIgnoreCase));
         int guidCol = headers.FindIndex(h => h.Equals("GlobalId", StringComparison.OrdinalIgnoreCase));
 
@@ -144,12 +149,10 @@ public static class IfcCsvBridge
 
         int elementsUpdated = 0;
         int propsUpdated = 0;
-        string? line;
 
-        while ((line = reader.ReadLine()) is not null)
+        foreach (var fields in records.Skip(1))
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var fields = ParseCsvLine(line, delimiter);
+            if (fields.Count == 0) continue; // Blank line
 
             IfcElement? targetElem = null;
             if (guidCol >= 0 && guidCol < fields.Count && !string.IsNullOrEmpty(fields[guidCol]))
@@ -273,50 +276,108 @@ public static class IfcCsvBridge
         return raw;
     }
 
-    private static string EscapeCsv(string value)
+    private static string EscapeCsv(string value, string delimiter)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
-        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
+
+        // Searching value + delimiter also finds a delimiter such as "||" that starts at the end of the value.
+        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r')
+            || (!string.IsNullOrEmpty(delimiter)
+                && (value + delimiter).IndexOf(delimiter, StringComparison.Ordinal) < value.Length))
         {
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
         return value;
     }
 
-    private static List<string> ParseCsvLine(string line, string delimiter)
+    // Splits the input into records of fields; a blank line gives a record without fields. A line break ends
+    // a record only outside quotes. A quote opens a quoted field only at the start of a field (white space may
+    // precede it). Anywhere else it is an ordinary character, so that it cannot swallow the following rows.
+    private static List<List<string>> ParseCsv(string text, string delimiter)
     {
-        var result = new List<string>();
-        bool insideQuotes = false;
+        var records = new List<List<string>>();
+        var fields = new List<string>();
         var cur = new StringBuilder();
+        bool insideQuotes = false;
+        bool atFieldStart = true;
+        bool closedMultiLine = false; // The current field had a quoted part with a line break
+        int quoteStart = 0;
+        int recordStart = 0;
 
-        for (int i = 0; i < line.Length; i++)
+        void EndField()
         {
-            char c = line[i];
-            if (c == '"')
+            fields.Add(cur.ToString());
+            cur.Clear();
+            atFieldStart = true;
+            closedMultiLine = false;
+        }
+
+        void EndRecord(int end)
+        {
+            EndField();
+            records.Add(text.AsSpan(recordStart, end - recordStart).IsWhiteSpace() ? [] : fields);
+            fields = [];
+        }
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (insideQuotes)
             {
-                if (insideQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                if (c != '"')
+                {
+                    cur.Append(c);
+                }
+                else if (i + 1 < text.Length && text[i + 1] == '"')
                 {
                     cur.Append('"');
                     i++;
                 }
                 else
                 {
-                    insideQuotes = !insideQuotes;
+                    insideQuotes = false;
+                    closedMultiLine = text.AsSpan(quoteStart, i - quoteStart).IndexOfAny('\r', '\n') >= 0;
                 }
             }
-            else if (!insideQuotes && line.AsSpan(i).StartsWith(delimiter.AsSpan(), StringComparison.Ordinal))
+            else if (c == '"' && atFieldStart)
             {
-                result.Add(cur.ToString());
-                cur.Clear();
+                insideQuotes = true;
+                atFieldStart = false;
+                quoteStart = i;
+            }
+            else if (text.AsSpan(i).StartsWith(delimiter.AsSpan(), StringComparison.Ordinal))
+            {
+                EndField();
                 i += delimiter.Length - 1;
+            }
+            else if (c is '\r' or '\n')
+            {
+                EndRecord(i);
+                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                recordStart = i + 1;
             }
             else
             {
+                bool isWhiteSpace = char.IsWhiteSpace(c);
+                if (closedMultiLine && !isWhiteSpace)
+                {
+                    // Most likely a quote is missing and the field has taken in the following rows.
+                    throw QuotedFieldError(text, quoteStart, "has a line break and text after its closing quote");
+                }
+                atFieldStart &= isWhiteSpace;
                 cur.Append(c);
             }
         }
 
-        result.Add(cur.ToString());
-        return result;
+        if (insideQuotes) throw QuotedFieldError(text, quoteStart, "is never closed");
+        if (recordStart < text.Length) EndRecord(text.Length); // The last line has no line break
+
+        return records;
+    }
+
+    private static FormatException QuotedFieldError(string text, int quoteStart, string problem)
+    {
+        int line = 1 + text[..quoteStart].Replace("\r\n", "\n", StringComparison.Ordinal).Count(c => c is '\r' or '\n');
+        return new FormatException($"The CSV quoted field that starts on line {line} {problem}.");
     }
 }

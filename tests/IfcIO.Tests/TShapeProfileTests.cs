@@ -49,12 +49,11 @@ public class TShapeProfileTests
     }
 
     [Theory]
-    [InlineData("0.25,$,$,$,$")]
     [InlineData("$,0.25,$,$,$")]
     [InlineData("$,$,0.25,$,$")]
     [InlineData("$,$,$,0.1,$")]
     [InlineData("$,$,$,$,0.1")]
-    public void Open_TaperOrRadiusIsReportedWithoutASimplifiedFalseTee(string optionalParameters)
+    public void Open_TaperOrEdgeRadiusIsReportedWithoutASimplifiedFalseTee(string optionalParameters)
     {
         var model = IfcModel.Create("Unsupported tee", IfcSchema.Ifc4);
         var element = model.AddExtrudedRectangle("Tee", 8, 6, 3);
@@ -65,6 +64,103 @@ public class TShapeProfileTests
         var reopened = IfcModel.Open(new StringReader(step));
         Assert.Null(Assert.Single(reopened.AllElements).Mesh);
         Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RootFilletsRoundTripAndRetainAnalyticQuantities(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Filleted tee", schema);
+        var element = model.AddExtrudedRectangle("Tee", 8, 6, 3);
+        element.Solid!.Profile = new IfcTShapeProfileDef(6, 8, 2, 1, new(2, -3, 0), "Tee", Math.PI / 2)
+        {
+            FilletRadius = 1.25,
+        };
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var actual = Assert.Single(reopened.AllElements);
+        var section = Assert.IsType<IfcTShapeProfileDef>(actual.Solid!.Profile);
+        Assert.Equal(1.25, section.FilletRadius);
+        Assert.Equal(Math.PI / 2, section.RotationRadians, 12);
+        Assert.Equal(new IfcVector3(2, -3, 0), section.Position);
+        double area = 18 + (2 - Math.PI / 2) * 1.25 * 1.25;
+        double perimeter = 28 - (4 - Math.PI) * 1.25;
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(section), 10);
+        Assert.Equal(perimeter, IfcQuantityCalculator.ComputeProfilePerimeter(section), 10);
+        var mesh = actual.Solid.ToMesh(512);
+        GeometryItemFile.AssertClosed(mesh);
+        GeometryItemFile.AssertBox(mesh, new(-1, -7, 0), new(5, 1, 3));
+        double chordAreaExcess = 1.25 * 1.25 * (Math.PI / 2 - 128 * Math.Sin(Math.PI / 256));
+        Assert.Equal((area + chordAreaExcess) * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        Assert.Empty(reopened.GeometryImportWarnings);
+    }
+
+    [Theory]
+    [InlineData(6, 8, 3)] // both flange tips reached
+    [InlineData(4, 10, 3)] // both web tips reached
+    [InlineData(4, 8, 3)] // both limits reached
+    public void LimitingRootFilletsKeepClosedGeometry(double depth, double width, double radius)
+    {
+        var profile = new IfcTShapeProfileDef(depth, width, 2, 1) { FilletRadius = radius };
+        var mesh = new IfcExtrudedAreaSolid(profile, 3).ToMesh(128);
+        Assert.True(mesh.TriangleCount > 28);
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(IfcQuantityCalculator.ComputeProfileArea(profile) * 3,
+            IfcQuantityCalculator.ComputeMeshVolume(mesh), tolerance: 0.02);
+    }
+
+    [Theory]
+    [InlineData(-0.5)]
+    [InlineData(4)]
+    public void OutOfRangeRootFilletsDoNotProduceFalseSharpSections(double radius)
+    {
+        var model = IfcModel.Create("Out of range tee", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Tee", 8, 6, 3);
+        var section = new IfcTShapeProfileDef(6, 8, 2, 1) { FilletRadius = radius };
+        element.Solid!.Profile = section;
+        Assert.Empty(section.GetBoundaryPoints());
+        Assert.Contains(IfcValidator.Validate(model).Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, null)]
+    [InlineData(IfcSchema.Ifc4, 0.0)]
+    public void ZeroRootRadiusIsWrittenAccordingToSchema(IfcSchema schema, double? expected)
+    {
+        var model = IfcModel.Create("Sharp tee", schema);
+        model.AddExtrudedRectangle("Tee", 8, 6, 3).Solid!.Profile =
+            new IfcTShapeProfileDef(6, 8, 2, 1) { FilletRadius = 0 };
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var element = Assert.Single(reopened.AllElements);
+        Assert.Equal(expected, Assert.IsType<IfcTShapeProfileDef>(element.Solid!.Profile).FilletRadius);
+        Assert.Equal(28, element.Mesh!.TriangleCount);
+    }
+
+    [Theory]
+    [InlineData(3, 4, 10, false)] // flange limit to web limit: same point count, different correspondence
+    [InlineData(3, 7, 8, true)]
+    public void TaperedFilletsRequireCorrespondingTangents(double endRadius, double endDepth, double endWidth, bool supported)
+    {
+        var body = new StepBody();
+        int start = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,6.,8.,2.,1.,3.,$,$,$,$)");
+        int end = body.Add($"IFCTSHAPEPROFILEDEF(.AREA.,$,$,{StepBody.Real(endDepth)},{StepBody.Real(endWidth)},2.,1.,{StepBody.Real(endRadius)},$,$,$,$)");
+        int item = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{start},$,#{body.Direction(0, 0, 1)},1.,#{end})");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", item);
+        var mesh = GeometryItemFile.Mesh(model);
+        if (supported)
+        {
+            Assert.NotNull(mesh);
+            GeometryItemFile.AssertClosed(mesh);
+            Assert.Empty(model.GeometryImportWarnings);
+        }
+        else
+        {
+            Assert.Null(mesh);
+            Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("fillet outlines do not correspond"));
+        }
     }
 
     [Theory]

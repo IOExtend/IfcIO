@@ -17,6 +17,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
+- `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or
+  a line break, as `ifcio export-csv` does, so such a name no longer breaks its row.
 
 ## [0.13.0] - 2026-12-19
 

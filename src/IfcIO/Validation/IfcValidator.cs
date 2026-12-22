@@ -694,6 +694,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+            else if (!lshape.HasValidFillet)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "L-Shape fillet radius must fit between the legs.",
+                    EntityName = entityName
+                });
+            }
         }
         else if (profile is IfcZShapeProfileDef zed && (!zed.HasValidDimensions || !zed.HasValidPlacement))
         {

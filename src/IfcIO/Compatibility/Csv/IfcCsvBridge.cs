@@ -406,7 +406,7 @@ public static class IfcCsvBridge
             {
                 input.Read();
                 AdvanceLine(c);
-                if (c == '\r' && input.Peek() == '\n')
+                if (c == '\r' && input.NextIsLineFeed())
                 {
                     input.Read();
                     AdvanceLine('\n');
@@ -417,6 +417,7 @@ public static class IfcCsvBridge
                 recordHasChars = false;
                 recordIsWhiteSpace = true;
                 yield return record;
+                input.ReadAhead = true; // The caller asks for more only after it has accepted the header
                 continue;
             }
 
@@ -462,6 +463,9 @@ public static class IfcCsvBridge
         private int _pos;
         private int _len;
 
+        // Off for the header: if the import stops there, the caller's reader has to be left right after it.
+        public bool ReadAhead { get; set; }
+
         public int Peek(int offset = 0)
         {
             while (_len - _pos <= offset)
@@ -473,12 +477,15 @@ public static class IfcCsvBridge
                     _pos = 0;
                 }
                 if (_len == _buffer.Length) Array.Resize(ref _buffer, _buffer.Length * 2);
-                int read = reader.Read(_buffer, _len, _buffer.Length - _len);
+                int read = reader.Read(_buffer, _len, ReadAhead ? _buffer.Length - _len : 1);
                 if (read == 0) return -1;
                 _len += read;
             }
             return _buffer[_pos + offset];
         }
+
+        // Without read-ahead, the character after a CR stays in the caller's reader unless it is the LF.
+        public bool NextIsLineFeed() => (ReadAhead || _pos < _len ? Peek() : reader.Peek()) == '\n';
 
         public int Read()
         {

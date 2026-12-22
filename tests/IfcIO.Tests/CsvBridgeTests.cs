@@ -271,6 +271,43 @@ public class CsvBridgeTests
         Assert.Equal("old", psets[0].GetValue("Note"));
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void ImportCsv_BlankFirstLine_LeavesReaderAtTheNextLine(string rowEnd)
+    {
+        string csv = string.Join(rowEnd, string.Empty, "Id;Pset.Note", "1;new", string.Empty);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+
+        foreach (TextReader reader in new TextReader[] { new StringReader(csv), new StreamReader(stream) })
+        {
+            var (model, psets) = CreateWalls(1);
+
+            Assert.Equal((0, 0), model.ImportCsv(reader, ";"));
+            Assert.Equal((1, 1), model.ImportCsv(reader, ";"));
+            Assert.Equal("new", psets[0].GetValue("Note"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Name;Pset.Note", ";", "\n")]
+    [InlineData("Name;Pset.Note", ";", "\r")]
+    [InlineData("\"Na\nme\";Pset.Note", ";", "\r\n")]
+    [InlineData("Name|", "||", "\n")] // The look-ahead for the delimiter reaches the line break
+    [InlineData("Name|", "||", "\r")]
+    [InlineData("Name|", "||", "\r\n")]
+    public void ImportCsv_RejectedHeader_ConsumesOnlyTheHeader(string header, string delimiter, string rowEnd)
+    {
+        var (model, _) = CreateWalls(1);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(header + rowEnd + "next" + rowEnd));
+        using var reader = new StreamReader(stream);
+
+        Assert.Throws<FormatException>(() => model.ImportCsv(reader, delimiter));
+
+        Assert.Equal("next", reader.ReadLine());
+    }
+
     private static (IfcModel Model, IfcPropertySet[] Psets) CreateWalls(int count)
     {
         var model = IfcModel.Create("CSV Records Test", IfcSchema.Ifc4);

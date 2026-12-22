@@ -760,6 +760,16 @@ public static class IfcValidator
                     EntityName = entityName
                 });
             }
+            else if (!ushape.HasValidFillet)
+            {
+                issues.Add(new IfcValidationIssue
+                {
+                    RuleId = "IFC_PROFILE_SECTION",
+                    Severity = IfcIssueSeverity.Error,
+                    Message = "U-Shape profile fillet radius must be finite and fit between the web and flanges.",
+                    EntityName = entityName
+                });
+            }
         }
     }
 

@@ -2756,8 +2756,10 @@ public sealed partial class IfcModel
             // CentreOfGravityInX/Y are present only in IFC2x3.
             string centre = ifc2x3 ? ",$,$" : "";
             var origin = lshape.Position + IfcLShapeProfileDef.CentreOffset(lshape.Width, lshape.Depth);
+            // Match I-sections: keep finite invalid radii for validation, omit non-finite values that STEP cannot hold.
+            double? filletRadius = lshape.FilletRadius is double radius && double.IsFinite(radius) ? radius : null;
             return w.Add("IFCLSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(lshape.FilletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(filletRadius)},$,${centre}");
         }
         if (profile is IfcUShapeProfileDef ushape)
         {
@@ -4169,7 +4171,11 @@ public sealed partial class IfcModel
             // Standard IFC rotates about the centre. Legacy IfcIO placements and rotations use the corner.
             var corner = ctx.LegacyIfcIoLShapePositionIsCorner ? pos2d
                 : pos2d - IfcLShapeProfileDef.CentreOffset(width, depth);
-            return new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
+            var lshape = new IfcLShapeProfileDef(depth, width, thickness, filletRadius, corner, pName);
+            if (!lshape.HasValidFillet)
+                ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{profEnt.Type} #{profEnt.Id}: partially supported, the fillet radius does not fit between the legs, so the section has sharp corners."));
+            return lshape;
         }
 
         if (profEnt.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

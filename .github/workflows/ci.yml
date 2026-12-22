@@ -42,6 +42,37 @@ jobs:
         path: artifacts/*.nupkg
         if-no-files-found: error
 
+  # Instrumentation makes the tests many times slower, so coverage does not run on the build-and-pack path.
+  coverage:
+    name: coverage (windows-latest)
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          8.0.x
+          10.0.x
+
+    - name: Test with coverage
+      run: dotnet test IfcIO.slnx -c Release --verbosity normal --collect "XPlat Code Coverage" --results-directory coverage
+
+    - name: Generate coverage report
+      run: |
+        dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.6.3
+        reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:coverage-report -reporttypes:"Html;MarkdownSummaryGithub;Cobertura"
+
+    - name: Upload coverage artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage
+        path: |
+          coverage-report/**
+          coverage/**/coverage.cobertura.xml
+        if-no-files-found: error
+
   build-linux:
     name: build (ubuntu-latest)
     runs-on: ubuntu-latest

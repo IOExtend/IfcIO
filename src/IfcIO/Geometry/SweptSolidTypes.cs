@@ -899,6 +899,11 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
     public double? FilletRadius { get; set; }
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
 
+    internal bool HasValidFillet => FilletRadius is null ||
+        (double.IsFinite(FilletRadius.Value) && FilletRadius.Value >= 0 &&
+         FilletRadius.Value <= (OverallWidth - WebThickness) * 0.5 &&
+         FilletRadius.Value <= OverallDepth * 0.5 - FlangeThickness);
+
     public IfcIShapeProfileDef() { }
 
     public IfcIShapeProfileDef(
@@ -927,6 +932,42 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         double tf = FlangeThickness;
         double px = Position.X;
         double py = Position.Y;
+
+        if (!HasValidFillet) return [];
+        if (FilletRadius is double r && r > 0)
+        {
+            int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+            double innerY = hH - tf;
+            var points = new List<IfcVector3>(12 + 4 * perCorner);
+            void Add(double x, double y)
+            {
+                var point = new IfcVector3(px + x, py + y, 0);
+                if (points.Count == 0 || point != points[^1]) points.Add(point);
+            }
+            void Fillet(double cx, double cy, int startQuarter)
+            {
+                for (int i = 0; i <= perCorner; i++)
+                {
+                    var (sin, cos) = double.SinCosPi((startQuarter + (double)i / perCorner) * 0.5);
+                    Add(cx + r * cos, cy + r * sin);
+                }
+            }
+
+            // The clockwise outline turns counterclockwise at each concave web/flange junction.
+            Add(-hB, hH);
+            Add(hB, hH);
+            Add(hB, innerY);
+            Fillet(hTw + r, innerY - r, 1);
+            Fillet(hTw + r, -innerY + r, 2);
+            Add(hB, -innerY);
+            Add(hB, -hH);
+            Add(-hB, -hH);
+            Add(-hB, -innerY);
+            Fillet(-hTw - r, -innerY + r, 3);
+            Fillet(-hTw - r, innerY - r, 0);
+            Add(-hB, innerY);
+            return points;
+        }
 
         return
         [

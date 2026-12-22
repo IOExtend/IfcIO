@@ -2617,10 +2617,10 @@ public sealed partial class IfcModel
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
-        string Fillet(double? radius)
+        string Fillet(double? radius, bool roundTrip = false)
         {
             if (radius is not double value || ifc2x3 && value == 0) return "$";
-            string formatted = StepWriter.Real(value);
+            string formatted = roundTrip ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
             return value > 0 && formatted == "0."
                 ? value.ToString("0.0##############E+0", CultureInfo.InvariantCulture)
                 : formatted;
@@ -2759,7 +2759,7 @@ public sealed partial class IfcModel
             // Match I-sections: keep finite invalid radii for validation, omit non-finite values that STEP cannot hold.
             double? filletRadius = lshape.FilletRadius is double radius && double.IsFinite(radius) ? radius : null;
             return w.Add("IFCLSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(filletRadius)},$,${centre}");
+                $".AREA.,{StepWriter.Str(lshape.ProfileName)},{Placement(origin, exactOffset: true)},{StepWriter.RealRoundTrip(lshape.Depth)},{StepWriter.RealRoundTrip(lshape.Width)},{StepWriter.RealRoundTrip(lshape.Thickness)},{Fillet(filletRadius, roundTrip: true)},$,${centre}");
         }
         if (profile is IfcUShapeProfileDef ushape)
         {

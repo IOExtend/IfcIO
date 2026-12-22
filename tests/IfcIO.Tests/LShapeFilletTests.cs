@@ -88,6 +88,23 @@ public class LShapeFilletTests
         Assert.Empty(restoredModel.GeometryImportWarnings);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void LimitingRadius_RoundTripsWithoutRoundingPastLimit(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Limiting angle", schema);
+        model.AddExtrudedRectangle("Angle", 1, 1, 1).Solid!.Profile =
+            new IfcLShapeProfileDef(0.2032, 0.1524, 0.0079375, 0.1444625);
+        var restoredModel = IfcModel.Open(new StringReader(model.ToStepString()));
+        var section = Assert.IsType<IfcLShapeProfileDef>(Assert.Single(restoredModel.AllElements).Solid!.Profile);
+        Assert.Equal(0.1444625, section.FilletRadius);
+        Assert.Empty(restoredModel.GeometryImportWarnings);
+        Assert.DoesNotContain(restoredModel.Validate().Issues, i => i.RuleId == "IFC_PROFILE_SECTION");
+        Assert.True(section.GetBoundaryPoints().Count > 6);
+        Assert.True(restoredModel.AllElements.Single().Mesh!.TriangleCount > 20);
+    }
+
     [Fact]
     public void NonFiniteRadius_IsReportedAndOmittedOnSave()
     {

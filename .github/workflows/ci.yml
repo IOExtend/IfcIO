@@ -26,8 +26,22 @@ jobs:
     - name: Build
       run: dotnet build IfcIO.slnx -c Release --no-restore /warnaserror
 
-    - name: Test
-      run: dotnet test IfcIO.slnx -c Release --no-build --verbosity normal
+    - name: Test with coverage
+      run: dotnet test IfcIO.slnx -c Release --no-build --verbosity normal --collect "XPlat Code Coverage" --results-directory coverage
+
+    - name: Generate coverage report
+      run: |
+        dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.6.3
+        reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:coverage-report -reporttypes:"Html;MarkdownSummaryGithub;Cobertura"
+
+    - name: Upload coverage artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage
+        path: |
+          coverage-report/**
+          coverage/**/coverage.cobertura.xml
+        if-no-files-found: error
 
     - name: Pack NuGet Packages
       run: dotnet pack IfcIO.slnx -c Release --no-build -o artifacts

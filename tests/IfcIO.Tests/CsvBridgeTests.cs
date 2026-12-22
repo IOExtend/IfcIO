@@ -308,6 +308,35 @@ public class CsvBridgeTests
         Assert.Equal("next", reader.ReadLine());
     }
 
+    [Fact]
+    public void ImportCsv_RepeatedRows_KeepTheFirstTypeAndOrderAndTheLastValue()
+    {
+        var (model, psets) = CreateWalls(1);
+        string csv = "Id;Pset.Count;Pset.Other;pset.other\n1;1;a;b\n1;2;c\n1;three\n";
+
+        var result = model.ImportCsv(new StringReader(csv), ";");
+
+        Assert.Equal((3, 6), result);
+        Assert.Equal(["Note", "Count", "Other"], psets[0].Properties.Select(p => p.Name));
+        Assert.Equal("IfcInteger", psets[0].Properties[1].Type);
+        Assert.Equal("three", psets[0].GetValue("Count"));
+        Assert.Equal("c", psets[0].GetValue("Other"));
+    }
+
+    [Theory]
+    [InlineData("1;a\n2;b\n1;c\n", "c")]
+    [InlineData("1;a\n1;b\n2;c\n", "c")]
+    [InlineData("2;a\n1;b\n2;c\n1;d\n", "d")]
+    public void ImportCsv_SharedPropertySet_TakesTheValueOfTheLastRow(string rows, string expected)
+    {
+        var (model, psets) = CreateWalls(2);
+        model.AllElements.Last().PropertySets[0] = psets[0];
+
+        model.ImportCsv(new StringReader("Id;Pset.Note\n" + rows), ";");
+
+        Assert.Equal(expected, psets[0].GetValue("Note"));
+    }
+
     private static (IfcModel Model, IfcPropertySet[] Psets) CreateWalls(int count)
     {
         var model = IfcModel.Create("CSV Records Test", IfcSchema.Ifc4);

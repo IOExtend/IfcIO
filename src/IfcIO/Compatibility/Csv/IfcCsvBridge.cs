@@ -147,7 +147,9 @@ public static class IfcCsvBridge
             elementsById[e.Id] = e;
         }
 
-        var stagedUpdates = new List<(IfcElement Element, string? PsetName, string PropName, object Value)>();
+        // Only the first and the last value of each cell target are kept, so repeated rows do not add to memory.
+        var stagedByCell = new Dictionary<(IfcElement Element, int Column), StagedUpdate>();
+        var stagedUpdates = new List<StagedUpdate>(); // In the order of the first write
         int elementsUpdated = 0;
         int propsUpdated = 0;
 
@@ -177,21 +179,45 @@ public static class IfcCsvBridge
                 if (string.IsNullOrEmpty(rawVal)) continue;
 
                 object typedVal = ParseTypedValue(rawVal);
-                stagedUpdates.Add((targetElem, psetName, propName, typedVal));
                 elemModified = true;
                 propsUpdated++;
+
+                if (!stagedByCell.TryGetValue((targetElem, colIdx), out var update))
+                {
+                    update = new StagedUpdate(targetElem, psetName, propName, typedVal);
+                    stagedByCell.Add((targetElem, colIdx), update);
+                    stagedUpdates.Add(update);
+                }
+                update.LastValue = typedVal;
+                update.LastWrite = propsUpdated;
             }
 
             if (elemModified) elementsUpdated++;
         }
 
-        // Apply the updates only after the whole input was read without error.
-        foreach (var (element, psetName, propName, value) in stagedUpdates)
+        // Apply only after the whole input was read without error. The first values create the missing sets and
+        // properties in the order and with the types that writing every row would give. The last values follow in
+        // the order of the rows, because elements can share a property set.
+        foreach (var update in stagedUpdates)
         {
-            SetElementProperty(element, psetName, propName, value);
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.FirstValue);
+        }
+        foreach (var update in stagedUpdates.OrderBy(u => u.LastWrite))
+        {
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.LastValue);
         }
 
         return (elementsUpdated, propsUpdated);
+    }
+
+    private sealed class StagedUpdate(IfcElement element, string? psetName, string propName, object firstValue)
+    {
+        public IfcElement Element { get; } = element;
+        public string? PsetName { get; } = psetName;
+        public string PropName { get; } = propName;
+        public object FirstValue { get; } = firstValue;
+        public object LastValue { get; set; } = firstValue;
+        public int LastWrite { get; set; }
     }
 
     private static string GetPropertyValue(IfcElement element, string propKey)

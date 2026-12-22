@@ -134,7 +134,7 @@ public sealed class CsgTests
         Assert.Equal(schema == Schema.IfcSchema.Ifc4 ? 0.0 : null, iShape.GetReal(7));
         Assert.Equal(6.0, lShape.GetReal(6));
         Assert.Equal(1e-7, uShape.GetReal(7));
-        Assert.Equal("1.0E-7", uShape.GetRaw(7));
+        Assert.Equal("1.E-07", uShape.GetRaw(7));
         Assert.All(lShape.Arguments.Skip(7), arg => Assert.Equal("$", arg));
         Assert.All(uShape.Arguments.Skip(8), arg => Assert.Equal("$", arg));
         Assert.All(iShape.Arguments.Skip(8), arg => Assert.Equal("$", arg));

@@ -2742,6 +2742,9 @@ public sealed partial class IfcModel
 
         if (profile is IfcIShapeProfileDef ishape)
         {
+            if (!ishape.HasValidFillet)
+                throw new InvalidDataException("I-profile fillet radius must fit between the web and flanges.");
+
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
             string flange = ifc2x3 ? "" : ",$,$";
             return w.Add("IFCISHAPEPROFILEDEF",

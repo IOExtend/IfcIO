@@ -116,6 +116,40 @@ public class CShapeProfileTests
     }
 
     [Fact]
+    public void Ifc2x3_ImportsLegacyExplicitZeroAsOmittedAndWritesSharpSection()
+    {
+        var model = IfcModel.Create("Legacy channel", IfcSchema.Ifc2x3);
+        var element = model.AddExtrudedRectangle("Channel", 6, 8, 3, position: new(20, 29, 4));
+        element.Solid!.Profile = new IfcCShapeProfileDef(8, 6, 0.5, 1.5, new(-1, 1, 0),
+            rotationRadians: -Math.PI / 2) { CentreOfGravityInX = 1.3 };
+        string step = model.ToStepString();
+        string legacy = System.Text.RegularExpressions.Regex.Replace(step,
+            @"(IFCCSHAPEPROFILEDEF\([^;]+),\$,1\.3\);", "$1,0.,1.3);");
+        Assert.NotEqual(step, legacy);
+
+        var imported = IfcModel.Open(new StringReader(legacy));
+        Assert.Empty(imported.RepresentationImportWarnings);
+        Assert.Empty(imported.GeometryImportWarnings);
+        var actual = Assert.Single(imported.AllElements);
+        var profile = Assert.IsType<IfcCShapeProfileDef>(actual.Solid?.Profile);
+        Assert.Null(profile.InternalFilletRadius);
+        Assert.Equal(1.3, profile.CentreOfGravityInX);
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.Equal(24, mesh.Vertices.Count);
+        Assert.Equal(44, mesh.TriangleCount);
+        Assert.Equal(31.5, IfcQuantityCalculator.ComputeMeshVolume(mesh), 10);
+        Assert.Equal(new IfcVector3(15, 27, 4), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(23, 33, 7), mesh.BoundingBox.Max);
+        string exported = imported.ToStepString();
+        Assert.Matches(@"IFCCSHAPEPROFILEDEF\([^;]+,\$,1\.3\);", exported);
+        var reopened = IfcModel.Open(new StringReader(exported));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var reopenedElement = Assert.Single(reopened.AllElements);
+        Assert.Null(Assert.IsType<IfcCShapeProfileDef>(reopenedElement.Solid?.Profile).InternalFilletRadius);
+        Assert.Equal(mesh.Vertices, Assert.IsType<IfcMesh>(reopenedElement.Mesh).Vertices);
+    }
+
+    [Fact]
     public void ExplicitZeroBendCannotBeWrittenAsIfc2x3SharpBend()
     {
         var model = IfcModel.Create("Legacy channel", IfcSchema.Ifc2x3);

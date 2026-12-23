@@ -50,16 +50,23 @@ public sealed class TaperedExtrusionTests
     }
 
     [Theory]
-    [InlineData("0.", "0.", true)]
-    [InlineData("0.", "$", true)]
-    [InlineData("$", "0.", true)]
-    [InlineData("$", "$", false)]
-    public void Open_CSectionsWithZeroOrOmittedRadiiKeepTheTaper(string startRadius, string endRadius, bool warns)
+    [InlineData("IFC4", "0.", "0.", true)]
+    [InlineData("IFC4", "0.", "$", true)]
+    [InlineData("IFC4", "$", "0.", true)]
+    [InlineData("IFC4", "$", "$", false)]
+    [InlineData("IFC2X3", "0.", "0.", false)]
+    [InlineData("IFC2X3", "0.", "$", false)]
+    [InlineData("IFC2X3", "$", "0.", false)]
+    [InlineData("IFC2X3", "$", "$", false)]
+    public void Open_CSectionsWithZeroOrOmittedRadiiKeepTheTaper(string schema, string startRadius, string endRadius, bool warns)
     {
         var body = new StepBody();
-        var start = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,$,8.,6.,0.5,1.5,{startRadius})");
-        var end = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,$,6.,4.,0.5,1.5,{endRadius})");
-        var model = Open(body, start, end, depth: 2);
+        bool legacy = schema == "IFC2X3";
+        string placement = legacy ? $"#{body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)")}" : "$";
+        string suffix = legacy ? ",$" : "";
+        var start = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,{placement},8.,6.,0.5,1.5,{startRadius}{suffix})");
+        var end = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,{placement},6.,4.,0.5,1.5,{endRadius}{suffix})");
+        var model = Open(body, start, end, depth: 2, schema: schema);
         var mesh = Mesh(model);
 
         Assert.NotNull(mesh);

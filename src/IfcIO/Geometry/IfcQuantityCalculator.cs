@@ -94,7 +94,7 @@ public static class IfcQuantityCalculator
 
         if (profile is IfcRectangleHollowProfileDef hollow)
             return hollow.HasValidDimensions
-                ? 2.0 * hollow.WallThickness * (hollow.XDim + hollow.YDim - 2.0 * hollow.WallThickness)
+                ? hollow.Area
                 : 0.0;
 
         if (profile is IfcRectangleProfileDef rect)
@@ -193,7 +193,7 @@ public static class IfcQuantityCalculator
             return voided.TriangulatedCap?.Perimeter ?? 0.0;
 
         if (profile is IfcRectangleHollowProfileDef hollow)
-            return hollow.HasValidDimensions ? 4.0 * (hollow.XDim + hollow.YDim - 2.0 * hollow.WallThickness) : 0.0;
+            return hollow.HasValidDimensions ? hollow.Perimeter : 0.0;
 
         if (profile is IfcRectangleProfileDef rect)
         {

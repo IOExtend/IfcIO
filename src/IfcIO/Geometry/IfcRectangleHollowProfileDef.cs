@@ -1,11 +1,15 @@
 namespace IfcIO.Geometry;
 
-/// <summary>A parameterized rectangular hollow section with square corners and uniform wall thickness.</summary>
+/// <summary>A parameterized rectangular hollow section with optional inner and outer corner fillets.</summary>
 public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
 {
     public double XDim { get; set; }
     public double YDim { get; set; }
     public double WallThickness { get; set; }
+    /// <summary>Optional radius of the four corners of the opening.</summary>
+    public double? InnerFilletRadius { get; set; }
+    /// <summary>Optional radius of the four exterior corners.</summary>
+    public double? OuterFilletRadius { get; set; }
     public IfcVector3 Position { get; set; }
     /// <summary>Rotation of the profile's local X axis around its centre, in radians.</summary>
     public double RotationRadians { get; set; }
@@ -25,8 +29,31 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
 
     internal override bool HasVoids => true;
 
-    internal bool HasValidDimensions => double.IsFinite(XDim) && double.IsFinite(YDim) &&
-        WallThickness > 0 && WallThickness < Math.Min(XDim, YDim) * 0.5;
+    internal bool HasValidDimensions
+    {
+        get
+        {
+            double inner = InnerFilletRadius ?? 0, outer = OuterFilletRadius ?? 0;
+            double half = Math.Min(XDim, YDim) * 0.5;
+            if (!double.IsFinite(XDim) || !double.IsFinite(YDim) ||
+                !(WallThickness > 0 && WallThickness < half) ||
+                !(inner >= 0 && inner <= half - WallThickness) ||
+                !(outer >= 0 && outer <= half))
+                return false;
+            // Both loops must remain disjoint. When the outer corner centre is
+            // inside the inner corner centre, the minimum clearance is diagonal.
+            double difference = outer - inner;
+            return difference <= WallThickness ||
+                Math.Sqrt(2) * (difference - WallThickness) < difference;
+        }
+    }
+
+    internal double Area => 2 * WallThickness * (XDim + YDim - 2 * WallThickness) -
+        (4 - Math.PI) * ((OuterFilletRadius ?? 0) * (OuterFilletRadius ?? 0) -
+            (InnerFilletRadius ?? 0) * (InnerFilletRadius ?? 0));
+
+    internal double Perimeter => 4 * (XDim + YDim - 2 * WallThickness) -
+        (8 - 2 * Math.PI) * ((OuterFilletRadius ?? 0) + (InnerFilletRadius ?? 0));
 
     internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
         double.IsFinite(RotationRadians);
@@ -35,25 +62,28 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
         if (!HasValidDimensions || !HasValidPlacement) return [];
-        var points = Boundary(XDim * 0.5, YDim * 0.5);
+        var points = Boundary(XDim * 0.5, YDim * 0.5, OuterFilletRadius ?? 0, segments);
         PlaceBoundary(points);
         return points;
     }
 
-    internal IfcArbitraryProfileDefWithVoids.Cap? TriangulateCap()
+    internal IfcArbitraryProfileDefWithVoids.Cap? TriangulateCap(int segments = 128)
     {
         if (!HasValidDimensions || !HasValidPlacement) return null;
         double hx = XDim * 0.5, hy = YDim * 0.5;
         // Triangulate at the local origin, then place the section. This avoids cancellation in
         // area/edge predicates when the centre is far from the swept area's local origin.
         var cap = IfcArbitraryProfileDefWithVoids.TriangulateCap(
-            Boundary(hx, hy), [Boundary(hx - WallThickness, hy - WallThickness)]);
+            Boundary(hx, hy, OuterFilletRadius ?? 0, segments),
+            [Boundary(hx - WallThickness, hy - WallThickness, InnerFilletRadius ?? 0, segments)]);
         if (cap is not null) PlaceBoundary(cap.Vertices);
         return cap;
     }
 
-    private static IfcVector3[] Boundary(double hx, double hy) =>
-        [new(-hx, -hy, 0), new(hx, -hy, 0), new(hx, hy, 0), new(-hx, hy, 0)];
+    private static IfcVector3[] Boundary(double hx, double hy, double radius, int segments) =>
+        radius == 0
+            ? [new(-hx, -hy, 0), new(hx, -hy, 0), new(hx, hy, 0), new(-hx, hy, 0)]
+            : new IfcRoundedRectangleProfileDef(2 * hx, 2 * hy, radius).GetBoundaryPoints(segments).ToArray();
 
     private void PlaceBoundary(IList<IfcVector3> points)
     {

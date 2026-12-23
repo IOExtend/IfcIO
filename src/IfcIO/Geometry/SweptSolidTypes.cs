@@ -394,7 +394,7 @@ public sealed class IfcExtrudedAreaSolid
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
             return ExtrudeVoidedProfile(voided, frame, meshName);
         if (Profile is IfcRectangleHollowProfileDef hollow)
-            return hollow.TriangulateCap() is { } cap
+            return hollow.TriangulateCap(Math.Max(segments, 128)) is { } cap
                 ? ExtrudeCap(cap, frame, Depth, meshName)
                 : IfcMesh.Create(0, meshName, [], []);
 

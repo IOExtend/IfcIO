@@ -124,10 +124,12 @@ public static class IfcQuantityCalculator
                 (1 - Math.PI / 4) * rootRadius * rootRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
-            return asymmetric.HasValidDimensions
+            return asymmetric.HasValidDimensions && asymmetric.HasValidFillets && asymmetric.HasSharpEdges
                 ? asymmetric.BottomFlangeWidth * asymmetric.BottomFlangeThickness +
                     asymmetric.TopFlangeWidth * asymmetric.TopFlangeThickness +
-                    asymmetric.WebThickness * (asymmetric.OverallDepth - asymmetric.BottomFlangeThickness - asymmetric.TopFlangeThickness)
+                    asymmetric.WebThickness * (asymmetric.OverallDepth - asymmetric.BottomFlangeThickness - asymmetric.TopFlangeThickness) +
+                    (2 - Math.PI / 2) * (asymmetric.EffectiveBottomRadius * asymmetric.EffectiveBottomRadius +
+                        asymmetric.EffectiveTopRadius * asymmetric.EffectiveTopRadius)
                 : 0.0;
 
         if (profile is IfcTShapeProfileDef tee)
@@ -217,8 +219,9 @@ public static class IfcQuantityCalculator
             return 2 * (angle.Width + angle.Depth) - (2 - Math.PI / 2) * rootRadius;
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
-            return asymmetric.HasValidDimensions
-                ? 2 * (asymmetric.OverallDepth + asymmetric.BottomFlangeWidth + asymmetric.TopFlangeWidth - asymmetric.WebThickness)
+            return asymmetric.HasValidDimensions && asymmetric.HasValidFillets && asymmetric.HasSharpEdges
+                ? 2 * (asymmetric.OverallDepth + asymmetric.BottomFlangeWidth + asymmetric.TopFlangeWidth - asymmetric.WebThickness) -
+                    (4 - Math.PI) * (asymmetric.EffectiveBottomRadius + asymmetric.EffectiveTopRadius)
                 : 0.0;
 
         if (profile is IfcTShapeProfileDef tee)

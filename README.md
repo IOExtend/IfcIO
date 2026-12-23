@@ -219,11 +219,13 @@ and both web-to-flange root fillets. Section area and perimeter include the fill
 Sections with an unfitting root radius, nonzero edge radii or slopes are not imported by this path.
 Independent tapered T-sections with root fillets require corresponding tangent limits.
 
-Sharp, untapered `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
+Untapered-flange `IfcAsymmetricIShapeProfileDef` extrusions retain both flange widths and thicknesses,
 the web and profile placement in IFC2x3 and IFC4. In IFC2x3 an omitted top flange thickness inherits
 the bottom flange thickness; in IFC4 it must be explicit. In IFC4 an omitted flange fillet, edge radius
 or slope stays omitted on export, separately from an explicit zero; both mesh as sharp, untapered
-flanges. Nonzero fillets, edge radii and slopes are not supported by this path. If an asymmetric I-section
+flanges. Root fillets are supported when both radii fit on the flanges and between them.
+IFC2x3 imports an omitted top radius as the bottom radius; write both positive radii when the bottom is rounded.
+Nonzero edge radii and slopes remain unsupported. Independent tapered outlines require matching fillet tangencies. If an asymmetric I-section
 extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
 rather than keeping the damaged geometry. A Boolean with a collapsed operand is skipped as a whole.
 

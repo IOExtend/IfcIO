@@ -232,6 +232,9 @@ public static class IfcQuantityCalculator
             return 2.0 * Math.PI * Math.Abs(circle.Radius);
         }
 
+        if (profile is IfcEllipseProfileDef { HasValidSemiAxes: true } ellipse)
+            return ComputeEllipsePerimeter(ellipse.SemiAxis1, ellipse.SemiAxis2);
+
         if (profile is IfcTrapeziumProfileDef trapezium)
         {
             double rightOffset = trapezium.TopXOffset + trapezium.TopXDim - trapezium.BottomXDim;
@@ -258,6 +261,48 @@ public static class IfcQuantityCalculator
         }
 
         return perimeter;
+    }
+
+    private static double ComputeEllipsePerimeter(double semiAxis1, double semiAxis2)
+    {
+        // Integrate the speed of the parametric ellipse over one quadrant. Normalizing by
+        // the major radius avoids both large products and loss of small absolute dimensions.
+        // The perimeter does not depend on the profile's rotation, translation or mesh resolution.
+        double major = Math.Max(semiAxis1, semiAxis2);
+        double ratio = Math.Min(semiAxis1, semiAxis2) / major;
+        if (ratio == 1)
+            return 2 * Math.PI * major;
+
+        const double end = Math.PI / 2;
+        double middle = Speed(end / 2);
+        double whole = Simpson(0, end, ratio, middle, 1);
+        return major * (4 * Integrate(0, end, ratio, middle, 1, whole, 1e-12, 20));
+
+        double Speed(double angle)
+        {
+            double sin = Math.Sin(angle), minorCos = ratio * Math.Cos(angle);
+            return Math.Sqrt(sin * sin + minorCos * minorCos);
+        }
+
+        static double Simpson(double left, double right, double fLeft, double fMiddle, double fRight) =>
+            (right - left) / 6 * (fLeft + 4 * fMiddle + fRight);
+
+        // Bounded adaptive Simpson quadrature, with an error budget in normalized units.
+        double Integrate(double left, double right, double fLeft, double fMiddle, double fRight,
+            double estimate, double tolerance, int depth)
+        {
+            double mid = (left + right) / 2;
+            double fLeftMid = Speed((left + mid) / 2);
+            double fRightMid = Speed((mid + right) / 2);
+            double leftEstimate = Simpson(left, mid, fLeft, fLeftMid, fMiddle);
+            double rightEstimate = Simpson(mid, right, fMiddle, fRightMid, fRight);
+            double delta = leftEstimate + rightEstimate - estimate;
+            if (depth == 0 || Math.Abs(delta) <= 15 * tolerance)
+                return leftEstimate + rightEstimate + delta / 15;
+
+            return Integrate(left, mid, fLeft, fLeftMid, fMiddle, leftEstimate, tolerance / 2, depth - 1) +
+                Integrate(mid, right, fMiddle, fRightMid, fRight, rightEstimate, tolerance / 2, depth - 1);
+        }
     }
 
     /// <summary>

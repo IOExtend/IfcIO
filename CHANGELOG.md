@@ -15,6 +15,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
+  preserving the surface quantities under rotation and large coordinate offsets.
+
 - Preserve lipped C-channel bend radii, placement, analytic area and perimeter in IFC2x3 and IFC4.
   IFC4 distinguishes an explicit zero internal radius from an omitted radius.
 

@@ -2777,12 +2777,13 @@ public sealed partial class IfcModel
 
         if (profile is IfcZShapeProfileDef zed)
         {
-            if (!zed.HasValidDimensions || !zed.HasValidPlacement)
-                throw new InvalidDataException("Z-profile dimensions and placement must be valid.");
+            if (!zed.HasValidDimensions || !zed.HasValidPlacement || !zed.HasValidFillet)
+                throw new InvalidDataException("Z-profile dimensions, placement and root fillet must be valid.");
 
             string position = Placement(zed.Position, zed.RotationRadians, exactOffset: true);
+            string fillet = zed.FilletRadius is double radius && (!ifc2x3 || radius > 0) ? StepWriter.RealRoundTrip(radius) : "$";
             return w.Add("IFCZSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(zed.ProfileName)},{position},{StepWriter.RealRoundTrip(zed.Depth)},{StepWriter.RealRoundTrip(zed.FlangeWidth)},{StepWriter.RealRoundTrip(zed.WebThickness)},{StepWriter.RealRoundTrip(zed.FlangeThickness)},$,$");
+                $".AREA.,{StepWriter.Str(zed.ProfileName)},{position},{StepWriter.RealRoundTrip(zed.Depth)},{StepWriter.RealRoundTrip(zed.FlangeWidth)},{StepWriter.RealRoundTrip(zed.WebThickness)},{StepWriter.RealRoundTrip(zed.FlangeThickness)},{fillet},$");
         }
 
         if (profile is IfcCShapeProfileDef channel)
@@ -4205,15 +4206,18 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
                 (!profEnt.IsNullParameter(8) && profEnt.GetReal(8) != 0) ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
                 return null;
 
             var zed = new IfcZShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            {
+                FilletRadius = profEnt.GetReal(7),
+            };
             rotation = IfcTransform.Identity;
-            return zed.HasValidDimensions && zed.HasValidPlacement ? zed : null;
+            return zed.HasValidDimensions && zed.HasValidPlacement && zed.HasValidFillet ? zed : null;
         }
 
         if (profEnt.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

@@ -705,13 +705,13 @@ public static class IfcValidator
                 });
             }
         }
-        else if (profile is IfcZShapeProfileDef zed && (!zed.HasValidDimensions || !zed.HasValidPlacement))
+        else if (profile is IfcZShapeProfileDef zed && (!zed.HasValidDimensions || !zed.HasValidPlacement || !zed.HasValidFillet))
         {
             issues.Add(new IfcValidationIssue
             {
                 RuleId = "IFC_PROFILE_DIMENSIONS",
                 Severity = IfcIssueSeverity.Error,
-                Message = "Z-profile dimensions and placement must be finite, with web thickness less than flange width and flange thickness less than half the depth.",
+                Message = "Z-profile dimensions and placement must be finite, with web thickness less than flange width, flange thickness less than half the depth and any root fillet fitting the web and flange.",
                 EntityName = entityName
             });
         }

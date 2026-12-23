@@ -1,6 +1,6 @@
 namespace IfcIO.Geometry;
 
-/// <summary>A sharp-cornered Z-section centred on its bounding box.</summary>
+/// <summary>A Z-section with opposite flanges and optional root fillets, centred on its bounding box.</summary>
 public sealed class IfcZShapeProfileDef : IfcProfileDef
 {
     public double Depth { get; set; }
@@ -8,6 +8,8 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
     public double FlangeWidth { get; set; }
     public double WebThickness { get; set; }
     public double FlangeThickness { get; set; }
+    /// <summary>Radius of both inner web-to-flange corners; null or zero means sharp.</summary>
+    public double? FilletRadius { get; set; }
     public IfcVector3 Position { get; set; }
     public double RotationRadians { get; set; }
 
@@ -32,14 +34,26 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
     internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
         double.IsFinite(RotationRadians);
 
-    internal double Area => HasValidDimensions
-        ? WebThickness * Depth + 2 * (FlangeWidth - WebThickness) * FlangeThickness : 0;
-    internal double Perimeter => HasValidDimensions
-        ? 2 * (Depth + FlangeWidth + (FlangeWidth - WebThickness)) : 0;
+    private double LengthTolerance => 1e-9 * Math.Max(Depth, FlangeWidth);
+    private double MaxFilletRadius => Math.Min(FlangeWidth - WebThickness, Depth - FlangeThickness);
+    internal bool HasValidFillet => FilletRadius is null or 0 || FilletRadius is double radius &&
+        double.IsFinite(radius) && radius > 0 && radius <= MaxFilletRadius + LengthTolerance;
+    internal double EffectiveFilletRadius => HasValidFillet && FilletRadius is double radius &&
+        Math.Min(radius, MaxFilletRadius) > LengthTolerance ? Math.Min(radius, MaxFilletRadius) : 0;
+
+    internal int FilletTangentMask =>
+        (FlangeWidth - WebThickness - EffectiveFilletRadius <= LengthTolerance ? 1 : 0) |
+        (Depth - FlangeThickness - EffectiveFilletRadius <= LengthTolerance ? 2 : 0);
+
+    internal double Area => HasValidDimensions && HasValidFillet
+        ? WebThickness * Depth + 2 * (FlangeWidth - WebThickness) * FlangeThickness
+            + (2 - Math.PI / 2) * EffectiveFilletRadius * EffectiveFilletRadius : 0;
+    internal double Perimeter => HasValidDimensions && HasValidFillet
+        ? 2 * (Depth + FlangeWidth + (FlangeWidth - WebThickness)) - (4 - Math.PI) * EffectiveFilletRadius : 0;
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
-        if (!HasValidDimensions || !HasValidPlacement)
+        if (!HasValidDimensions || !HasValidPlacement || !HasValidFillet)
             return [];
 
         double y = Depth * 0.5, w = WebThickness * 0.5, x = FlangeWidth - w, t = FlangeThickness;
@@ -47,6 +61,41 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
         IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
 
         // IFC defines the upper flange toward negative X and lower flange toward positive X.
+        double radius = EffectiveFilletRadius;
+        if (radius > 0)
+        {
+            int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+            var points = new List<IfcVector3>(8 + 2 * perCorner);
+            double lastX = double.NaN, lastY = double.NaN;
+            void Add(double px, double py)
+            {
+                if (Math.Abs(px - lastX) <= LengthTolerance && Math.Abs(py - lastY) <= LengthTolerance) return;
+                points.Add(Point(px, py));
+                (lastX, lastY) = (px, py);
+            }
+
+            void Arc(double cx, double cy, double startQuarter)
+            {
+                for (int i = 0; i <= perCorner; i++)
+                {
+                    var (arcSin, arcCos) = double.SinCosPi((startQuarter - (double)i / perCorner) * 0.5);
+                    Add(cx + radius * arcCos, cy + radius * arcSin);
+                }
+            }
+
+            Add(-w, -y);
+            Add(x, -y);
+            Add(x, -y + t);
+            Arc(w + radius, -y + t + radius, -1);
+            Add(w, y);
+            Add(-x, y);
+            Add(-x, y - t);
+            Arc(-w - radius, y - t - radius, 1);
+            if (Math.Abs(lastX + w) <= LengthTolerance && Math.Abs(lastY + y) <= LengthTolerance)
+                points.RemoveAt(points.Count - 1);
+            return points;
+        }
+
         return
         [
             Point(-w, -y), Point(x, -y), Point(x, -y + t), Point(w, -y + t),

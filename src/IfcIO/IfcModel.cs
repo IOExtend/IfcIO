@@ -2717,18 +2717,19 @@ public sealed partial class IfcModel
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
         {
-            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSharpFlangeModifiers)
-                throw new InvalidDataException("Asymmetric I-profile dimensions, placement and sharp flange modifiers must be valid for the target schema.");
+            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSupportedModifiers(ifc2x3))
+                throw new InvalidDataException("Asymmetric I-profile dimensions, placement and flange modifiers must be valid for the target schema.");
 
             string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
             if (ifc2x3)
             {
+                static string Radius(double? value) => value is > 0 ? StepWriter.RealRoundTrip(value.Value) : "$";
                 string centre = asymmetric.CentreOfGravityInY is double offset ? StepWriter.RealRoundTrip(offset) : "$";
                 return w.Add("IFCASYMMETRICISHAPEPROFILEDEF",
                     $".AREA.,{StepWriter.Str(asymmetric.ProfileName)},{position},{StepWriter.RealRoundTrip(asymmetric.BottomFlangeWidth)}," +
                     $"{StepWriter.RealRoundTrip(asymmetric.OverallDepth)},{StepWriter.RealRoundTrip(asymmetric.WebThickness)}," +
-                    $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},$," +
-                    $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)},$,{centre}");
+                    $"{StepWriter.RealRoundTrip(asymmetric.BottomFlangeThickness)},{Radius(asymmetric.BottomFlangeFilletRadius)}," +
+                    $"{StepWriter.RealRoundTrip(asymmetric.TopFlangeWidth)},{StepWriter.RealRoundTrip(asymmetric.TopFlangeThickness)},{Radius(asymmetric.TopFlangeFilletRadius)},{centre}");
             }
 
             static string Modifier(double? value) => value is double v ? StepWriter.RealRoundTrip(v) : "$";
@@ -4115,7 +4116,8 @@ public sealed partial class IfcModel
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3) ||
-                !Sharp(7) || !Sharp(10) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
+                (!profEnt.IsNullParameter(10) && profEnt.GetReal(10) is null) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
                 ifc2x3 && !profEnt.IsNullParameter(11) && profEnt.GetReal(11) is null)
                 return null;
 
@@ -4142,7 +4144,7 @@ public sealed partial class IfcModel
                 TopFlangeThickness = topFlangeThicknessOmitted
                     ? (ifc2x3 ? bottomFlangeThickness : 0)
                     : profEnt.GetReal(9)!.Value,
-                TopFlangeFilletRadius = Modifier(10),
+                TopFlangeFilletRadius = ifc2x3 && profEnt.IsNullParameter(10) ? Modifier(7) : Modifier(10),
                 BottomFlangeEdgeRadius = ifc2x3 ? null : Modifier(11),
                 BottomFlangeSlope = ifc2x3 ? null : Modifier(12),
                 TopFlangeEdgeRadius = ifc2x3 ? null : Modifier(13),
@@ -4150,7 +4152,7 @@ public sealed partial class IfcModel
                 CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
             };
             rotation = IfcTransform.Identity;
-            return asymmetric.IsValidFor(ifc2x3) ? asymmetric : null;
+            return asymmetric.IsValidFor(ifc2x3) && asymmetric.HasSupportedModifiers(ifc2x3) ? asymmetric : null;
         }
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))

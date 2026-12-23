@@ -66,6 +66,12 @@ public sealed partial class IfcModel
             if ((startZedFillet || endZedFillet) && (!startZedFillet || !endZedFillet ||
                 ((IfcZShapeProfileDef)startProfile).FilletTangentMask != ((IfcZShapeProfileDef)endProfile).FilletTangentMask))
                 return RejectGeometryItem(ctx, item, "the Z-section fillet outlines do not correspond");
+            bool startAsymmetricFillet = startProfile is IfcAsymmetricIShapeProfileDef { HasFillets: true };
+            bool endAsymmetricFillet = endProfile is IfcAsymmetricIShapeProfileDef { HasFillets: true };
+            if ((startAsymmetricFillet || endAsymmetricFillet) && (!startAsymmetricFillet || !endAsymmetricFillet ||
+                ((IfcAsymmetricIShapeProfileDef)startProfile).FilletTangentMask !=
+                ((IfcAsymmetricIShapeProfileDef)endProfile).FilletTangentMask))
+                return RejectGeometryItem(ctx, item, "the asymmetric I-section fillet outlines do not correspond");
             start = TaperedProfileRing(startProfile, startRotation);
             end = TaperedProfileRing(endProfile, endRotation);
 

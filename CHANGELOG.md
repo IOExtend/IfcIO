@@ -15,6 +15,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
+
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.
   Edge radii remain unsupported.
 

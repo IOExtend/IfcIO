@@ -70,13 +70,24 @@ public sealed class IfcCShapeProfileDef : IfcProfileDef
         return GetLocalBoundaryPoints(segments).Select(frame.Apply).ToArray();
     }
 
-    internal override IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16)
+    internal override IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16) =>
+        BuildLocalBoundary(segments, sharp: false);
+
+    // The independent tapered-extrusion compatibility path uses the old sharp outline
+    // without changing the parsed radius or the ordinary/scale-only sweep geometry.
+    internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
+    {
+        var frame = GetPlacementTransform();
+        return BuildLocalBoundary(16, sharp: true).Select(frame.Apply).ToArray();
+    }
+
+    private List<IfcVector3> BuildLocalBoundary(int segments, bool sharp)
     {
         if (!HasValidDimensions || !HasValidPlacement || !HasValidFillet) return [];
         double x = Width * 0.5, y = Depth * 0.5, t = WallThickness;
 
         // The four inside and outside bend arcs are concentric, with a constant wall thickness.
-        if (InternalFilletRadius.HasValue)
+        if (!sharp && InternalFilletRadius.HasValue)
         {
             double r = InnerRadius, outer = OuterRadius;
             double cx = x - outer, cy = y - outer;

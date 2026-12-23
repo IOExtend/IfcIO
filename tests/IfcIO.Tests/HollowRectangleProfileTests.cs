@@ -167,6 +167,65 @@ public class HollowRectangleProfileTests
         Assert.Equal(perimeter, IfcQuantityCalculator.ComputeProfilePerimeter(profile), 9);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.4, 0.8, 0.05, 0.15, 0.2)]
+    [InlineData(IfcSchema.Ifc4, 0.4, 0.8, 0.05, 0.15, 0.2)]
+    [InlineData(IfcSchema.Ifc4, 0.1, 0.2, 0.0125, 0.0375, 0.05)]
+    [InlineData(IfcSchema.Ifc4, 0.1, 0.2, 0.005, 0.045, 0.05)]
+    public void CapsuleRadiiMeshWithClosedNonDegenerateFaces(IfcSchema schema, double xDim,
+        double yDim, double thickness, double inner, double outer)
+    {
+        var model = IfcModel.Create("Capsule", schema);
+        var element = model.AddExtrudedRectangle("Tube", 6, 4, 3);
+        element.Solid!.Profile = new IfcRectangleHollowProfileDef(xDim, yDim, thickness)
+        {
+            InnerFilletRadius = inner,
+            OuterFilletRadius = outer,
+        };
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var actual = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcRectangleHollowProfileDef>(actual.Solid?.Profile);
+        Assert.DoesNotContain(IfcValidator.Validate(reopened).Issues,
+            issue => issue.RuleId == "IFC_PROFILE_DIMENSIONS");
+
+        double area = 2 * thickness * (xDim + yDim - 2 * thickness) -
+            (4 - Math.PI) * (outer * outer - inner * inner);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(profile), 9);
+
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.True(mesh.TriangleCount > 0);
+        Assert.Equal(0, CountZeroAreaTriangles(mesh));
+        var edges = new Dictionary<(int, int), int>();
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            Add(mesh.Indices[i], mesh.Indices[i + 1]);
+            Add(mesh.Indices[i + 1], mesh.Indices[i + 2]);
+            Add(mesh.Indices[i + 2], mesh.Indices[i]);
+        }
+        Assert.All(edges.Values, uses => Assert.Equal(2, uses));
+        Assert.InRange(Math.Abs(IfcQuantityCalculator.ComputeMeshVolume(mesh) - area * 3), 0, 0.01);
+        void Add(int a, int b)
+        {
+            var key = (Math.Min(a, b), Math.Max(a, b));
+            edges[key] = edges.GetValueOrDefault(key) + 1;
+        }
+    }
+
+    private static int CountZeroAreaTriangles(IfcMesh mesh)
+    {
+        int count = 0;
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (IfcVector3.Cross(b - a, c - a).Length <= 1e-12) count++;
+        }
+        return count;
+    }
+
     [Fact]
     public void HollowRectangle_BaseQuantitiesUseOuterDimensions()
     {

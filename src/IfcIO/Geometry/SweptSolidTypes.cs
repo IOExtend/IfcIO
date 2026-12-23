@@ -97,7 +97,10 @@ public sealed class IfcRoundedRectangleProfileDef : IfcProfileDef
         if (!HasValidDimensions || !HasValidPlacement) return [];
 
         double radius = RoundingRadius;
+        double sideTolerance = 1e-9 * Math.Max(XDim, YDim);
         double x = XDim * 0.5 - radius, y = YDim * 0.5 - radius;
+        if (Math.Abs(x) <= sideTolerance) x = 0;
+        if (Math.Abs(y) <= sideTolerance) y = 0;
         (double X, double Y)[] centres = [(x, y), (-x, y), (-x, -y), (x, -y)];
         int perCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
         var points = new List<IfcVector3>(4 * (perCorner + 1));

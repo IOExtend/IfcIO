@@ -29,31 +29,44 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
 
     internal override bool HasVoids => true;
 
+    private double MinHalfDimension => Math.Min(XDim, YDim) * 0.5;
+    private double LengthTolerance => 1e-9 * Math.Min(XDim, YDim);
+    private double MaxInnerRadius => MinHalfDimension - WallThickness;
+
+    private double EffectiveInnerRadius => EffectiveRadius(InnerFilletRadius, MaxInnerRadius);
+    private double EffectiveOuterRadius => EffectiveRadius(OuterFilletRadius, MinHalfDimension);
+
+    private static double EffectiveRadius(double? radius, double maxRadius) =>
+        radius is double value && double.IsFinite(value) && value > 0 && maxRadius > 0
+            ? Math.Min(value, maxRadius)
+            : 0;
+
     internal bool HasValidDimensions
     {
         get
         {
+            if (!double.IsFinite(XDim) || !double.IsFinite(YDim)) return false;
+            double half = MinHalfDimension;
+            double tolerance = LengthTolerance;
             double inner = InnerFilletRadius ?? 0, outer = OuterFilletRadius ?? 0;
-            double half = Math.Min(XDim, YDim) * 0.5;
-            if (!double.IsFinite(XDim) || !double.IsFinite(YDim) ||
-                !(WallThickness > 0 && WallThickness < half) ||
-                !(inner >= 0 && inner <= half - WallThickness) ||
-                !(outer >= 0 && outer <= half))
+            if (!(WallThickness > 0 && WallThickness < half) ||
+                !(inner >= 0 && inner <= half - WallThickness + tolerance) ||
+                !(outer >= 0 && outer <= half + tolerance))
                 return false;
             // Both loops must remain disjoint. When the outer corner centre is
             // inside the inner corner centre, the minimum clearance is diagonal.
-            double difference = outer - inner;
+            double difference = EffectiveOuterRadius - EffectiveInnerRadius;
             return difference <= WallThickness ||
                 Math.Sqrt(2) * (difference - WallThickness) < difference;
         }
     }
 
     internal double Area => 2 * WallThickness * (XDim + YDim - 2 * WallThickness) -
-        (4 - Math.PI) * ((OuterFilletRadius ?? 0) * (OuterFilletRadius ?? 0) -
-            (InnerFilletRadius ?? 0) * (InnerFilletRadius ?? 0));
+        (4 - Math.PI) * (EffectiveOuterRadius * EffectiveOuterRadius -
+            EffectiveInnerRadius * EffectiveInnerRadius);
 
     internal double Perimeter => 4 * (XDim + YDim - 2 * WallThickness) -
-        (8 - 2 * Math.PI) * ((OuterFilletRadius ?? 0) + (InnerFilletRadius ?? 0));
+        (8 - 2 * Math.PI) * (EffectiveOuterRadius + EffectiveInnerRadius);
 
     internal bool HasValidPlacement => double.IsFinite(Position.X) && double.IsFinite(Position.Y) &&
         double.IsFinite(RotationRadians);
@@ -62,7 +75,7 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
         if (!HasValidDimensions || !HasValidPlacement) return [];
-        var points = Boundary(XDim * 0.5, YDim * 0.5, OuterFilletRadius ?? 0, segments);
+        var points = Boundary(XDim * 0.5, YDim * 0.5, EffectiveOuterRadius, segments);
         PlaceBoundary(points);
         return points;
     }
@@ -74,8 +87,8 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
         // Triangulate at the local origin, then place the section. This avoids cancellation in
         // area/edge predicates when the centre is far from the swept area's local origin.
         var cap = IfcArbitraryProfileDefWithVoids.TriangulateCap(
-            Boundary(hx, hy, OuterFilletRadius ?? 0, segments),
-            [Boundary(hx - WallThickness, hy - WallThickness, InnerFilletRadius ?? 0, segments)]);
+            Boundary(hx, hy, EffectiveOuterRadius, segments),
+            [Boundary(hx - WallThickness, hy - WallThickness, EffectiveInnerRadius, segments)]);
         if (cap is not null) PlaceBoundary(cap.Vertices);
         return cap;
     }

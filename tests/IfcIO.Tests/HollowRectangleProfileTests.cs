@@ -134,6 +134,39 @@ public class HollowRectangleProfileTests
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.3, 0.6, 0.05, 0.1, null)]
+    [InlineData(IfcSchema.Ifc4, 0.3, 0.6, 0.05, 0.1, null)]
+    [InlineData(IfcSchema.Ifc2x3, 0.06, 0.12, 0.01, 0.02, 0.03)]
+    [InlineData(IfcSchema.Ifc4, 0.06, 0.12, 0.01, 0.02, 0.03)]
+    public void DecimalRadiiAtTheLimitsRoundTrip(IfcSchema schema, double xDim, double yDim,
+        double thickness, double? inner, double? outer)
+    {
+        var model = IfcModel.Create("Decimal radii", schema);
+        var element = model.AddExtrudedRectangle("Tube", 6, 4, 3);
+        element.Solid!.Profile = new IfcRectangleHollowProfileDef(xDim, yDim, thickness)
+        {
+            InnerFilletRadius = inner,
+            OuterFilletRadius = outer,
+        };
+        Assert.DoesNotContain(IfcValidator.Validate(model).Issues,
+            issue => issue.RuleId == "IFC_PROFILE_DIMENSIONS");
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var profile = Assert.IsType<IfcRectangleHollowProfileDef>(
+            Assert.Single(reopened.AllElements).Solid?.Profile);
+        Assert.Equal(inner, profile.InnerFilletRadius);
+        Assert.Equal(outer, profile.OuterFilletRadius);
+        double ri = inner ?? 0, ro = outer ?? 0;
+        double area = 2 * thickness * (xDim + yDim - 2 * thickness) -
+            (4 - Math.PI) * (ro * ro - ri * ri);
+        double perimeter = 4 * (xDim + yDim - 2 * thickness) -
+            (8 - 2 * Math.PI) * (ro + ri);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(profile), 9);
+        Assert.Equal(perimeter, IfcQuantityCalculator.ComputeProfilePerimeter(profile), 9);
+    }
+
     [Fact]
     public void HollowRectangle_BaseQuantitiesUseOuterDimensions()
     {

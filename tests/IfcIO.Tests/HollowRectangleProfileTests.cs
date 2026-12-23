@@ -213,6 +213,44 @@ public class HollowRectangleProfileTests
         }
     }
 
+    [Theory]
+    [InlineData(0.04, 0.04, 0.006, 0.003)]
+    [InlineData(0.04, 0.06, 0.004, 0.006)]
+    public void OuterRadiusEqualToWallMeshesWithoutZeroAreaTriangles(double xDim, double yDim,
+        double thickness, double innerRadius)
+    {
+        var model = IfcModel.Create("Thin wall", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Tube", 0.04, 0.04, 0.01);
+        element.Solid!.Profile = new IfcRectangleHollowProfileDef(xDim, yDim, thickness)
+        {
+            InnerFilletRadius = innerRadius,
+            OuterFilletRadius = thickness,
+        };
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(reopened.AllElements).Mesh);
+        Assert.Equal(0, CountZeroAreaTriangles(mesh));
+    }
+
+    [Fact]
+    public void OuterRadiusEqualToWallScaledTaperMeshesWithoutZeroAreaTriangles()
+    {
+        var body = new StepBody();
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int start = body.Add($"IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,$,#{placement},0.04,0.04,0.006,0.003,0.006)");
+        int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},{StepBody.Real(0.5)})");
+        int end = body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{start},#{op},$)");
+        int solidPlacement = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(12.3456, 6.17, 3)},{body.Direction(0, 0, 1)},{body.Direction(1, 0, 0)})");
+        int solid = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{start},#{solidPlacement},#{body.Direction(0, 0, 1)},4.,#{end})");
+
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", solid);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(0, CountZeroAreaTriangles(mesh));
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
     private static int CountZeroAreaTriangles(IfcMesh mesh)
     {
         int count = 0;

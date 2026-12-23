@@ -86,11 +86,28 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
         double hx = XDim * 0.5, hy = YDim * 0.5;
         // Triangulate at the local origin, then place the section. This avoids cancellation in
         // area/edge predicates when the centre is far from the swept area's local origin.
-        var cap = IfcArbitraryProfileDefWithVoids.TriangulateCap(
-            Boundary(hx, hy, EffectiveOuterRadius, segments),
-            [Boundary(hx - WallThickness, hy - WallThickness, EffectiveInnerRadius, segments)]);
+        var outer = Boundary(hx, hy, EffectiveOuterRadius, segments);
+        var inner = Boundary(hx - WallThickness, hy - WallThickness, EffectiveInnerRadius, segments);
+        SnapSharedCoordinates(outer, inner);
+        var cap = IfcArbitraryProfileDefWithVoids.TriangulateCap(outer, [inner]);
         if (cap is not null) PlaceBoundary(cap.Vertices);
         return cap;
+    }
+
+    private void SnapSharedCoordinates(IfcVector3[] outer, IfcVector3[] inner)
+    {
+        // A corner arc endpoint and an opposite loop's straight side can describe the same
+        // coordinate through different expressions. Snap such coordinates to the outer loop's
+        // exact value so the triangulator sees them as collinear rather than as a sliver.
+        double tolerance = LengthTolerance;
+        foreach (ref var point in inner.AsSpan())
+        {
+            foreach (var reference in outer)
+            {
+                if (Math.Abs(point.X - reference.X) <= tolerance) point = new(reference.X, point.Y, point.Z);
+                if (Math.Abs(point.Y - reference.Y) <= tolerance) point = new(point.X, reference.Y, point.Z);
+            }
+        }
     }
 
     private static IfcVector3[] Boundary(double hx, double hy, double radius, int segments) =>

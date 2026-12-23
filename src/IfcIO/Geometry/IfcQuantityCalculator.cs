@@ -157,9 +157,7 @@ public static class IfcQuantityCalculator
             return zed.Area;
 
         if (profile is IfcCShapeProfileDef channel)
-            return channel.HasValidDimensions
-                ? channel.WallThickness * (channel.Depth + 2.0 * (channel.Width + channel.Girth - 2.0 * channel.WallThickness))
-                : 0.0;
+            return channel.Area;
 
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 3) return 0.0;
@@ -246,9 +244,7 @@ public static class IfcQuantityCalculator
             return zed.Perimeter;
 
         if (profile is IfcCShapeProfileDef channel)
-            return channel.HasValidDimensions
-                ? 4.0 * (channel.Width + channel.Girth) + 2.0 * channel.Depth - 6.0 * channel.WallThickness
-                : 0.0;
+            return channel.Perimeter;
 
         var pts = profile.GetBoundaryPoints(32);
         if (pts.Count < 2) return 0.0;

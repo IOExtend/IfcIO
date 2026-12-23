@@ -38,15 +38,27 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
     private double WebClearance => OverallDepth - BottomFlangeThickness - TopFlangeThickness;
     private double BottomShoulder => (BottomFlangeWidth - WebThickness) / 2;
     private double TopShoulder => (TopFlangeWidth - WebThickness) / 2;
+    private double MaxBottomRadius => Math.Min(BottomShoulder, WebClearance);
+    private double MaxTopRadius => Math.Min(TopShoulder, WebClearance - EffectiveBottomRadius);
     internal bool HasValidFillets => ValidRadius(BottomFlangeFilletRadius, BottomShoulder) &&
         ValidRadius(TopFlangeFilletRadius, TopShoulder) &&
-        (BottomFlangeFilletRadius ?? 0) + (TopFlangeFilletRadius ?? 0) <= WebClearance;
+        (BottomFlangeFilletRadius ?? 0) + (TopFlangeFilletRadius ?? 0) <= WebClearance + LengthTolerance;
 
-    private static bool ValidRadius(double? value, double shoulder) =>
-        value is null || value is double r && double.IsFinite(r) && r >= 0 && r <= shoulder;
+    private bool ValidRadius(double? value, double shoulder) =>
+        value is null || value is double r && double.IsFinite(r) && r >= 0 && r <= shoulder + LengthTolerance;
 
-    internal double EffectiveBottomRadius => BottomFlangeFilletRadius is double r && r > LengthTolerance ? r : 0;
-    internal double EffectiveTopRadius => TopFlangeFilletRadius is double r && r > LengthTolerance ? r : 0;
+    internal double EffectiveBottomRadius => HasValidFillets
+        ? EffectiveRadius(BottomFlangeFilletRadius, MaxBottomRadius) : 0;
+    internal double EffectiveTopRadius => HasValidFillets
+        ? EffectiveRadius(TopFlangeFilletRadius, MaxTopRadius) : 0;
+
+    private double EffectiveRadius(double? value, double maxRadius)
+    {
+        if (value is not double radius || !double.IsFinite(radius)) return 0;
+        double clamped = Math.Min(radius, Math.Max(0, maxRadius));
+        return clamped > LengthTolerance ? clamped : 0;
+    }
+
     internal bool HasFillets => EffectiveBottomRadius > 0 || EffectiveTopRadius > 0;
     internal int FilletTangentMask =>
         (EffectiveBottomRadius > 0 ? 1 : 0) | (EffectiveTopRadius > 0 ? 2 : 0) |

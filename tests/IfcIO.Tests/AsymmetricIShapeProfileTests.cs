@@ -123,6 +123,57 @@ public class AsymmetricIShapeProfileTests
         Assert.Equal(IfcQuantityCalculator.ComputeProfileArea(profile) * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), tolerance: 0.01);
     }
 
+    [Theory]
+    [InlineData(0.1, 0.0)]
+    [InlineData(0.0, 0.1)]
+    [InlineData(0.05, 0.05)]
+    public void DecimalTouchingFilletsStayValidAndMeshClosed(double bottom, double top)
+    {
+        const double width = 0.3, depth = 0.3, web = 0.1, flange = 0.1;
+        var model = CreateModel(IfcSchema.Ifc4);
+        var solid = Assert.Single(model.AllElements).Solid!;
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(solid.Profile);
+        profile.BottomFlangeWidth = width;
+        profile.TopFlangeWidth = width;
+        profile.OverallDepth = depth;
+        profile.WebThickness = web;
+        profile.BottomFlangeThickness = flange;
+        profile.TopFlangeThickness = flange;
+        profile.BottomFlangeFilletRadius = bottom;
+        profile.TopFlangeFilletRadius = top;
+
+        Assert.True(profile.HasValidFillets);
+        Assert.DoesNotContain(IfcValidator.Validate(model).Issues,
+            issue => issue.RuleId.StartsWith("IFC_PROFILE", StringComparison.Ordinal));
+        double clearance = depth - flange - flange;
+        Assert.InRange(profile.EffectiveBottomRadius, bottom - 1e-9, bottom);
+        Assert.InRange(profile.EffectiveTopRadius, top - 1e-9, top);
+        Assert.True(profile.EffectiveBottomRadius + profile.EffectiveTopRadius <= clearance + 1e-9);
+        Assert.NotEmpty(profile.GetBoundaryPoints(512));
+
+        double area = width * flange + width * flange + web * clearance +
+            (2 - Math.PI / 2) * (profile.EffectiveBottomRadius * profile.EffectiveBottomRadius +
+                profile.EffectiveTopRadius * profile.EffectiveTopRadius);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(profile), 10);
+
+        var mesh = solid.ToMesh(512);
+        GeometryItemFile.AssertClosed(mesh);
+        double excess = (profile.EffectiveBottomRadius * profile.EffectiveBottomRadius +
+            profile.EffectiveTopRadius * profile.EffectiveTopRadius) *
+            (Math.PI / 2 - 128 * Math.Sin(Math.PI / 256));
+        Assert.Equal((area + excess) * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var element = Assert.Single(reopened.AllElements);
+        var actual = Assert.IsType<IfcAsymmetricIShapeProfileDef>(element.Solid?.Profile);
+        Assert.Equal(bottom, actual.BottomFlangeFilletRadius);
+        Assert.Equal(top, actual.TopFlangeFilletRadius);
+        var reopenedMesh = Assert.IsType<IfcMesh>(element.Mesh);
+        GeometryItemFile.AssertClosed(reopenedMesh);
+        Assert.True(IfcQuantityCalculator.ComputeMeshVolume(reopenedMesh) > 0);
+    }
+
     [Fact]
     public void Ifc2x3_CannotWriteSharpTopWithRoundedBottom()
     {

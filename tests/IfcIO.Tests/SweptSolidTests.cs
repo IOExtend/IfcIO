@@ -52,6 +52,39 @@ public class SweptSolidTests
     }
 
     [Theory]
+    [InlineData(4, 2, 19.376896441095352)]
+    [InlineData(2, 4, 19.376896441095352)]
+    [InlineData(100, 1, 400.10983297226519)]
+    [InlineData(1, 1, 6.283185307179586)]
+    [InlineData(1, 1e-8, 4.000000000000004)]
+    [InlineData(0.0001, 0.00005, 0.00048442241102738384)]
+    public void EllipsePerimeter_IntegratesTheCurveIndependentlyOfPlacement(double a, double b, double expected)
+    {
+        // Reference values from the complete elliptic integral of the second kind.
+        var profile = new IfcEllipseProfileDef(a, b, new IfcVector3(1e16, -1e16, 0), rotationRadians: 0.371);
+        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-11, 1 + 1e-11);
+        profile.Position = IfcVector3.Zero;
+        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-11, 1 + 1e-11);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void EllipticalColumn_RoundtripQuantitiesUseTruePerimeter(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Oval column", schema);
+        var element = model.AddExtrudedCircle("Column", 4, 10, ifcType: "IFCCOLUMN");
+        element.Solid!.Profile = new IfcEllipseProfileDef(4, 2, new IfcVector3(3, 5, 0), rotationRadians: 0.371);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var actual = Assert.Single(reopened.AllElements);
+        Assert.IsType<IfcEllipseProfileDef>(actual.Solid!.Profile);
+        var qto = IfcQuantityCalculator.CalculateBaseQuantities(actual);
+        Assert.Equal(193.7690, qto.GetArea("OuterSurfaceArea"));
+        Assert.Equal(244.0344, qto.GetArea("TotalSurfaceArea"));
+        Assert.Equal(251.3274, qto.GetVolume("GrossVolume"));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void EllipseProfile_RoundtripsWithRotatedOffsetAndExactArea(IfcSchema schema)

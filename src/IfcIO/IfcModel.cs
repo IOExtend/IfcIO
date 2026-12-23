@@ -2633,10 +2633,10 @@ public sealed partial class IfcModel
         if (profile is IfcRectangleHollowProfileDef hollow)
         {
             if (!hollow.HasValidDimensions || !hollow.HasValidPlacement)
-                throw new InvalidDataException("Hollow rectangle profile dimensions, wall thickness and placement must be valid.");
+                throw new InvalidDataException("Hollow rectangle profile dimensions, corner radii and placement must be valid.");
 
             return w.Add("IFCRECTANGLEHOLLOWPROFILEDEF",
-                $".AREA.,{StepWriter.Str(hollow.ProfileName)},{Placement(hollow.Position, hollow.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(hollow.XDim)},{StepWriter.RealRoundTrip(hollow.YDim)},{StepWriter.RealRoundTrip(hollow.WallThickness)},$,$");
+                $".AREA.,{StepWriter.Str(hollow.ProfileName)},{Placement(hollow.Position, hollow.RotationRadians, exactOffset: true)},{StepWriter.RealRoundTrip(hollow.XDim)},{StepWriter.RealRoundTrip(hollow.YDim)},{StepWriter.RealRoundTrip(hollow.WallThickness)},{Fillet(hollow.InnerFilletRadius, roundTrip: true)},{Fillet(hollow.OuterFilletRadius, roundTrip: true)}");
         }
         if (profile is IfcRoundedRectangleProfileDef rounded)
         {
@@ -4024,15 +4024,18 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            // Do not silently substitute sharp corners for a filleted hollow profile.
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(6) && profEnt.GetReal(6) != 0) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                (!profEnt.IsNullParameter(6) && profEnt.GetReal(6) is null) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
                 return null;
 
             var hollow = new IfcRectangleHollowProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+                profEnt.GetReal(5) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            {
+                InnerFilletRadius = profEnt.GetReal(6),
+                OuterFilletRadius = profEnt.GetReal(7),
+            };
             rotation = IfcTransform.Identity;
             return hollow.HasValidDimensions && hollow.HasValidPlacement ? hollow : null;
         }

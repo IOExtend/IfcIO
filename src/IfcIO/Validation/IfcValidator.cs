@@ -715,13 +715,13 @@ public static class IfcValidator
                 EntityName = entityName
             });
         }
-        else if (profile is IfcCShapeProfileDef channel && (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidCentre))
+        else if (profile is IfcCShapeProfileDef channel && (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidCentre || !channel.HasValidFillet || ifc2x3 && channel.InternalFilletRadius == 0))
         {
             issues.Add(new IfcValidationIssue
             {
                 RuleId = "IFC_PROFILE_DIMENSIONS",
                 Severity = IfcIssueSeverity.Error,
-                Message = "C-channel dimensions and placement must be finite, and each return lip must be deeper than the wall thickness and less than half the channel depth.",
+                Message = "C-channel dimensions and placement must be finite. Each lip must fit within half the depth, and the fillet must fit between the bends and meet the schema requirements.",
                 EntityName = entityName
             });
         }

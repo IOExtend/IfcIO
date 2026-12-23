@@ -518,7 +518,7 @@ public static class IfcValidator
             {
                 RuleId = "IFC_PROFILE_DIMENSIONS",
                 Severity = IfcIssueSeverity.Error,
-                Message = "Hollow rectangle profile dimensions and placement must be finite, and wall thickness must be positive and less than half either dimension.",
+                Message = "Hollow rectangle requires finite dimensions and placement, positive wall thickness less than half either dimension, and corner radii that fit without closing the opening.",
                 EntityName = entityName
             });
         }

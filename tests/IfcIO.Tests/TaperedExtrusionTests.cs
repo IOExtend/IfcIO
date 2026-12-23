@@ -237,11 +237,13 @@ public sealed class TaperedExtrusionTests
 
     [Theory]
     [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF", "8.,4.,1.,$,$", 20)]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF", "8.,4.,1.,0.5,1.5", -1)]
     [InlineData("IFCCIRCLEHOLLOWPROFILEDEF", "4.,1.", 0)]
     public void Open_UniformScaleKeepsAPlacedHollowSectionWatertight(string type, string parameters, double area)
     {
         var body = new StepBody();
         if (area == 0) area = PolygonArea(4, 64) - PolygonArea(3, 64);
+        if (area < 0) area = 20 - (4 - PolygonArea(1, 128)) * (1.5 * 1.5 - 0.5 * 0.5);
         int axis = body.Add("IFCDIRECTION((0.,1.))");
         int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(6, 2)},#{axis})");
         int start = body.Add($"{type}(.AREA.,$,#{placement},{parameters})");

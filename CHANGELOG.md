@@ -15,6 +15,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Preserve inner and outer corner fillets of rectangular hollow profiles in IFC2x3 and IFC4,
+  including the opening, profile placement, analytic area and perimeter, and parameterized round trips.
+
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.

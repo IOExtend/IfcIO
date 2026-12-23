@@ -233,9 +233,11 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
 by this path.
 
-Ordinary extrusions support sharp-cornered `IfcRectangleHollowProfileDef` sections. The wall thickness
-and interior opening are preserved, including profile placement and IFC2x3/IFC4 parameterized export where
-the extrusion is represented parametrically. Nonzero corner fillets and revolutions are not supported.
+Ordinary extrusions support `IfcRectangleHollowProfileDef` sections with sharp or independently rounded
+inner and outer corners. Wall thickness, both radii, the interior opening and profile placement are preserved,
+including IFC2x3/IFC4 parameterized export where the extrusion is represented parametrically.
+Section area and perimeter include both fillets analytically; mesh boundaries approximate circular arcs.
+Radii must fit without the two loops touching. Revolutions remain unsupported.
 
 `IfcUShapeProfileDef.Position` locates the midpoint of the back of the web, and `RotationRadians` rotates
 about that point. IFC2x3 and IFC4 read and write convert between this anchor and the section's bounding-box

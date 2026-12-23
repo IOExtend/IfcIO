@@ -272,11 +272,13 @@ import is all-or-nothing, supports up to 256 children, and reports invalid place
 as skipped items. IFC export writes the resulting mesh with round-trip coordinate precision. Composite Boolean
 operands and revolutions are not supported.
 
-Sharp-cornered Z-sections (`IfcZShapeProfileDef`) retain their two opposite flanges and
+Z-sections (`IfcZShapeProfileDef`) retain their two opposite flanges and
 2D placement in IFC2x3 and IFC4. Flange width includes the web thickness as shown in the
 [buildingSMART Z-profile illustration](https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD1/HTML/schema/ifcprofileresource/lexical/ifczshapeprofiledef.htm).
 Base quantities use the section's overall depth and width, independent of profile rotation.
-Nonzero fillet and edge radii are reported as unsupported rather than flattened.
+The two root fillets are meshed and included in analytic section area and perimeter.
+An unfitting root radius or nonzero edge radius is reported as unsupported rather than flattened.
+Independent tapered Z-section profiles with root fillets need an effective nonzero radius at both ends and matching tangent limits.
 In an interoperability check, IfcOpenShell 0.9.0.post1 produced a wider section when
 triangulating the parameterized entity directly. Its mesh for the equivalent explicit IFC
 polygon matched IfcIO's dimensions, placement and volume.

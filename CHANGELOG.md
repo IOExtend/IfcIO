@@ -15,6 +15,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.
+  Edge radii remain unsupported.
+
 - T-section profiles preserve both root fillets in IFC2x3 and IFC4, including mesh and analytic section quantities.
   Nonzero edge radii and slopes remain unsupported.
 

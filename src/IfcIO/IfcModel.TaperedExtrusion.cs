@@ -61,6 +61,11 @@ public sealed partial class IfcModel
             if ((startTeeFillet || endTeeFillet) && (!startTeeFillet || !endTeeFillet ||
                 ((IfcTShapeProfileDef)startProfile).FilletTangentMask != ((IfcTShapeProfileDef)endProfile).FilletTangentMask))
                 return RejectGeometryItem(ctx, item, "the T-section fillet outlines do not correspond");
+            bool startZedFillet = startProfile is IfcZShapeProfileDef { EffectiveFilletRadius: > 0 };
+            bool endZedFillet = endProfile is IfcZShapeProfileDef { EffectiveFilletRadius: > 0 };
+            if ((startZedFillet || endZedFillet) && (!startZedFillet || !endZedFillet ||
+                ((IfcZShapeProfileDef)startProfile).FilletTangentMask != ((IfcZShapeProfileDef)endProfile).FilletTangentMask))
+                return RejectGeometryItem(ctx, item, "the Z-section fillet outlines do not correspond");
             start = TaperedProfileRing(startProfile, startRotation);
             end = TaperedProfileRing(endProfile, endRotation);
 

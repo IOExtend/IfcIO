@@ -48,18 +48,81 @@ public class CShapeProfileTests
         Assert.Equal(150, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 10);
     }
 
-    [Fact]
-    public void Open_NonzeroFilletIsReportedWithoutAFalseSharpChannel()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 8, 6, 0.5, 1.5, 0.25, 0)]
+    [InlineData(IfcSchema.Ifc4, 8, 6, 0.5, 1.5, 0.25, 0)]
+    [InlineData(IfcSchema.Ifc4, 8, 6, 0.5, 1.5, 0, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 0.6, 0.4, 0.05, 0.2, 0.15, 0.37)]
+    [InlineData(IfcSchema.Ifc4, 0.6, 0.4, 0.05, 0.2, 0.15, 0.37)]
+    public void RoundedChannel_PreservesTheBendsAndSection(IfcSchema schema,
+        double depth, double width, double thickness, double girth, double radius, double rotation)
     {
-        var model = IfcModel.Create("Filleted", IfcSchema.Ifc4);
-        var element = model.AddExtrudedRectangle("Channel", 6, 8, 3);
-        element.Solid!.Profile = new IfcCShapeProfileDef(8, 6, 0.5, 1.5);
-        string step = model.ToStepString().Replace("IFCCSHAPEPROFILEDEF(.AREA.,$,$,8.,6.,0.5,1.5,$)",
-            "IFCCSHAPEPROFILEDEF(.AREA.,$,$,8.,6.,0.5,1.5,0.25)", StringComparison.Ordinal);
-
+        var model = IfcModel.Create("Filleted channel", schema);
+        var element = model.AddExtrudedRectangle("Channel", width, depth, 3);
+        element.Solid!.Profile = new IfcCShapeProfileDef(depth, width, thickness, girth, new(2, 3, 0),
+            rotationRadians: rotation);
+        string step = model.ToStepString();
+        // Author the nonzero radius directly in STEP; the original API did not expose it.
+        step = System.Text.RegularExpressions.Regex.Replace(step,
+            @"(IFCCSHAPEPROFILEDEF\([^;]+),\$" + (schema == IfcSchema.Ifc2x3 ? @",\$" : "") + @"\);",
+            "$1," + radius.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
+            (schema == IfcSchema.Ifc2x3 ? ",$);" : ");"));
         var reopened = IfcModel.Open(new StringReader(step));
-        Assert.Null(Assert.Single(reopened.AllElements).Mesh);
-        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(reopened.RepresentationImportWarnings).ItemType);
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var actual = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcCShapeProfileDef>(actual.Solid?.Profile);
+        double outer = radius + thickness;
+        double expectedArea = thickness * (depth + 2 * (width + girth - 2 * thickness)) -
+            (4 - Math.PI) * (outer * outer - radius * radius);
+        double expectedPerimeter = 4 * (width + girth) + 2 * depth - 6 * thickness -
+            (8 - 2 * Math.PI) * (outer + radius);
+        Assert.Equal(expectedArea, IfcQuantityCalculator.ComputeProfileArea(profile), tolerance: 1e-10);
+        Assert.Equal(expectedPerimeter, IfcQuantityCalculator.ComputeProfilePerimeter(profile), tolerance: 1e-10);
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.True(mesh.TriangleCount > 44);
+        Assert.Equal(expectedArea * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), tolerance: expectedArea * 3 * 0.002);
+        Assert.Equal(2 * expectedArea + 3 * expectedPerimeter, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh),
+            tolerance: (2 * expectedArea + 3 * expectedPerimeter) * 0.002);
+        var roundTrip = IfcModel.Open(new StringReader(reopened.ToStepString()));
+        Assert.Empty(roundTrip.RepresentationImportWarnings);
+        var roundTripped = Assert.Single(roundTrip.AllElements);
+        Assert.Equal(radius, Assert.IsType<IfcCShapeProfileDef>(roundTripped.Solid?.Profile).InternalFilletRadius);
+        var otherMesh = Assert.IsType<IfcMesh>(roundTripped.Mesh);
+        Assert.Equal(mesh.Indices, otherMesh.Indices);
+        Assert.Equal(mesh.Vertices.Count, otherMesh.Vertices.Count);
+        for (int i = 0; i < mesh.Vertices.Count; i++)
+            Assert.True((mesh.Vertices[i] - otherMesh.Vertices[i]).Length < 1e-12);
+        // Tangent-limit bends meet without duplicate vertices or collapsed cap/side triangles.
+        Assert.Equal(mesh.Vertices.Count, mesh.Vertices.Distinct().Count());
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            Assert.True(IfcVector3.Cross(b - a, c - a).Length > 1e-14);
+        }
+    }
+
+    [Fact]
+    public void RadiusThatDoesNotFitTheLipIsNotAValidSection()
+    {
+        var profile = new IfcCShapeProfileDef(8, 6, 0.5, 1.5) { InternalFilletRadius = 1.1 };
+        var model = IfcModel.Create("Channel", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Channel", 6, 8, 3);
+        element.Solid!.Profile = profile;
+        Assert.Empty(profile.GetBoundaryPoints());
+        Assert.Contains(IfcValidator.Validate(model).Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    [Fact]
+    public void ExplicitZeroBendCannotBeWrittenAsIfc2x3SharpBend()
+    {
+        var model = IfcModel.Create("Legacy channel", IfcSchema.Ifc2x3);
+        var element = model.AddExtrudedRectangle("Channel", 6, 8, 3);
+        element.Solid!.Profile = new IfcCShapeProfileDef(8, 6, 0.5, 1.5) { InternalFilletRadius = 0 };
+        Assert.Contains(IfcValidator.Validate(model).Issues, i => i.RuleId == "IFC_PROFILE_DIMENSIONS");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
     }
 
     [Theory]

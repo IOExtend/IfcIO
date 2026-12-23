@@ -15,6 +15,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Preserve lipped C-channel bend radii, placement, analytic area and perimeter in IFC2x3 and IFC4.
+  IFC4 distinguishes an explicit zero internal radius from an omitted radius.
+
 - Preserve inner and outer corner fillets of rectangular hollow profiles in IFC2x3 and IFC4,
   including the opening, profile placement, analytic area and perimeter, and parameterized round trips.
 

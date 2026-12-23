@@ -4230,9 +4230,9 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            double? radius = profEnt.GetReal(7);
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
-                ifc2x3 && profEnt.GetReal(7) == 0 ||
+                (!profEnt.IsNullParameter(7) && radius is null) ||
                 ifc2x3 && !profEnt.IsNullParameter(8) && profEnt.GetReal(8) is null ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
@@ -4241,7 +4241,9 @@ public sealed partial class IfcModel
                 profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
                 CentreOfGravityInX = ifc2x3 ? profEnt.GetReal(8) : null,
-                InternalFilletRadius = profEnt.GetReal(7),
+                // Legacy files may spell the absent positive length as zero. Unlike IFC4,
+                // that means the sharp outline previously imported by IfcIO.
+                InternalFilletRadius = ifc2x3 && radius == 0 ? null : radius,
             };
             rotation = IfcTransform.Identity;
             return channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidCentre && channel.HasValidFillet ? channel : null;

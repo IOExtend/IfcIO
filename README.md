@@ -287,8 +287,15 @@ In an interoperability check, IfcOpenShell 0.9.0.post1 produced a wider section 
 triangulating the parameterized entity directly. Its mesh for the equivalent explicit IFC
 polygon matched IfcIO's dimensions, placement and volume.
 
-Sharp-cornered lipped C-channel (`IfcCShapeProfileDef`) extrusions retain their opening, lip depths and
-profile placement. Nonzero internal fillets are not supported for these channels.
+Lipped C-channel (`IfcCShapeProfileDef`) extrusions retain the opening, lip depths and profile placement.
+The optional internal radius defines four concentric inside/outside bends (outer radius = internal
+radius + wall thickness), as illustrated in the [IFC specification](https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD2_TC1/HTML/schema/ifcprofileresource/lexical/ifccshapeprofiledef.htm).
+IFC4 zero radius retains the outer bends; an omitted radius keeps sharp corners. IFC2x3 supports
+positive radii or omission; on import a legacy explicit zero is treated as omitted and written as such.
+Section area and perimeter include the bends analytically. Independent tapered C-sections with
+positive bend radii are not interpolated. IFC4 independent ends with explicit zero radius retain
+the previous sharp outline approximation and report a partial-support warning;
+scale-only derived ends retain their bends.
 
 ## Scope and frozen features
 

@@ -50,6 +50,83 @@ public sealed class TaperedExtrusionTests
     }
 
     [Theory]
+    [InlineData("IFC4", "0.", "0.", true)]
+    [InlineData("IFC4", "0.", "$", true)]
+    [InlineData("IFC4", "$", "0.", true)]
+    [InlineData("IFC4", "$", "$", false)]
+    [InlineData("IFC2X3", "0.", "0.", false)]
+    [InlineData("IFC2X3", "0.", "$", false)]
+    [InlineData("IFC2X3", "$", "0.", false)]
+    [InlineData("IFC2X3", "$", "$", false)]
+    public void Open_CSectionsWithZeroOrOmittedRadiiKeepTheTaper(string schema, string startRadius, string endRadius, bool warns)
+    {
+        var body = new StepBody();
+        bool legacy = schema == "IFC2X3";
+        string placement = legacy ? $"#{body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)")}" : "$";
+        string suffix = legacy ? ",$" : "";
+        var start = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,{placement},8.,6.,0.5,1.5,{startRadius}{suffix})");
+        var end = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,{placement},6.,4.,0.5,1.5,{endRadius}{suffix})");
+        var model = Open(body, start, end, depth: 2, schema: schema);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.Equal(24, mesh.Vertices.Count);
+        Assert.Equal(44, mesh.TriangleCount);
+        // Constant thickness and lip depth make the sharp section area linear along the sweep:
+        // start 10.5, end 7.5, average 9 over depth 2.
+        Assert.Equal(18.0, SignedVolume(mesh), 9);
+        AssertBox(mesh, new(-3, -4, 0), new(3, 4, 2));
+        AssertClosed(mesh);
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            Assert.True(IfcVector3.Cross(b - a, c - a).Length > 0);
+        }
+        Assert.Empty(model.RepresentationImportWarnings);
+        if (warns)
+            Assert.Contains("partially supported", Assert.Single(model.GeometryImportWarnings));
+        else
+            Assert.Empty(model.GeometryImportWarnings);
+    }
+
+    [Theory]
+    [InlineData("0.25", "0.")]
+    [InlineData("0.", "0.25")]
+    [InlineData("0.25", "0.25")]
+    public void Open_IndependentCSectionsWithPositiveRadiiRemainUnsupported(string startRadius, string endRadius)
+    {
+        var body = new StepBody();
+        var start = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,$,8.,6.,0.5,1.5,{startRadius})");
+        var end = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,$,6.,4.,0.5,1.5,{endRadius})");
+        var model = Open(body, start, end, depth: 2);
+        Assert.Null(Mesh(model));
+        Assert.Contains("filleted C-section", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData("0.", 0.0)]
+    [InlineData("0.25", 0.25)]
+    public void Open_ScaledCSectionTaperRetainsBends(string stepRadius, double radius)
+    {
+        var body = new StepBody();
+        var start = body.Add($"IFCCSHAPEPROFILEDEF(.AREA.,$,$,8.,6.,0.5,1.5,{stepRadius})");
+        var model = Open(body, start, ScaledEnd(body, start, 0.5), depth: 2);
+        var mesh = Mesh(model);
+
+        Assert.NotNull(mesh);
+        Assert.True(mesh.TriangleCount > 44);
+        double area = 10.5 - (4 - Math.PI) * 0.5 * (2 * radius + 0.5);
+        double volume = 2.0 / 3 * area * (1 + 0.5 + 0.25);
+        Assert.Equal(volume, SignedVolume(mesh), tolerance: volume * 0.002);
+        AssertBox(mesh, new(-3, -4, 0), new(3, 4, 2));
+        AssertClosed(mesh);
+        Assert.Empty(model.GeometryImportWarnings);
+        Assert.Empty(model.RepresentationImportWarnings);
+    }
+
+    [Theory]
     [InlineData("0.015", "$")]
     [InlineData("$", "0.015")]
     [InlineData("0.015", "0.")]

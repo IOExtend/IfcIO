@@ -56,6 +56,9 @@ public sealed partial class IfcModel
                 return RejectGeometryItem(ctx, item, "the end swept area is not a supported profile");
             if (startProfile.HasVoids || endProfile.HasVoids)
                 return RejectGeometryItem(ctx, item, "profiles with voids are not interpolated");
+            if (startProfile is IfcCShapeProfileDef { InternalFilletRadius: > 0 } ||
+                endProfile is IfcCShapeProfileDef { InternalFilletRadius: > 0 })
+                return RejectGeometryItem(ctx, item, "independent filleted C-section end profiles are not interpolated");
             bool startTeeFillet = startProfile is IfcTShapeProfileDef { EffectiveFilletRadius: > 0 };
             bool endTeeFillet = endProfile is IfcTShapeProfileDef { EffectiveFilletRadius: > 0 };
             if ((startTeeFillet || endTeeFillet) && (!startTeeFillet || !endTeeFillet ||
@@ -72,8 +75,14 @@ public sealed partial class IfcModel
                 ((IfcAsymmetricIShapeProfileDef)startProfile).FilletTangentMask !=
                 ((IfcAsymmetricIShapeProfileDef)endProfile).FilletTangentMask))
                 return RejectGeometryItem(ctx, item, "the asymmetric I-section fillet outlines do not correspond");
-            start = TaperedProfileRing(startProfile, startRotation);
-            end = TaperedProfileRing(endProfile, endRotation);
+            // Before bend support, explicit zero was imported as a sharp C-section.
+            // Keep that independent-taper approximation even though its true outer bend
+            // now has a radius equal to the wall thickness.
+            bool startZeroC = startProfile is IfcCShapeProfileDef { InternalFilletRadius: 0 };
+            bool endZeroC = endProfile is IfcCShapeProfileDef { InternalFilletRadius: 0 };
+            start = TaperedProfileRing(startProfile, startRotation, sharpFillets: startZeroC);
+            end = TaperedProfileRing(endProfile, endRotation, sharpFillets: endZeroC);
+            bool warned = false;
 
             // A filleted section may match the other end only without the added outline points.
             bool differentAngleTangents = startProfile is IfcLShapeProfileDef startAngle &&
@@ -91,12 +100,16 @@ public sealed partial class IfcModel
                 if (sharpStart.Count == sharpEnd.Count)
                 {
                     (start, end) = (sharpStart, sharpEnd);
+                    warned = true;
                     ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
                         $"{item.Type} #{item.Id}: partially supported, section fillets are meshed as sharp corners because the start and end outlines do not match."));
                 }
                 else if (differentChannelTangents && start.Count == end.Count)
                     return RejectGeometryItem(ctx, item, "the U-section fillet outlines do not correspond");
             }
+            if (!warned && (startZeroC || endZeroC) && start.Count == end.Count)
+                ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{item.Type} #{item.Id}: partially supported, zero-radius C-section outer bends are meshed as sharp corners in independent tapers."));
         }
 
         if (start.Count != end.Count)
@@ -261,6 +274,7 @@ public sealed partial class IfcModel
             IfcIShapeProfileDef ishape => ishape.GetSharpBoundaryPoints(),
             IfcLShapeProfileDef lshape => lshape.GetSharpBoundaryPoints(),
             IfcUShapeProfileDef ushape => ushape.GetSharpBoundaryPoints(),
+            IfcCShapeProfileDef channel => channel.GetSharpBoundaryPoints(),
             _ => profile.GetBoundaryPoints(TaperedProfileSegments),
         } : profile.GetBoundaryPoints(TaperedProfileSegments);
         var boundary = points.Select(rotation.Apply).ToArray();

@@ -399,6 +399,50 @@ public class AsymmetricIShapeProfileTests
         Assert.Contains("IFCASYMMETRICISHAPEPROFILEDEF", ifc4.ToStepString());
     }
 
+    [Fact]
+    public void Ifc2x3_BottomRadiusIsLimitedByTheInheritedIShapeRule()
+    {
+        static IfcAsymmetricIShapeProfileDef Configure(IfcModel model, double bottomRadius)
+        {
+            var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(model.AllElements).Solid!.Profile);
+            profile.BottomFlangeWidth = 10;
+            profile.TopFlangeWidth = 4;
+            profile.OverallDepth = 10;
+            profile.WebThickness = 1;
+            profile.BottomFlangeThickness = 4;
+            profile.TopFlangeThickness = 1;
+            profile.BottomFlangeFilletRadius = bottomRadius;
+            profile.TopFlangeFilletRadius = 0.5;
+            return profile;
+        }
+
+        // (10 - 2 * 4) / 2 = 1, even though the web clearance between the unequal flanges is 5.
+        var rejected = CreateModel(IfcSchema.Ifc2x3);
+        var invalid = Configure(rejected, 2);
+        Assert.True(invalid.HasValidFillets);
+        Assert.False(invalid.HasSupportedModifiers(ifc2x3: true));
+        Assert.Contains(IfcValidator.Validate(rejected).Issues, i => i.RuleId == "IFC_PROFILE_SECTION");
+        Assert.Throws<InvalidDataException>(() => rejected.ToStepString());
+
+        var exact = CreateModel(IfcSchema.Ifc2x3);
+        Configure(exact, 1);
+        Assert.DoesNotContain(IfcValidator.Validate(exact).Issues,
+            i => i.RuleId.StartsWith("IFC_PROFILE", StringComparison.Ordinal));
+        Assert.Contains("10.,10.,1.,4.,1.,4.,1.,0.5,", exact.ToStepString());
+
+        var tolerated = CreateModel(IfcSchema.Ifc2x3);
+        Configure(tolerated, 1 + 5e-9);
+        Assert.DoesNotContain(IfcValidator.Validate(tolerated).Issues,
+            i => i.RuleId.StartsWith("IFC_PROFILE", StringComparison.Ordinal));
+        Assert.Contains("IFCASYMMETRICISHAPEPROFILEDEF", tolerated.ToStepString());
+
+        var ifc4 = CreateModel(IfcSchema.Ifc4);
+        Configure(ifc4, 2);
+        Assert.DoesNotContain(IfcValidator.Validate(ifc4).Issues,
+            i => i.RuleId.StartsWith("IFC_PROFILE", StringComparison.Ordinal));
+        Assert.Contains("IFCASYMMETRICISHAPEPROFILEDEF", ifc4.ToStepString());
+    }
+
     private static IfcModel CreateModel(IfcSchema schema, double bottomFlangeThickness = 2, double topFlangeThickness = 1)
     {
         var model = IfcModel.Create("Asymmetric I-section", schema);

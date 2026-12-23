@@ -68,8 +68,12 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
 
     // IFC2x3 inherits the bottom radius when the top radius is omitted. A sharp top with
     // a rounded bottom cannot be encoded using its positive-length optional radius.
+    // It also inherits IfcIShapeProfileDef.WR3, which limits that radius to half the
+    // depth remaining after twice the bottom flange thickness, which can be smaller
+    // than the clear web height when the top flange is thinner than the bottom one.
     internal bool HasSupportedModifiers(bool ifc2x3) => HasSharpEdges && HasValidFillets &&
-        (!ifc2x3 || (BottomFlangeFilletRadius ?? 0) == 0 || (TopFlangeFilletRadius ?? 0) > 0);
+        (!ifc2x3 || (BottomFlangeFilletRadius ?? 0) == 0 || (TopFlangeFilletRadius ?? 0) > 0) &&
+        (!ifc2x3 || (BottomFlangeFilletRadius ?? 0) <= (OverallDepth - 2 * BottomFlangeThickness) / 2 + LengthTolerance);
 
     private static bool IsSharp(double? value) => value is not double radius || radius == 0;
 

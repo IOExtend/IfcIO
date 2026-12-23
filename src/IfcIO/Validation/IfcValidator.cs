@@ -629,7 +629,7 @@ public static class IfcValidator
                 {
                     RuleId = "IFC_PROFILE_SECTION",
                     Severity = IfcIssueSeverity.Error,
-                    Message = "Asymmetric I-profile requires fitting root fillets, sharp edges and parallel flanges; the target schema must represent both radii.",
+                    Message = "Asymmetric I-profile requires fitting root fillets, sharp edges and parallel flanges; the target schema must represent both radii and the IFC2x3 bottom radius must not exceed (OverallDepth - 2 * BottomFlangeThickness) / 2.",
                     EntityName = entityName
                 });
             }

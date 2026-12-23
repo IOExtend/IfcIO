@@ -55,9 +55,100 @@ public class AsymmetricIShapeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4, 0.75, 0.25)]
+    [InlineData(IfcSchema.Ifc4, 2, 1)]
+    [InlineData(IfcSchema.Ifc4, 0, 0.5)]
+    [InlineData(IfcSchema.Ifc4, 0.5, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 0.75, 0.25)]
+    public void RootFillets_RoundTripWithClosedMeshAndAnalyticQuantities(IfcSchema schema, double bottom, double top)
+    {
+        var model = CreateModel(schema);
+        var p = Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(model.AllElements).Solid!.Profile);
+        p.Position = new(20, 30, 0);
+        p.RotationRadians = Math.PI / 2;
+        p.BottomFlangeFilletRadius = bottom;
+        p.TopFlangeFilletRadius = top;
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var element = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(element.Solid!.Profile);
+        Assert.Equal(bottom, profile.BottomFlangeFilletRadius);
+        Assert.Equal(top, profile.TopFlangeFilletRadius);
+        double area = 30 + (2 - Math.PI / 2) * (bottom * bottom + top * top);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(profile), 10);
+        Assert.Equal(36 - (4 - Math.PI) * (bottom + top), IfcQuantityCalculator.ComputeProfilePerimeter(profile), 10);
+        var mesh = element.Solid.ToMesh(512);
+        GeometryItemFile.AssertClosed(mesh);
+        GeometryItemFile.AssertBox(mesh, new(15, 27, 0), new(25, 33, 3));
+        double excess = (bottom * bottom + top * top) * (Math.PI / 2 - 128 * Math.Sin(Math.PI / 256));
+        Assert.Equal((area + excess) * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+    }
+
+    [Theory]
+    [InlineData(1, 0.5, true)]
+    [InlineData(0.5, 1, false)]
+    [InlineData(0, 0, false)]
+    public void TaperedFilletsRequireCorrespondingCorners(double bottom, double top, bool supported)
+    {
+        var body = new StepBody();
+        int start = body.Add("IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,$,$,6.,10.,2.,2.,1.,4.,1.,0.5,$,$,$,$)");
+        int end = body.Add($"IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,$,$,6.,12.,2.,2.,{StepBody.Real(bottom)},4.,1.,{StepBody.Real(top)},$,$,$,$)");
+        int item = body.Add($"IFCEXTRUDEDAREASOLIDTAPERED(#{start},$,#{body.Direction(0, 0, 1)},1.,#{end})");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", item);
+        var mesh = GeometryItemFile.Mesh(model);
+        if (supported)
+        {
+            Assert.NotNull(mesh);
+            GeometryItemFile.AssertClosed(mesh);
+            Assert.Empty(model.GeometryImportWarnings);
+        }
+        else
+        {
+            Assert.Null(mesh);
+            Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("fillet outlines do not correspond"));
+        }
+    }
+
+    [Fact]
+    public void TouchingFilletTangentsKeepAClosedSection()
+    {
+        var model = CreateModel(IfcSchema.Ifc4);
+        var solid = Assert.Single(model.AllElements).Solid!;
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(solid.Profile);
+        profile.OverallDepth = 5.5;
+        profile.BottomFlangeFilletRadius = 1.5;
+        profile.TopFlangeFilletRadius = 1;
+        var mesh = solid.ToMesh(512);
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(IfcQuantityCalculator.ComputeProfileArea(profile) * 3, IfcQuantityCalculator.ComputeMeshVolume(mesh), tolerance: 0.01);
+    }
+
+    [Fact]
+    public void Ifc2x3_CannotWriteSharpTopWithRoundedBottom()
+    {
+        var model = CreateModel(IfcSchema.Ifc2x3);
+        var profile = Assert.IsType<IfcAsymmetricIShapeProfileDef>(Assert.Single(model.AllElements).Solid!.Profile);
+        profile.BottomFlangeFilletRadius = 0.5;
+        profile.TopFlangeFilletRadius = 0;
+        Assert.Contains(IfcValidator.Validate(model).Issues, issue => issue.RuleId == "IFC_PROFILE_SECTION");
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    [Fact]
+    public void Ifc2x3_ImportsInheritedTopFillet()
+    {
+        var step = CreateModel(IfcSchema.Ifc2x3).ToStepString();
+        const string sharp = "6.,10.,2.,2.,$,4.,1.,$,$";
+        Assert.Contains(sharp, step);
+        var profile = ReopenProfile(step.Replace(sharp, "6.,10.,2.,2.,0.5,4.,1.,$,$", StringComparison.Ordinal));
+        Assert.Equal(0.5, profile.BottomFlangeFilletRadius);
+        Assert.Equal(0.5, profile.TopFlangeFilletRadius);
+    }
+
+    [Theory]
     [InlineData("6.,10.,2.,2.,0.,4.,$,0.,0.,0.,0.,0.")]
-    [InlineData("6.,10.,2.,2.,0.25,4.,1.,0.,0.,0.,0.,0.")]
-    [InlineData("6.,10.,2.,2.,0.,4.,1.,0.25,0.,0.,0.,0.")]
+    [InlineData("6.,10.,2.,2.,2.25,4.,1.,0.,0.,0.,0.,0.")]
+    [InlineData("6.,10.,2.,2.,0.,4.,1.,1.25,0.,0.,0.,0.")]
     [InlineData("6.,10.,2.,2.,0.,4.,1.,0.,0.25,0.,0.,0.")]
     [InlineData("6.,10.,2.,2.,0.,4.,1.,0.,0.,0.1,0.,0.")]
     [InlineData("6.,10.,2.,2.,0.,4.,1.,0.,0.,0.,0.25,0.")]

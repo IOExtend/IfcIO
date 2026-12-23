@@ -2789,15 +2789,17 @@ public sealed partial class IfcModel
 
         if (profile is IfcCShapeProfileDef channel)
         {
-            if (!channel.HasValidDimensions || !channel.HasValidPlacement || ifc2x3 && !channel.HasValidCentre)
-                throw new InvalidDataException("C-channel dimensions, lips and placement must be valid.");
+            if (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidFillet ||
+                ifc2x3 && (!channel.HasValidCentre || channel.InternalFilletRadius == 0))
+                throw new InvalidDataException("C-channel dimensions, lips, fillet and placement must be valid for the selected schema.");
 
             string centre = ifc2x3
                 ? "," + (channel.CentreOfGravityInX is double offset ? StepWriter.RealRoundTrip(offset) : "$")
                 : "";
             string position = Placement(channel.Position, channel.RotationRadians, exactOffset: true);
+            string fillet = channel.InternalFilletRadius is double radius ? StepWriter.RealRoundTrip(radius) : "$";
             return w.Add("IFCCSHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(channel.ProfileName)},{position},{StepWriter.RealRoundTrip(channel.Depth)},{StepWriter.RealRoundTrip(channel.Width)},{StepWriter.RealRoundTrip(channel.WallThickness)},{StepWriter.RealRoundTrip(channel.Girth)},${centre}");
+                $".AREA.,{StepWriter.Str(channel.ProfileName)},{position},{StepWriter.RealRoundTrip(channel.Depth)},{StepWriter.RealRoundTrip(channel.Width)},{StepWriter.RealRoundTrip(channel.WallThickness)},{StepWriter.RealRoundTrip(channel.Girth)},{fillet}{centre}");
         }
 
         if (profile is IfcArbitraryProfileDefWithVoids voided)
@@ -4229,7 +4231,8 @@ public sealed partial class IfcModel
         {
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
             if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) != 0) ||
+                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
+                ifc2x3 && profEnt.GetReal(7) == 0 ||
                 ifc2x3 && !profEnt.IsNullParameter(8) && profEnt.GetReal(8) is null ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
@@ -4238,9 +4241,10 @@ public sealed partial class IfcModel
                 profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
                 CentreOfGravityInX = ifc2x3 ? profEnt.GetReal(8) : null,
+                InternalFilletRadius = profEnt.GetReal(7),
             };
             rotation = IfcTransform.Identity;
-            return channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidCentre ? channel : null;
+            return channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidCentre && channel.HasValidFillet ? channel : null;
         }
 
         if (profEnt.Type.Equals("IFCARBITRARYPROFILEDEFWITHVOIDS", StringComparison.OrdinalIgnoreCase))

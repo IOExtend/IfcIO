@@ -198,6 +198,10 @@ For non-tessellated mesh export, disconnected closed shells are written separate
 read and write. Its radius must be positive and no greater than half either dimension. Meshes approximate
 the four arcs with segments; area and perimeter calculations use the exact rounded profile.
 
+For an `IfcEllipseProfileDef`, `IfcQuantityCalculator.ComputeProfilePerimeter` numerically integrates the
+profile curve with normalized semi-axes rather than using mesh segments. Area remains analytic; perimeter
+and ordinary perpendicular extrusion surface quantities are independent of the profile placement.
+
 ## Import & Export
 
 | Type | Description |

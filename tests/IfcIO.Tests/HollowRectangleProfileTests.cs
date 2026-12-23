@@ -55,10 +55,61 @@ public class HollowRectangleProfileTests
     }
 
     [Theory]
-    [InlineData("0.5,0.1,$")]
-    [InlineData("0.5,$,0.2")]
+    [InlineData(IfcSchema.Ifc2x3, 0.25, 0.75)]
+    [InlineData(IfcSchema.Ifc4, 0.25, 0.75)]
+    [InlineData(IfcSchema.Ifc4, 0.5, null)]
+    [InlineData(IfcSchema.Ifc4, null, 0.4)]
+    [InlineData(IfcSchema.Ifc4, 1.5, 2.0)]
+    public void RoundedHollowRectanglePreservesBothLoops(IfcSchema schema, double? inner, double? outer)
+    {
+        var model = IfcModel.Create("Rounded hollow", schema);
+        var element = model.AddExtrudedRectangle("Tube", 6, 4, 3, position: new(20, 29, 4));
+        element.Solid!.Profile = new IfcRectangleHollowProfileDef(6, 4, 0.5, new(-1, 1, 0), "RHS", -Math.PI / 2);
+        string Radius(double? radius) => radius?.ToString("0.0########", System.Globalization.CultureInfo.InvariantCulture) ?? "$";
+        string step = model.ToStepString().Replace("6.,4.,0.5,$,$)", $"6.,4.,0.5,{Radius(inner)},{Radius(outer)})", StringComparison.Ordinal);
+        var reopened = IfcModel.Open(new StringReader(step));
+        Assert.Empty(reopened.RepresentationImportWarnings);
+        var actual = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcRectangleHollowProfileDef>(actual.Solid?.Profile);
+        Assert.Equal(inner, profile.InnerFilletRadius);
+        Assert.Equal(outer, profile.OuterFilletRadius);
+        Assert.Equal(new IfcVector3(-1, 1, 0), profile.Position);
+        Assert.Equal(-Math.PI / 2, profile.RotationRadians, 12);
+        double ri = inner ?? 0, ro = outer ?? 0;
+        double area = 9 - (4 - Math.PI) * (ro * ro - ri * ri);
+        double perimeter = 36 - (8 - 2 * Math.PI) * (ro + ri);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(profile), 10);
+        Assert.Equal(perimeter, IfcQuantityCalculator.ComputeProfilePerimeter(profile), 10);
+        var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
+        Assert.Equal(new IfcVector3(17, 27, 4), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(21, 33, 7), mesh.BoundingBox.Max);
+        Assert.InRange(Math.Abs(IfcQuantityCalculator.ComputeMeshVolume(mesh) - area * 3), 0, 0.02);
+        Assert.InRange(Math.Abs(IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh) - (2 * area + perimeter * 3)), 0, 0.03);
+        var edges = new Dictionary<(int, int), int>();
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            Add(mesh.Indices[i], mesh.Indices[i + 1]);
+            Add(mesh.Indices[i + 1], mesh.Indices[i + 2]);
+            Add(mesh.Indices[i + 2], mesh.Indices[i]);
+        }
+        Assert.All(edges.Values, count => Assert.Equal(2, count));
+        void Add(int a, int b)
+        {
+            var key = (Math.Min(a, b), Math.Max(a, b));
+            edges[key] = edges.GetValueOrDefault(key) + 1;
+        }
+        var roundTrip = IfcModel.Open(new StringReader(reopened.ToStepString()));
+        Assert.Empty(roundTrip.RepresentationImportWarnings);
+        var roundTripProfile = Assert.IsType<IfcRectangleHollowProfileDef>(Assert.Single(roundTrip.AllElements).Solid?.Profile);
+        Assert.Equal(inner, roundTripProfile.InnerFilletRadius);
+        Assert.Equal(outer, roundTripProfile.OuterFilletRadius);
+        Assert.Equal(area, IfcQuantityCalculator.ComputeProfileArea(roundTripProfile), 10);
+        Assert.Equal(perimeter, IfcQuantityCalculator.ComputeProfilePerimeter(roundTripProfile), 10);
+    }
+
+    [Theory]
     [InlineData("2.,$,$")]
-    public void Open_UnsupportedFilletsOrClosedInteriorAreReported(string parameters)
+    public void Open_ClosedInteriorIsReported(string parameters)
     {
         var model = IfcModel.Create("Unsupported hollow section", IfcSchema.Ifc4);
         var element = model.AddExtrudedRectangle("Tube", 6, 4, 3);

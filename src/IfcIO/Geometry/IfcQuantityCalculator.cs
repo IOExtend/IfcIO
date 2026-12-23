@@ -265,44 +265,37 @@ public static class IfcQuantityCalculator
 
     private static double ComputeEllipsePerimeter(double semiAxis1, double semiAxis2)
     {
-        // Integrate the speed of the parametric ellipse over one quadrant. Normalizing by
-        // the major radius avoids both large products and loss of small absolute dimensions.
-        // The perimeter does not depend on the profile's rotation, translation or mesh resolution.
+        // The perimeter is 4 * major * E(k), with complementary modulus ratio = minor / major.
+        // Normalize first and evaluate the complete elliptic integral by the arithmetic-geometric
+        // mean (NIST DLMF 19.8.6, https://dlmf.nist.gov/19.8.E6).
         double major = Math.Max(semiAxis1, semiAxis2);
         double ratio = Math.Min(semiAxis1, semiAxis2) / major;
         if (ratio == 1)
             return 2 * Math.PI * major;
 
-        const double end = Math.PI / 2;
-        double middle = Speed(end / 2);
-        double whole = Simpson(0, end, ratio, middle, 1);
-        return major * (4 * Integrate(0, end, ratio, middle, 1, whole, 1e-12, 20));
+        // For ratio <= 1e-9, the normalized quarter perimeter exceeds 1 by less than
+        // 2e-17 (split its speed integral at ratio and bound the difference from sin(t)).
+        // This also covers an underflowed ratio and avoids subtracting nearly equal sums.
+        if (ratio <= 1e-9)
+            return 4 * major;
 
-        double Speed(double angle)
+        double a = 1, g = ratio;
+        // a0^2 - c0^2/2 = (1 + ratio^2)/2; c(n+1) = (a(n) - g(n))/2.
+        double correction = (1 + ratio * ratio) / 2;
+        double weight = 1;
+        for (int i = 0; i < 32; i++)
         {
-            double sin = Math.Sin(angle), minorCos = ratio * Math.Cos(angle);
-            return Math.Sqrt(sin * sin + minorCos * minorCos);
+            double c = (a - g) / 2;
+            if (Math.Abs(c) <= 1e-16 * a)
+                break;
+            correction -= weight * c * c;
+            double nextA = (a + g) / 2;
+            g = Math.Sqrt(a * g);
+            a = nextA;
+            weight *= 2;
         }
 
-        static double Simpson(double left, double right, double fLeft, double fMiddle, double fRight) =>
-            (right - left) / 6 * (fLeft + 4 * fMiddle + fRight);
-
-        // Bounded adaptive Simpson quadrature, with an error budget in normalized units.
-        double Integrate(double left, double right, double fLeft, double fMiddle, double fRight,
-            double estimate, double tolerance, int depth)
-        {
-            double mid = (left + right) / 2;
-            double fLeftMid = Speed((left + mid) / 2);
-            double fRightMid = Speed((mid + right) / 2);
-            double leftEstimate = Simpson(left, mid, fLeft, fLeftMid, fMiddle);
-            double rightEstimate = Simpson(mid, right, fMiddle, fRightMid, fRight);
-            double delta = leftEstimate + rightEstimate - estimate;
-            if (depth == 0 || Math.Abs(delta) <= 15 * tolerance)
-                return leftEstimate + rightEstimate + delta / 15;
-
-            return Integrate(left, mid, fLeft, fLeftMid, fMiddle, leftEstimate, tolerance / 2, depth - 1) +
-                Integrate(mid, right, fMiddle, fRightMid, fRight, rightEstimate, tolerance / 2, depth - 1);
-        }
+        return major * (2 * Math.PI * correction / a);
     }
 
     /// <summary>

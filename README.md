@@ -292,7 +292,9 @@ The optional internal radius defines four concentric inside/outside bends (outer
 radius + wall thickness), as illustrated in the [IFC specification](https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD2_TC1/HTML/schema/ifcprofileresource/lexical/ifccshapeprofiledef.htm).
 IFC4 zero radius retains the outer bends; an omitted radius keeps sharp corners. IFC2x3 supports
 positive radii or omission. Section area and perimeter include the bends analytically. Independent
-tapered filleted end profiles are not interpolated.
+tapered C-sections with positive bend radii are not interpolated. Independent ends with explicit zero
+radius retain the previous sharp outline approximation and report a partial-support warning;
+scale-only derived ends retain their bends.
 
 ## Scope and frozen features
 

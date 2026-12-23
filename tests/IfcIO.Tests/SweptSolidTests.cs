@@ -57,14 +57,19 @@ public class SweptSolidTests
     [InlineData(100, 1, 400.10983297226519)]
     [InlineData(1, 1, 6.283185307179586)]
     [InlineData(1, 1e-8, 4.000000000000004)]
+    [InlineData(4, 1.992942970474654, 19.359116202017677)]
+    [InlineData(1, 1.1e-9, 4)]
+    [InlineData(1, 1e-9, 4)]
+    [InlineData(1e150, 1e-150, 4e150)]
+    [InlineData(2, double.Epsilon, 8)]
     [InlineData(0.0001, 0.00005, 0.00048442241102738384)]
     public void EllipsePerimeter_IntegratesTheCurveIndependentlyOfPlacement(double a, double b, double expected)
     {
         // Reference values from the complete elliptic integral of the second kind.
         var profile = new IfcEllipseProfileDef(a, b, new IfcVector3(1e16, -1e16, 0), rotationRadians: 0.371);
-        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-11, 1 + 1e-11);
+        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-13, 1 + 1e-13);
         profile.Position = IfcVector3.Zero;
-        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-11, 1 + 1e-11);
+        Assert.InRange(IfcQuantityCalculator.ComputeProfilePerimeter(profile) / expected, 1 - 1e-13, 1 + 1e-13);
     }
 
     [Theory]

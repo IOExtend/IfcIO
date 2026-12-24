@@ -53,12 +53,19 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        return BuildBoundary(segments, (px, py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0));
+    }
+
+    internal IReadOnlyList<IfcVector3> GetUnplacedBoundaryPoints(int segments) =>
+        BuildBoundary(segments, static (px, py) => new(px, py, 0));
+
+    private List<IfcVector3> BuildBoundary(int segments, Func<double, double, IfcVector3> point)
+    {
         if (!HasValidDimensions || !HasValidPlacement || !HasValidFillet)
             return [];
 
         double y = Depth * 0.5, w = WebThickness * 0.5, x = FlangeWidth - w, t = FlangeThickness;
-        var (sin, cos) = Math.SinCos(RotationRadians);
-        IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
 
         // IFC defines the upper flange toward negative X and lower flange toward positive X.
         double radius = EffectiveFilletRadius;
@@ -70,7 +77,7 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
             void Add(double px, double py)
             {
                 if (Math.Abs(px - lastX) <= LengthTolerance && Math.Abs(py - lastY) <= LengthTolerance) return;
-                points.Add(Point(px, py));
+                points.Add(point(px, py));
                 (lastX, lastY) = (px, py);
             }
 
@@ -98,8 +105,8 @@ public sealed class IfcZShapeProfileDef : IfcProfileDef
 
         return
         [
-            Point(-w, -y), Point(x, -y), Point(x, -y + t), Point(w, -y + t),
-            Point(w, y), Point(-x, y), Point(-x, y - t), Point(-w, y - t)
+            point(-w, -y), point(x, -y), point(x, -y + t), point(w, -y + t),
+            point(w, y), point(-x, y), point(-x, y - t), point(-w, y - t)
         ];
     }
 }

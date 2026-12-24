@@ -33,6 +33,7 @@ public sealed partial class IfcModel
 
             IReadOnlyList<IfcVector3> outer;
             IfcArbitraryProfileDefWithVoids.Cap? cap = null;
+            IfcBoundingBox? exactBounds = null;
             if (child.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
                 int remaining = IfcFaceTriangulator.MaxFaceVertices;
@@ -55,6 +56,37 @@ public sealed partial class IfcModel
             {
                 outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
             }
+            else if ((child.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+                      child.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase)) &&
+                HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition))
+            {
+                // Use the true outer circle bounds, not just its inscribed polygon:
+                // a rotated sample can miss the cardinal points of two touching sections.
+                const int segments = 128;
+                var profile = ParseProfile(ctx, id, out var circleRotation);
+                IfcVector3 centre;
+                double radius;
+                if (profile is IfcCircleProfileDef circle && circle.Radius > 0 && double.IsFinite(circle.Radius))
+                {
+                    centre = circle.Position;
+                    radius = circle.Radius;
+                    outer = circle.GetBoundaryPoints(segments).Select(circleRotation.Apply).ToArray();
+                }
+                else if (profile is IfcCircleHollowProfileDef tube && tube.IsValid)
+                {
+                    centre = tube.Position;
+                    radius = tube.Radius;
+                    outer = tube.GetBoundaryPoints(segments);
+                    cap = tube.CreateCap(segments);
+                }
+                else
+                {
+                    return null;
+                }
+
+                var extent = new IfcVector3(radius, radius, 0);
+                exactBounds = new IfcBoundingBox(centre - extent, centre + extent);
+            }
             else
             {
                 return null;
@@ -62,7 +94,7 @@ public sealed partial class IfcModel
 
             // A shared interface would need a geometric union, not two capped solids.
             // Disjoint XY bounding boxes are a conservative sufficient condition.
-            var bounds = IfcBoundingBox.FromPoints(outer);
+            var bounds = exactBounds ?? IfcBoundingBox.FromPoints(outer);
             if (sections.Any(b => b.Min.X <= bounds.Max.X && b.Max.X >= bounds.Min.X &&
                                   b.Min.Y <= bounds.Max.Y && b.Max.Y >= bounds.Min.Y))
                 return null;

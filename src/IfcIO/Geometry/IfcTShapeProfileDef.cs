@@ -82,7 +82,17 @@ public sealed class IfcTShapeProfileDef : IfcProfileDef
                 for (int i = 0; i <= perCorner; i++)
                 {
                     var (arcSin, arcCos) = double.SinCosPi((startQuarter - (double)i / perCorner) * 0.5);
-                    Add(centreX + radius * arcCos, bottomOfFlange - radius + radius * arcSin);
+                    double px = centreX + radius * arcCos;
+                    double py = bottomOfFlange - radius + radius * arcSin;
+                    if (i == 0 || i == perCorner)
+                    {
+                        // Keep the tangent point exactly on the adjacent web or flange edge.
+                        if ((i == 0) == (startQuarter == 2))
+                            px = Math.CopySign(web, centreX);
+                        else
+                            py = bottomOfFlange;
+                    }
+                    Add(px, py);
                 }
             }
 

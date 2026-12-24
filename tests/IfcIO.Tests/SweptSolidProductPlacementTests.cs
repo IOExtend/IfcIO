@@ -227,6 +227,42 @@ public class SweptSolidProductPlacementTests
         Assert.Contains("collapsed", skipped.Reason);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MappedCompositeCenterline_ChecksEachInstanceWithoutReusingDiagnostics(bool collapsedFirst)
+    {
+        var body = new StepBody();
+        int curve = body.Add($"IFCPOLYLINE((#{body.Point(2, 0)},#{body.Point(6, 0)}))");
+        int strip = body.Add($"IFCCENTERLINEPROFILEDEF(.AREA.,$,#{curve},0.25)");
+        int rectanglePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-3, 0)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePlacement},2.,2.)");
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{strip}),$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#6,#15,3.)");
+        int mapped = MappedSweep(body, sweep);
+
+        var far = $"(0.,{StepBody.Real(2 * Offset)},0.)";
+        const string near = "(0.,0.,0.)";
+        int otherOrigin = body.Add($"IFCCARTESIANPOINT({(collapsedFirst ? near : far)})");
+        int otherFrame = body.Add($"IFCAXIS2PLACEMENT3D(#{otherOrigin},$,$)");
+        int otherPlacement = body.Add($"IFCLOCALPLACEMENT($,#{otherFrame})");
+        int otherRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{mapped}))");
+        int otherShape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{otherRep}))");
+        body.Add($"IFCBUILDINGELEMENTPROXY('2YvctVUKr0kugbFTf53O9L',$,'Other',$,$,#{otherPlacement},#{otherShape},$,$)");
+
+        var model = Open(IfcSchema.Ifc4, collapsedFirst ? far : near, Straight, body, "MappedRepresentation", mapped);
+        var valid = Assert.Single(model.AllElements, e => e.Name == (collapsedFirst ? "Other" : "Item"));
+        var collapsed = Assert.Single(model.AllElements, e => e.Name != valid.Name);
+        var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
+        Assert.Equal(15, GeometryItemFile.SignedVolume(mesh), 9);
+        Assert.Equal(0, CountZeroAreaTriangles(mesh));
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Null(collapsed.Mesh);
+        var skipped = Assert.Single(model.SkippedRepresentationItems, skipped => skipped.ItemId == sweep);
+        Assert.Equal(collapsed.Name, skipped.ElementName);
+        Assert.Contains("collapsed", skipped.Reason);
+    }
+
     private static int MappedSweep(StepBody body, int sweep)
     {
         int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{sweep}))");

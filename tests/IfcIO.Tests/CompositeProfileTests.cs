@@ -544,6 +544,90 @@ public class CompositeProfileTests
             "IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,0.25,0.5)", profile, StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExtrudedTeeAndRectangle_KeepSeparateConcaveCaps(IfcSchema schema, bool fillet)
+    {
+        var model = Read(TeeStep(schema, fillet));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double rootArea = fillet ? 2 * 0.04 * (1 - 16 * Math.Sin(Math.PI / 64)) : 0;
+            Assert.Equal(3 * (4 + 3.25 + rootArea), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            Assert.Equal(17, mesh.BoundingBox.Min.X, 9);
+            Assert.Equal(26, mesh.BoundingBox.Min.Y, 9);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(21, mesh.BoundingBox.Max.X, 9);
+            Assert.Equal(34.5, mesh.BoundingBox.Max.Y, 9);
+            Assert.Equal(7, mesh.BoundingBox.Max.Z, 9);
+            foreach (double z in new[] { 4d, 7d })
+            {
+                Assert.True(Covered(20, 27, z));
+                Assert.True(Covered(19, 34, z)); // Web.
+                Assert.True(Covered(17.5, 31.75, z)); // Flange.
+                Assert.False(Covered(17.5, 33.5, z)); // Re-entrant quadrant.
+                Assert.False(Covered(20, 29, z)); // Gap.
+                Assert.Equal(fillet, Covered(18.72, 32.03, z)); // Just inside the root fillet.
+            }
+
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+                Assert.True(ys.All(y => y <= 28) || ys.All(y => y >= 31.5 - 1e-9));
+                Edge(a, b); Edge(b, c); Edge(c, a);
+            }
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+            bool Covered(double x, double y, double z)
+            {
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Vertices[mesh.Indices[i]];
+                    var b = mesh.Vertices[mesh.Indices[i + 1]];
+                    var c = mesh.Vertices[mesh.Indices[i + 2]];
+                    if (a.Z != z || b.Z != z || c.Z != z) continue;
+                    var p = new IfcVector3(x, y, z);
+                    double e1 = IfcVector3.Cross(b - a, p - a).Z;
+                    double e2 = IfcVector3.Cross(c - b, p - b).Z;
+                    double e3 = IfcVector3.Cross(a - c, p - c).Z;
+                    if ((e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)) return true;
+                }
+                return false;
+            }
+        }
+    }
+
+    [Fact]
+    public void TouchingTee_IsNotImportedAsAnotherCappedSolid() =>
+        AssertSkipped(Read(TeeStep(IfcSchema.Ifc4, true).Replace("(3.,1.)", "(-0.5,1.)", StringComparison.Ordinal)));
+
+    [Theory]
+    [InlineData("3.,4.,0.5,0.5,3.,$,$,$,$")]
+    [InlineData("3.,4.,5.,0.5,$,$,$,$,$")]
+    [InlineData("3.,4.,0.5,0.5,0.2,0.01,$,$,$")]
+    public void InvalidTee_SkipsWholeComposite(string dimensions) =>
+        AssertSkipped(Read(TeeStep(IfcSchema.Ifc4, true).Replace("3.,4.,0.5,0.5,0.2,$,$,$,$", dimensions,
+            StringComparison.Ordinal)));
+
+    private static string TeeStep(IfcSchema schema, bool fillet) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            $"IFCTSHAPEPROFILEDEF(.AREA.,'B',#900012,3.,4.,0.5,0.5,{(fillet ? "0.2" : "$")},$,$,$,$" +
+            (schema == IfcSchema.Ifc2x3 ? ",$)" : ")"), StringComparison.Ordinal);
+
     private static string HollowRectangleStep(IfcSchema schema, bool fillets) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             fillets ? "IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,0.25,0.5)" :

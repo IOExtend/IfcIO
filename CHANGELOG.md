@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated T-section profiles in composite extrusions, including root fillets and the rotated enclosing bounds.
+
 - Import separated hollow rectangular profiles in composite extrusions, retaining the bore and checking full outer bounds.
 
 - Import separated rounded rectangular profiles in composite extrusions using the true rotated bounds.

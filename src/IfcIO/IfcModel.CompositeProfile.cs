@@ -101,6 +101,12 @@ public sealed partial class IfcModel
                     double.Hypot(ellipse.SemiAxis1 * sin, ellipse.SemiAxis2 * cos), 0);
                 exactBounds = new IfcBoundingBox(ellipse.Position - extent, ellipse.Position + extent);
             }
+            else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
+            {
+                // The profile parser validates the dimensions and placement and retains its rotation.
+                outer = trapezium.GetBoundaryPoints();
+            }
             else
             {
                 return null;

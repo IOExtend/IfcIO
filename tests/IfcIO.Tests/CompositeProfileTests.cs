@@ -1339,6 +1339,118 @@ public class CompositeProfileTests
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             "IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,2.,0.5)", StringComparison.Ordinal);
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false, false, false)]
+    [InlineData(IfcSchema.Ifc4, false, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, true, false)]
+    [InlineData(IfcSchema.Ifc4, true, false, true)]
+    public void CenterlineAndRectangle_KeepSeparateClosedCaps(IfcSchema schema, bool indexed, bool shear, bool straight)
+    {
+        string points = straight ? "(2.,0.),(4.,0.),(6.,0.)" : "(2.,0.),(4.,0.),(6.,0.),(6.,3.)";
+        string step = CenterlineStep(schema, points, "2.", indexed);
+        if (shear)
+            step = step.Replace("#900008,#900009,3.", "#900008,#900030,3.", StringComparison.Ordinal)
+                .Replace("#900009=IFCDIRECTION((0.,0.,1.));", "#900009=IFCDIRECTION((0.,0.,1.));\n#900030=IFCDIRECTION((0.6,0.,0.8));", StringComparison.Ordinal);
+
+        var model = Read(step);
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var element = Assert.Single(value.AllElements);
+            Assert.Null(element.Solid);
+            var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+            Assert.Equal(3 * (4 + (straight ? 8 : 14)) * (shear ? 0.8 : 1), IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+            GeometryItemFile.AssertClosed(mesh);
+            AssertNondegenerateUSectionFaces(mesh);
+            GeometryItemFile.AssertBox(mesh, new(straight ? 19 : 17, 26, 4),
+                new(21, (straight ? 36 : 37) + (shear ? 1.8 : 0), shear ? 6.4 : 7));
+            if (!straight)
+                Assert.Contains(new IfcVector3(19, 35, 4), mesh.Vertices); // Inside miter.
+        }
+    }
+
+    [Theory]
+    [InlineData("(-4.,0.),(-2.,0.),(2.,0.)", "2.")] // Overlap with first section.
+    [InlineData("(-2.,0.),(2.,0.)", "2.")] // Touching end.
+    [InlineData("(2.,0.),(6.,0.),(2.,0.)", "2.")] // Closed/reversed.
+    [InlineData("(2.,0.),(6.,4.),(2.,4.),(6.,0.)", "0.2")] // Self-crossing.
+    [InlineData("(2.,0.),(6.,0.),(6.,3.)", "8.")] // Thick offset doubles back.
+    [InlineData("(2.,0.),(6.,0.)", "0.")]
+    [InlineData("(2.,0.),(6.,0.)", "-1.")]
+    [InlineData("(2.,0.,0.),(6.,0.,0.)", "2.")] // Not a 2D curve.
+    public void InvalidOrTouchingCenterline_SkipsWholeComposite(string points, string thickness) =>
+        AssertSkipped(Read(CenterlineStep(IfcSchema.Ifc4, points, thickness, indexed: false)));
+
+    [Theory]
+    [InlineData("IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4))")]
+    [InlineData("IFCARCINDEX((1,2,3)),IFCLINEINDEX((3,4))")]
+    public void UnsupportedCenterlineSegments_SkipWholeComposite(string segments) =>
+        AssertSkipped(Read(CenterlineStep(IfcSchema.Ifc4, "(2.,0.),(4.,0.),(6.,0.),(6.,3.)", "2.", indexed: true)
+            .Replace("IFCLINEINDEX((1,2,3,4))", segments, StringComparison.Ordinal)));
+
+    [Fact]
+    public void MalformedCenterlineProfile_SkipsWholeComposite() =>
+        AssertSkipped(Read(CenterlineStep(IfcSchema.Ifc4, "(2.,0.),(6.,0.)", "2.,$", indexed: false)));
+
+    [Theory]
+    [InlineData(0.01, 0.001, 0.3, 0)]
+    [InlineData(0.01, 0.005, 0.3, 1000)]
+    [InlineData(1, 1, 2.3, 0)]
+    public void RedundantCenterlineSamples_DoNotCreateNearDegenerateCaps(double scale, double thickness,
+        double angle, double offset)
+    {
+        var (sin, cos) = Math.SinCos(angle);
+        string Point(double x) => FormattableString.Invariant($"({100 + x * scale * cos:R},{offset + x * scale * sin:R})");
+        string step = CenterlineStep(IfcSchema.Ifc4, string.Join(",", Point(0), Point(2), Point(4)),
+            thickness.ToString("R", System.Globalization.CultureInfo.InvariantCulture), indexed: false);
+        var model = Read(step);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(24, mesh.TriangleCount);
+        Assert.Equal(3 * (4 + 4 * scale * thickness), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+        GeometryItemFile.AssertClosed(mesh);
+        AssertNondegenerateUSectionFaces(mesh);
+    }
+
+    [Fact]
+    public void DeliberateSmallCenterlineBend_IsNotRemoved()
+    {
+        var model = Read(CenterlineStep(IfcSchema.Ifc4, "(2.,0.),(6.,0.),(10.,0.00001)", "0.5", indexed: false));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(32, mesh.TriangleCount);
+        GeometryItemFile.AssertClosed(mesh);
+        AssertNondegenerateUSectionFaces(mesh);
+    }
+
+    [Fact]
+    public void CompositeCenterlineCollapsedAtDistantPlacement_SkipsWholeSweep() =>
+        AssertSkipped(Read(CenterlineStep(IfcSchema.Ifc4, "(2.,0.),(6.,0.)", "0.001", indexed: false)
+            .Replace("(20.,30.,4.)", "(1.E16,30.,4.)", StringComparison.Ordinal)));
+
+    private static string CenterlineStep(IfcSchema schema, string points, string thickness, bool indexed)
+    {
+        string step = CreateStep(schema).Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            $"IFCCENTERLINEPROFILEDEF(.AREA.,'Strip',#900020,{thickness})", StringComparison.Ordinal);
+        string[] coordinates = Regex.Matches(points, @"\([^()]+\)").Select(m => m.Value).ToArray();
+        string records;
+        if (indexed)
+        {
+            string indices = string.Join(",", Enumerable.Range(1, coordinates.Length));
+            records = $"#900021=IFCCARTESIANPOINTLIST2D(({points}));\n#900020=IFCINDEXEDPOLYCURVE(#900021,(IFCLINEINDEX(({indices}))),.F.);\n";
+        }
+        else
+        {
+            var ids = Enumerable.Range(900021, coordinates.Length).ToArray();
+            records = string.Join("\n", ids.Zip(coordinates, (id, point) => $"#{id}=IFCCARTESIANPOINT({point});"))
+                + $"\n#900020=IFCPOLYLINE(({string.Join(",", ids.Select(id => $"#{id}"))}));\n";
+        }
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records);
+    }
+
     private static void AssertSkipped(IfcModel model)
     {
         Assert.Null(Assert.Single(model.AllElements).Mesh);

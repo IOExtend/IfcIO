@@ -87,6 +87,20 @@ public sealed partial class IfcModel
                 var extent = new IfcVector3(radius, radius, 0);
                 exactBounds = new IfcBoundingBox(centre - extent, centre + extent);
             }
+            else if (child.Type.Equals("IFCELLIPSEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
+                ParseProfile(ctx, id, out _) is IfcEllipseProfileDef ellipse &&
+                ellipse.HasValidSemiAxes && ellipse.HasValidPlacement)
+            {
+                const int segments = 128;
+                outer = ellipse.GetBoundaryPoints(segments);
+                // The extrema of a rotated ellipse need not be present in its sampled ring.
+                double cos = Math.Cos(ellipse.RotationRadians), sin = Math.Sin(ellipse.RotationRadians);
+                var extent = new IfcVector3(
+                    double.Hypot(ellipse.SemiAxis1 * cos, ellipse.SemiAxis2 * sin),
+                    double.Hypot(ellipse.SemiAxis1 * sin, ellipse.SemiAxis2 * cos), 0);
+                exactBounds = new IfcBoundingBox(ellipse.Position - extent, ellipse.Position + extent);
+            }
             else
             {
                 return null;

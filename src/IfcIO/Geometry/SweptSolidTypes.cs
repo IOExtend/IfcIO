@@ -941,8 +941,12 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
 
     // Composite caps are triangulated in the local profile plane. Avoid roundoff at
     // the four arc endpoints that lie on the same straight web or flange edges.
+    // A fillet within the outline's length tolerance would collapse to a
+    // single off-web point instead of an exact sharp corner.
     internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments) =>
-        BuildBoundary(segments, exactTangents: true);
+        EffectiveFilletRadius <= LengthTolerance
+            ? GetSharpBoundaryPoints()
+            : BuildBoundary(segments, exactTangents: true);
 
     private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents)
     {

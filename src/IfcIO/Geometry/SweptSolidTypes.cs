@@ -1242,6 +1242,57 @@ public sealed class IfcUShapeProfileDef : IfcProfileDef
         return points;
     }
 
+    // Composite cap triangulation must stay local. Use exact tangent junctions instead
+    // of independently rounded trigonometric endpoints. Near the existing length
+    // tolerance use fewer chords, while limiting sagitta to that tolerance whenever
+    // possible within the normal 32-chord-per-quarter tessellation.
+    internal IReadOnlyList<IfcVector3> GetUnplacedCompositeBoundaryPoints()
+    {
+        double width = FlangeWidth, y = Depth * 0.5;
+        double tw = WebThickness, innerY = y - FlangeThickness;
+        double r = EffectiveFilletRadius;
+        if (r <= LengthTolerance)
+            return [new(0, -y, 0), new(width, -y, 0), new(width, -innerY, 0), new(tw, -innerY, 0),
+                new(tw, innerY, 0), new(width, innerY, 0), new(width, y, 0), new(0, y, 0)];
+
+        int chords = 2;
+        while (chords < 32)
+        {
+            double halfAngleSine = Math.Sin(Math.PI / (8 * chords));
+            if (r * (2 * halfAngleSine * halfAngleSine) <= LengthTolerance) break;
+            chords++;
+        }
+        int limits = FilletTangentMask;
+        double cx = tw + r;
+        double cy = (limits & 2) != 0 ? 0 : r - innerY;
+        var lower = new List<IfcVector3>(chords + 1)
+        {
+            new((limits & 1) != 0 ? width : cx, -innerY, 0),
+        };
+        for (int i = 1; i < chords; i++)
+        {
+            var (sin, cos) = double.SinCosPi(0.5 * i / chords);
+            lower.Add(new(cx - r * sin, cy - r * cos, 0));
+        }
+        lower.Add(new(tw, cy, 0));
+
+        var points = new List<IfcVector3>(8 + 2 * chords);
+        void Add(IfcVector3 point)
+        {
+            if (points.Count == 0 || points[^1] != point) points.Add(point);
+        }
+        Add(new(0, -y, 0));
+        Add(new(width, -y, 0));
+        Add(new(width, -innerY, 0));
+        foreach (var point in lower) Add(point);
+        for (int i = lower.Count - 1; i >= 0; i--)
+            Add(new(lower[i].X, -lower[i].Y, 0));
+        Add(new(width, innerY, 0));
+        Add(new(width, y, 0));
+        Add(new(0, y, 0));
+        return points;
+    }
+
     internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
     {
         if (!HasValidPlacement) return [];

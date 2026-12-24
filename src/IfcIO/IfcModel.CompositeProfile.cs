@@ -132,6 +132,20 @@ public sealed partial class IfcModel
                 // including the concentric bend arcs between samples.
                 exactBounds = RoundedRectangleBounds(channel.Position, channel.Width, channel.Depth, 0, channel.RotationRadians);
             }
+            else if (child.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                ParseProfile(ctx, id, out _) is IfcZShapeProfileDef zed)
+            {
+                outer = zed.GetUnplacedBoundaryPoints(128);
+                var (sin, cos) = Math.SinCos(zed.RotationRadians);
+                var sectionPlacement = new IfcTransform(new(cos, sin, 0), new(-sin, cos, 0),
+                    IfcVector3.UnitZ, new(zed.Position.X, zed.Position.Y, 0));
+                componentTransform = transform.Multiply(sectionPlacement);
+                // Both fillets lie inside the rotated rectangle enclosing the sharp outline.
+                double overallWidth = 2 * (zed.FlangeWidth - 0.5 * zed.WebThickness);
+                if (!double.IsFinite(overallWidth))
+                    return null;
+                exactBounds = RoundedRectangleBounds(zed.Position, overallWidth, zed.Depth, 0, zed.RotationRadians);
+            }
             else if (child.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTShapeProfileDef tee)
             {

@@ -936,7 +936,15 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         ProfileName = name;
     }
 
-    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16) =>
+        BuildBoundary(segments, exactTangents: false);
+
+    // Composite caps are triangulated in the local profile plane. Avoid roundoff at
+    // the four arc endpoints that lie on the same straight web or flange edges.
+    internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments) =>
+        BuildBoundary(segments, exactTangents: true);
+
+    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents)
     {
         double r = EffectiveFilletRadius;
         if (r <= 0) return GetSharpBoundaryPoints();
@@ -965,7 +973,14 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
             for (int i = 0; i <= perCorner; i++)
             {
                 var (sin, cos) = double.SinCosPi((startQuarter + (double)i / perCorner) * 0.5);
-                Add(cx + r * cos, cy + r * sin);
+                double x = cx + r * cos, y = cy + r * sin;
+                if (exactTangents && (i == 0 || i == perCorner))
+                {
+                    int quadrant = (startQuarter + (i == perCorner ? 1 : 0)) % 4;
+                    if (quadrant is 0 or 2) x = quadrant == 0 ? -hTw : hTw;
+                    else y = quadrant == 1 ? innerY : -innerY;
+                }
+                Add(x, y);
             }
         }
 

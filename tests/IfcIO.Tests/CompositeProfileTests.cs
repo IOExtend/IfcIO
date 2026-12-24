@@ -962,6 +962,41 @@ public class CompositeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "1.E-15")]
+    [InlineData(IfcSchema.Ifc4, "1.E-15")]
+    [InlineData(IfcSchema.Ifc4, "2.E-10")]
+    [InlineData(IfcSchema.Ifc4, "4.E-10")]
+    public void SubToleranceISectionRadius_MatchesSharpComposite(IfcSchema schema, string radiusText)
+    {
+        string Step(string radius) => ISectionStep(schema, $"0.3,0.4,0.1,0.1,{radius}")
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+
+        var sharp = Read(Step("$"));
+        var model = Read(Step(radiusText));
+        Check(model, sharp);
+        Check(Read(model.ToStepString()), Read(sharp.ToStepString()));
+
+        void Check(IfcModel value, IfcModel reference)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            var sharpMesh = Assert.IsType<IfcMesh>(Assert.Single(reference.AllElements).Mesh);
+            GeometryItemFile.AssertClosed(mesh);
+            Assert.Equal(12.24, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+                Assert.True(IfcVector3.Cross(b - a, c - a).Length > 1e-12 * longest * longest);
+            }
+            Assert.Equal(sharpMesh.Vertices.ToArray(), mesh.Vertices.ToArray());
+            Assert.Equal(sharpMesh.Indices.ToArray(), mesh.Indices.ToArray());
+        }
+    }
+
+    [Theory]
     [InlineData("3.,4.,3.,0.5,$")]
     [InlineData("3.,4.,0.5,2.,$")]
     [InlineData("3.,4.,0.5,0.5,1.3")]

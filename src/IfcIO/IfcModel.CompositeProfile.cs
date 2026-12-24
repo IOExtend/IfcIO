@@ -34,6 +34,7 @@ public sealed partial class IfcModel
             IReadOnlyList<IfcVector3> outer;
             IfcArbitraryProfileDefWithVoids.Cap? cap = null;
             IfcBoundingBox? exactBounds = null;
+            var componentTransform = transform;
             if (child.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
                 int remaining = IfcFaceTriangulator.MaxFaceVertices;
@@ -123,7 +124,10 @@ public sealed partial class IfcModel
             else if (child.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcCShapeProfileDef channel)
             {
-                outer = channel.GetBoundaryPoints(128);
+                // Triangulate before placement: rotating a collinear edge can introduce
+                // roundoff that turns it into a near-zero-area cap triangle.
+                outer = channel.GetLocalBoundaryPoints(128);
+                componentTransform = transform.Multiply(channel.GetPlacementTransform());
                 // A rotated enclosing rectangle is conservative for the open channel,
                 // including the concentric bend arcs between samples.
                 exactBounds = RoundedRectangleBounds(channel.Position, channel.Width, channel.Depth, 0, channel.RotationRadians);
@@ -160,12 +164,12 @@ public sealed partial class IfcModel
 
             int first = vertices.Count;
             ctx.CheckVertexBudget(first + 2L * cap.Vertices.Count);
-            var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, transform, depth, meshName);
+            var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, componentTransform, depth, meshName);
             if (component.Vertices.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)))
                 return null;
             vertices.AddRange(component.Vertices);
             var faces = component.Indices;
-            bool mirror = transform.Determinant < 0;
+            bool mirror = componentTransform.Determinant < 0;
             for (int i = 0; i < faces.Count; i += 3)
             {
                 indices.Add(first + faces[i]);

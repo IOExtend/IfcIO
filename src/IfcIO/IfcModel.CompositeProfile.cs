@@ -101,6 +101,22 @@ public sealed partial class IfcModel
                     double.Hypot(ellipse.SemiAxis1 * sin, ellipse.SemiAxis2 * cos), 0);
                 exactBounds = new IfcBoundingBox(ellipse.Position - extent, ellipse.Position + extent);
             }
+            else if (child.Type.Equals("IFCROUNDEDRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
+                ParseProfile(ctx, id, out _) is IfcRoundedRectangleProfileDef rounded &&
+                rounded.HasValidDimensions && rounded.HasValidPlacement)
+            {
+                outer = rounded.GetBoundaryPoints(128);
+                // A rounded rectangle is the sum of its inset rectangle and a disk.
+                // Its support in either coordinate direction is independent of sampling.
+                double radius = rounded.RoundingRadius;
+                double x = rounded.XDim * 0.5 - radius, y = rounded.YDim * 0.5 - radius;
+                double cos = Math.Abs(Math.Cos(rounded.RotationRadians));
+                double sin = Math.Abs(Math.Sin(rounded.RotationRadians));
+                var extent = new IfcVector3(x * cos + y * sin + radius,
+                    x * sin + y * cos + radius, 0);
+                exactBounds = new IfcBoundingBox(rounded.Position - extent, rounded.Position + extent);
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {

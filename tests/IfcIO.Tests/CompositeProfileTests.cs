@@ -403,6 +403,70 @@ public class CompositeProfileTests
         AssertSkipped(Read(TrapeziumStep(IfcSchema.Ifc4).Replace("(3.,1.)", "(0.,1.)", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedRoundedRectangleAndRectangle_KeepSeparateOrientedShells(IfcSchema schema)
+    {
+        var model = Read(RoundedRectangleStep(schema));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        static void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double volume = 3 * (4 + 8 - 1 + 16 * Math.Sin(Math.Tau / 128));
+            Assert.Equal(volume, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            Assert.InRange(mesh.BoundingBox.Min.X, 17.2, 17.201);
+            Assert.Equal(26, mesh.BoundingBox.Min.Y);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z);
+            Assert.Equal(21, mesh.BoundingBox.Max.X);
+            Assert.InRange(mesh.BoundingBox.Max.Y, 34.999, 35);
+            Assert.Equal(7, mesh.BoundingBox.Max.Z);
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+                Assert.True(ys.All(y => y <= 28) || ys.All(y => y >= 31 - 1e-9));
+                Edge(a, b);
+                Edge(b, c);
+                Edge(c, a);
+            }
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+        }
+    }
+
+    [Fact]
+    public void RoundedRectangleSeparation_UsesTheTrueRotatedExtent()
+    {
+        // True bounds overlap by 1e-6; the rotated polygon underestimates the corner arc.
+        AssertSkipped(Read(RoundedRectangleStep(IfcSchema.Ifc4).Replace("(3.,1.)", "(-0.000001,0.)",
+            StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.)")]
+    [InlineData("IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,1.1)")]
+    [InlineData("IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#999999,4.,2.,0.5)")]
+    public void InvalidRoundedRectangle_SkipsTheWholeComposite(string profile)
+    {
+        AssertSkipped(Read(RoundedRectangleStep(IfcSchema.Ifc4).Replace(
+            "IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.5)", profile, StringComparison.Ordinal)));
+    }
+
+    private static string RoundedRectangleStep(IfcSchema schema) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            "IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.5)", StringComparison.Ordinal)
+        .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+
     private static string TrapeziumStep(IfcSchema schema) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             "IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#900012,8.,3.,4.,-2.)", StringComparison.Ordinal);

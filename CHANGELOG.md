@@ -35,6 +35,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Avoid degenerate cap triangles for composite I-section root radii within the profile length tolerance.
+
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.
 
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.

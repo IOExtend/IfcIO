@@ -107,15 +107,18 @@ public sealed partial class IfcModel
                 rounded.HasValidDimensions && rounded.HasValidPlacement)
             {
                 outer = rounded.GetBoundaryPoints(128);
-                // A rounded rectangle is the sum of its inset rectangle and a disk.
-                // Its support in either coordinate direction is independent of sampling.
-                double radius = rounded.RoundingRadius;
-                double x = rounded.XDim * 0.5 - radius, y = rounded.YDim * 0.5 - radius;
-                double cos = Math.Abs(Math.Cos(rounded.RotationRadians));
-                double sin = Math.Abs(Math.Sin(rounded.RotationRadians));
-                var extent = new IfcVector3(x * cos + y * sin + radius,
-                    x * sin + y * cos + radius, 0);
-                exactBounds = new IfcBoundingBox(rounded.Position - extent, rounded.Position + extent);
+                exactBounds = RoundedRectangleBounds(rounded.Position, rounded.XDim, rounded.YDim,
+                    rounded.RoundingRadius, rounded.RotationRadians);
+            }
+            else if (child.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                ParseProfile(ctx, id, out _) is IfcRectangleHollowProfileDef hollow &&
+                hollow.HasValidDimensions && hollow.HasValidPlacement)
+            {
+                outer = hollow.GetBoundaryPoints(128);
+                cap = hollow.TriangulateCap(128);
+                if (cap is null) return null; // Never replace a hollow section with a filled cap.
+                exactBounds = RoundedRectangleBounds(hollow.Position, hollow.XDim, hollow.YDim,
+                    hollow.EffectiveOuterRadius, hollow.RotationRadians);
             }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
@@ -158,6 +161,17 @@ public sealed partial class IfcModel
 
         static bool IsArea(StepEntity entity) =>
             string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IfcBoundingBox RoundedRectangleBounds(
+        IfcVector3 position, double width, double height, double radius, double rotation)
+    {
+        // A rounded rectangle is the sum of its inset rectangle and a disk.
+        // Its support in either coordinate direction is independent of sampling.
+        double x = width * 0.5 - radius, y = height * 0.5 - radius;
+        double cos = Math.Abs(Math.Cos(rotation)), sin = Math.Abs(Math.Sin(rotation));
+        var extent = new IfcVector3(x * cos + y * sin + radius, x * sin + y * cos + radius, 0);
+        return new IfcBoundingBox(position - extent, position + extent);
     }
 
     private static bool HasValidCompositePlacement(

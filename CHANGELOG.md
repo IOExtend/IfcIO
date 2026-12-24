@@ -6,6 +6,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated circular and circular hollow profiles in composite extrusions, retaining tube bores and
+  checking the full circular bounds before meshing (128 segments per circle).
+
 - Small synthetic sample IFC files in `tests/IfcIO.Tests/Fixtures/Representations` for mapped items, polygonal face
   sets, faceted breps with voids, swept disks, tapered extrusions, advanced breps, an element with several item
   types, and a deliberately unsupported CSG solid, with integration tests of their meshes and import diagnostics.

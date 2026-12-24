@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated rounded rectangular profiles in composite extrusions using the true rotated bounds.
+
 - Import separated trapezium profiles in composite extrusions with their authored offset and placement.
 
 - Import separated elliptical profiles in composite extrusions, checking the true rotated ellipse bounds before

@@ -234,6 +234,40 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(centre, angleWidth, angleDepth, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
+            else if (child.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            {
+                // The standalone U-section reader can approximate unsupported modifiers.
+                // Composite import must reject the whole profile rather than alter a child.
+                if (child.Arguments.Count != (optionalPosition ? 10 : 11) ||
+                    !HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) ||
+                    child.GetReal(3) is not double depthU || !double.IsFinite(depthU) || depthU <= 0 ||
+                    child.GetReal(4) is not double widthU || !double.IsFinite(widthU) || widthU <= 0 ||
+                    child.GetReal(5) is not double web || !double.IsFinite(web) || web <= 0 || web >= widthU ||
+                    child.GetReal(6) is not double flange || !double.IsFinite(flange) || flange <= 0 || flange >= depthU * 0.5)
+                    return null;
+                double? radius = child.GetReal(7);
+                double maxRadius = Math.Min(widthU - web, depthU * 0.5 - flange);
+                double radiusRoundoff = 2e-15 * Math.Max(widthU, depthU);
+                if (!child.IsNullParameter(7) && (radius is not double r || !double.IsFinite(r) ||
+                    r < 0 || (!optionalPosition && r == 0) || r - maxRadius > radiusRoundoff))
+                    return null;
+                if ((!child.IsNullParameter(8) && (!optionalPosition || child.GetReal(8) != 0)) ||
+                    (!child.IsNullParameter(9) && child.GetReal(9) != 0))
+                    return null;
+                // The optional IFC2x3 centroid measure describes properties, not placement.
+                if (!optionalPosition && !child.IsNullParameter(10) &&
+                    (child.GetReal(10) is not double centroid || !double.IsFinite(centroid) || centroid <= 0))
+                    return null;
+
+                var uSection = new IfcUShapeProfileDef(depthU, widthU, web, flange, radius);
+                outer = uSection.GetUnplacedCompositeBoundaryPoints();
+                var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
+                // The outline uses the back of the web as X=0; IFC places the bounding-box centre.
+                componentTransform = transform.Multiply(sectionPlacement)
+                    .Multiply(IfcTransform.Translation(new(-widthU * 0.5, 0, 0)));
+                exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
+                    Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {

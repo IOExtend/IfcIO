@@ -6,8 +6,15 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
+    private static bool IsCompositeCenterlineExtrusion(StepFile step, StepEntity item) =>
+        item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+        step.Find(item.GetRef(0)) is { } composite &&
+        composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+        composite.GetRefList(2).Any(id =>
+            step.Find(id)?.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) == true);
+
     private static IfcMesh? ParseCompositeExtrusion(
-        GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName)
+        GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName, GeometryPlacementPath placementPath)
     {
         // Limit pairwise separation checks to a practical number of children.
         const int maxProfiles = 256;
@@ -35,6 +42,7 @@ public sealed partial class IfcModel
             IfcArbitraryProfileDefWithVoids.Cap? cap = null;
             IfcBoundingBox? exactBounds = null;
             var componentTransform = transform;
+            bool centerline = false;
             if (child.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
                 int remaining = IfcFaceTriangulator.MaxFaceVertices;
@@ -48,6 +56,23 @@ public sealed partial class IfcModel
                     return null;
                 outer = voided.OuterBoundary;
                 cap = voided.TriangulatedCap;
+            }
+            else if (child.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                child.Arguments.Count == 4 && ParseProfile(ctx, id, out _) is IfcCenterLineProfileDef strip)
+            {
+                // The parsed strip has already validated its open straight path and constant thickness.
+                // Its polygon lies directly in the sweep's XY plane. Triangulate near a local origin
+                // while checking separation in the original profile coordinates.
+                var origin = strip.CurvePoints[0];
+                outer = CompositeCenterlineBoundary(strip, origin);
+                if (outer.Count == 0)
+                    return null;
+                // Keep both outlines in the separation check: eliminating redundant samples must
+                // never turn touching sections into disjoint ones.
+                exactBounds = IfcBoundingBox.FromPoints(strip.GetBoundaryPoints()
+                    .Concat(outer.Select(point => point + origin)).ToArray());
+                componentTransform = transform.Multiply(IfcTransform.Translation(origin));
+                centerline = true;
             }
             else if (child.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 child.GetReal(3) is double width && double.IsFinite(width) && width > 0 &&
@@ -293,6 +318,18 @@ public sealed partial class IfcModel
             int first = vertices.Count;
             ctx.CheckVertexBudget(first + 2L * cap.Vertices.Count);
             var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, componentTransform, depth, meshName);
+            if (centerline)
+            {
+                // A thin strip may collapse at a distant placement, including in a mapped instance.
+                // Do not keep other children of an extrusion whose strip has lost its volume.
+                placementPath.MarkInstanceDependent();
+                if (!SweepSurvivesPlacement(component, placementPath))
+                {
+                    ctx.ChargeVertices(first + component.Vertices.Count);
+                    placementPath.RejectPlacedOperand(extrusion.Id, "composite centerline extrusion");
+                    return RejectGeometryItem(ctx, extrusion, "the composite centerline strip collapsed before or after placement");
+                }
+            }
             if (component.Vertices.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)))
                 return null;
             vertices.AddRange(component.Vertices);
@@ -309,6 +346,39 @@ public sealed partial class IfcModel
 
         static bool IsArea(StepEntity entity) =>
             string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IReadOnlyList<IfcVector3> CompositeCenterlineBoundary(IfcCenterLineProfileDef strip, IfcVector3 origin)
+    {
+        // Rebuild the strip near the origin, removing only redundant straight-segment samples
+        // whose deviation is bounded by coordinate roundoff and negligible at the strip scale.
+        // Offset sampling at translated collinear vertices otherwise creates near-zero cap faces.
+        var points = strip.CurvePoints.Select(p => p - origin).ToList();
+        double coordinateScale = strip.CurvePoints.Max(p => Math.Max(Math.Abs(p.X), Math.Abs(p.Y)));
+        double roundoff = (32 * 2.2204460492503131e-16) * coordinateScale;
+        for (int i = 1; i + 1 < points.Count;)
+        {
+            var first = points[i] - points[i - 1];
+            var second = points[i + 1] - points[i];
+            var chord = points[i + 1] - points[i - 1];
+            double a = double.Hypot(first.X, first.Y), b = double.Hypot(second.X, second.Y);
+            double c = double.Hypot(chord.X, chord.Y);
+            double tolerance = Math.Min(roundoff, 1e-9 * Math.Min(strip.Thickness, Math.Min(a, b)));
+            if (a > 0 && b > 0 && c > 0 && double.IsFinite(a) && double.IsFinite(b) && double.IsFinite(c) &&
+                IfcVector3.Dot(Unit(first, a), Unit(second, b)) > 0 &&
+                Math.Abs(IfcVector3.Cross(Unit(first, a), Unit(chord, c)).Z) * a <= tolerance)
+            {
+                points.RemoveAt(i);
+                if (i > 1) i--;
+            }
+            else
+            {
+                i++;
+            }
+        }
+        return new IfcCenterLineProfileDef(points, strip.Thickness).GetBoundaryPoints();
+
+        static IfcVector3 Unit(IfcVector3 vector, double length) => new(vector.X / length, vector.Y / length, 0);
     }
 
     private static IfcBoundingBox RoundedRectangleBounds(

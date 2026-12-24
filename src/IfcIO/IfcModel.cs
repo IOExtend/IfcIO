@@ -3194,7 +3194,8 @@ public sealed partial class IfcModel
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsCompositeCenterlineExtrusion(ctx.Step, itemEnt) &&
+                    !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
                 if (mesh is not null && product is { } frame && !inProductFrame)
                     mesh = frame.ApplyTo(mesh);
@@ -3303,7 +3304,7 @@ public sealed partial class IfcModel
         if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
             step.Find(itemEnt.GetRef(0)) is { } composite &&
             composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
-            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName);
+            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName, placementPath);
 
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,

@@ -275,6 +275,77 @@ public class CompositeProfileTests
             "IFCCIRCLEPROFILEDEF(.AREA.,'A',#900011,1.)", profile, StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedEllipseAndRectangle_KeepSeparateOrientedShells(IfcSchema schema)
+    {
+        var model = Read(EllipseStep(schema));
+        var mesh = Check(model);
+        var reopened = Check(Read(model.ToStepString()));
+        Assert.Equal(mesh.BoundingBox.Min, reopened.BoundingBox.Min);
+        Assert.Equal(mesh.BoundingBox.Max, reopened.BoundingBox.Max);
+
+        static IfcMesh Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            const int segments = 128;
+            double volume = 3 * (4 + 2 * (segments / 2.0) * Math.Sin(Math.Tau / segments));
+            Assert.Equal(volume, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            Assert.InRange(mesh.BoundingBox.Min.X, 19 - Math.Sqrt(2.08), 19 - Math.Sqrt(2.08) + 0.001);
+            Assert.Equal(26, mesh.BoundingBox.Min.Y);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z);
+            Assert.Equal(21, mesh.BoundingBox.Max.X);
+            Assert.InRange(mesh.BoundingBox.Max.Y, 33 + Math.Sqrt(2.92) - 0.001, 33 + Math.Sqrt(2.92));
+            Assert.Equal(7, mesh.BoundingBox.Max.Z);
+
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+                Assert.True(ys.All(y => y <= 28) || ys.All(y => y > 31));
+                Edge(a, b);
+                Edge(b, c);
+                Edge(c, a);
+            }
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+            return mesh;
+
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+        }
+    }
+
+    [Fact]
+    public void EllipseSeparation_UsesTheTrueRotatedExtent()
+    {
+        // True ellipse overlaps the rectangle's bounding box by 0.00005, while its
+        // inscribed 128-sided polygon falls short by about 0.000196.
+        string step = EllipseStep(IfcSchema.Ifc4).Replace("(3.,1.)", FormattableString.Invariant(
+            $"({-2 + Math.Sqrt(2.92) - 0.00005:R},0.)"), StringComparison.Ordinal);
+        AssertSkipped(Read(step));
+    }
+
+    [Theory]
+    [InlineData("IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,0.,1.)")]
+    [InlineData("IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,2.,-1.)")]
+    [InlineData("IFCELLIPSEPROFILEDEF(.AREA.,'B',#999999,2.,1.)")]
+    public void InvalidEllipse_SkipsTheWholeComposite(string profile)
+    {
+        AssertSkipped(Read(EllipseStep(IfcSchema.Ifc4).Replace(
+            "IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,2.,1.)", profile, StringComparison.Ordinal)));
+    }
+
+    private static string EllipseStep(IfcSchema schema) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            "IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,2.,1.)", StringComparison.Ordinal)
+        .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+
     private static string CircularStep(IfcSchema schema) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'A',#900011,2.,2.)",
             "IFCCIRCLEPROFILEDEF(.AREA.,'A',#900011,1.)", StringComparison.Ordinal)

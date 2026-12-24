@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated hollow rectangular profiles in composite extrusions, retaining the bore and checking full outer bounds.
+
 - Import separated rounded rectangular profiles in composite extrusions using the true rotated bounds.
 
 - Import separated trapezium profiles in composite extrusions with their authored offset and placement.

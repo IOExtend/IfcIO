@@ -34,7 +34,7 @@ public sealed class IfcRectangleHollowProfileDef : IfcProfileDef
     private double MaxInnerRadius => MinHalfDimension - WallThickness;
 
     private double EffectiveInnerRadius => EffectiveRadius(InnerFilletRadius, MaxInnerRadius);
-    private double EffectiveOuterRadius => EffectiveRadius(OuterFilletRadius, MinHalfDimension);
+    internal double EffectiveOuterRadius => EffectiveRadius(OuterFilletRadius, MinHalfDimension);
 
     private static double EffectiveRadius(double? radius, double maxRadius) =>
         radius is double value && double.IsFinite(value) && value > 0 && maxRadius > 0

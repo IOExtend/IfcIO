@@ -688,6 +688,76 @@ public class CompositeProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("0.", "(-1.,0.)", 0d)]
+    [InlineData("$", "(-1.,0.)", null)]
+    [InlineData("1.25", "(0.8,0.6)", 1.25)]
+    [InlineData("0.", "(0.8,0.6)", 0d)]
+    public void RotatedChannelCaps_DoNotContainDegenerateTriangles(string radiusText, string direction, double? radius)
+    {
+        string step = ChannelStep(IfcSchema.Ifc4, true)
+            .Replace("4.,3.,0.25,1.,0.2", $"150.,50.,2.5,20.,{radiusText}", StringComparison.Ordinal)
+            .Replace("(3.,1.)", "(100.,10.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", $"IFCDIRECTION({direction})", StringComparison.Ordinal)
+            .Replace("#900008,#900009,3.", "#900008,#900009,2.", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double bendLoss = radius is double r ? (4 - 64 * Math.Sin(Math.PI / 64)) * 2.5 * (2 * r + 2.5) : 0;
+            Assert.Equal(2 * (4 + 700 - bendLoss), IfcQuantityCalculator.ComputeMeshVolume(mesh), 7);
+            if (direction == "(-1.,0.)")
+            {
+                Assert.Equal(-65, mesh.BoundingBox.Min.X, 9);
+                Assert.Equal(26, mesh.BoundingBox.Min.Y, 9);
+                Assert.Equal(85, mesh.BoundingBox.Max.X, 9);
+                Assert.Equal(155, mesh.BoundingBox.Max.Y, 9);
+            }
+            else
+            {
+                // The rounded outer envelope is an inset rectangle plus a disk. With
+                // direction (0.8, 0.6), both projected extents lose 0.4 times the outer radius.
+                double correction = 0.4 * (radius.GetValueOrDefault() + 2.5);
+                Assert.InRange(mesh.BoundingBox.Min.X, -65 + correction - 0.005, -65 + correction + 0.005);
+                Assert.Equal(26, mesh.BoundingBox.Min.Y, 9);
+                Assert.InRange(mesh.BoundingBox.Max.X, 85 - correction - 0.005, 85 - correction + 0.005);
+                Assert.InRange(mesh.BoundingBox.Max.Y, 195 - correction - 0.005, 195 - correction + 0.005);
+            }
+            Assert.Equal(4, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(6, mesh.BoundingBox.Max.Z, 9);
+
+            var edges = new Dictionary<(int, int), int>();
+            int caps = 0;
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int ai = mesh.Indices[i], bi = mesh.Indices[i + 1], ci = mesh.Indices[i + 2];
+                var a = mesh.Vertices[ai];
+                var b = mesh.Vertices[bi];
+                var c = mesh.Vertices[ci];
+                if (a.Z == b.Z && a.Z == c.Z)
+                {
+                    caps++;
+                    double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+                    double doubledArea = IfcVector3.Cross(b - a, c - a).Length;
+                    Assert.True(doubledArea > 1e-12 * longest * longest,
+                        $"Degenerate cap face {ai}, {bi}, {ci}: doubled area {doubledArea:R}");
+                }
+                Edge(ai, bi); Edge(bi, ci); Edge(ci, ai);
+            }
+            Assert.True(caps > 4);
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+        }
+    }
+
     [Fact]
     public void TouchingChannel_IsNotImportedAsAnotherCappedSolid() =>
         AssertSkipped(Read(ChannelStep(IfcSchema.Ifc4, true).Replace("(3.,1.)", "(0.,1.)", StringComparison.Ordinal)));

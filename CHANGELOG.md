@@ -6,6 +6,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated elliptical profiles in composite extrusions, checking the true rotated ellipse bounds before
+  meshing with 128 segments.
+
 - Import separated circular and circular hollow profiles in composite extrusions, retaining tube bores and
   checking the full circular bounds before meshing (128 segments per circle).
 

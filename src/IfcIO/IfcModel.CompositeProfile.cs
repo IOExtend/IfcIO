@@ -120,6 +120,14 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(hollow.Position, hollow.XDim, hollow.YDim,
                     hollow.EffectiveOuterRadius, hollow.RotationRadians);
             }
+            else if (child.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                ParseProfile(ctx, id, out _) is IfcTShapeProfileDef tee)
+            {
+                outer = tee.GetBoundaryPoints(128);
+                // The rotated enclosing rectangle contains both root arcs and the sharp corners,
+                // including extrema between sampled points. Reject potentially overlapping children.
+                exactBounds = RoundedRectangleBounds(tee.Position, tee.FlangeWidth, tee.Depth, 0, tee.RotationRadians);
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {

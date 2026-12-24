@@ -120,6 +120,14 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(hollow.Position, hollow.XDim, hollow.YDim,
                     hollow.EffectiveOuterRadius, hollow.RotationRadians);
             }
+            else if (child.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                ParseProfile(ctx, id, out _) is IfcCShapeProfileDef channel)
+            {
+                outer = channel.GetBoundaryPoints(128);
+                // A rotated enclosing rectangle is conservative for the open channel,
+                // including the concentric bend arcs between samples.
+                exactBounds = RoundedRectangleBounds(channel.Position, channel.Width, channel.Depth, 0, channel.RotationRadians);
+            }
             else if (child.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTShapeProfileDef tee)
             {

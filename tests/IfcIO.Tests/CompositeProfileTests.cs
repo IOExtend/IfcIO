@@ -462,6 +462,94 @@ public class CompositeProfileTests
             "IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.5)", profile, StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExtrudedHollowRectangleAndRectangle_PreserveBoreAndSeparateCaps(IfcSchema schema, bool fillets)
+    {
+        var model = Read(HollowRectangleStep(schema, fillets));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double cornerLoss = fillets ? (4 - 64 * Math.Sin(Math.Tau / 128)) * (0.25 - 0.0625) : 0;
+            Assert.Equal(3 * (4 + 8 - 5.25 - cornerLoss), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            Assert.InRange(mesh.BoundingBox.Min.X, fillets ? 17.199999 : 16.999999, fillets ? 17.201 : 17.000001);
+            Assert.Equal(26, mesh.BoundingBox.Min.Y);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z);
+            Assert.Equal(21, mesh.BoundingBox.Max.X);
+            Assert.InRange(mesh.BoundingBox.Max.Y, fillets ? 34.999 : 35.199999, fillets ? 35.000001 : 35.200001);
+            Assert.Equal(7, mesh.BoundingBox.Max.Z);
+            foreach (double z in new[] { 4d, 7d })
+            {
+                Assert.True(Covered(20, 27, z));
+                Assert.False(Covered(19, 33, z)); // Bore centre.
+                Assert.True(Covered(18.3, 32.475, z)); // Wall at local (0, 0.875).
+                Assert.False(Covered(20, 29, z)); // Gap between sections.
+            }
+
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+                Assert.True(ys.All(y => y <= 28) || ys.All(y => y > 30));
+                Edge(a, b); Edge(b, c); Edge(c, a);
+            }
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+            bool Covered(double x, double y, double z)
+            {
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Vertices[mesh.Indices[i]];
+                    var b = mesh.Vertices[mesh.Indices[i + 1]];
+                    var c = mesh.Vertices[mesh.Indices[i + 2]];
+                    if (a.Z != z || b.Z != z || c.Z != z) continue;
+                    var p = new IfcVector3(x, y, z);
+                    double e1 = IfcVector3.Cross(b - a, p - a).Z;
+                    double e2 = IfcVector3.Cross(c - b, p - b).Z;
+                    double e3 = IfcVector3.Cross(a - c, p - c).Z;
+                    if ((e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)) return true;
+                }
+                return false;
+            }
+        }
+    }
+
+    [Fact]
+    public void HollowRectangleSeparation_UsesTrueRoundedOuterBounds()
+    {
+        AssertSkipped(Read(HollowRectangleStep(IfcSchema.Ifc4, true).Replace("(3.,1.)", "(-0.000001,0.)",
+            StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,1.,$,$)")]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,0.8,0.5)")]
+    [InlineData("IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#999999,4.,2.,0.25,0.25,0.5)")]
+    public void InvalidHollowRectangle_SkipsWholeComposite(string profile)
+    {
+        AssertSkipped(Read(HollowRectangleStep(IfcSchema.Ifc4, true).Replace(
+            "IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,0.25,0.5)", profile, StringComparison.Ordinal)));
+    }
+
+    private static string HollowRectangleStep(IfcSchema schema, bool fillets) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            fillets ? "IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,0.25,0.5)" :
+            "IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.25,$,$)", StringComparison.Ordinal)
+        .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+
     private static string RoundedRectangleStep(IfcSchema schema) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             "IFCROUNDEDRECTANGLEPROFILEDEF(.AREA.,'B',#900012,4.,2.,0.5)", StringComparison.Ordinal)

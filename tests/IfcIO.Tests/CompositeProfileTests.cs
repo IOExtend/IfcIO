@@ -689,6 +689,73 @@ public class CompositeProfileTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "$", 0d)]
+    [InlineData(IfcSchema.Ifc4, "$", 0d)]
+    [InlineData(IfcSchema.Ifc4, "0.", 0d)]
+    [InlineData(IfcSchema.Ifc2x3, "1.25", 1.25)]
+    [InlineData(IfcSchema.Ifc4, "1.25", 1.25)]
+    [InlineData(IfcSchema.Ifc4, "4.", 4d)]
+    public void ExtrudedZSectionAndRectangle_KeepDisjointClosedCaps(IfcSchema schema, string radiusText, double radius)
+    {
+        var model = Read(ZSectionStep(schema, radiusText));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double area = 28 + (2 - 32 * Math.Sin(Math.PI / 64)) * radius * radius;
+            Assert.Equal(3 * (4 + area), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            GeometryItemFile.AssertBox(mesh, new(14.5, 26, 4), new(23.5, 48, 7));
+            GeometryItemFile.AssertClosed(mesh);
+            foreach (double z in new[] { 4d, 7d })
+            {
+                Assert.True(Covered(20, 27, z)); // Rectangle.
+                Assert.True(Covered(19, 42, z)); // Web.
+                Assert.True(Covered(15, 47, z)); // Lower flange after both rotations.
+                Assert.True(Covered(23, 37, z)); // Upper flange.
+                Assert.False(Covered(23, 47, z)); // Open notch.
+                Assert.False(Covered(15, 37, z)); // Opposite notch.
+                Assert.False(Covered(20, 32, z)); // Gap.
+            }
+
+            bool Covered(double x, double y, double z)
+            {
+                var p = new IfcVector3(x, y, z);
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Vertices[mesh.Indices[i]];
+                    var b = mesh.Vertices[mesh.Indices[i + 1]];
+                    var c = mesh.Vertices[mesh.Indices[i + 2]];
+                    if (a.Z != z || b.Z != z || c.Z != z) continue;
+                    double e1 = IfcVector3.Cross(b - a, p - a).Z;
+                    double e2 = IfcVector3.Cross(c - b, p - b).Z;
+                    double e3 = IfcVector3.Cross(a - c, p - c).Z;
+                    if ((e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)) return true;
+                }
+                return false;
+            }
+        }
+    }
+
+    [Fact]
+    public void TouchingZSection_SkipsWholeComposite() =>
+        AssertSkipped(Read(ZSectionStep(IfcSchema.Ifc4, "1.25").Replace("(12.,1.)", "(4.,1.)", StringComparison.Ordinal)));
+
+    [Theory]
+    [InlineData("12.,5.,1.,2.,5.,$")]
+    [InlineData("12.,5.,1.,2.,$,0.25")]
+    [InlineData("12.,1.,1.,2.,$,$")]
+    public void InvalidZSection_SkipsWholeComposite(string dimensions) =>
+        AssertSkipped(Read(ZSectionStep(IfcSchema.Ifc4, "$").Replace("12.,5.,1.,2.,$,$", dimensions, StringComparison.Ordinal)));
+
+    private static string ZSectionStep(IfcSchema schema, string radius) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            $"IFCZSHAPEPROFILEDEF(.AREA.,'B',#900012,12.,5.,1.,2.,{radius},$)", StringComparison.Ordinal)
+        .Replace("(3.,1.)", "(12.,1.)", StringComparison.Ordinal);
+
+    [Theory]
     [InlineData("0.", "(-1.,0.)", 0d)]
     [InlineData("$", "(-1.,0.)", null)]
     [InlineData("1.25", "(0.8,0.6)", 1.25)]

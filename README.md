@@ -270,9 +270,9 @@ whose fillet outlines do not match use the sharp outlines when those match. The
 [legacy import option](docs/public-api.md#core-model--hierarchy) preserves the geometry of older IfcIO L-sections.
 
 Composite area profiles in ordinary extrusions can be imported as disconnected closed meshes when all children
-are rectangles, solid or hollow circles, or closed 2D polygonal profiles (optionally with voids) with pairwise
-disjoint XY bounds. Circular sections use 128 segments; solid and hollow circles use their full outer bounds
-for the separation check and retain a tube's bore.
+are rectangles, solid or hollow circles, ellipses, or closed 2D polygonal profiles (optionally with voids) with
+pairwise disjoint XY bounds. Circular and elliptical sections use 128 segments and their full outer bounds
+for the separation check; circular hollow profiles retain the tube's bore.
 IFC4 and IFC4X3 support straight indexed curves for these polygonal boundaries. The
 import is all-or-nothing, supports up to 256 children, and reports invalid placement or direction references
 as skipped items. IFC export writes the resulting mesh with round-trip coordinate precision. Composite Boolean

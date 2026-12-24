@@ -191,6 +191,96 @@ public class CompositeProfileTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedCircularProfiles_KeepSeparateClosedCapsAndBore(IfcSchema schema)
+    {
+        var model = Read(CircularStep(schema));
+        var original = Check(model);
+        var reopened = Check(Read(model.ToStepString()));
+        Assert.Equal(original.BoundingBox.Min, reopened.BoundingBox.Min);
+        Assert.Equal(original.BoundingBox.Max, reopened.BoundingBox.Max);
+
+        static IfcMesh Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            // Circle r=1 and tube R=2, r=1.5, each extruded 3 units.
+            const int segments = 128;
+            double exactPolygonVolume = 3 * (1 + 4 - 2.25) * (segments / 2.0) * Math.Sin(Math.Tau / segments);
+            Assert.Equal(exactPolygonVolume, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            Assert.Equal(new IfcVector3(17, 26, 4), mesh.BoundingBox.Min);
+            Assert.Equal(new IfcVector3(21, 35, 7), mesh.BoundingBox.Max);
+
+            Assert.True(Covered(20, 27));
+            Assert.False(Covered(19, 33)); // Bore.
+            Assert.True(Covered(19, 34.8));
+            Assert.False(Covered(20, 29)); // Gap.
+
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                Edge(a, b); Edge(b, c); Edge(c, a);
+            }
+
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+            return mesh;
+
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+
+            bool Covered(double x, double y)
+            {
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Vertices[mesh.Indices[i]];
+                    var b = mesh.Vertices[mesh.Indices[i + 1]];
+                    var c = mesh.Vertices[mesh.Indices[i + 2]];
+                    if (a.Z != 4 || b.Z != 4 || c.Z != 4) continue;
+                    var p = new IfcVector3(x, y, 4);
+                    double e1 = IfcVector3.Cross(b - a, p - a).Z;
+                    double e2 = IfcVector3.Cross(c - b, p - b).Z;
+                    double e3 = IfcVector3.Cross(a - c, p - c).Z;
+                    if ((e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)) return true;
+                }
+                return false;
+            }
+        }
+    }
+
+    [Fact]
+    public void RotatedCircleBounds_RejectTouchingTrueCirclesRatherThanTheirInscribedPolygons()
+    {
+        // The second section's true outer radius touches the first circle at x=-2.
+        // Its tessellated circle is rotated by half a sample step, leaving an artificial gap.
+        string step = CircularStep(IfcSchema.Ifc4)
+            .Replace("(3.,1.)", "(0.,0.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", FormattableString.Invariant(
+                $"IFCDIRECTION(({Math.Cos(Math.PI / 128):R},{Math.Sin(Math.PI / 128):R}))"), StringComparison.Ordinal);
+        AssertSkipped(Read(step));
+    }
+
+    [Theory]
+    [InlineData("IFCCIRCLEPROFILEDEF(.AREA.,'A',#900011,0.)")]
+    [InlineData("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,'A',#900011,1.,1.)")]
+    [InlineData("IFCCIRCLEPROFILEDEF(.AREA.,'A',#999999,1.)")]
+    public void UnsupportedCircularChild_SkipsEntireSweep(string profile)
+    {
+        AssertSkipped(Read(CircularStep(IfcSchema.Ifc4).Replace(
+            "IFCCIRCLEPROFILEDEF(.AREA.,'A',#900011,1.)", profile, StringComparison.Ordinal)));
+    }
+
+    private static string CircularStep(IfcSchema schema) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'A',#900011,2.,2.)",
+            "IFCCIRCLEPROFILEDEF(.AREA.,'A',#900011,1.)", StringComparison.Ordinal)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            "IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,'B',#900012,2.,0.5)", StringComparison.Ordinal);
+
     private static void AssertSkipped(IfcModel model)
     {
         Assert.Null(Assert.Single(model.AllElements).Mesh);

@@ -1431,6 +1431,24 @@ public class CompositeProfileTests
         AssertSkipped(Read(CenterlineStep(IfcSchema.Ifc4, "(2.,0.),(6.,0.)", "0.001", indexed: false)
             .Replace("(20.,30.,4.)", "(1.E16,30.,4.)", StringComparison.Ordinal)));
 
+    [Fact]
+    public void CompositeCenterlineRoundedCollinearSamples_DoNotCollapseAtPlacement()
+    {
+        const string points =
+            "(1000.,1000.),(999.040589,1000.282011),(998.081178,1000.564023)," +
+            "(997.121767,1000.846034),(996.162356,1001.128046)";
+        var model = Read(CenterlineStep(IfcSchema.Ifc4, points, "0.1", indexed: false)
+            .Replace("#900003,#900004", "#900004,#900003", StringComparison.Ordinal)
+            .Replace("#900006=IFCCARTESIANPOINT((20.,30.,4.));", "#900006=IFCCARTESIANPOINT((0.,0.,0.));", StringComparison.Ordinal)
+            .Replace("#900008=IFCAXIS2PLACEMENT3D(#900006,#900009,#900007);", "#900008=IFCAXIS2PLACEMENT3D(#900006,$,$);", StringComparison.Ordinal));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(48, mesh.TriangleCount);
+        Assert.Equal(3 * (4 + 0.4), IfcQuantityCalculator.ComputeMeshVolume(mesh), 3);
+        GeometryItemFile.AssertClosed(mesh);
+        AssertNondegenerateUSectionFaces(mesh);
+    }
+
     private static string CenterlineStep(IfcSchema schema, string points, string thickness, bool indexed)
     {
         string step = CreateStep(schema).Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",

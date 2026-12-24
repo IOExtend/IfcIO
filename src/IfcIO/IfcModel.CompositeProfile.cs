@@ -311,7 +311,9 @@ public sealed partial class IfcModel
                                   b.Min.Y <= bounds.Max.Y && b.Max.Y >= bounds.Min.Y))
                 return null;
             sections.Add(bounds);
-            cap ??= IfcArbitraryProfileDefWithVoids.TriangulateCap(outer, []);
+            cap ??= centerline
+                ? CompositeCenterlineCap(outer)
+                : IfcArbitraryProfileDefWithVoids.TriangulateCap(outer, []);
             if (cap is null)
                 return null;
 
@@ -379,6 +381,40 @@ public sealed partial class IfcModel
         return new IfcCenterLineProfileDef(points, strip.Thickness).GetBoundaryPoints();
 
         static IfcVector3 Unit(IfcVector3 vector, double length) => new(vector.X / length, vector.Y / length, 0);
+    }
+
+    private static IfcArbitraryProfileDefWithVoids.Cap? CompositeCenterlineCap(IReadOnlyList<IfcVector3> ring)
+    {
+        // Triangulate each strip segment as its own trapezoid instead of running the general
+        // polygon cap triangulation. Joining nearly collinear path samples can produce a sliver
+        // that loses its area when the strip origin is added back at placement.
+        int count = ring.Count;
+        if (count < 4 || (count & 1) != 0)
+            return null;
+        int pathPoints = count / 2;
+        var vertices = new List<IfcVector3>(ring);
+        var indices = new List<int>((count - 2) * 3);
+        double area = 0;
+        for (int i = 0; i + 1 < pathPoints; i++)
+        {
+            // Ring order runs along one strip side and back along the other, so segment i spans
+            // ring[i], ring[i + 1], ring[2n - 2 - i], ring[2n - 1 - i].
+            int a = i, b = i + 1, c = count - 2 - i, d = count - 1 - i;
+            indices.AddRange([a, b, c, a, c, d]);
+            area += 0.5 * (IfcVector3.Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]).Z +
+                IfcVector3.Cross(vertices[c] - vertices[a], vertices[d] - vertices[a]).Z);
+        }
+        var boundary = new List<(int From, int To)>(count);
+        double perimeter = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int next = (i + 1) % count;
+            boundary.Add((i, next));
+            perimeter += (vertices[next] - vertices[i]).Length;
+        }
+        return area > 0 && double.IsFinite(area) && double.IsFinite(perimeter)
+            ? new IfcArbitraryProfileDefWithVoids.Cap(vertices, indices, boundary, area, perimeter)
+            : null;
     }
 
     private static IfcBoundingBox RoundedRectangleBounds(

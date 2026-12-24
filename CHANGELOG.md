@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated Z-section profiles in composite extrusions with opposite flanges and optional root fillets.
+
 - Import separated lipped C-channel profiles in composite extrusions, preserving their open lips and rounded bends.
 
 - Import separated T-section profiles in composite extrusions, including root fillets and the rotated enclosing bounds.

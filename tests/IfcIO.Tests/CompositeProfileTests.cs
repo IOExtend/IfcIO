@@ -611,6 +611,85 @@ public class CompositeProfileTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "$", "(0.8,0.6)", 0d)]
+    [InlineData(IfcSchema.Ifc4, "0.", "(0.6,0.8)", 0d)]
+    [InlineData(IfcSchema.Ifc4, "0.2", "(1.,1.)", 0.2)]
+    [InlineData(IfcSchema.Ifc4, "0.75", "(0.3,0.7)", 0.75)]
+    [InlineData(IfcSchema.Ifc2x3, "$", "(0.8,0.6)", 0d)]
+    [InlineData(IfcSchema.Ifc2x3, "0.2", "(1.,1.)", 0.2)]
+    public void RotatedTeeCaps_DoNotContainDegenerateTriangles(IfcSchema schema, string radiusText, string direction, double radius)
+    {
+        var step = TeeStep(schema, true)
+            .Replace("3.,4.,0.5,0.5,0.2", $"3.,2.,0.5,0.5,{radiusText}", StringComparison.Ordinal)
+            .Replace("(3.,1.)", "(100.,10.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", $"IFCDIRECTION({direction})", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            Assert.Empty(value.RepresentationImportWarnings);
+            double rootArea = 2 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * (4 + 2.25 + rootArea), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            int caps = 0;
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                if (a.Z != b.Z || a.Z != c.Z) continue;
+                caps++;
+                double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+                double doubledArea = IfcVector3.Cross(b - a, c - a).Length;
+                Assert.True(doubledArea > 1e-12 * longest * longest,
+                    $"Degenerate cap face {i / 3}: doubled area {doubledArea:R}");
+            }
+            Assert.True(caps > 4);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void UnrotatedTeeCaps_DoNotContainDegenerateTriangles(IfcSchema schema)
+    {
+        const double radius = 0.012;
+        var step = TeeStep(schema, true)
+            .Replace("3.,4.,0.5,0.5,0.2", "0.15,0.05,0.005,0.025,0.012", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((1.,0.))", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            Assert.Empty(value.RepresentationImportWarnings);
+            double rootArea = 2 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * (4 + 0.15 * 0.005 + (0.05 - 0.005) * 0.025 + rootArea),
+                IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            int caps = 0;
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                if (a.Z != b.Z || a.Z != c.Z) continue;
+                caps++;
+                double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+                double doubledArea = IfcVector3.Cross(b - a, c - a).Length;
+                Assert.True(doubledArea > 1e-12 * longest * longest,
+                    $"Degenerate cap face {i / 3}: doubled area {doubledArea:R}");
+            }
+            Assert.True(caps > 4);
+        }
+    }
+
     [Fact]
     public void TouchingTee_IsNotImportedAsAnotherCappedSolid() =>
         AssertSkipped(Read(TeeStep(IfcSchema.Ifc4, true).Replace("(3.,1.)", "(-0.5,1.)", StringComparison.Ordinal)));

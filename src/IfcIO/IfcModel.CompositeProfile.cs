@@ -149,7 +149,13 @@ public sealed partial class IfcModel
             else if (child.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTShapeProfileDef tee)
             {
-                outer = tee.GetBoundaryPoints(128);
+                // Keep the cap triangulation in the unplaced section plane; rotated
+                // collinear edges can otherwise become numerically non-collinear.
+                outer = tee.GetUnplacedBoundaryPoints(128);
+                var (sin, cos) = Math.SinCos(tee.RotationRadians);
+                var sectionPlacement = new IfcTransform(new(cos, sin, 0), new(-sin, cos, 0),
+                    IfcVector3.UnitZ, new(tee.Position.X, tee.Position.Y, 0));
+                componentTransform = transform.Multiply(sectionPlacement);
                 // The rotated enclosing rectangle contains both root arcs and the sharp corners,
                 // including extrema between sampled points. Reject potentially overlapping children.
                 exactBounds = RoundedRectangleBounds(tee.Position, tee.FlangeWidth, tee.Depth, 0, tee.RotationRadians);

@@ -31,6 +31,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
+
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.

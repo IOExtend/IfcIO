@@ -341,6 +341,72 @@ public class CompositeProfileTests
             "IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,2.,1.)", profile, StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtrudedTrapeziumAndRectangle_PreserveTheOffsetAndRotation(IfcSchema schema)
+    {
+        var model = Read(TrapeziumStep(schema));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        static void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            Assert.Equal(16, mesh.Vertices.Count);
+            Assert.Equal(24, mesh.TriangleCount);
+            Assert.Equal(78, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
+
+            // A shifted trapezium (8, 3, 4, -2) placed at (3,1), rotated 90°
+            // in the profile plane, then rotated 90° and translated in the solid frame.
+            IfcVector3[] bottom = [new(22, 35, 4), new(14, 35, 4), new(21, 31, 4), new(24, 31, 4)];
+            foreach (var p in bottom)
+            {
+                Assert.Contains(mesh.Vertices, v => (v - p).Length < 1e-9);
+                Assert.Contains(mesh.Vertices, v => (v - (p + new IfcVector3(0, 0, 3))).Length < 1e-9);
+            }
+
+            var edges = new Dictionary<(int, int), int>();
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+                var ys = new[] { mesh.Vertices[a].Y, mesh.Vertices[b].Y, mesh.Vertices[c].Y };
+                Assert.True(ys.All(y => y <= 28) || ys.All(y => y >= 31 - 1e-9));
+                Edge(a, b);
+                Edge(b, c);
+                Edge(c, a);
+            }
+            foreach (var (edge, count) in edges)
+            {
+                Assert.Equal(1, count);
+                Assert.Equal(1, edges.GetValueOrDefault((edge.Item2, edge.Item1)));
+            }
+            void Edge(int a, int b) => edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1;
+        }
+    }
+
+    [Theory]
+    [InlineData("IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#900012,8.,0.,4.,-2.)")]
+    [InlineData("IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#900012,8.,3.,4.,$)")]
+    [InlineData("IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#999999,8.,3.,4.,-2.)")]
+    public void InvalidTrapezium_SkipsWholeComposite(string profile)
+    {
+        AssertSkipped(Read(TrapeziumStep(IfcSchema.Ifc4).Replace(
+            "IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#900012,8.,3.,4.,-2.)", profile, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void TouchingTrapezium_IsNotImportedAsAnotherCappedSolid()
+    {
+        // Move its left bound to the right bound of the first rectangle, x=-2.
+        AssertSkipped(Read(TrapeziumStep(IfcSchema.Ifc4).Replace("(3.,1.)", "(0.,1.)", StringComparison.Ordinal)));
+    }
+
+    private static string TrapeziumStep(IfcSchema schema) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            "IFCTRAPEZIUMPROFILEDEF(.AREA.,'B',#900012,8.,3.,4.,-2.)", StringComparison.Ordinal);
+
     private static string EllipseStep(IfcSchema schema) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             "IFCELLIPSEPROFILEDEF(.AREA.,'B',#900012,2.,1.)", StringComparison.Ordinal)

@@ -160,6 +160,36 @@ public sealed partial class IfcModel
                 // including extrema between sampled points. Reject potentially overlapping children.
                 exactBounds = RoundedRectangleBounds(tee.Position, tee.FlangeWidth, tee.Depth, 0, tee.RotationRadians);
             }
+            else if (child.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            {
+                // The standalone reader approximates some invalid or unsupported modifiers.
+                // A composite must instead retain every child or reject the complete sweep.
+                if (child.Arguments.Count != (optionalPosition ? 10 : 8) ||
+                    !HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) ||
+                    child.GetReal(3) is not double widthI || !double.IsFinite(widthI) || widthI <= 0 ||
+                    child.GetReal(4) is not double depthI || !double.IsFinite(depthI) || depthI <= 0 ||
+                    child.GetReal(5) is not double web || !double.IsFinite(web) || web <= 0 || web >= widthI ||
+                    child.GetReal(6) is not double flange || !double.IsFinite(flange) || flange <= 0 || flange >= depthI * 0.5)
+                    return null;
+                double? radius = child.GetReal(7);
+                double maxRadius = Math.Min((widthI - web) * 0.5, depthI * 0.5 - flange);
+                // Dimension subtraction can round the exact tangent radius down by a few ULPs.
+                double radiusRoundoff = 2e-15 * Math.Max(widthI, depthI);
+                if (!child.IsNullParameter(7) && (radius is not double r || !double.IsFinite(r) ||
+                    r < 0 || (!optionalPosition && r == 0) || r - maxRadius > radiusRoundoff))
+                    return null;
+                if (optionalPosition && ((!child.IsNullParameter(8) && child.GetReal(8) != 0) ||
+                    (!child.IsNullParameter(9) && child.GetReal(9) != 0)))
+                    return null;
+
+                var profile = new IfcIShapeProfileDef(widthI, depthI, web, flange, radius);
+                // Local triangulation avoids rotation-induced near-collinear triangles.
+                outer = profile.GetCompositeBoundaryPoints(128);
+                var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
+                componentTransform = transform.Multiply(sectionPlacement);
+                exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthI, depthI, 0,
+                    Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {

@@ -190,6 +190,50 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthI, depthI, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
+            else if (child.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            {
+                // A composite requires the complete section; do not inherit the standalone
+                // approximation of unsupported edge radii, slopes or malformed dimensions.
+                if (child.Arguments.Count != (optionalPosition ? 9 : 11) ||
+                    !HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) ||
+                    child.GetReal(3) is not double angleDepth || !double.IsFinite(angleDepth) || angleDepth <= 0 ||
+                    child.GetReal(5) is not double thickness || !double.IsFinite(thickness) || thickness <= 0)
+                    return null;
+                double angleWidth = child.IsNullParameter(4) ? angleDepth : child.GetReal(4) ?? double.NaN;
+                if (!double.IsFinite(angleWidth) || angleWidth <= thickness || angleDepth <= thickness)
+                    return null;
+
+                double? radius = child.GetReal(6);
+                double maxRadius = Math.Min(angleWidth, angleDepth) - thickness;
+                double radiusRoundoff = 2e-15 * Math.Max(angleWidth, angleDepth);
+                if (!child.IsNullParameter(6) && (radius is not double r || !double.IsFinite(r) ||
+                    r < 0 || (!optionalPosition && r == 0) || r - maxRadius > radiusRoundoff))
+                    return null;
+                if ((!child.IsNullParameter(7) && (!optionalPosition || child.GetReal(7) != 0)) ||
+                    (!child.IsNullParameter(8) && child.GetReal(8) != 0))
+                    return null;
+                // IFC2x3 centroid offsets are non-geometric metadata. Its measure type is positive.
+                if (!optionalPosition &&
+                    (!ValidCentroidOffset(9) || !ValidCentroidOffset(10)))
+                    return null;
+
+                bool ValidCentroidOffset(int i) => child.IsNullParameter(i) ||
+                    (child.GetReal(i) is double offset && double.IsFinite(offset) && offset > 0);
+
+                var angle = new IfcLShapeProfileDef(angleDepth, angleWidth, thickness, radius);
+                // Triangulate in the corner-based local frame before rotation or translation.
+                outer = angle.GetCompositeBoundaryPoints();
+                var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
+                var centreOffset = IfcLShapeProfileDef.CentreOffset(angleWidth, angleDepth);
+                var centre = sectionPlacement.Origin;
+                if (ctx.LegacyIfcIoLShapePositionIsCorner)
+                    centre = sectionPlacement.Apply(centreOffset);
+                else
+                    sectionPlacement = sectionPlacement.Multiply(IfcTransform.Translation(-centreOffset));
+                componentTransform = transform.Multiply(sectionPlacement);
+                exactBounds = RoundedRectangleBounds(centre, angleWidth, angleDepth, 0,
+                    Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {

@@ -51,11 +51,18 @@ public sealed class IfcTShapeProfileDef : IfcProfileDef
 
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
     {
+        var (sin, cos) = Math.SinCos(RotationRadians);
+        return BuildBoundary(segments, (px, py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0));
+    }
+
+    internal IReadOnlyList<IfcVector3> GetUnplacedBoundaryPoints(int segments) =>
+        BuildBoundary(segments, static (px, py) => new(px, py, 0));
+
+    private List<IfcVector3> BuildBoundary(int segments, Func<double, double, IfcVector3> point)
+    {
         if (!HasValidDimensions || !HasValidPlacement || !HasValidFillet) return [];
         double x = FlangeWidth * 0.5, y = Depth * 0.5, web = WebThickness * 0.5;
         double bottomOfFlange = y - FlangeThickness;
-        var (sin, cos) = Math.SinCos(RotationRadians);
-        IfcVector3 Point(double px, double py) => new(Position.X + px * cos - py * sin, Position.Y + px * sin + py * cos, 0);
         // The outer flange is at +Y; the web is symmetric about X = 0.
         double radius = EffectiveFilletRadius;
         if (radius > 0)
@@ -66,7 +73,7 @@ public sealed class IfcTShapeProfileDef : IfcProfileDef
             void Add(double px, double py)
             {
                 if (Math.Abs(px - lastX) <= LengthTolerance && Math.Abs(py - lastY) <= LengthTolerance) return;
-                points.Add(Point(px, py));
+                points.Add(point(px, py));
                 (lastX, lastY) = (px, py);
             }
 
@@ -95,8 +102,8 @@ public sealed class IfcTShapeProfileDef : IfcProfileDef
 
         return
         [
-            Point(-web, -y), Point(web, -y), Point(web, bottomOfFlange), Point(x, bottomOfFlange),
-            Point(x, y), Point(-x, y), Point(-x, bottomOfFlange), Point(-web, bottomOfFlange)
+            point(-web, -y), point(web, -y), point(web, bottomOfFlange), point(x, bottomOfFlange),
+            point(x, y), point(-x, y), point(-x, bottomOfFlange), point(-web, bottomOfFlange)
         ];
     }
 }

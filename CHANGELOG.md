@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated constant-thickness straight-segment centerline profiles in composite extrusions, with mitered bends and flat ends.
+
 - Import separated U-section profiles in composite extrusions with optional root fillets, exact tangent junctions and conservative rotated bounds.
 
 - Import separated L-section profiles in composite extrusions with optional root fillets, equal-leg defaults and conservative rotated bounds.

@@ -1114,6 +1114,11 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
         return points;
     }
 
+    // Two chords per quarter keep the sagitta below LengthTolerance for radii up
+    // to eight times that tolerance. Avoid nearly coincident cap vertices after placement.
+    internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints() =>
+        GetBoundaryPoints(EffectiveFilletRadius <= 8 * LengthTolerance ? 8 : 128);
+
     internal IReadOnlyList<IfcVector3> GetSharpBoundaryPoints()
     {
         double px = Position.X;

@@ -1021,6 +1021,152 @@ public class CompositeProfileTests
     public void Ifc2x3ZeroISectionRadius_SkipsWholeComposite() =>
         AssertSkipped(Read(ISectionStep(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,0.")));
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 3d, "2.", 2d, 0.5d, "$", 0d)]
+    [InlineData(IfcSchema.Ifc4, 3d, "$", 3d, 0.5d, "0.", 0d)]
+    [InlineData(IfcSchema.Ifc2x3, 3d, "2.", 2d, 0.5d, "0.2", 0.2d)]
+    [InlineData(IfcSchema.Ifc4, 3d, "2.", 2d, 0.5d, "1.5", 1.5d)]
+    [InlineData(IfcSchema.Ifc4, 2d, "$", 2d, 0.5d, "1.5", 1.5d)]
+    [InlineData(IfcSchema.Ifc4, 0.3d, "0.2", 0.2d, 0.1d, "0.1", 0.1d)]
+    [InlineData(IfcSchema.Ifc4, 0.3d, "0.2", 0.2d, 0.1d, "1.E-15", 0d)]
+    public void ExtrudedAngleAndRectangle_KeepSeparateClosedCaps(IfcSchema schema, double depth,
+        string widthText, double width, double thickness, string radiusText, double radius)
+    {
+        string step = AngleStep(schema, FormattableString.Invariant($"{depth},{widthText},{thickness},{radiusText}"))
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double area = thickness * (width + depth - thickness) +
+                radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * (4 + area), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+                Assert.True(IfcVector3.Cross(b - a, c - a).Length > 1e-12 * longest * longest);
+            }
+
+            // Outer lower left corner in the authored profile frame, after both rotations.
+            var expected = new IfcVector3(19 + 0.3 * width + 0.4 * depth, 33 - 0.4 * width + 0.3 * depth, 4);
+            Assert.Contains(mesh.Vertices, point => (point - expected).Length < 1e-9);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(7, mesh.BoundingBox.Max.Z, 9);
+        }
+    }
+
+    [Theory]
+    [InlineData("0.02,0.015,0.01,2.02E-11", "(0.8,0.6)")]
+    [InlineData("0.03,0.015,0.01,3.03E-11", "(0.,1.)")]
+    public void TinyAngleFillet_RemainsClosedAfterPlacement(string dimensions, string direction)
+    {
+        string step = AngleStep(IfcSchema.Ifc4, dimensions)
+            .Replace("(3.,1.)", "(100.,10.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", $"IFCDIRECTION({direction})", StringComparison.Ordinal);
+        var model = Read(step);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        GeometryItemFile.AssertClosed(mesh);
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            double longest = Math.Max((b - a).Length, Math.Max((c - b).Length, (a - c).Length));
+            Assert.True(IfcVector3.Cross(b - a, c - a).Length > 1e-12 * longest * longest);
+        }
+    }
+
+    [Fact]
+    public void Ifc2x3AngleCentroidMetadata_DoesNotMoveSection()
+    {
+        string step = AngleStep(IfcSchema.Ifc2x3, "3.,2.,0.5,$");
+        var plain = Assert.IsType<IfcMesh>(Assert.Single(Read(step).AllElements).Mesh);
+        var withCentroid = Read(step.Replace("0.5,$,$,$,$,$)", "0.5,$,$,$,0.25,0.75)", StringComparison.Ordinal));
+        Assert.Empty(withCentroid.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(withCentroid.AllElements).Mesh);
+        Assert.Equal(plain.Vertices.ToArray(), mesh.Vertices.ToArray());
+        Assert.Equal(plain.Indices.ToArray(), mesh.Indices.ToArray());
+    }
+
+    [Fact]
+    public void Ifc4AngleWithOmittedPlacementAndWidth_UsesDefaultFrame()
+    {
+        string step = AngleStep(IfcSchema.Ifc4, "2.,$,0.5,$")
+            .Replace("'B',#900012", "'B',$", StringComparison.Ordinal);
+        var model = Read(step);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Equal(17.25, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+        Assert.Contains(new IfcVector3(21, 29, 4), mesh.Vertices);
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
+    [Fact]
+    public void AngleLegacyCornerOption_RotatesAboutAuthoredCorner()
+    {
+        string step = AngleStep(IfcSchema.Ifc4, "3.,2.,0.5,$")
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(step), modelName: null,
+            options: new IfcReadOptions { LegacyIfcIoLShapePositionIsCorner = true });
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        Assert.Contains(new IfcVector3(19, 33, 4), mesh.Vertices);
+        Assert.Equal(18.75, IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
+    [Theory]
+    [InlineData("0.,2.,0.5,$")]
+    [InlineData("3.,'bad',0.5,$")]
+    [InlineData("3.,0.5,0.5,$")]
+    [InlineData("3.,2.,3.,$")]
+    [InlineData("3.,2.,0.5,-0.1")]
+    [InlineData("3.,2.,0.5,1.51")]
+    [InlineData("3.,2.,0.5,'bad'")]
+    public void InvalidAngleDimensions_SkipWholeComposite(string dimensions) =>
+        AssertSkipped(Read(AngleStep(IfcSchema.Ifc4, dimensions)));
+
+    [Theory]
+    [InlineData("0.1,$")]
+    [InlineData("$,0.1")]
+    [InlineData("'bad',$")]
+    public void UnsupportedAngleModifiers_SkipWholeComposite(string modifiers) =>
+        AssertSkipped(Read(AngleStep(IfcSchema.Ifc4, "3.,2.,0.5,$", modifiers)));
+
+    [Theory]
+    [InlineData("3.,2.,0.5,0.", "$,$")]
+    [InlineData("3.,2.,0.5,$", "0.,$")]
+    public void Ifc2x3ExplicitZeroAngleRadii_SkipWholeComposite(string dimensions, string modifiers) =>
+        AssertSkipped(Read(AngleStep(IfcSchema.Ifc2x3, dimensions, modifiers)));
+
+    [Theory]
+    [InlineData("'B',#900012", "'B',$")]
+    [InlineData("0.5,$,$,$,$,$)", "0.5,$,$,$,'bad',$)")]
+    [InlineData("0.5,$,$,$,$,$)", "0.5,$,$,$,0.,$)")]
+    [InlineData("0.5,$,$,$,$,$)", "0.5,$,$,$,$)")]
+    public void Ifc2x3MalformedAngle_SkipsWholeComposite(string original, string replacement) =>
+        AssertSkipped(Read(AngleStep(IfcSchema.Ifc2x3, "3.,2.,0.5,$")
+            .Replace(original, replacement, StringComparison.Ordinal)));
+
+    [Fact]
+    public void TouchingAngle_SkipsWholeComposite() =>
+        AssertSkipped(Read(AngleStep(IfcSchema.Ifc4, "3.,2.,0.5,$")
+            .Replace("(3.,1.)", "(-0.5,0.)", StringComparison.Ordinal)));
+
+    private static string AngleStep(IfcSchema schema, string dimensions, string modifiers = "$,$") => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            $"IFCLSHAPEPROFILEDEF(.AREA.,'B',#900012,{dimensions},{modifiers}" +
+            (schema == IfcSchema.Ifc2x3 ? ",$,$)" : ")"), StringComparison.Ordinal);
+
     private static string ISectionStep(IfcSchema schema, string dimensions, string modifiers = "$,$") => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             $"IFCISHAPEPROFILEDEF(.AREA.,'B',#900012,{dimensions}" +

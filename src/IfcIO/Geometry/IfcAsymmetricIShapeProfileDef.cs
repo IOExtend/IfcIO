@@ -108,6 +108,65 @@ public sealed class IfcAsymmetricIShapeProfileDef : IfcProfileDef
         return points;
     }
 
+    // Composite triangulation uses exact tangent endpoints and lowers the arc sampling
+    // near the existing profile tolerance to avoid numerically collapsed cap triangles.
+    internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints()
+    {
+        if (!HasValidDimensions || !HasValidPlacement || !HasValidFillets || !HasSharpEdges) return [];
+        double b = BottomFlangeWidth / 2, t = TopFlangeWidth / 2;
+        double h = OverallDepth / 2, w = WebThickness / 2;
+        double low = -h + BottomFlangeThickness, high = h - TopFlangeThickness;
+        double rb = EffectiveBottomRadius, rt = EffectiveTopRadius;
+        double by = low + rb, ty = high - rt;
+        double bx = w + rb, tx = w + rt;
+        int mask = FilletTangentMask;
+        if (rb > 0 && (mask & 4) != 0) bx = b;
+        if (rt > 0 && (mask & 8) != 0) tx = t;
+        if (rb > 0 && rt > 0 && (mask & 16) != 0)
+            by = ty = by + (ty - by) / 2;
+        else if (rb > 0 && (mask & 16) != 0)
+            by = high;
+        else if (rt > 0 && (mask & 16) != 0)
+            ty = low;
+
+        var points = new List<IfcVector3>();
+        void Add(IfcVector3 point)
+        {
+            if (points.Count == 0 || points[^1] != point) points.Add(point);
+        }
+
+        List<IfcVector3> Root(double radius, double x, double cy, double tangentY, bool isBottom)
+        {
+            if (radius == 0) return [new(w, tangentY, 0)];
+            int chords = 2;
+            while (chords < 32)
+            {
+                double s = Math.Sin(Math.PI / (8 * chords));
+                if (radius * (2 * s * s) <= LengthTolerance) break;
+                chords++;
+            }
+            var arc = new List<IfcVector3>(chords + 1) { new(x, tangentY, 0) };
+            for (int i = 1; i < chords; i++)
+            {
+                var (sin, cos) = double.SinCosPi(0.5 * i / chords);
+                arc.Add(new(x - radius * sin, cy + (isBottom ? -radius * cos : radius * cos), 0));
+            }
+            arc.Add(new(w, cy, 0));
+            return arc;
+        }
+
+        var lower = Root(rb, bx, by, low, true);
+        var upper = Root(rt, tx, ty, high, false);
+        Add(new(-b, -h, 0)); Add(new(b, -h, 0)); Add(new(b, low, 0));
+        foreach (var p in lower) Add(p);
+        for (int i = upper.Count - 1; i >= 0; i--) Add(upper[i]);
+        Add(new(t, high, 0)); Add(new(t, h, 0)); Add(new(-t, h, 0)); Add(new(-t, high, 0));
+        foreach (var p in upper) Add(new(-p.X, p.Y, 0));
+        for (int i = lower.Count - 1; i >= 0; i--) Add(new(-lower[i].X, lower[i].Y, 0));
+        Add(new(-b, low, 0));
+        return points;
+    }
+
     internal override IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16)
     {
         if (!HasValidDimensions || !HasValidPlacement || !HasValidFillets || !HasSharpEdges) return [];

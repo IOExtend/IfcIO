@@ -91,6 +91,26 @@ public class MirroredLippedChannelProfileTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_MirrorsFullRadiusLippedChannelWithCoincidentBendTangents(bool composite)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredLippedChannel(body, "8.,6.,0.5,3.,2.5");
+        int profile = composite ? Composite(body, mirrored) : mirrored;
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", Sweep(body, profile));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        const int corners = 260;
+        Assert.Equal(2 * corners + (composite ? 8 : 0), mesh.Vertices.Count);
+        Assert.Equal(4 * corners - 4 + (composite ? 12 : 0), mesh.TriangleCount);
+        const double inner = 2.5, outer = 3;
+        double area = 12 - 4 * (outer * outer - inner * inner) * (1 - 16 * Math.Sin(Math.PI / 64));
+        Assert.Equal(3 * (area + (composite ? 4 : 0)), GeometryItemFile.SignedVolume(mesh), 7);
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
+    [Theory]
     [InlineData(false, "8.,6.,0.5,1.5,0.")]
     [InlineData(true, "8.,6.,0.5,1.5,0.25")]
     public void Import_MappedRoundedChannelRejectsCollapsedPlacement(bool composite, string dimensions)

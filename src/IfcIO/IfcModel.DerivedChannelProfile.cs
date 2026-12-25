@@ -103,11 +103,17 @@ public sealed partial class IfcModel
             else
             {
                 // Keep all bend samples, allowing only the coincident tangent endpoints
-                // when the radius fills a return lip. Do not flatten unresolved bends.
-                if (radius == 0 ? outer.Length != 140 : outer.Length is < 264 or > 268)
+                // when the radius fills a return lip or the web-to-flange bend centre
+                // reaches the section mid-plane. Do not flatten unresolved bends.
+                double innerRadius = Math.Min(radius.Value, maxRadius);
+                double outerRadius = innerRadius + thickness;
+                int expected = 268
+                    - (2 * Math.Abs(width * 0.5 - outerRadius) <= tolerance ? 4 : 0)
+                    - (Math.Abs(outerRadius - girth) <= tolerance ? 4 : 0);
+                if (radius == 0 ? outer.Length != 140 : outer.Length != expected)
                     return null;
                 roundedWidth = width;
-                roundedRadius = radius.Value + thickness;
+                roundedRadius = outerRadius;
             }
         }
         else

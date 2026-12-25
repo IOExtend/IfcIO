@@ -250,7 +250,7 @@ Edge radii and flange slope still use a sharp-sided approximation.
 mirroring and unequal scale factors. The derived section is exported as an equivalent closed
 polyline, not as a parametric channel. Other parent types, nested derivations, fillets and flange slopes
 remain unsupported in this path.
-IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U- and L-section parents in ordinary
+IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U-, L- and Z-section parents in ordinary
 extrusions (including disjoint composite children). The implicit Y-axis mirror is applied after the
 parent profile's placement; the STEP operator is derived, not an explicit reference. Invalid or
 collapsed sections reject the sweep. Other mirrored parent shapes, tapered sweeps and revolutions are unsupported.

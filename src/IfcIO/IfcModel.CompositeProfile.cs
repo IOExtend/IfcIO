@@ -333,7 +333,7 @@ public sealed partial class IfcModel
                 // Cap the small local ring before placement. The same reflected frame
                 // supplies the section bounds and the final extruded coordinates.
                 outer = section.Outer;
-                exactBounds = IfcBoundingBox.FromPoints(section.Placed);
+                exactBounds = section.Bounds;
                 componentTransform = transform.Multiply(section.Frame);
             }
             else if (IsDerivedOrMirroredProfileDefinition(child))

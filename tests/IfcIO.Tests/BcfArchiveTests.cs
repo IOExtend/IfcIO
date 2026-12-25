@@ -62,4 +62,24 @@ public class BcfArchiveTests
         var foundByStatus = loaded.FindTopicsByStatus("Open");
         Assert.Single(foundByStatus);
     }
+
+    [Fact]
+    public void BcfArchive_Roundtrip_KeepsTheMomentOfDatesWithAnOffsetAndTheDueDate()
+    {
+        var archive = new BcfArchive("Dates");
+        var topic = archive.AddTopic("Offset dates", "Written by a tool in UTC+3", "Issue", "Normal");
+        topic.CreationDate = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.FromHours(3));
+        topic.DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.FromHours(-5));
+        topic.AddComment("Check on site.", "Site Lead");
+        topic.Comments[0].Date = new DateTimeOffset(2026, 12, 26, 9, 15, 0, TimeSpan.FromHours(1));
+
+        using var ms = new MemoryStream();
+        archive.Save(ms);
+        ms.Position = 0;
+        var loaded = Assert.Single(BcfArchive.Open(ms).Topics);
+
+        Assert.Equal(new DateTimeOffset(2026, 12, 25, 7, 0, 0, TimeSpan.Zero), loaded.CreationDate);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 23, 30, 0, TimeSpan.Zero), loaded.DueDate);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 8, 15, 0, TimeSpan.Zero), Assert.Single(loaded.Comments).Date);
+    }
 }

@@ -156,6 +156,10 @@ public static class BcfZipExporter
             {
                 topic.CreationDate = cDate;
             }
+            if (DateTimeOffset.TryParse(topicElem.ChildValue("DueDate"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dueDate))
+            {
+                topic.DueDate = dueDate;
+            }
 
             // Comments
             var comments = doc.Root?.Elements().Where(e => e.Name.LocalName.Equals("Comment", StringComparison.OrdinalIgnoreCase)) ?? [];
@@ -220,7 +224,7 @@ public static class BcfZipExporter
         xml.WriteStartElement("Header");
         xml.WriteStartElement("File");
         xml.WriteElementString("Filename", projectName);
-        xml.WriteElementString("Date", topic.CreationDate.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        xml.WriteElementString("Date", BcfDate(topic.CreationDate));
         xml.WriteEndElement(); // File
         xml.WriteEndElement(); // Header
 
@@ -232,10 +236,10 @@ public static class BcfZipExporter
         xml.WriteElementString("Title", topic.Title);
         if (!string.IsNullOrEmpty(topic.Priority)) xml.WriteElementString("Priority", topic.Priority);
         if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
-        xml.WriteElementString("CreationDate", topic.CreationDate.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        xml.WriteElementString("CreationDate", BcfDate(topic.CreationDate));
         xml.WriteElementString("CreationAuthor", topic.CreationAuthor);
         if (!string.IsNullOrEmpty(topic.AssignedTo)) xml.WriteElementString("AssignedTo", topic.AssignedTo);
-        if (topic.DueDate.HasValue) xml.WriteElementString("DueDate", topic.DueDate.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        if (topic.DueDate.HasValue) xml.WriteElementString("DueDate", BcfDate(topic.DueDate.Value));
 
         for (int i = 0; i < topic.Viewpoints.Count; i++)
         {
@@ -259,7 +263,7 @@ public static class BcfZipExporter
             {
                 xml.WriteStartElement("Comment");
                 xml.WriteAttributeString("Guid", comment.CommentGuid.ToString("D"));
-                xml.WriteElementString("Date", comment.Date.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+                xml.WriteElementString("Date", BcfDate(comment.Date));
                 xml.WriteElementString("Author", comment.Author);
                 xml.WriteElementString("Comment", comment.Comment);
                 if (comment.ViewpointGuid.HasValue)
@@ -442,4 +446,9 @@ public static class BcfZipExporter
 
     private static string? ChildValue(this XContainer parent, string localName) =>
         parent.FindChild(localName)?.Value;
+
+    // "Z" in a .NET format string is a literal letter: convert to UTC first, or a date with an offset (as other tools
+    // write them) would keep its local clock time under a UTC label and move by the offset on every save.
+    private static string BcfDate(DateTimeOffset date) =>
+        date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 }

@@ -56,6 +56,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Write BCF dates in UTC: a creation, due or comment date with an offset kept its local clock time under a `Z` label and moved by the offset on every save. Read the topic `DueDate` back from a BCF archive.
 - Avoid degenerate cap triangles for composite I-section root radii within the profile length tolerance.
 
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.

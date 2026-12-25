@@ -88,7 +88,8 @@ public sealed partial class IfcModel
                 return null;
             double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
             double maxRadius = Math.Min(Math.Min(width * 0.5, depth * 0.5), girth) - thickness;
-            if (radius is double r && (!double.IsFinite(r) || r < 0 || r > maxRadius))
+            double tolerance = 1e-12 * Math.Min(width, depth);
+            if (radius is double r && (!double.IsFinite(r) || r < 0 || r - maxRadius > tolerance))
                 return null;
             var section = new IfcCShapeProfileDef(depth, width, thickness, girth)
             {

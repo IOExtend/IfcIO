@@ -71,6 +71,26 @@ public class MirroredLippedChannelProfileTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_MirrorsDecimalMaximumRadiusLippedChannel(bool composite)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredLippedChannel(body, "0.1,0.05,0.0015,0.018,0.0165");
+        int profile = composite ? Composite(body, mirrored) : mirrored;
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", Sweep(body, profile));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        const int corners = 264;
+        Assert.Equal(2 * corners + (composite ? 8 : 0), mesh.Vertices.Count);
+        Assert.Equal(4 * corners - 4 + (composite ? 12 : 0), mesh.TriangleCount);
+        const double inner = 0.0165, outer = 0.018;
+        double area = 0.000345 - 4 * (outer * outer - inner * inner) * (1 - 16 * Math.Sin(Math.PI / 64));
+        Assert.Equal(3 * (area + (composite ? 4 : 0)), GeometryItemFile.SignedVolume(mesh), 9);
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
+    [Theory]
     [InlineData(false, "8.,6.,0.5,1.5,0.")]
     [InlineData(true, "8.,6.,0.5,1.5,0.25")]
     public void Import_MappedRoundedChannelRejectsCollapsedPlacement(bool composite, string dimensions)

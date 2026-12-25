@@ -228,13 +228,28 @@ public class SweptSolidProductPlacementTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MappedCompositeCenterline_ChecksEachInstanceWithoutReusingDiagnostics(bool collapsedFirst)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void MappedSensitiveComposite_ChecksEachInstanceWithoutReusingDiagnostics(bool collapsedFirst, bool asymmetric,
+        bool largeAsymmetric = false)
     {
         var body = new StepBody();
-        int curve = body.Add($"IFCPOLYLINE((#{body.Point(2, 0)},#{body.Point(6, 0)}))");
-        int strip = body.Add($"IFCCENTERLINEPROFILEDEF(.AREA.,$,#{curve},0.25)");
+        int strip;
+        if (asymmetric)
+        {
+            int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4, 0)},$)");
+            string dimensions = largeAsymmetric ? "2.,16.,0.25,4.,$,1.5,4.,$,$,$,$,$" : "2.,0.5,0.25,0.1,$,1.5,0.15,$,$,$,$,$";
+            strip = body.Add($"IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,$,#{placement},{dimensions})");
+        }
+        else
+        {
+            int curve = body.Add($"IFCPOLYLINE((#{body.Point(2, 0)},#{body.Point(6, 0)}))");
+            strip = body.Add($"IFCCENTERLINEPROFILEDEF(.AREA.,$,#{curve},0.25)");
+        }
         int rectanglePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-3, 0)},$)");
         int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePlacement},2.,2.)");
         int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{strip}),$)");
@@ -254,7 +269,7 @@ public class SweptSolidProductPlacementTests
         var valid = Assert.Single(model.AllElements, e => e.Name == (collapsedFirst ? "Other" : "Item"));
         var collapsed = Assert.Single(model.AllElements, e => e.Name != valid.Name);
         var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
-        Assert.Equal(15, GeometryItemFile.SignedVolume(mesh), 9);
+        Assert.Equal(largeAsymmetric ? 60 : asymmetric ? 13.4625 : 15, GeometryItemFile.SignedVolume(mesh), 9);
         Assert.Equal(0, CountZeroAreaTriangles(mesh));
         GeometryItemFile.AssertClosed(mesh);
         Assert.Null(collapsed.Mesh);

@@ -32,7 +32,7 @@ public sealed partial class IfcModel
         IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
         IsMirroredLippedChannelDefinition(step, profile);
 
-    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed)? ReadMirroredLocalSection(
+    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed, IfcBoundingBox Bounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
         var step = ctx.Step;
@@ -46,6 +46,8 @@ public sealed partial class IfcModel
             return null;
 
         IfcVector3[] outer;
+        double? roundedWidth = null;
+        double roundedRadius = 0;
         if (parent.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             double width = parent.IsNullParameter(4) ? depth : parent.GetReal(4) ?? double.NaN;
@@ -76,18 +78,36 @@ public sealed partial class IfcModel
         }
         else if (parent.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            // An explicit zero internal radius still has rounded outer bends. Only
-            // a genuinely omitted radius defines the straight-sided lipped channel.
-            if (parent.Arguments.Count != 8 || !parent.IsNullParameter(7))
+            // An omitted radius is sharp; an explicit zero retains the outer bends.
+            if (parent.Arguments.Count != 8)
                 return null;
             double width = parent.GetReal(4) ?? double.NaN;
             double girth = parent.GetReal(6) ?? double.NaN;
             if (!double.IsFinite(width) || thickness >= width * 0.5 ||
                 !double.IsFinite(girth) || girth <= thickness || girth >= depth * 0.5)
                 return null;
-            var section = new IfcCShapeProfileDef(depth, width, thickness, girth);
-            outer = section.GetLocalBoundaryPoints().ToArray();
-            if (outer.Length != 12) return null;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            double maxRadius = Math.Min(Math.Min(width * 0.5, depth * 0.5), girth) - thickness;
+            if (radius is double r && (!double.IsFinite(r) || r < 0 || r > maxRadius))
+                return null;
+            var section = new IfcCShapeProfileDef(depth, width, thickness, girth)
+            {
+                InternalFilletRadius = radius,
+            };
+            outer = section.GetLocalBoundaryPoints(128).ToArray();
+            if (radius is null)
+            {
+                if (outer.Length != 12) return null;
+            }
+            else
+            {
+                // Keep all bend samples, allowing only the coincident tangent endpoints
+                // when the radius fills a return lip. Do not flatten unresolved bends.
+                if (radius == 0 ? outer.Length != 140 : outer.Length is < 264 or > 268)
+                    return null;
+                roundedWidth = width;
+                roundedRadius = radius.Value + thickness;
+            }
         }
         else
         {
@@ -102,7 +122,11 @@ public sealed partial class IfcModel
         if (!ValidRing(outer) || !ValidRing(placed))
             return null;
 
-        return (outer, frame, placed);
+        // The full rounded outer envelope is conservative between arc samples as well.
+        var bounds = roundedWidth is double w
+            ? RoundedRectangleBounds(frame.Origin, w, depth, roundedRadius, Math.Atan2(frame.X.Y, frame.X.X))
+            : IfcBoundingBox.FromPoints(placed);
+        return (outer, frame, placed, bounds);
 
         bool IsZeroOrOmitted(int index) => parent.IsNullParameter(index) || parent.GetReal(index) == 0;
 

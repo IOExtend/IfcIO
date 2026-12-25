@@ -3465,7 +3465,8 @@ public sealed partial class IfcModel
             if (SweepSurvivesPlacement(mesh, uncomposedPlacement)) return mesh;
             ctx.ChargeVertices(mesh.Vertices.Count);
             string kind = mirrored
-                ? IsMirroredAngleDefinition(step, profileEntity!) ? "mirrored angle extrusion" : "mirrored channel extrusion"
+                ? IsMirroredAngleDefinition(step, profileEntity!) ? "mirrored angle extrusion"
+                    : IsMirroredZedDefinition(step, profileEntity!) ? "mirrored Z-section extrusion" : "mirrored channel extrusion"
                 : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");

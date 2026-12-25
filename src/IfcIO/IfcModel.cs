@@ -3468,7 +3468,8 @@ public sealed partial class IfcModel
                 ? IsMirroredAngleDefinition(step, profileEntity!) ? "mirrored angle extrusion"
                     : IsMirroredZedDefinition(step, profileEntity!) ? "mirrored Z-section extrusion"
                     : IsMirroredLippedChannelDefinition(step, profileEntity!) ? "mirrored C-section extrusion"
-                    : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion" : "mirrored channel extrusion"
+                    : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion"
+                    : IsMirroredISectionDefinition(step, profileEntity!) ? "mirrored I-section extrusion" : "mirrored channel extrusion"
                 : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");

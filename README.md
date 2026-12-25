@@ -250,11 +250,12 @@ Edge radii and flange slope still use a sharp-sided approximation.
 mirroring and unequal scale factors. The derived section is exported as an equivalent closed
 polyline, not as a parametric channel. Other parent types, nested derivations, fillets and flange slopes
 remain unsupported in this path.
-IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U-, L-, Z- and lipped C-section parents in ordinary
+IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U-, L-, Z- and sharp or rounded lipped C-section parents in ordinary
 extrusions (including disjoint composite children). The implicit Y-axis mirror is applied after the
 parent profile's placement; the STEP operator is derived, not an explicit reference. Invalid or
-collapsed sections reject the sweep. For lipped C-sections the internal fillet radius must be omitted;
-an explicit zero retains rounded outer bends and is not handled by this sharp-profile path. Other mirrored parent shapes, tapered sweeps and revolutions are unsupported.
+collapsed sections reject the sweep. For lipped C-sections an omitted radius remains sharp; explicit zero
+retains rounded outer bends, and fitting positive radii retain concentric bends. Rounded outlines use
+128 chords per full turn; unresolved bends are rejected. Other mirrored parent shapes, tapered sweeps and revolutions are unsupported.
 
 Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
 (up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the

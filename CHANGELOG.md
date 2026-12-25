@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import mirrored lipped C-sections with explicit zero or fitting positive bend radii in ordinary and disjoint composite extrusions.
+
 - Import IFC4/IFC4X3 mirrored sharp lipped C-section profiles with omitted bend radius in ordinary and disjoint composite extrusions.
 
 - Import IFC4/IFC4X3 mirrored sharp Z-section profiles in ordinary and disjoint composite extrusions.

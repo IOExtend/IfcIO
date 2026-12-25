@@ -26,6 +26,80 @@ public class MirroredLippedChannelProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("IFC4", false, 0)]
+    [InlineData("IFC4", true, 0)]
+    [InlineData("IFC4X3_ADD2", false, 0)]
+    [InlineData("IFC4X3_ADD2", true, 0)]
+    [InlineData("IFC4", false, 0.25)]
+    [InlineData("IFC4", true, 0.25)]
+    [InlineData("IFC4X3_ADD2", false, 0.25)]
+    [InlineData("IFC4X3_ADD2", true, 0.25)]
+    [InlineData("IFC4", false, 1)]
+    [InlineData("IFC4X3_ADD2", true, 1)]
+    public void Import_MirrorsRoundedLippedChannelAfterParentPlacement(string schema, bool composite, double radius)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredLippedChannel(body, radius switch
+        {
+            0 => "8.,6.,0.5,1.5,0.",
+            1 => "8.,6.,0.5,1.5,1.",
+            _ => "8.,6.,0.5,1.5,0.25",
+        });
+        int profile = composite ? Composite(body, mirrored) : mirrored;
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid", Sweep(body, profile));
+        Check(model);
+        if (schema == "IFC4")
+            Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            int corners = radius switch { 0 => 140, 1 => 264, _ => 268 };
+            Assert.Equal(2 * corners + (composite ? 8 : 0), mesh.Vertices.Count);
+            Assert.Equal(4 * corners - 4 + (composite ? 12 : 0), mesh.TriangleCount);
+            double outer = radius + .5;
+            double area = 10.5 - 4 * (outer * outer - radius * radius) * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * (area + (composite ? 4 : 0)), GeometryItemFile.SignedVolume(mesh), 7);
+            GeometryItemFile.AssertClosed(mesh);
+            // A tangent on the negative-X web at the upper-left bend centre,
+            // applying the parent's rotation, then mirror, then the sweep frame.
+            var point = new IfcVector3(10 - .6 * -3 - .8 * (4 - outer), -70 - .8 * -3 + .6 * (4 - outer), 4);
+            Assert.Contains(mesh.Vertices, p => (p - point).Length < 1e-9);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "8.,6.,0.5,1.5,0.")]
+    [InlineData(true, "8.,6.,0.5,1.5,0.25")]
+    public void Import_MappedRoundedChannelRejectsCollapsedPlacement(bool composite, string dimensions)
+    {
+        foreach (bool collapsed in new[] { false, true })
+        {
+            var body = new StepBody();
+            int mirrored = MirroredLippedChannel(body, dimensions);
+            int sweep = Sweep(body, composite ? Composite(body, mirrored) : mirrored);
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{sweep}))");
+            int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+            int origin = body.Point(collapsed ? 1152921504606846976 : 100, 0, 0);
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{origin},1.,$)");
+            int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+            var model = GeometryItemFile.Open("IFC4", body, "MappedRepresentation", item);
+            if (collapsed)
+            {
+                Assert.Null(GeometryItemFile.Mesh(model));
+                Assert.Contains(model.SkippedRepresentationItems, skipped => skipped.Reason.Contains("collapsed", StringComparison.Ordinal));
+            }
+            else
+            {
+                var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+                Assert.Empty(model.RepresentationImportWarnings);
+                GeometryItemFile.AssertClosed(mesh);
+            }
+        }
+    }
+
     private static void AssertGeometry(IfcModel model, bool composite)
     {
         Assert.Empty(model.RepresentationImportWarnings);
@@ -64,9 +138,9 @@ public class MirroredLippedChannelProfileTests
     }
 
     [Theory]
-    [InlineData("IFC4", "8.,6.,0.5,1.5,0.", "*")] // zero still has outside bends
-    [InlineData("IFC4", "8.,6.,0.5,1.5,0.2", "*")]
-    [InlineData("IFC4X3_ADD2", "8.,6.,0.5,1.5,0.", "*")]
+    [InlineData("IFC4", "8.,6.,0.5,1.5,-0.1", "*")]
+    [InlineData("IFC4", "8.,6.,0.5,1.5,1.01", "*")]
+    [InlineData("IFC4X3_ADD2", "8.,6.,0.5,1.5,1e-14", "*")]
     [InlineData("IFC4", "8.,6.,0.5,1.5,*", "*")]
     [InlineData("IFC4", "8.,6.,3.,3.5,$", "*")]
     [InlineData("IFC4", "8.,6.,0.,1.5,$", "*")]

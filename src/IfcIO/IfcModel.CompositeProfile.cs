@@ -6,12 +6,14 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static bool IsCompositeCenterlineExtrusion(StepFile step, StepEntity item) =>
+    private static bool IsPlacementDependentCompositeExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } composite &&
         composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
         composite.GetRefList(2).Any(id =>
-            step.Find(id)?.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) == true);
+            step.Find(id) is { } child &&
+            (child.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+             child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
 
     private static IfcMesh? ParseCompositeExtrusion(
         GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName, GeometryPlacementPath placementPath)
@@ -33,6 +35,8 @@ public sealed partial class IfcModel
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
         var sections = new List<IfcBoundingBox>();
+        bool hasAsymmetricSection = refs.Any(id =>
+            ctx.Step.Find(id)?.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) == true);
         foreach (int id in refs)
         {
             if (ctx.Step.Find(id) is not { } child || !IsArea(child))
@@ -215,6 +219,32 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthI, depthI, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
+            else if (child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            {
+                // IFC2x3 inherits the lower flange thickness/radius when omitted; IFC4 has
+                // no thickness default. Reuse the validated standalone schema interpretation.
+                if (child.Arguments.Count != (optionalPosition ? 15 : 12) ||
+                    (!optionalPosition && ((!child.IsNullParameter(7) && child.GetReal(7) is not > 0) ||
+                                           (!child.IsNullParameter(10) && child.GetReal(10) is not > 0))) ||
+                    ParseProfile(ctx, id, out _) is not IfcAsymmetricIShapeProfileDef section)
+                    return null;
+
+                // Reject radii exceeding the section rather than clamping a malformed child.
+                // Permit only dimension-subtraction roundoff at exact tangency.
+                double roundoff = 2e-15 * Math.Max(section.OverallWidth, section.OverallDepth);
+                double rb = section.BottomFlangeFilletRadius ?? 0, rt = section.TopFlangeFilletRadius ?? 0;
+                double clearance = section.OverallDepth - section.BottomFlangeThickness - section.TopFlangeThickness;
+                if (rb - (section.BottomFlangeWidth - section.WebThickness) / 2 > roundoff ||
+                    rt - (section.TopFlangeWidth - section.WebThickness) / 2 > roundoff ||
+                    rb + rt - clearance > roundoff ||
+                    (!optionalPosition && rb - (section.OverallDepth / 2 - section.BottomFlangeThickness) > roundoff))
+                    return null;
+
+                outer = section.GetCompositeBoundaryPoints();
+                componentTransform = transform.Multiply(section.GetPlacementTransform());
+                exactBounds = RoundedRectangleBounds(section.Position, section.OverallWidth,
+                    section.OverallDepth, 0, section.RotationRadians);
+            }
             else if (child.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
                 // A composite requires the complete section; do not inherit the standalone
@@ -320,16 +350,17 @@ public sealed partial class IfcModel
             int first = vertices.Count;
             ctx.CheckVertexBudget(first + 2L * cap.Vertices.Count);
             var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, componentTransform, depth, meshName);
-            if (centerline)
+            if (centerline || hasAsymmetricSection)
             {
-                // A thin strip may collapse at a distant placement, including in a mapped instance.
-                // Do not keep other children of an extrusion whose strip has lost its volume.
+                // Thin sections may collapse at a distant placement, including in a mapped
+                // instance. Do not keep other children when a section has lost its volume.
                 placementPath.MarkInstanceDependent();
                 if (!SweepSurvivesPlacement(component, placementPath))
                 {
                     ctx.ChargeVertices(first + component.Vertices.Count);
-                    placementPath.RejectPlacedOperand(extrusion.Id, "composite centerline extrusion");
-                    return RejectGeometryItem(ctx, extrusion, "the composite centerline strip collapsed before or after placement");
+                    string kind = centerline ? "centerline strip" : "asymmetric I-section composite child";
+                    placementPath.RejectPlacedOperand(extrusion.Id, $"composite {kind} extrusion");
+                    return RejectGeometryItem(ctx, extrusion, $"the composite {kind} collapsed before or after placement");
                 }
             }
             if (component.Vertices.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)))

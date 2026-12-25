@@ -3194,7 +3194,7 @@ public sealed partial class IfcModel
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsCompositeCenterlineExtrusion(ctx.Step, itemEnt) &&
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
                 if (mesh is not null && product is { } frame && !inProductFrame)

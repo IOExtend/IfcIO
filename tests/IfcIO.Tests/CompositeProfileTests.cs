@@ -1281,6 +1281,101 @@ public class CompositeProfileTests
         AssertSkipped(Read(USectionStep(IfcSchema.Ifc4, "4.,3.,0.5,0.5,$")
             .Replace("(3.,1.)", "(0.,0.)", StringComparison.Ordinal)));
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,$,2.,$,$", 3, 2, 0.5, 0.5, 0, 0)]
+    [InlineData(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,0.2,2.,$,$", 3, 2, 0.5, 0.5, 0.2, 0.2)]
+    [InlineData(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,0.3,2.,0.7,0.2", 3, 2, 0.5, 0.7, 0.3, 0.2)]
+    [InlineData(IfcSchema.Ifc4, "2.,4.,0.5,0.7,0.2,3.,0.5,0.3", 2, 3, 0.7, 0.5, 0.2, 0.3)]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,1.25,2.,0.7,0.75", 3, 2, 0.5, 0.7, 1.25, 0.75)]
+    [InlineData(IfcSchema.Ifc4, "3.,3.,0.5,0.5,1.25,2.,0.5,0.75", 3, 2, 0.5, 0.5, 1.25, 0.75)]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,0.3,2.,0.7,0.", 3, 2, 0.5, 0.7, 0.3, 0)]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,0.3,2.,0.7,$", 3, 2, 0.5, 0.7, 0.3, 0)]
+    public void ExtrudedAsymmetricISectionAndRectangle_KeepSeparateClosedCaps(IfcSchema schema, string dimensions,
+        double bottom, double top, double bottomThickness, double topThickness, double rb, double rt)
+    {
+        double depth = dimensions.StartsWith("3.,3.,", StringComparison.Ordinal) ? 3 : 4;
+        string step = AsymmetricSectionStep(schema, dimensions)
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model); Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            double area = bottom * bottomThickness + top * topThickness + (depth - bottomThickness - topThickness) * 0.5 +
+                2 * (rb * rb + rt * rt) * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * (4 + area), IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            AssertNondegenerateUSectionFaces(mesh);
+            Assert.Contains(mesh.Vertices, p => (p - new IfcVector3(19 + 0.3 * bottom + 0.4 * depth,
+                33 - 0.4 * bottom + 0.3 * depth, 4)).Length < 1e-9);
+            Assert.Equal(4, mesh.BoundingBox.Min.Z, 9);
+            Assert.Equal(7, mesh.BoundingBox.Max.Z, 9);
+        }
+    }
+
+    [Theory]
+    [InlineData("0.3,0.4,0.1,0.1,4.04E-10,0.2,0.08,0.")]
+    [InlineData("0.3,0.4,0.1,0.1,3.204E-9,0.2,0.08,3.2E-9")]
+    [InlineData("0.3,0.4,0.1,0.1,1.E-15,0.2,0.08,1.E-15")]
+    public void TinyAsymmetricFillets_RemainNondegenerateAfterPlacement(string dimensions)
+    {
+        string step = AsymmetricSectionStep(IfcSchema.Ifc4, dimensions)
+            .Replace("(3.,1.)", "(100.,10.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.3,0.7))", StringComparison.Ordinal);
+        var model = Read(step);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).Mesh);
+        GeometryItemFile.AssertClosed(mesh);
+        AssertNondegenerateUSectionFaces(mesh);
+        Assert.Equal(3 * (4 + 0.3 * 0.1 + 0.2 * 0.08 + 0.1 * 0.22),
+            IfcQuantityCalculator.ComputeMeshVolume(mesh), 8);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,$,2.,$,$")]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,1.3,2.,0.7,0.2")]
+    [InlineData(IfcSchema.Ifc4, "3.,3.,0.5,1.,1.25,2.,0.75,0.75")]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,0.3,2.,0.7,0.8")]
+    [InlineData(IfcSchema.Ifc4, "3.,4.,0.5,0.5,'bad',2.,0.7,$")]
+    [InlineData(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,0.,2.,0.7,$")]
+    [InlineData(IfcSchema.Ifc2x3, "3.,4.,0.5,0.5,$,2.,0.7,0.")]
+    [InlineData(IfcSchema.Ifc2x3, "2.,4.,0.5,0.5,$,3.,0.7,$")]
+    [InlineData(IfcSchema.Ifc2x3, "5.,4.,0.5,1.5,0.6,3.,0.5,0.4")]
+    public void InvalidAsymmetricISection_SkipsWholeComposite(IfcSchema schema, string dimensions) =>
+        AssertSkipped(Read(AsymmetricSectionStep(schema, dimensions)));
+
+    [Theory]
+    [InlineData("0.1,$,$,$")]
+    [InlineData("$,0.1,$,$")]
+    [InlineData("$,$,0.1,$")]
+    [InlineData("$,$,$,0.1")]
+    [InlineData("$,$,'bad',$")]
+    public void UnsupportedAsymmetricModifiers_SkipWholeComposite(string modifiers) =>
+        AssertSkipped(Read(AsymmetricSectionStep(IfcSchema.Ifc4, "3.,4.,0.5,0.5,$,2.,0.7,$", modifiers)));
+
+    [Fact]
+    public void Ifc2x3AsymmetricCentroid_DoesNotMoveSection()
+    {
+        const string dimensions = "3.,4.,0.5,0.5,$,2.,0.7,$";
+        var a = Assert.IsType<IfcMesh>(Assert.Single(Read(AsymmetricSectionStep(IfcSchema.Ifc2x3, dimensions)).AllElements).Mesh);
+        var b = Assert.IsType<IfcMesh>(Assert.Single(Read(AsymmetricSectionStep(IfcSchema.Ifc2x3, dimensions, "0.75")).AllElements).Mesh);
+        Assert.Equal(a.Vertices.ToArray(), b.Vertices.ToArray());
+        Assert.Equal(a.Indices.ToArray(), b.Indices.ToArray());
+        AssertSkipped(Read(AsymmetricSectionStep(IfcSchema.Ifc2x3, dimensions, "0.")));
+    }
+
+    [Fact]
+    public void TouchingAsymmetricISection_SkipsWholeComposite() =>
+        AssertSkipped(Read(AsymmetricSectionStep(IfcSchema.Ifc4, "3.,4.,0.5,0.5,$,2.,0.7,$")
+            .Replace("(3.,1.)", "(0.,0.)", StringComparison.Ordinal)));
+
+    private static string AsymmetricSectionStep(IfcSchema schema, string dimensions, string? modifiers = null) => CreateStep(schema)
+        .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+            $"IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,'B',#900012,{dimensions},{modifiers ?? (schema == IfcSchema.Ifc2x3 ? "$" : "$,$,$,$")})",
+            StringComparison.Ordinal);
+
     private static void AssertNondegenerateUSectionFaces(IfcMesh mesh)
     {
         for (int i = 0; i < mesh.Indices.Count; i += 3)

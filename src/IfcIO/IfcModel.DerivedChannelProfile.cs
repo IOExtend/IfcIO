@@ -28,9 +28,14 @@ public sealed partial class IfcModel
         step.Find(profile.GetRef(2)) is { } parent &&
         parent.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsMirroredTeeDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredProfileDefinition(profile) &&
+        step.Find(profile.GetRef(2)) is { } parent &&
+        parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsMirroredLocalSectionDefinition(StepFile step, StepEntity profile) =>
         IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
-        IsMirroredLippedChannelDefinition(step, profile);
+        IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile);
 
     private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed, IfcBoundingBox Bounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
@@ -73,6 +78,20 @@ public sealed partial class IfcModel
                 !double.IsFinite(flange) || flange <= 0 || flange >= depth * 0.5)
                 return null;
             var section = new IfcZShapeProfileDef(depth, width, thickness, flange);
+            outer = section.GetUnplacedBoundaryPoints(16).ToArray();
+            if (outer.Length != 8) return null;
+        }
+        else if (parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // A sharp T-section is centred on its bounding box, with the flange at +Y.
+            double width = parent.GetReal(4) ?? double.NaN;
+            double flange = parent.GetReal(6) ?? double.NaN;
+            if (parent.Arguments.Count != 12 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+                !IsZeroOrOmitted(9) || !IsZeroOrOmitted(10) || !IsZeroOrOmitted(11) ||
+                !double.IsFinite(width) || width <= thickness ||
+                !double.IsFinite(flange) || flange <= 0 || flange >= depth)
+                return null;
+            var section = new IfcTShapeProfileDef(depth, width, thickness, flange);
             outer = section.GetUnplacedBoundaryPoints(16).ToArray();
             if (outer.Length != 8) return null;
         }

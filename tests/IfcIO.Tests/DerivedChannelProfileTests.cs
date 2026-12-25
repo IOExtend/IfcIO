@@ -67,6 +67,66 @@ public class DerivedChannelProfileTests
         Assert.Contains(model.RepresentationImportWarnings, w => w.ToString().Contains("IFCDERIVEDPROFILEDEF"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MirroredChannel_ReflectsParentPositionAndRotation(bool ifc4x3)
+    {
+        string step = MirroredChannelStep(IfcSchema.Ifc4);
+        if (ifc4x3)
+            step = step.Replace("FILE_SCHEMA(('IFC4'));", "FILE_SCHEMA(('IFC4X3_ADD2'));", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(step));
+
+        var element = Assert.Single(model.AllElements);
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Equal(ifc4x3 ? IfcSchema.Ifc4x3 : IfcSchema.Ifc4, model.Schema);
+        var mesh = Assert.IsType<IfcMesh>(element.Mesh);
+        GeometryItemFile.AssertBox(mesh, new(13, 25, 40), new(23, 29, 43));
+        Assert.Contains(mesh.Vertices, p => (p - new IfcVector3(14, 26, 40)).Length < 1e-9);
+        Assert.Equal(48, GeometryItemFile.SignedVolume(mesh), 9);
+        Assert.Equal(28, mesh.TriangleCount);
+        GeometryItemFile.AssertClosed(mesh);
+        if (ifc4x3) return;
+
+        Assert.IsType<IfcArbitraryClosedProfileDef>(element.Solid?.Profile);
+        string exported = model.ToStepString();
+        Assert.DoesNotContain("IFCMIRROREDPROFILEDEF", exported);
+        Assert.Contains("IFCARBITRARYCLOSEDPROFILEDEF", exported);
+        var roundTrip = Assert.IsType<IfcMesh>(Assert.Single(IfcModel.Open(new StringReader(exported)).AllElements).Mesh);
+        Assert.Equal(mesh.Vertices, roundTrip.Vertices);
+        Assert.Equal(mesh.Indices, roundTrip.Indices);
+    }
+
+    [Theory]
+    [InlineData(",*,$)", ",$,$)")]
+    [InlineData(",*,$)", ",#90006,$)")]
+    [InlineData(",*,$)", ",*,$,$)")]
+    [InlineData(".AREA.,'Derived channel'", ".CURVE.,'Derived channel'")]
+    [InlineData("IFCUSHAPEPROFILEDEF", "IFCRECTANGLEPROFILEDEF")]
+    [InlineData("IFCEXTRUDEDAREASOLID(", "IFCREVOLVEDAREASOLID(")]
+    public void InvalidOrUnsupportedMirroredChannel_IsNotImported(string original, string replacement)
+    {
+        var model = IfcModel.Open(new StringReader(MirroredChannelStep(IfcSchema.Ifc4)
+            .Replace(original, replacement, StringComparison.Ordinal)));
+        Assert.Null(Assert.Single(model.AllElements).Mesh);
+        Assert.Contains(model.RepresentationImportWarnings, w => w.SweptProfileType == "IFCMIRROREDPROFILEDEF");
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.0)]
+    [InlineData(IfcSchema.Ifc4, 0.25)]
+    public void MirroredChannel_RejectsUnsupportedSchemaOrFillet(IfcSchema schema, double fillet)
+    {
+        var model = IfcModel.Open(new StringReader(MirroredChannelStep(schema, fillet)));
+        Assert.Null(Assert.Single(model.AllElements).Mesh);
+        Assert.Contains(model.RepresentationImportWarnings, w => w.SweptProfileType == "IFCMIRROREDPROFILEDEF");
+    }
+
+    private static string MirroredChannelStep(IfcSchema schema, double fillet = 0) =>
+        ModelWithDerivedChannel(schema, "IFCCARTESIANTRANSFORMATIONOPERATOR2D(#90003,#90004,#90002,1.)", fillet: fillet)
+            .Replace("IFCDERIVEDPROFILEDEF", "IFCMIRROREDPROFILEDEF", StringComparison.Ordinal)
+            .Replace(",#90006,$)", ",*,$)", StringComparison.Ordinal);
+
     private static string ModelWithDerivedChannel(IfcSchema schema, string operation, int parentId = 90000, double fillet = 0)
     {
         var model = IfcModel.Create("Derived channel", schema);

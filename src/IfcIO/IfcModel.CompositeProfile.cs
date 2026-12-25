@@ -14,7 +14,7 @@ public sealed partial class IfcModel
             step.Find(id) is { } child &&
             (child.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
              child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
-             child.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
+             IsDerivedChannelDefinition(child)));
 
     private static IfcMesh? ParseCompositeExtrusion(
         GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName, GeometryPlacementPath placementPath)
@@ -39,7 +39,7 @@ public sealed partial class IfcModel
         bool checkAllChildren = refs.Any(id =>
             ctx.Step.Find(id) is { } profile &&
             (profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
-             profile.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
+             IsDerivedChannelDefinition(profile)));
         foreach (int id in refs)
         {
             if (ctx.Step.Find(id) is not { } child || !IsArea(child))
@@ -326,7 +326,7 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
-            else if (child.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            else if (IsDerivedChannelDefinition(child))
             {
                 if (ReadDerivedChannel(ctx, child, composite: true) is not { } definition)
                     return null;

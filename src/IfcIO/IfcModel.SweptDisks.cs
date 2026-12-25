@@ -110,7 +110,7 @@ public sealed partial class IfcModel
         return mesh;
     }
 
-    private static bool SweepSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath placementPath)
+    private static bool SweepSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath? placementPath)
     {
         IReadOnlyList<IfcVector3> vertices = mesh.Vertices;
         IfcVector3[]? placed = null;

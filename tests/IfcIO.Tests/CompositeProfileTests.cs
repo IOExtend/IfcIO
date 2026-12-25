@@ -1410,6 +1410,44 @@ public class CompositeProfileTests
         AssertSkipped(Read(DerivedChannelStep(IfcSchema.Ifc4, true)
             .Replace(original, replacement, StringComparison.Ordinal)));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MirroredChannelAndRectangle_KeepSeparateOrientedCaps(bool ifc4x3)
+    {
+        string step = MirroredChannelStep(IfcSchema.Ifc4);
+        if (ifc4x3)
+            step = step.Replace("FILE_SCHEMA(('IFC4'));", "FILE_SCHEMA(('IFC4X3_ADD2'));", StringComparison.Ordinal);
+        var model = Read(step);
+        Check(model);
+        if (!ifc4x3) Check(Read(model.ToStepString()));
+
+        static void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            GeometryItemFile.AssertBox(mesh, new(7.5, -72.4, 4), new(21, 28, 7));
+            Assert.Equal(25.5, GeometryItemFile.SignedVolume(mesh), 8);
+            Assert.Equal(24, mesh.Vertices.Count);
+            GeometryItemFile.AssertClosed(mesh);
+            AssertNondegenerateUSectionFaces(mesh);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ",*,$)", ",*,$)")]
+    [InlineData(IfcSchema.Ifc4, ",*,$)", ",$,$)")]
+    [InlineData(IfcSchema.Ifc4, ",*,$)", ",#900026,$)")]
+    [InlineData(IfcSchema.Ifc4, "#900025,*,$", "#900004,*,$")]
+    [InlineData(IfcSchema.Ifc4, "4.,3.,0.5,0.5,$,$,$", "4.,3.,0.5,0.5,0.25,$,$")]
+    [InlineData(IfcSchema.Ifc4, "(-3.,0.)", "(-100.,10.)")]
+    public void InvalidOrTouchingMirroredChannel_SkipsWholeComposite(IfcSchema schema, string original, string replacement) =>
+        AssertSkipped(Read(MirroredChannelStep(schema).Replace(original, replacement, StringComparison.Ordinal)));
+
+    private static string MirroredChannelStep(IfcSchema schema) => DerivedChannelStep(schema, false)
+        .Replace("IFCDERIVEDPROFILEDEF", "IFCMIRROREDPROFILEDEF", StringComparison.Ordinal)
+        .Replace(",#900026,$)", ",*,$)", StringComparison.Ordinal);
+
     private static string DerivedChannelStep(IfcSchema schema, bool nonUniform)
     {
         string step = CreateStep(schema)

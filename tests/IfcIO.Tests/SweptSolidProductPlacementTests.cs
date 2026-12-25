@@ -238,18 +238,26 @@ public class SweptSolidProductPlacementTests
     [InlineData(true, false, false, true)]
     [InlineData(false, false, true, true)]
     [InlineData(true, false, true, true)]
+    [InlineData(false, false, false, true, true)]
+    [InlineData(true, false, false, true, true)]
+    [InlineData(false, false, true, true, true)]
+    [InlineData(true, false, true, true, true)]
+    [InlineData(false, false, false, true, true, true)]
+    [InlineData(true, false, false, true, true, true)]
     public void MappedSensitiveComposite_ChecksEachInstanceWithoutReusingDiagnostics(bool collapsedFirst, bool asymmetric,
-        bool largeAsymmetric = false, bool derived = false)
+        bool largeAsymmetric = false, bool derived = false, bool mirrored = false, bool standalone = false)
     {
         var body = new StepBody();
         int strip;
         if (derived)
         {
-            int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4, 0)},$)");
+            int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(mirrored ? -4 : 4, 0)},$)");
             string dimensions = largeAsymmetric ? "16.,2.,0.25,4." : "0.5,2.,0.25,0.1";
             int parent = body.Add($"IFCUSHAPEPROFILEDEF(.AREA.,$,#{placement},{dimensions},$,$,$)");
             int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},1.)");
-            strip = body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op},$)");
+            strip = mirrored
+                ? body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)")
+                : body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op},$)");
         }
         else if (asymmetric)
         {
@@ -265,7 +273,7 @@ public class SweptSolidProductPlacementTests
         int rectanglePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-3, 0)},$)");
         int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePlacement},2.,2.)");
         int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{strip}),$)");
-        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#6,#15,3.)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{(standalone ? strip : composite)},#6,#15,3.)");
         int mapped = MappedSweep(body, sweep);
 
         var far = $"(0.,{StepBody.Real(2 * Offset)},0.)";
@@ -281,7 +289,7 @@ public class SweptSolidProductPlacementTests
         var valid = Assert.Single(model.AllElements, e => e.Name == (collapsedFirst ? "Other" : "Item"));
         var collapsed = Assert.Single(model.AllElements, e => e.Name != valid.Name);
         var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
-        Assert.Equal(derived ? (largeAsymmetric ? 66 : 13.425) : largeAsymmetric ? 60 : asymmetric ? 13.4625 : 15,
+        Assert.Equal(standalone ? 1.425 : derived ? (largeAsymmetric ? 66 : 13.425) : largeAsymmetric ? 60 : asymmetric ? 13.4625 : 15,
             GeometryItemFile.SignedVolume(mesh), 9);
         Assert.Equal(0, CountZeroAreaTriangles(mesh));
         GeometryItemFile.AssertClosed(mesh);
@@ -289,6 +297,20 @@ public class SweptSolidProductPlacementTests
         var skipped = Assert.Single(model.SkippedRepresentationItems, skipped => skipped.ItemId == sweep);
         Assert.Equal(collapsed.Name, skipped.ElementName);
         Assert.Contains("collapsed", skipped.Reason);
+    }
+
+    [Fact]
+    public void MirroredChannel_DirectCollapsedPlacementIsReported()
+    {
+        var body = new StepBody();
+        int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4, 0)},$)");
+        int parent = body.Add($"IFCUSHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},0.5,2.,0.25,0.1,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#15,3.)");
+        var model = Open(IfcSchema.Ifc4, $"(0.,{StepBody.Real(2 * Offset)},0.)", Straight, body, sweep);
+        Assert.Null(Assert.Single(model.AllElements).Mesh);
+        var skipped = Assert.Single(model.SkippedRepresentationItems, item => item.ItemId == sweep);
+        Assert.Contains("mirrored channel extrusion collapsed", skipped.Reason);
     }
 
     private static int MappedSweep(StepBody body, int sweep)

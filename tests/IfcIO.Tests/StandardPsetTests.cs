@@ -95,4 +95,33 @@ public class StandardPsetTests
         Assert.Equal("W-100", reopenedPset.GetValue("Reference"));
         Assert.Equal("EI 45", reopenedPset.GetValue("FireRating"));
     }
+
+    [Fact]
+    public void RealProperties_AreWrittenAsStepRealsWithADecimalPoint()
+    {
+        var model = IfcModel.Create("RealPsets");
+        var wall = model.AddExtrudedRectangle("Wall", 200, 3000, 2800);
+        var pset = new IfcPropertySet { Name = "Pset_Test" };
+        pset.Add("Whole", 2.0);
+        pset.Add("Tiny", 1e-5);
+        pset.Add("Big", 1e20);
+        pset.Add("Fraction", 0.28);
+        wall.PropertySets.Add(pset);
+
+        using var ms = new MemoryStream();
+        model.Save(ms);
+        string step = Encoding.UTF8.GetString(ms.ToArray());
+
+        Assert.Contains("'Whole',$,IFCREAL(2.),$", step);
+        Assert.Contains("'Tiny',$,IFCREAL(1.E-05),$", step);
+        Assert.Contains("'Big',$,IFCREAL(1.E+20),$", step);
+        Assert.Contains("'Fraction',$,IFCREAL(0.28),$", step);
+
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, Encoding.UTF8);
+        var reopened = Assert.Single(IfcModel.Open(reader, "Reopened").AllElements)
+            .PropertySets.Single(p => p.Name == "Pset_Test");
+        Assert.Equal(2.0, double.Parse(reopened.GetValue("Whole")!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(1e-5, double.Parse(reopened.GetValue("Tiny")!, System.Globalization.CultureInfo.InvariantCulture));
+    }
 }

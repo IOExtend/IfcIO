@@ -1481,6 +1481,13 @@ public sealed partial class IfcModel
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
     }
 
+    // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
+    // G15 text, so a whole or tiny value comes without one; a value that is not a finite number is written as is.
+    private static string StepReal(string value) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double real) && double.IsFinite(real)
+            ? StepWriter.RealRoundTrip(real)
+            : value;
+
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
         // Property sets
@@ -1494,7 +1501,7 @@ public sealed partial class IfcModel
                     string typeWrapper = prop.Type switch
                     {
                         "IfcInteger" => $"IFCINTEGER({prop.Value})",
-                        "IfcReal" => $"IFCREAL({prop.Value})",
+                        "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
                         "IfcBoolean" => $"IFCBOOLEAN({prop.Value})",
                         _ => $"IFCTEXT({StepWriter.Str(prop.Value)})",
                     };

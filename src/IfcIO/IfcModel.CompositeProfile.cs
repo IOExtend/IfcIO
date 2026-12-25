@@ -13,7 +13,8 @@ public sealed partial class IfcModel
         composite.GetRefList(2).Any(id =>
             step.Find(id) is { } child &&
             (child.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
-             child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
+             child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+             child.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
 
     private static IfcMesh? ParseCompositeExtrusion(
         GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName, GeometryPlacementPath placementPath)
@@ -35,8 +36,10 @@ public sealed partial class IfcModel
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
         var sections = new List<IfcBoundingBox>();
-        bool hasAsymmetricSection = refs.Any(id =>
-            ctx.Step.Find(id)?.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) == true);
+        bool checkAllChildren = refs.Any(id =>
+            ctx.Step.Find(id) is { } profile &&
+            (profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+             profile.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase)));
         foreach (int id in refs)
         {
             if (ctx.Step.Find(id) is not { } child || !IsArea(child))
@@ -323,6 +326,31 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
+            else if (child.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ReadDerivedChannel(ctx, child, composite: true) is not { } definition)
+                    return null;
+
+                // Triangulate the sharp channel in its local frame, then apply the parent's
+                // placement followed by the derived profile operator (including reflection).
+                var (derivedChannel, origin, x, y, sx, sy, _) = definition;
+                outer = derivedChannel.GetUnplacedCompositeBoundaryPoints();
+                var (sin, cos) = Math.SinCos(derivedChannel.RotationRadians);
+                var parentFrame = new IfcTransform(new(cos, sin, 0), new(-sin, cos, 0),
+                    IfcVector3.UnitZ, derivedChannel.Position);
+                var op = new IfcTransform(x * sx, y * sy, IfcVector3.UnitZ, origin);
+                var derivedFrame = op.Multiply(parentFrame);
+                var transformed = outer.Select(derivedFrame.Apply).ToArray();
+                // Include the standalone evaluation order in the conservative bounds.
+                var standalone = derivedChannel.GetBoundaryPoints()
+                    .Select(p => origin + x * (p.X * sx) + y * (p.Y * sy)).ToArray();
+                if (transformed.Length != 8 || standalone.Length != 8 ||
+                    transformed.Concat(standalone).Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)) ||
+                    transformed.Distinct().Count() != 8 || standalone.Distinct().Count() != 8)
+                    return null;
+                exactBounds = IfcBoundingBox.FromPoints(transformed.Concat(standalone).ToArray());
+                componentTransform = transform.Multiply(derivedFrame);
+            }
             else if (child.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {
@@ -350,7 +378,7 @@ public sealed partial class IfcModel
             int first = vertices.Count;
             ctx.CheckVertexBudget(first + 2L * cap.Vertices.Count);
             var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, componentTransform, depth, meshName);
-            if (centerline || hasAsymmetricSection)
+            if (centerline || checkAllChildren)
             {
                 // Thin sections may collapse at a distant placement, including in a mapped
                 // instance. Do not keep other children when a section has lost its volume.
@@ -358,7 +386,7 @@ public sealed partial class IfcModel
                 if (!SweepSurvivesPlacement(component, placementPath))
                 {
                     ctx.ChargeVertices(first + component.Vertices.Count);
-                    string kind = centerline ? "centerline strip" : "asymmetric I-section composite child";
+                    string kind = centerline ? "centerline strip" : "profile child";
                     placementPath.RejectPlacedOperand(extrusion.Id, $"composite {kind} extrusion");
                     return RejectGeometryItem(ctx, extrusion, $"the composite {kind} collapsed before or after placement");
                 }

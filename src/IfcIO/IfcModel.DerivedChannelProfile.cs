@@ -9,6 +9,25 @@ public sealed partial class IfcModel
     private static IfcArbitraryClosedProfileDef? ParseDerivedChannelProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
+        if (ReadDerivedChannel(ctx, derived) is not { } definition)
+            return null;
+
+        // The channel boundary already includes the parent's Position and RefDirection.
+        // Keep a straight polygon, reversing reflected rings to retain their cap orientation.
+        var (channel, origin, x, y, sx, sy, mirror) = definition;
+        var ring = channel.GetBoundaryPoints().Select(p => origin + x * (p.X * sx) + y * (p.Y * sy)).ToArray();
+        if (ring.Length != 8 || ring.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)) ||
+            ring.Distinct().Count() != ring.Length || IfcArbitraryProfileDefWithVoids.TriangulateCap(ring, []) is null)
+            return null;
+
+        if (mirror) Array.Reverse(ring);
+        return new IfcArbitraryClosedProfileDef(ring.Append(ring[0]), name);
+    }
+
+    private static (IfcUShapeProfileDef Channel, IfcVector3 Origin, IfcVector3 X, IfcVector3 Y,
+        double ScaleX, double ScaleY, bool Mirror)? ReadDerivedChannel(
+        GeometryReadContext ctx, StepEntity derived, bool composite = false)
+    {
         var step = ctx.Step;
         if (!IsArea(derived) ||
             step.Find(derived.GetRef(2)) is not { } parent ||
@@ -44,15 +63,16 @@ public sealed partial class IfcModel
             !IsPositive(channel.FlangeThickness) || channel.FlangeThickness >= channel.Depth / 2)
             return null;
 
-        // The channel boundary already includes the parent's Position and RefDirection.
-        // Keep a straight polygon, reversing reflected rings to retain their cap orientation.
-        var ring = channel.GetBoundaryPoints().Select(p => origin + x * (p.X * sx) + y * (p.Y * sy)).ToArray();
-        if (ring.Length != 8 || ring.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)) ||
-            ring.Distinct().Count() != ring.Length || IfcArbitraryProfileDefWithVoids.TriangulateCap(ring, []) is null)
-            return null;
-
-        if (mirror) Array.Reverse(ring);
-        return new IfcArbitraryClosedProfileDef(ring.Append(ring[0]), name);
+        if (composite)
+        {
+            bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
+            if (derived.Arguments.Count != 5 || parent.Arguments.Count != (ifc2x3 ? 11 : 10) ||
+                op.Arguments.Count != (nonUniform ? 5 : 4) ||
+                (ifc2x3 && (!parent.IsNullParameter(7) || !parent.IsNullParameter(8) ||
+                    (!parent.IsNullParameter(10) && !IsPositive(parent.GetReal(10) ?? double.NaN)))))
+                return null;
+        }
+        return (channel, origin, x, y, sx, sy, mirror);
 
         static bool IsArea(StepEntity entity) =>
             string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);

@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import separated derived sharp U-sections in composite extrusions, preserving reflection, unequal scale and parent placement.
+
 - Import separated asymmetric I-sections in composite extrusions with independent root fillets and conservative rotated bounds.
 
 - Import separated constant-thickness straight-segment centerline profiles in composite extrusions, with mitered bends and flat ends.

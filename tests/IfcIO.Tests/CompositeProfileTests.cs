@@ -1371,6 +1371,65 @@ public class CompositeProfileTests
         AssertSkipped(Read(AsymmetricSectionStep(IfcSchema.Ifc4, "3.,4.,0.5,0.5,$,2.,0.7,$")
             .Replace("(3.,1.)", "(0.,0.)", StringComparison.Ordinal)));
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void DerivedChannelAndRectangle_KeepSeparateOrientedCaps(IfcSchema schema, bool nonUniform)
+    {
+        var model = Read(DerivedChannelStep(schema, nonUniform));
+        Check(model);
+        Check(Read(model.ToStepString()));
+
+        void Check(IfcModel value)
+        {
+            Assert.Empty(value.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(value.AllElements).Mesh);
+            Assert.Equal(nonUniform ? 93 : 66, GeometryItemFile.SignedVolume(mesh), 8);
+            Assert.Equal(24, mesh.Vertices.Count);
+            GeometryItemFile.AssertClosed(mesh);
+            AssertNondegenerateUSectionFaces(mesh);
+            // Parent bounding-box corner (-1.5,-2) rotates to (100,7.5),
+            // then the operator and the extrusion's own frame place that corner in world space.
+            var expected = nonUniform ? new IfcVector3(-191, 14.5, 4) : new IfcVector3(-6, -163, 4);
+            Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
+        }
+    }
+
+    [Theory]
+    [InlineData("2.,3.)", "0.,3.)")]
+    [InlineData("2.,3.)", "2.,0.)")]
+    [InlineData("2.,3.)", "2.,3.,4.)")]
+    [InlineData("#900024,#900023", "#900099,#900023")]
+    [InlineData("4.,3.,0.5,0.5,$,$,$", "4.,3.,0.5,0.5,0.1,$,$")]
+    [InlineData("4.,3.,0.5,0.5,$,$,$", "4.,3.,0.5,0.5,$,0.1,$")]
+    [InlineData("#900025,#900026,$", "#900004,#900026,$")]
+    [InlineData("(-3.,0.)", "(-20.,211.)")]
+    public void InvalidOrTouchingDerivedChannel_SkipsWholeComposite(string original, string replacement) =>
+        AssertSkipped(Read(DerivedChannelStep(IfcSchema.Ifc4, true)
+            .Replace(original, replacement, StringComparison.Ordinal)));
+
+    private static string DerivedChannelStep(IfcSchema schema, bool nonUniform)
+    {
+        string step = CreateStep(schema)
+            .Replace("(3.,1.)", "(100.,10.)", StringComparison.Ordinal)
+            .Replace("IFCDIRECTION((0.,1.))", "IFCDIRECTION((0.8,0.6))", StringComparison.Ordinal)
+            .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
+                "IFCDERIVEDPROFILEDEF(.AREA.,'B',#900025,#900026,$)", StringComparison.Ordinal);
+        string operation = nonUniform
+            ? "IFCCARTESIANTRANSFORMATIONOPERATOR2DNONUNIFORM($,#900024,#900023,2.,3.)"
+            : "IFCCARTESIANTRANSFORMATIONOPERATOR2D(#900024,#900027,#900023,2.)";
+        string records = $"""
+            #900023=IFCCARTESIANPOINT((7.,11.));
+            #900024=IFCDIRECTION((-1.,0.));
+            #900025=IFCUSHAPEPROFILEDEF(.AREA.,'Parent',#900012,4.,3.,0.5,0.5,$,$,${(schema == IfcSchema.Ifc2x3 ? ",0.75" : "")});
+            #900026={operation};
+            #900027=IFCDIRECTION((0.,1.));
+            """;
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
+    }
+
     private static string AsymmetricSectionStep(IfcSchema schema, string dimensions, string? modifiers = null) => CreateStep(schema)
         .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,'B',#900012,2.,4.)",
             $"IFCASYMMETRICISHAPEPROFILEDEF(.AREA.,'B',#900012,{dimensions},{modifiers ?? (schema == IfcSchema.Ifc2x3 ? "$" : "$,$,$,$")})",

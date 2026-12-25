@@ -234,12 +234,24 @@ public class SweptSolidProductPlacementTests
     [InlineData(true, true)]
     [InlineData(false, true, true)]
     [InlineData(true, true, true)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, false, true, true)]
     public void MappedSensitiveComposite_ChecksEachInstanceWithoutReusingDiagnostics(bool collapsedFirst, bool asymmetric,
-        bool largeAsymmetric = false)
+        bool largeAsymmetric = false, bool derived = false)
     {
         var body = new StepBody();
         int strip;
-        if (asymmetric)
+        if (derived)
+        {
+            int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4, 0)},$)");
+            string dimensions = largeAsymmetric ? "16.,2.,0.25,4." : "0.5,2.,0.25,0.1";
+            int parent = body.Add($"IFCUSHAPEPROFILEDEF(.AREA.,$,#{placement},{dimensions},$,$,$)");
+            int op = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{body.Point(0, 0)},1.)");
+            strip = body.Add($"IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op},$)");
+        }
+        else if (asymmetric)
         {
             int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4, 0)},$)");
             string dimensions = largeAsymmetric ? "2.,16.,0.25,4.,$,1.5,4.,$,$,$,$,$" : "2.,0.5,0.25,0.1,$,1.5,0.15,$,$,$,$,$";
@@ -269,7 +281,8 @@ public class SweptSolidProductPlacementTests
         var valid = Assert.Single(model.AllElements, e => e.Name == (collapsedFirst ? "Other" : "Item"));
         var collapsed = Assert.Single(model.AllElements, e => e.Name != valid.Name);
         var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
-        Assert.Equal(largeAsymmetric ? 60 : asymmetric ? 13.4625 : 15, GeometryItemFile.SignedVolume(mesh), 9);
+        Assert.Equal(derived ? (largeAsymmetric ? 66 : 13.425) : largeAsymmetric ? 60 : asymmetric ? 13.4625 : 15,
+            GeometryItemFile.SignedVolume(mesh), 9);
         Assert.Equal(0, CountZeroAreaTriangles(mesh));
         GeometryItemFile.AssertClosed(mesh);
         Assert.Null(collapsed.Mesh);

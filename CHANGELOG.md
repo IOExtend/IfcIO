@@ -56,7 +56,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
-- Write real-valued properties as STEP REALs with a decimal point: `IFCREAL(2.)` and `IFCREAL(1.E-05)` instead of `IFCREAL(2)` and `IFCREAL(1E-05)`, which strict readers take as an INTEGER or an invalid token.
+- Write real-valued properties as STEP REALs with a decimal point: `IFCREAL(2.)` and `IFCREAL(1.E-05)` instead of `IFCREAL(2)` and `IFCREAL(1E-05)`, which strict readers take as an INTEGER or an invalid token. The stored text keeps its digits, and `IfcPropertySet.Add(name, double.MaxValue)` no longer stores a value that reads back as infinity.
 - Avoid degenerate cap triangles for composite I-section root radii within the profile length tolerance.
 
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.

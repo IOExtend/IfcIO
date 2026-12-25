@@ -1482,11 +1482,20 @@ public sealed partial class IfcModel
     }
 
     // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
-    // G15 text, so a whole or tiny value comes without one; a value that is not a finite number is written as is.
-    private static string StepReal(string value) =>
-        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double real) && double.IsFinite(real)
-            ? StepWriter.RealRoundTrip(real)
-            : value;
+    // G15 text, so a whole or tiny value comes without one. The text is normalized as text, never through a double,
+    // so a caller's exact digits ("9007199254740993", "1.E-324") are kept; text that is not a number is written as is.
+    private static string StepReal(string value)
+    {
+        var match = StepRealText.Match(value);
+        if (!match.Success || (match.Groups[2].Length == 0 && match.Groups[3].Length == 0)) return value;
+        string whole = match.Groups[2].Length > 0 ? match.Groups[2].Value : "0";
+        string exponent = match.Groups[4].Success ? "E" + match.Groups[4].Value : "";
+        return $"{match.Groups[1].Value}{whole}.{match.Groups[3].Value}{exponent}";
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex StepRealText = new(
+        @"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {

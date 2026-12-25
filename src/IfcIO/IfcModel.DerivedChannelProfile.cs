@@ -23,28 +23,34 @@ public sealed partial class IfcModel
         step.Find(profile.GetRef(2)) is { } parent &&
         parent.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsMirroredAngleOrZedDefinition(StepFile step, StepEntity profile) =>
-        IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile);
+    private static bool IsMirroredLippedChannelDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredProfileDefinition(profile) &&
+        step.Find(profile.GetRef(2)) is { } parent &&
+        parent.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
-    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed)? ReadMirroredAngleOrZed(
+    private static bool IsMirroredLocalSectionDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
+        IsMirroredLippedChannelDefinition(step, profile);
+
+    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
         var step = ctx.Step;
         if (ctx.Schema == IfcSchema.Ifc2x3 || mirrored.Arguments.Count != 5 || mirrored.Arguments[3] != "*" ||
             !string.Equals(mirrored.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
             step.Find(mirrored.GetRef(2)) is not { } parent ||
-            parent.Arguments.Count != 9 || !string.Equals(parent.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(parent.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
             !HasValidCompositePlacement(step, parent, 2, dimensions: 2, allowOmitted: true) ||
             parent.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0 ||
-            parent.GetReal(5) is not double thickness || !double.IsFinite(thickness) || thickness <= 0 ||
-            !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8))
+            parent.GetReal(5) is not double thickness || !double.IsFinite(thickness) || thickness <= 0)
             return null;
 
         IfcVector3[] outer;
         if (parent.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             double width = parent.IsNullParameter(4) ? depth : parent.GetReal(4) ?? double.NaN;
-            if (!double.IsFinite(width) || width <= thickness || depth <= thickness || !IsZeroOrOmitted(6))
+            if (parent.Arguments.Count != 9 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+                !double.IsFinite(width) || width <= thickness || depth <= thickness || !IsZeroOrOmitted(6))
                 return null;
 
             // The L-section outline starts at its lower left corner. IFC normally puts
@@ -60,12 +66,28 @@ public sealed partial class IfcModel
             // in opposite directions at the two ends of the web.
             double width = parent.GetReal(4) ?? double.NaN;
             double flange = parent.GetReal(6) ?? double.NaN;
-            if (!double.IsFinite(width) || width <= thickness ||
+            if (parent.Arguments.Count != 9 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+                !double.IsFinite(width) || width <= thickness ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= depth * 0.5)
                 return null;
             var section = new IfcZShapeProfileDef(depth, width, thickness, flange);
             outer = section.GetUnplacedBoundaryPoints(16).ToArray();
             if (outer.Length != 8) return null;
+        }
+        else if (parent.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            // An explicit zero internal radius still has rounded outer bends. Only
+            // a genuinely omitted radius defines the straight-sided lipped channel.
+            if (parent.Arguments.Count != 8 || !parent.IsNullParameter(7))
+                return null;
+            double width = parent.GetReal(4) ?? double.NaN;
+            double girth = parent.GetReal(6) ?? double.NaN;
+            if (!double.IsFinite(width) || thickness >= width * 0.5 ||
+                !double.IsFinite(girth) || girth <= thickness || girth >= depth * 0.5)
+                return null;
+            var section = new IfcCShapeProfileDef(depth, width, thickness, girth);
+            outer = section.GetLocalBoundaryPoints().ToArray();
+            if (outer.Length != 12) return null;
         }
         else
         {
@@ -91,9 +113,9 @@ public sealed partial class IfcModel
     private static IfcArbitraryClosedProfileDef? ParseDerivedOrMirroredProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
-        if (IsMirroredAngleOrZedDefinition(ctx.Step, derived))
+        if (IsMirroredLocalSectionDefinition(ctx.Step, derived))
         {
-            if (ReadMirroredAngleOrZed(ctx, derived) is not { } section ||
+            if (ReadMirroredLocalSection(ctx, derived) is not { } section ||
                 IfcArbitraryProfileDefWithVoids.TriangulateCap(section.Placed, []) is null)
                 return null;
             Array.Reverse(section.Placed);

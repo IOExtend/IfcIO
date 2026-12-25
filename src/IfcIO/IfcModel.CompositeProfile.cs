@@ -326,9 +326,9 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
-            else if (IsMirroredAngleOrZedDefinition(ctx.Step, child))
+            else if (IsMirroredLocalSectionDefinition(ctx.Step, child))
             {
-                if (ReadMirroredAngleOrZed(ctx, child) is not { } section)
+                if (ReadMirroredLocalSection(ctx, child) is not { } section)
                     return null;
                 // Cap the small local ring before placement. The same reflected frame
                 // supplies the section bounds and the final extruded coordinates.

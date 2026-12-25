@@ -62,10 +62,11 @@ Trapezium profiles preserve the two edge lengths, height, horizontal top-left of
 The centre of the trapezium's bounding rectangle is the origin of its 2D placement.
 IFC2x3 and IFC4 export reject invalid values.
 
-IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp U-, L- or Z-section parent in ordinary extrusions,
+IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp U-, L-, Z- or lipped C-section parent in ordinary extrusions,
 including separated children of `IfcCompositeProfileDef`. The implicit mirror follows the parent's rotation
 and translation. The single profile is retained as an equivalent closed polygon, not a new public parametric
-profile type; composite sweeps retain the mesh. Fillets, edge radii, slopes, other parent types, nested mirrors,
+profile type; composite sweeps retain the mesh. The C-section internal fillet radius must be omitted
+(explicit zero still produces an outer bend). Fillets, edge radii, slopes, other parent types, nested mirrors,
 tapered sweeps and revolutions are not supported in this path. Invalid or collapsed geometry is reported as skipped.
 
 For faceted faces, the reader triangulates planar concave bounds and holes without adding vertices. Disjoint

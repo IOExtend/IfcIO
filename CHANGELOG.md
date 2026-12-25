@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import IFC4/IFC4X3 mirrored sharp L-section profiles, preserving their reflected parent placement in ordinary and composite extrusions.
+
 - Import IFC4/IFC4X3 mirrored sharp U-section profiles in ordinary and composite extrusions, applying the implicit mirror after parent placement.
 
 - Import separated derived sharp U-sections in composite extrusions, preserving reflection, unequal scale and parent placement.

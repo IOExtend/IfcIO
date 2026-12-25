@@ -3194,7 +3194,8 @@ public sealed partial class IfcModel
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsMirroredChannelExtrusion(ctx.Step, itemEnt) &&
+                    !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
                 if (mesh is not null && product is { } frame && !inProductFrame)
@@ -3366,6 +3367,10 @@ public sealed partial class IfcModel
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsMirroredChannelExtrusion(StepFile step, StepEntity item) =>
+        item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+        step.Find(item.GetRef(0)) is { } profile && IsMirroredChannelDefinition(profile);
+
     /// <summary>
     /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
     /// The mesh is in representation coordinates, or in the product's when <paramref name="product"/> is given.
@@ -3392,7 +3397,25 @@ public sealed partial class IfcModel
         if (!isExtruded && !ent.Type.Equals("IFCREVOLVEDAREASOLID", StringComparison.OrdinalIgnoreCase)) return null;
 
         var step = ctx.Step;
-        var profile = ParseProfile(ctx, ent.GetRef(0), out var profileRotation);
+        var profileEntity = step.Find(ent.GetRef(0));
+        bool mirrored = profileEntity is not null && IsMirroredChannelDefinition(profileEntity);
+        IfcProfileDef? profile;
+        IfcTransform profileRotation;
+        if (mirrored)
+        {
+            // Only the untapered extrusion path supports the implicit mirror operator.
+            if (!isExtruded || ent.Arguments.Count != 4 ||
+                ent.GetReal(3) is not double mirrorDepth || !double.IsFinite(mirrorDepth) || mirrorDepth <= 0 ||
+                !HasValidCompositePlacement(step, ent, 1, dimensions: 3, allowOmitted: true) ||
+                ReadCompositeDirection(step, ent.GetRef(2), dimensions: 3) is not { } mirrorDirection || mirrorDirection.Z == 0)
+                return null;
+            profileRotation = IfcTransform.Identity;
+            profile = ParseDerivedChannelProfile(ctx, profileEntity!, profileEntity!.GetString(1) ?? "Profile");
+        }
+        else
+        {
+            profile = ParseProfile(ctx, ent.GetRef(0), out profileRotation);
+        }
         if (profile is null) return null;
 
         var position = ParseAxis2Placement(step, ent.GetRef(1));
@@ -3435,14 +3458,15 @@ public sealed partial class IfcModel
 
         IfcMesh? CheckWrappedExtrusion(IfcMesh mesh)
         {
-            if (profile is not IfcAsymmetricIShapeProfileDef || uncomposedPlacement is not { } path) return mesh;
-            // Maps and Boolean evaluation still need source-space meshes. A later translation cannot
-            // recover a section already lost to rounding. Check each stage rather than keeping it.
-            path.MarkInstanceDependent();
-            if (SweepSurvivesPlacement(mesh, path)) return mesh;
+            if (!mirrored && (profile is not IfcAsymmetricIShapeProfileDef || uncomposedPlacement is null)) return mesh;
+            // Validate mirrored sweeps even when directly placed. Wrapped sweeps must survive
+            // every materialised transform; a later translation cannot recover collapsed geometry.
+            uncomposedPlacement?.MarkInstanceDependent();
+            if (SweepSurvivesPlacement(mesh, uncomposedPlacement)) return mesh;
             ctx.ChargeVertices(mesh.Vertices.Count);
-            path.RejectPlacedOperand(ent.Id, "asymmetric I-section extrusion");
-            return RejectGeometryItem(ctx, ent, "the asymmetric I-section extrusion collapsed before or after placement (degenerate triangles or no finite volume)");
+            string kind = mirrored ? "mirrored channel extrusion" : "asymmetric I-section extrusion";
+            uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
+            return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");
         }
     }
 

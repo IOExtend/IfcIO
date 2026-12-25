@@ -6,6 +6,13 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
+    private static bool IsMirroredChannelDefinition(StepEntity profile) =>
+        profile.Type.Equals("IFCMIRROREDPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDerivedChannelDefinition(StepEntity profile) =>
+        profile.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
+        IsMirroredChannelDefinition(profile);
+
     private static IfcArbitraryClosedProfileDef? ParseDerivedChannelProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
@@ -34,8 +41,21 @@ public sealed partial class IfcModel
             !parent.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
             !IsArea(parent) ||
             !HasValidCompositePlacement(step, parent, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3) ||
-            !IsZeroOrOmitted(parent, 7) || !IsZeroOrOmitted(parent, 8) || !IsZeroOrOmitted(parent, 9) ||
-            step.Find(derived.GetRef(3)) is not { } op ||
+            !IsZeroOrOmitted(parent, 7) || !IsZeroOrOmitted(parent, 8) || !IsZeroOrOmitted(parent, 9))
+            return null;
+
+        if (IsMirroredChannelDefinition(derived))
+        {
+            // IFC4+ derives Operator rather than serializing a transformation reference.
+            // Reflect X after applying the parent's own 2D position and rotation.
+            if (ctx.Schema == IfcSchema.Ifc2x3 || derived.Arguments.Count != 5 ||
+                derived.Arguments[3] != "*" || parent.Arguments.Count != 10 ||
+                ReadChannel() is not { } mirroredChannel)
+                return null;
+            return (mirroredChannel, IfcVector3.Zero, IfcVector3.UnitX * -1, IfcVector3.UnitY, 1, 1, true);
+        }
+
+        if (step.Find(derived.GetRef(3)) is not { } op ||
             ReadProfileVector(step.Find(op.GetRef(2)), "IFCCARTESIANPOINT", dimensions: 2) is not { } origin)
             return null;
 
@@ -57,10 +77,7 @@ public sealed partial class IfcModel
         double sx = op.IsNullParameter(3) ? 1 : op.GetReal(3) ?? double.NaN;
         double sy = !nonUniform || op.IsNullParameter(4) ? sx : op.GetReal(4) ?? double.NaN;
         if (!IsPositive(sx) || !IsPositive(sy) ||
-            ParseProfile(ctx, parent.Id, out _) is not IfcUShapeProfileDef channel ||
-            !IsPositive(channel.FlangeWidth) || !IsPositive(channel.Depth) ||
-            !IsPositive(channel.WebThickness) || channel.WebThickness >= channel.FlangeWidth ||
-            !IsPositive(channel.FlangeThickness) || channel.FlangeThickness >= channel.Depth / 2)
+            ReadChannel() is not { } channel)
             return null;
 
         if (composite)
@@ -73,6 +90,13 @@ public sealed partial class IfcModel
                 return null;
         }
         return (channel, origin, x, y, sx, sy, mirror);
+
+        IfcUShapeProfileDef? ReadChannel() =>
+            ParseProfile(ctx, parent.Id, out _) is IfcUShapeProfileDef channel &&
+            IsPositive(channel.FlangeWidth) && IsPositive(channel.Depth) &&
+            IsPositive(channel.WebThickness) && channel.WebThickness < channel.FlangeWidth &&
+            IsPositive(channel.FlangeThickness) && channel.FlangeThickness < channel.Depth / 2
+                ? channel : null;
 
         static bool IsArea(StepEntity entity) =>
             string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);

@@ -3194,7 +3194,7 @@ public sealed partial class IfcModel
                 if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
-                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsMirroredChannelExtrusion(ctx.Step, itemEnt) &&
+                    !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsMirroredProfileExtrusion(ctx.Step, itemEnt) &&
                     !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
@@ -3367,9 +3367,9 @@ public sealed partial class IfcModel
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsMirroredChannelExtrusion(StepFile step, StepEntity item) =>
+    private static bool IsMirroredProfileExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
-        step.Find(item.GetRef(0)) is { } profile && IsMirroredChannelDefinition(profile);
+        step.Find(item.GetRef(0)) is { } profile && IsMirroredProfileDefinition(profile);
 
     /// <summary>
     /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
@@ -3398,7 +3398,7 @@ public sealed partial class IfcModel
 
         var step = ctx.Step;
         var profileEntity = step.Find(ent.GetRef(0));
-        bool mirrored = profileEntity is not null && IsMirroredChannelDefinition(profileEntity);
+        bool mirrored = profileEntity is not null && IsMirroredProfileDefinition(profileEntity);
         IfcProfileDef? profile;
         IfcTransform profileRotation;
         if (mirrored)
@@ -3410,7 +3410,7 @@ public sealed partial class IfcModel
                 ReadCompositeDirection(step, ent.GetRef(2), dimensions: 3) is not { } mirrorDirection || mirrorDirection.Z == 0)
                 return null;
             profileRotation = IfcTransform.Identity;
-            profile = ParseDerivedChannelProfile(ctx, profileEntity!, profileEntity!.GetString(1) ?? "Profile");
+            profile = ParseDerivedOrMirroredProfile(ctx, profileEntity!, profileEntity!.GetString(1) ?? "Profile");
         }
         else
         {
@@ -3464,7 +3464,9 @@ public sealed partial class IfcModel
             uncomposedPlacement?.MarkInstanceDependent();
             if (SweepSurvivesPlacement(mesh, uncomposedPlacement)) return mesh;
             ctx.ChargeVertices(mesh.Vertices.Count);
-            string kind = mirrored ? "mirrored channel extrusion" : "asymmetric I-section extrusion";
+            string kind = mirrored
+                ? IsMirroredAngleDefinition(step, profileEntity!) ? "mirrored angle extrusion" : "mirrored channel extrusion"
+                : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");
         }
@@ -3984,7 +3986,7 @@ public sealed partial class IfcModel
 
         string pName = profEnt.GetString(1) ?? "Profile";
         if (profEnt.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
-            return ParseDerivedChannelProfile(ctx, profEnt, pName);
+            return ParseDerivedOrMirroredProfile(ctx, profEnt, pName);
 
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {

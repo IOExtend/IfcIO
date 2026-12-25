@@ -14,7 +14,7 @@ public sealed partial class IfcModel
             step.Find(id) is { } child &&
             (child.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
              child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
-             IsDerivedChannelDefinition(child)));
+             IsDerivedOrMirroredProfileDefinition(child)));
 
     private static IfcMesh? ParseCompositeExtrusion(
         GeometryReadContext ctx, StepEntity extrusion, StepEntity composite, string meshName, GeometryPlacementPath placementPath)
@@ -39,7 +39,7 @@ public sealed partial class IfcModel
         bool checkAllChildren = refs.Any(id =>
             ctx.Step.Find(id) is { } profile &&
             (profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
-             IsDerivedChannelDefinition(profile)));
+             IsDerivedOrMirroredProfileDefinition(profile)));
         foreach (int id in refs)
         {
             if (ctx.Step.Find(id) is not { } child || !IsArea(child))
@@ -326,7 +326,17 @@ public sealed partial class IfcModel
                 exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
-            else if (IsDerivedChannelDefinition(child))
+            else if (IsMirroredAngleDefinition(ctx.Step, child))
+            {
+                if (ReadMirroredAngle(ctx, child) is not { } angle)
+                    return null;
+                // Cap the small local ring before placement. The same reflected frame
+                // supplies the section bounds and the final extruded coordinates.
+                outer = angle.Outer;
+                exactBounds = IfcBoundingBox.FromPoints(angle.Placed);
+                componentTransform = transform.Multiply(angle.Frame);
+            }
+            else if (IsDerivedOrMirroredProfileDefinition(child))
             {
                 if (ReadDerivedChannel(ctx, child, composite: true) is not { } definition)
                     return null;

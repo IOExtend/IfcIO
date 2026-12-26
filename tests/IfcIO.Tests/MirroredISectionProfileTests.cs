@@ -106,6 +106,98 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
+    [InlineData("product", 0, 0.5, true, 0.25)]
+    [InlineData("product", 4503599627370496d, 1.25, true)]
+    [InlineData("product", 9007199254740992d, 0.5, false, 0.25)]
+    [InlineData("product", 9007199254740992d, 0.5, true)]
+    [InlineData("map", 9007199254740992d, 0.5, false, 0.25)]
+    [InlineData("map", 9007199254740992d, 0.5, true)]
+    [InlineData("boolean", 9007199254740992d, 0.5, false, 0.25)]
+    [InlineData("boolean-swapped", 4503599627370496d, 1.25, false)]
+    [InlineData("mapped-boolean", 9007199254740992d, 0.5, false, 0.25)]
+    public void ImportAndReopen_ComposeEnclosingPlacementBeforeMeshingTheSection(string wrapper, double offset, double web,
+        bool composite, double sweepX = 0)
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int section = Section(0);
+        int profile = composite ? body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{section},#{Section(10)}),$)") : section;
+        // This small sweep offset must survive even when the two large offsets enclose it.
+        int frame = body.Axis(new(sweepX, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{direction},3.)");
+        int item = sweep;
+        string type = "SweptSolid";
+        bool boolean = wrapper.Contains("boolean", StringComparison.Ordinal);
+        if (boolean)
+        {
+            int rectanglePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 10)},$)");
+            int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePlacement},2.,2.)");
+            int boxFrame = body.Axis(new(-offset, 0, 0), IfcVector3.UnitZ);
+            int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},3.)");
+            bool swap = wrapper == "boolean-swapped";
+            item = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : sweep)},#{(swap ? sweep : box)})");
+            type = "CSG";
+        }
+
+        int product = 6;
+        if (wrapper is "map" or "mapped-boolean")
+        {
+            item = Map(item, type, offset, reflectAndScale: wrapper == "mapped-boolean");
+            // A nested map and a product placement must not place already composed items again.
+            item = Map(item, "MappedRepresentation", 0, reflectAndScale: false);
+            product = body.Axis(new(0, 20, 0), IfcVector3.UnitZ);
+            type = "MappedRepresentation";
+        }
+        else
+        {
+            product = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        }
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, type, product, item);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        int Section(double y)
+        {
+            int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, y)},$)");
+            int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,{StepBody.Real(web)},0.5,$,$,$)");
+            return body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        }
+
+        int Map(int source, string sourceType, double x, bool reflectAndScale)
+        {
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','{sourceType}',(#{source}))");
+            int mapOrigin = reflectAndScale ? body.Axis(new(0, 2, 0), IfcVector3.UnitZ) : 6;
+            int map = body.Add($"IFCREPRESENTATIONMAP(#{mapOrigin},#{rep})");
+            int origin = body.Point(reflectAndScale ? 2 * x : x, 0, 0);
+            int target = reflectAndScale
+                ? body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM($,#{body.Direction(0, -1, 0)},#{origin},2.,$,1.,1.)")
+                : body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{origin},1.,$)");
+            return body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        }
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            double xScale = wrapper == "mapped-boolean" ? 2 : 1;
+            double ySign = wrapper == "mapped-boolean" ? -1 : 1;
+            double yOffset = wrapper == "mapped-boolean" ? 18 : wrapper == "map" ? 20 : 0;
+            double minY = yOffset - (wrapper == "mapped-boolean" ? 11 : 2);
+            double maxY = yOffset + (wrapper == "mapped-boolean" ? 2 : composite ? 12 : boolean ? 11 : 2);
+            GeometryItemFile.AssertBox(mesh, new(xScale * (sweepX - 4), minY, 0), new(xScale * (sweepX + 4), maxY, 3));
+            Assert.Equal(xScale * ((composite ? 2 : 1) * (8 + 3 * web) * 3 + (boolean ? 12 : 0)),
+                GeometryItemFile.SignedVolume(mesh), 9);
+            GeometryItemFile.AssertClosed(mesh);
+            foreach (double x in new[] { (sweepX - web / 2) * xScale, (sweepX + web / 2) * xScale })
+            foreach (double y in composite ? new[] { -1.5, 1.5, 8.5, 11.5 } : new[] { -1.5, 1.5 })
+            {
+                Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 0), mesh.Vertices);
+                Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 3), mesh.Vertices);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(0, 1.5, false)]
     [InlineData(9007199254740992d, 1.5, false)]
     [InlineData(9007199254740992d, 1.5, true)]
@@ -146,6 +238,36 @@ public class MirroredISectionProfileTests
             Assert.Equal(18, GeometryItemFile.SignedVolume(mesh), 9);
             GeometryItemFile.AssertClosed(mesh);
         }
+    }
+
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(2)]
+    public void Import_CompareRelativeISectionBoundsAgainstAnAbsoluteRectangle(double width)
+    {
+        const double offset = 9007199254740992;
+        var body = new StepBody();
+        int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},{StepBody.Real(width)},4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int rectanglePlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-offset + 3, 0)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePlacement},4.,2.)");
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{mirrored}),$)");
+        int position = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#{position},#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        if (width == 2)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == sweep);
+            return;
+        }
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Contains(new IfcVector3(0.75, -2, 0), mesh.Vertices);
+        Assert.Contains(new IfcVector3(1, -1, 0), mesh.Vertices);
+        Assert.Equal(33, GeometryItemFile.SignedVolume(mesh), 9);
+        GeometryItemFile.AssertClosed(mesh);
     }
 
     [Theory]
@@ -315,6 +437,74 @@ public class MirroredISectionProfileTests
         Assert.Empty(model.RepresentationImportWarnings);
         GeometryItemFile.AssertBox(mesh, new(7.5, -72.4, 4), new(21, 28, 7));
         Assert.Equal(25.5, GeometryItemFile.SignedVolume(mesh), 8);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9007199254740992d)]
+    public void ImportAndReopen_RebaseTheHalfSpaceWithTheMirroredOperand(double offset)
+    {
+        var body = new StepBody();
+        int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{body.Direction(0, 0, 1)},3.)");
+        int plane = body.Add($"IFCPLANE(#{body.Axis(new(-offset, 0, 0), IfcVector3.UnitX)})");
+        int halfSpace = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        int clip = body.Add($"IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{sweep},#{halfSpace})");
+        int placement = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "Clipping", placement, clip);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        static void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertBox(mesh, new(-4, -2, 0), new(0, 2, 3));
+            Assert.Equal(14.25, GeometryItemFile.SignedVolume(mesh), 9);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_ReusedMapKeepsStaticItemsButChecksTheISectionAtEachPlacement(bool collapsedFirst)
+    {
+        const double offset = 9007199254740992;
+        var body = new StepBody();
+        int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{body.Direction(0, 0, 1)},3.)");
+        string x = StepBody.Real(-offset), x4 = StepBody.Real(-offset + 4);
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D((({x},20.,0.),({x4},20.,0.),({x},24.,0.),({x},20.,4.)))");
+        int tetrahedron = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.T.,((1,3,2),(1,2,4),(2,3,4),(3,1,4)),$)");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SolidModel',(#{sweep},#{tetrahedron}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+        int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,1.,$)");
+        int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        int frame = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int otherPlacement = body.Add($"IFCLOCALPLACEMENT($,#{(collapsedFirst ? frame : 6)})");
+        int otherRep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','MappedRepresentation',(#{item}))");
+        int otherShape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{otherRep}))");
+        body.Add($"IFCBUILDINGELEMENTPROXY('2YvctVUKr0kugbFTf53O9L',$,'Other',$,$,#{otherPlacement},#{otherShape},$,$)");
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "MappedRepresentation", collapsedFirst ? 6 : frame, item);
+
+        var valid = Assert.Single(model.AllElements, element => element.Name == (collapsedFirst ? "Other" : "Item"));
+        var collapsed = Assert.Single(model.AllElements, element => element.Name != valid.Name);
+        var mesh = Assert.IsType<IfcMesh>(valid.Mesh);
+        GeometryItemFile.AssertBox(mesh, new(-4, -2, 0), new(4, 24, 4));
+        Assert.Contains(new IfcVector3(0.25, 1.5, 3), mesh.Vertices);
+        Assert.Contains(new IfcVector3(4, 20, 0), mesh.Vertices);
+        Assert.Equal(48, mesh.TriangleCount);
+        var surviving = Assert.IsType<IfcMesh>(collapsed.Mesh);
+        Assert.Equal(4, surviving.TriangleCount);
+        Assert.Contains(new IfcVector3(-offset + 4, 20, 0), surviving.Vertices);
+        var skipped = Assert.Single(model.SkippedRepresentationItems);
+        Assert.Equal(collapsed.Name, skipped.ElementName);
+        Assert.Equal(sweep, skipped.ItemId);
+        Assert.Contains("collapsed", skipped.Reason);
     }
 
     [Fact]

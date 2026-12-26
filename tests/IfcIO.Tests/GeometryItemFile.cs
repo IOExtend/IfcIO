@@ -47,6 +47,12 @@ internal static class GeometryItemFile
         OpenWithFallback(schema, body, representationType, null, items);
 
     public static IfcModel OpenWithFallback(string schema, StepBody body, string representationType, int? fallback, params int[] items)
+        => OpenCore(schema, body, representationType, fallback, 6, items);
+
+    public static IfcModel OpenPlaced(string schema, StepBody body, string representationType, int placement, params int[] items)
+        => OpenCore(schema, body, representationType, null, placement, items);
+
+    private static IfcModel OpenCore(string schema, StepBody body, string representationType, int? fallback, int placement, int[] items)
     {
         string ifc = $$"""
             ISO-10303-21;
@@ -61,7 +67,7 @@ internal static class GeometryItemFile
             #5=IFCCARTESIANPOINT((0.,0.,0.));
             #6=IFCAXIS2PLACEMENT3D(#5,$,$);
             #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
-            #8=IFCLOCALPLACEMENT($,#6);
+            #8=IFCLOCALPLACEMENT($,#{{placement}});
             #9=IFCSHAPEREPRESENTATION(#7,'Body','{{representationType}}',({{string.Join(",", items.Select(id => "#" + id))}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9{{(fallback is int id ? $",#{id}" : "")}}));
             #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#8,#10,$,$);

@@ -45,6 +45,70 @@ public class MirroredAngleProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("IFC4", false, 4, 3, .25, 38)]
+    [InlineData("IFC4", true, 4, 3, 2.5, 37)]
+    [InlineData("IFC4X3_ADD2", false, 3, 4, 2.5, 37)]
+    [InlineData("IFC4X3_ADD2", true, 3, 3, 2.5, 36)]
+    public void Import_RoundedAnglePreservesRootAndPlacement(string schema, bool composite, double depth,
+        double width, double radius, int ringCount)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredAngle(body, $"{StepBody.Real(depth)},{StepBody.Real(width)},0.5,{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid", Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4")
+            Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            Assert.Equal(2 * ringCount + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = .5 * (width + depth - .5) + radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            double root = .5 + radius * (1 - Math.Sqrt(.5));
+            double x = root - width * .5, y = root - depth * .5;
+            var expected = new IfcVector3(10 - .6 * x - .8 * y, -70 - .8 * x + .6 * y, 4);
+            Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_RoundedAngleComposesCancellingParentAndSweepOffsets(bool composite)
+    {
+        var body = new StepBody();
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(4503599627370496, 0)},$)");
+        int parent = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,$,#{parentPosition},4.,3.,0.5,0.25,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int profile = mirrored;
+        if (composite)
+        {
+            int rectPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-4503599627370496, 10)},$)");
+            int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectPosition},2.,2.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{mirrored}),$)");
+        }
+        int direction = body.Direction(0, 0, 1);
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(4503599627370496, 0, 0)},#{direction},$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{position},#{direction},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertBox(mesh, new(-1.5, -2, 0), new(1.5, composite ? 11 : 2, 3));
+            Assert.Equal(76 + (composite ? 8 : 0), mesh.Vertices.Count);
+            Assert.Contains(mesh.Vertices, p => (p - new IfcVector3(.75, -1.5, 0)).Length < 1e-9);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
     [Fact]
     public void Import_OmittedWidthAndPositionUseEqualLegsAndBoundingCentre()
     {
@@ -62,7 +126,9 @@ public class MirroredAngleProfileTests
     }
 
     [Theory]
-    [InlineData("IFC4", "4.,3.,0.5,0.25,$,$", "*")]
+    [InlineData("IFC4", "4.,3.,0.5,2.51,$,$", "*")]
+    [InlineData("IFC4", "4.,3.,0.5,-0.25,$,$", "*")]
+    [InlineData("IFC4", "4.,3.,0.5,0.0000000001,$,$", "*")]
     [InlineData("IFC4", "4.,3.,0.5,$,0.1,$", "*")]
     [InlineData("IFC4", "4.,3.,0.5,$,$,0.1", "*")]
     [InlineData("IFC4", "4.,3.,3.,$,$,$", "*")]
@@ -83,14 +149,16 @@ public class MirroredAngleProfileTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Import_MappedAngleRetainsGeometryAndRejectsCollapsedPlacement(bool composite)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Import_MappedAngleRetainsGeometryAndRejectsCollapsedPlacement(bool composite, bool rounded)
     {
         foreach (bool collapsed in new[] { false, true })
         {
             var body = new StepBody();
-            int mirrored = MirroredAngle(body);
+            int mirrored = rounded ? MirroredAngle(body, "4.,3.,0.5,0.25,$,$") : MirroredAngle(body);
             int sweep = Sweep(body, composite ? Composite(body, mirrored) : mirrored);
             int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{sweep}))");
             int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
@@ -107,19 +175,21 @@ public class MirroredAngleProfileTests
             {
                 var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
                 GeometryItemFile.AssertBox(mesh, new(109, -72.4, 4), composite ? new(121, 28, 7) : new(112.5, -67.6, 7));
-                Assert.Equal(composite ? 21.75 : 9.75, GeometryItemFile.SignedVolume(mesh), 8);
+                Assert.Equal((composite ? 21.75 : 9.75) + (rounded ? RootVolume : 0), GeometryItemFile.SignedVolume(mesh), 8);
                 GeometryItemFile.AssertClosed(mesh);
             }
         }
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Import_MirroredAngleSurvivesBooleanUnionInEitherOperand(bool swap)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Import_MirroredAngleSurvivesBooleanUnionInEitherOperand(bool swap, bool rounded)
     {
         var body = new StepBody();
-        int mirrored = MirroredAngle(body);
+        int mirrored = rounded ? MirroredAngle(body, "4.,3.,0.5,0.25,$,$") : MirroredAngle(body);
         int sweep = Sweep(body, mirrored);
         int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-3, 0)},$)");
         int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'Post',#{placement},2.,2.)");
@@ -129,7 +199,7 @@ public class MirroredAngleProfileTests
         var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
         Assert.Empty(model.RepresentationImportWarnings);
         GeometryItemFile.AssertBox(mesh, new(9, -72.4, 4), new(21, 28, 7));
-        Assert.Equal(21.75, GeometryItemFile.SignedVolume(mesh), 8);
+        Assert.Equal(21.75 + (rounded ? RootVolume : 0), GeometryItemFile.SignedVolume(mesh), 8);
     }
 
     [Fact]
@@ -158,6 +228,8 @@ public class MirroredAngleProfileTests
         Assert.Contains(model.SkippedRepresentationItems, skipped => skipped.ItemId == sweep &&
             skipped.Reason.Contains("mirrored angle extrusion collapsed", StringComparison.Ordinal));
     }
+
+    private static double RootVolume => 3 * .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));
 
     private static int MirroredAngle(StepBody body, string dimensions = "4.,3.,0.5,$,$,$", string operation = "*")
     {

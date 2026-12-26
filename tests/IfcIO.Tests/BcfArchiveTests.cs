@@ -152,7 +152,25 @@ public class BcfArchiveTests
     [InlineData("2026-02-30T12:00:00Z", null)]
     [InlineData("2026-12-31T24:00:01Z", null)]
     [InlineData("2026-12-31T24:00:00.5Z", null)]
-    public void BcfArchive_Open_ReadsTheEndOfDayAsMidnightOfTheNextDay(string dueDate, string? saved)
+    public void BcfArchive_Open_ReadsTheEndOfDayAsMidnightOfTheNextDay(string dueDate, string? saved) =>
+        AssertDueDateSavedAs(dueDate, saved);
+
+    [Theory]
+    [InlineData("2026-12-31T18:30:00.00100025Z", "2026-12-31T18:30:00.0010002Z")] // a midpoint rounds to even
+    [InlineData("2026-12-31T18:30:00.00100035Z", "2026-12-31T18:30:00.0010004Z")]
+    [InlineData("2026-12-31T18:30:00.00100025001Z", "2026-12-31T18:30:00.0010003Z")]
+    [InlineData("10000-01-01T00:00:00.00000005+02:00", "9999-12-31T22:00:00Z")]
+    [InlineData("10000-01-01T00:00:00.00000015+02:00", "9999-12-31T22:00:00.0000002Z")]
+    [InlineData("-0001-12-31T23:00:00-02:00", "0001-01-01T01:00:00Z")]
+    [InlineData("0001-01-01T01:00:00Z", "0001-01-01T01:00:00Z")]
+    [InlineData("-0001-12-31T23:00:00Z", null)]
+    [InlineData("-0002-12-31T23:00:00-14:00", null)]
+    [InlineData("\n 2026-12-31T18:30:00Z \t", "2026-12-31T18:30:00Z")]
+    [InlineData("\u00A02026-12-31T18:30:00Z\u00A0", null)]
+    public void BcfArchive_Open_ReadsDueDatesAsXmlSchemaDates(string dueDate, string? saved) =>
+        AssertDueDateSavedAs(dueDate, saved);
+
+    private static void AssertDueDateSavedAs(string dueDate, string? saved)
     {
         var archive = new BcfArchive("EndOfDay");
         archive.AddTopic("Due", "End of day", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);

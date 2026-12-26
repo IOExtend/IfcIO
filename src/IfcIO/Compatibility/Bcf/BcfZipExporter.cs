@@ -455,22 +455,28 @@ public static class BcfZipExporter
     private static string BcfDate(DateTimeOffset date) =>
         date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
 
-    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC), read as a
-    // UTC instant. DateTimeOffset.TryParse alone accepts a bare time and fills in today's date, rejects 24:00:00 (the
-    // end of a day, midnight of the next one) and range-checks the local clock time before the offset, so instants
-    // near the ends of DateTime's range were lost. The instant is computed in ticks and only it is range-checked.
+    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC). The text is
+    // checked against the xs:dateTime lexical form first, because DateTimeOffset.TryParse alone accepts a bare time
+    // and fills in today's date. An ordinary date is then read by DateTimeOffset.TryParse as before. It rejects
+    // 24:00:00 (the end of a day, midnight of the next one) and range-checks the local clock time before the offset,
+    // so for those dates the instant is computed in ticks and only it is range-checked.
     private static bool TryParseBcfDate(string? text, out DateTimeOffset date)
     {
         date = default;
         if (text is null) return false;
-        var match = BcfDateText.Match(text.Trim());
+        // Only XML Schema whitespace is collapsed; string.Trim would also take a no-break space
+        string trimmed = text.Trim(' ', '\t', '\r', '\n');
+        var match = BcfDateText.Match(trimmed);
         if (!match.Success) return false;
 
-        // The local date may be 10000-01-01 when a positive offset brings the instant back into DateTime's range
+        // The local date may be 10000-01-01 when a positive offset brings the instant back into DateTime's range,
+        // or -0001-12-31 (1 BCE, the day before 0001-01-01 in XML Schema 1.0) when a negative one does
         long dayTicks;
         string dateText = match.Groups["date"].Value;
         if (dateText == "10000-01-01")
             dayTicks = DateTime.MaxValue.Ticks + 1;
+        else if (dateText == "-0001-12-31")
+            dayTicks = -TimeSpan.TicksPerDay;
         else if (dateText.Length == 10 && DateTime.TryParseExact(dateText, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                      DateTimeStyles.None, out var day))
             dayTicks = day.Ticks;
@@ -483,11 +489,21 @@ public static class BcfZipExporter
         if (hour > 24 || minute > 59 || second > 59) return false;
         if (hour == 24 && (minute != 0 || second != 0 || fraction.Trim('0').Length > 0)) return false;
 
-        // Ticks of the fraction, rounded at the eighth digit like DateTime parsing; a carry adds a second
+        if (hour < 24 && dateText.Length == 10 &&
+            DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date))
+        {
+            return true;
+        }
+
+        // Ticks of the fraction, rounded at the eighth digit half to even like DateTime parsing; a carry adds a second
         long fractionTicks = 0;
         for (int i = 0; i < 7; i++)
             fractionTicks = fractionTicks * 10 + (i < fraction.Length ? fraction[i] - '0' : 0);
-        if (fraction.Length > 7 && fraction[7] >= '5') fractionTicks++;
+        if (fraction.Length > 7 && (fraction[7] > '5' ||
+                                    (fraction[7] == '5' && (fraction.AsSpan(8).TrimEnd('0').Length > 0 || fractionTicks % 2 == 1))))
+        {
+            fractionTicks++;
+        }
 
         TimeSpan offset = TimeSpan.Zero;
         string offsetText = match.Groups["offset"].Value;
@@ -515,6 +531,6 @@ public static class BcfZipExporter
     }
 
     private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
-        @"^(?<date>[0-9]{4,5}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
+        @"^(?<date>-0001-12-31|[0-9]{4,5}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture);
 }

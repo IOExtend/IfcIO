@@ -456,15 +456,29 @@ public static class BcfZipExporter
         date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
 
     // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC).
-    // DateTimeOffset.TryParse alone accepts a bare time and fills in today's date.
+    // DateTimeOffset.TryParse alone accepts a bare time and fills in today's date. xs:dateTime also allows
+    // 24:00:00 for the end of a day, which is midnight of the next one; DateTimeOffset does not.
     private static bool TryParseBcfDate(string? text, out DateTimeOffset date)
     {
         date = default;
-        return text is not null && BcfDateText.IsMatch(text.Trim()) &&
-               DateTimeOffset.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
+        if (text is null) return false;
+        var match = BcfDateText.Match(text.Trim());
+        if (!match.Success) return false;
+
+        bool endOfDay = match.Groups["hour"].Value == "24";
+        if (endOfDay && (match.Groups["rest"].Value != "00:00" || match.Groups["fraction"].Value.Trim('.', '0').Length > 0))
+            return false;
+
+        string parsed = endOfDay
+            ? $"{match.Groups["date"].Value}T00:00:00{match.Groups["offset"].Value}"
+            : text.Trim();
+        if (!DateTimeOffset.TryParse(parsed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date))
+            return false;
+        if (endOfDay) date = date.AddDays(1);
+        return true;
     }
 
     private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
-        @"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        @"^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<rest>[0-9]{2}:[0-9]{2})(?<fraction>\.[0-9]+)?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture);
 }

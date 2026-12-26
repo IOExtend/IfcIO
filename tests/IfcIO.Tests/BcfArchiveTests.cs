@@ -73,6 +73,12 @@ public class BcfArchiveTests
         topic.AddComment("Check on site.", "Site Lead");
         topic.Comments[0].Date = new DateTimeOffset(2026, 12, 26, 9, 15, 0, TimeSpan.FromHours(1));
 
+        string markup = ReadMarkup(archive);
+        Assert.Contains("<Date>2026-12-25T07:00:00Z</Date>", markup); // header File/Date
+        Assert.Contains("<CreationDate>2026-12-25T07:00:00Z</CreationDate>", markup);
+        Assert.Contains("<DueDate>2026-12-31T23:30:00.125Z</DueDate>", markup);
+        Assert.Contains("<Date>2026-12-26T08:15:00Z</Date>", markup); // comment
+
         using var ms = new MemoryStream();
         archive.Save(ms);
         ms.Position = 0;
@@ -126,6 +132,48 @@ public class BcfArchiveTests
         edited.Position = 0;
 
         Assert.Null(Assert.Single(BcfArchive.Open(edited).Topics).DueDate);
+    }
+
+    [Theory]
+    [InlineData("2026-12-31T24:00:00Z", "2027-01-01T00:00:00Z")]
+    [InlineData("2026-12-31T24:00:00.000+02:00", "2026-12-31T22:00:00Z")]
+    [InlineData("2026-12-31T24:00:01Z", null)]
+    [InlineData("2026-12-31T24:00:00.5Z", null)]
+    public void BcfArchive_Open_ReadsTheEndOfDayAsMidnightOfTheNextDay(string dueDate, string? saved)
+    {
+        var archive = new BcfArchive("EndOfDay");
+        archive.AddTopic("Due", "End of day", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        var reopened = BcfArchive.Open(WithDueDate(archive, dueDate));
+        string markup = ReadMarkup(reopened);
+
+        if (saved is null)
+        {
+            Assert.Null(Assert.Single(reopened.Topics).DueDate);
+            Assert.DoesNotContain("<DueDate>", markup);
+        }
+        else
+        {
+            Assert.Contains($"<DueDate>{saved}</DueDate>", markup);
+        }
+    }
+
+    private static MemoryStream WithDueDate(BcfArchive archive, string dueDate)
+    {
+        var edited = new MemoryStream();
+        archive.Save(edited);
+        using (var zip = new System.IO.Compression.ZipArchive(edited, System.IO.Compression.ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = zip.Entries.Single(e => e.Name == "markup.bcf");
+            string markup;
+            using (var reader = new StreamReader(entry.Open())) markup = reader.ReadToEnd();
+            markup = System.Text.RegularExpressions.Regex.Replace(markup, "<DueDate>[^<]*</DueDate>", $"<DueDate>{dueDate}</DueDate>");
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(entry.FullName).Open());
+            writer.Write(markup);
+        }
+        edited.Position = 0;
+        return edited;
     }
 
     private static string ReadMarkup(BcfArchive archive)

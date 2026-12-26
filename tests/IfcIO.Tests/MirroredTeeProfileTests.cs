@@ -238,7 +238,11 @@ public class MirroredTeeProfileTests
     [InlineData(true, 9007199254740992d, true)]
     [InlineData(false, 1000000000000d, false)]
     [InlineData(true, 1000000000000d, false)]
-    public void Import_BooleanRejectsAnOperandCollapsedByTheCommonDatum(bool swap, double offset, bool collapsed)
+    [InlineData(false, 9007199254740992d, true, 3)]
+    [InlineData(true, 9007199254740992d, true, 3)]
+    [InlineData(false, 1000000000000d, false, 3)]
+    [InlineData(true, 1000000000000d, false, 3)]
+    public void Import_BooleanRejectsAnOperandCollapsedByTheCommonDatum(bool swap, double offset, bool collapsed, double width = 0.5)
     {
         var body = new StepBody();
         int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
@@ -247,7 +251,7 @@ public class MirroredTeeProfileTests
         int direction = body.Direction(0, 0, 1);
         int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
         int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(20000, 0)},$)");
-        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},0.5,2.)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},{StepBody.Real(width)},2.)");
         int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#6,#{direction},3.)");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : tee)},#{(swap ? tee : box)})");
         var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
@@ -264,16 +268,88 @@ public class MirroredTeeProfileTests
             Check(IfcModel.Open(reader));
         }
 
-        static void Check(IfcModel result)
+        void Check(IfcModel result)
         {
             Assert.Empty(result.RepresentationImportWarnings);
             var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
             var boxVertices = mesh.Vertices.Where(v => v.X > 10000).Distinct().ToArray();
             Assert.Equal(8, boxVertices.Length);
-            Assert.Equal(19999.75, boxVertices.Min(v => v.X), 9);
-            Assert.Equal(20000.25, boxVertices.Max(v => v.X), 9);
-            Assert.Equal(3, GeometryItemFile.SignedVolume(mesh, v => v.X > 10000), 8);
+            Assert.Equal(20000 - width / 2, boxVertices.Min(v => v.X), 9);
+            Assert.Equal(20000 + width / 2, boxVertices.Max(v => v.X), 9);
+            Assert.Equal(width * 6, GeometryItemFile.SignedVolume(mesh, v => v.X > 10000), 8);
         }
+    }
+
+    [Theory]
+    [InlineData(0d, false)]
+    [InlineData(4503599627370496d, false)]
+    [InlineData(4503599627370496d, true)]
+    [InlineData(0d, false, 8191.75)]
+    [InlineData(4503599627370496d, false, 8191.75)]
+    public void Import_BooleanChecksThePlacedIntersection(double offset, bool empty, double centre = 8193.75)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,16384.,16384.,4096.,4096.,4096.,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
+        int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(empty ? 10000 : centre, 6000)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},4.,100.)");
+        int boxFrame = body.Axis(new(0, 0, -1), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},5.)");
+        int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{tee},#{box})");
+        int placement = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", placement, intersection);
+        if (empty)
+        {
+            Assert.DoesNotContain(model.SkippedRepresentationItems, item => item.Reason.Contains("Boolean result collapsed", StringComparison.Ordinal));
+            Assert.True(GeometryItemFile.Mesh(model) is null or { TriangleCount: 0 });
+        }
+        else if (offset != 0)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == intersection &&
+                item.Reason.Contains("Boolean result collapsed", StringComparison.Ordinal));
+        }
+        else
+        {
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+            Assert.Empty(model.RepresentationImportWarnings);
+            double width = 8194 - centre;
+            Assert.Equal(width, mesh.BoundingBox.Size.X, 8);
+            Assert.Equal(width * 300, GeometryItemFile.SignedVolume(mesh), 7);
+        }
+    }
+
+    [Fact]
+    public void Import_MappedBooleanDoesNotChargeTheSameOperandTwice()
+    {
+        const int occurrences = 220;
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,8.,4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int union = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
+        for (int i = 1; i <= 4; i++)
+        {
+            int frame = body.Axis(new(i * 20, 0, 0), IfcVector3.UnitZ);
+            int tube = body.Add("IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,$,2.,0.5)");
+            int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{tube},#{frame},#{direction},3.)");
+            union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{union},#{extrusion})");
+        }
+        int source = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{union}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{source})");
+        var items = new int[occurrences];
+        for (int i = 0; i < occurrences; i++)
+        {
+            int point = body.Point(0, i * 20, 0);
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{point},1.,$)");
+            items[i] = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        }
+        var model = GeometryItemFile.Open("IFC4", body, "MappedRepresentation", items);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(230560, mesh.Vertices.Count);
     }
 
     [Theory]

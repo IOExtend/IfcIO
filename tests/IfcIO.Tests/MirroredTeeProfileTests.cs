@@ -708,6 +708,36 @@ public class MirroredTeeProfileTests
     }
 
     [Fact]
+    public void Import_DisjointMeshCutterDoesNotRejectHost()
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        double hostX = -5512345.678;
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,16.,4.,8.,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int sectionFrame = body.Axis(new(hostX, 0, 0), IfcVector3.UnitZ);
+        int section = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        int coordinates = body.Add("IFCCARTESIANPOINTLIST3D(((40.,-1.,-1.),(40.0001,-1.,-1.),(40.0001,1.,-1.),(40.,1.,-1.),(40.,-1.,4.),(40.0001,-1.,4.),(40.0001,1.,4.),(40.,1.,4.)))");
+        int mesh = body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,((1,3,2),(1,4,3),(1,2,6),(1,6,5),(2,3,7),(2,7,6),(3,4,8),(3,8,7),(4,1,5),(4,5,8),(5,6,7),(5,7,8)),$)");
+        int result = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{section},#{mesh})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", result);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        static void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            Assert.Empty(imported.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(44, mesh.TriangleCount);
+            GeometryItemFile.AssertBox(mesh, new(-5512345.678 - 8, -2, 0), new(-5512345.678 + 8, 2, 3), 1e-6);
+            GeometryItemFile.AssertClosed(mesh);
+            var relative = IfcMesh.Create(0, "Relative", mesh.Vertices.Select(v => v - new IfcVector3(-5512345.678, 0, 0)).ToArray(), mesh.Indices);
+            Assert.Equal(120, GeometryItemFile.SignedVolume(relative), 6);
+        }
+    }
+
+    [Fact]
     public void Import_MappedBooleanDoesNotChargeTheSameOperandTwice()
     {
         const int occurrences = 220;

@@ -159,7 +159,7 @@ public sealed partial class IfcModel
                         {
                             ctx.ChargeVertices(placed.Vertices.Count);
                             path.RejectPlacedOperand(item.Id, "rebased Boolean");
-                            return (null, null, null, null, bounds);
+                            return (null, null, placed, null, bounds);
                         }
                         mesh = placed;
                     }
@@ -190,7 +190,8 @@ public sealed partial class IfcModel
                 if (!SweepSurvivesPlacement(evaluated, path))
                 {
                     path.RejectPlacedOperand(item.Id, "rebased Boolean");
-                    return (null, null, null, null, bounds);
+                    if (mesh is null) evaluationMesh = evaluated;
+                    return (extruded, revolved, mesh, evaluationMesh, bounds);
                 }
             }
             if (mesh is null) evaluationMesh = evaluated;

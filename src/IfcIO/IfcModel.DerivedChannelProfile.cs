@@ -45,7 +45,8 @@ public sealed partial class IfcModel
 
     private static bool UsesComposedMirroredSectionFrame(StepFile step, StepEntity profile) =>
         IsMirroredISectionDefinition(step, profile) ||
-        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(7) is > 0);
+        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(7) is > 0) ||
+        (IsMirroredAngleDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(6) is > 0);
 
     private static (IfcVector3[] Outer, IfcTransform Frame, IfcBoundingBox? RoundedBounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
@@ -69,15 +70,26 @@ public sealed partial class IfcModel
         {
             double width = parent.IsNullParameter(4) ? depth : parent.GetReal(4) ?? double.NaN;
             if (parent.Arguments.Count != 9 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
-                !double.IsFinite(width) || width <= thickness || depth <= thickness || !IsZeroOrOmitted(6))
+                !double.IsFinite(width) || width <= thickness || depth <= thickness)
                 return null;
 
             // The L-section outline starts at its lower left corner. IFC normally puts
             // Position at the bounding-box centre; retain the explicit legacy opt-in.
-            var section = new IfcLShapeProfileDef(depth, width, thickness);
+            double? radius = parent.IsNullParameter(6) ? null : parent.GetReal(6) ?? double.NaN;
+            var section = new IfcLShapeProfileDef(depth, width, thickness, radius);
+            if (!section.HasValidFillet) return null;
             var centre = ctx.LegacyIfcIoLShapePositionIsCorner ? IfcVector3.Zero : IfcLShapeProfileDef.CentreOffset(width, depth);
-            outer = section.GetSharpBoundaryPoints().Select(p => p - centre).ToArray();
-            if (outer.Length != 6) return null;
+            outer = section.GetBoundaryPoints(128).Select(p => p - centre).ToArray();
+            if (radius is > 0)
+            {
+                // The concave root contributes 32 chords. Only shared endpoints at
+                // limiting radii may disappear; a positive fillet must not become sharp.
+                if (section.EffectiveFilletRadius <= 0) return null;
+                var limits = section.FilletTangentLimits;
+                if (outer.Length != 38 - (limits.Width ? 1 : 0) - (limits.Depth ? 1 : 0))
+                    return null;
+            }
+            else if (outer.Length != 6) return null;
         }
         else if (parent.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {

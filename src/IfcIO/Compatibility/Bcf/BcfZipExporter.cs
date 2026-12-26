@@ -133,7 +133,8 @@ public static class BcfZipExporter
             if (markupEntry is null) continue;
 
             using var s = markupEntry.Open();
-            var doc = XDocument.Load(s);
+            // Whitespace-only text is kept, so that a value split by comments reads as written
+            var doc = XDocument.Load(s, LoadOptions.PreserveWhitespace);
             var topicElem = doc.FindDescendants("Topic").FirstOrDefault();
             if (topicElem is null) continue;
 
@@ -156,7 +157,7 @@ public static class BcfZipExporter
             {
                 topic.CreationDate = cDate;
             }
-            if (TryParseBcfDate(topicElem.ChildValue("DueDate"), out var dueDate))
+            if (TryParseBcfDate(topicElem.ChildValue("DueDate"), out var dueDate, exactFraction: true))
             {
                 topic.DueDate = dueDate;
             }
@@ -459,8 +460,10 @@ public static class BcfZipExporter
     // checked against the xs:dateTime lexical form first, because DateTimeOffset.TryParse alone accepts a bare time
     // and fills in today's date. An ordinary date is then read by DateTimeOffset.TryParse as before. It rejects
     // 24:00:00 (the end of a day, midnight of the next one) and range-checks the local clock time before the offset,
-    // so for those dates the instant is computed in ticks and only it is range-checked.
-    private static bool TryParseBcfDate(string? text, out DateTimeOffset date)
+    // so for those dates the instant is computed in ticks and only it is range-checked. With exactFraction every date
+    // takes the tick path, whose decimal rounding does not depend on the spelling; the due date, which was not read
+    // back before, uses it, while creation and comment dates keep the rounding they always had.
+    private static bool TryParseBcfDate(string? text, out DateTimeOffset date, bool exactFraction = false)
     {
         date = default;
         if (text is null) return false;
@@ -489,7 +492,7 @@ public static class BcfZipExporter
         if (hour > 24 || minute > 59 || second > 59) return false;
         if (hour == 24 && (minute != 0 || second != 0 || fraction.Trim('0').Length > 0)) return false;
 
-        if (hour < 24 && dateText.Length == 10 &&
+        if (!exactFraction && hour < 24 && dateText.Length == 10 &&
             DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date))
         {
             return true;

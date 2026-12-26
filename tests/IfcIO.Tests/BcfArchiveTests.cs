@@ -157,6 +157,8 @@ public class BcfArchiveTests
 
     [Theory]
     [InlineData("2026-12-31T18:30:00.00100025Z", "2026-12-31T18:30:00.0010002Z")] // a midpoint rounds to even
+    [InlineData("2026-12-31T18:30:00.00100025000000000001Z", "2026-12-31T18:30:00.0010003Z")]
+    [InlineData("9999-12-31T22:00:00.00000005Z", "9999-12-31T22:00:00Z")]
     [InlineData("2026-12-31T18:30:00.00100035Z", "2026-12-31T18:30:00.0010004Z")]
     [InlineData("2026-12-31T18:30:00.00100025001Z", "2026-12-31T18:30:00.0010003Z")]
     [InlineData("10000-01-01T00:00:00.00000005+02:00", "9999-12-31T22:00:00Z")]
@@ -169,6 +171,38 @@ public class BcfArchiveTests
     [InlineData("\u00A02026-12-31T18:30:00Z\u00A0", null)]
     public void BcfArchive_Open_ReadsDueDatesAsXmlSchemaDates(string dueDate, string? saved) =>
         AssertDueDateSavedAs(dueDate, saved);
+
+    // Spellings of one instant give the same due date and the same saved text.
+    [Theory]
+    [InlineData("9999-12-31T22:00:00.00000005Z", "10000-01-01T00:00:00.00000005+02:00")]
+    [InlineData("2026-12-31T18:30:00.00100025000000000001Z", "2026-12-31T20:30:00.00100025000000000001+02:00")]
+    [InlineData("2026-12-31T18:30:00.00100025Z", "2026-12-31T13:30:00.00100025-05:00")]
+    [InlineData("2026-12-31T18:30:00Z", "2026-12-31<!-- -->T18:30:00Z")]
+    public void BcfArchive_Open_ReadsEquivalentDueDatesAlike(string first, string second)
+    {
+        var archive = new BcfArchive("Equivalent");
+        archive.AddTopic("Due", "Same instant", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        var a = BcfArchive.Open(WithDueDate(archive, first));
+        var b = BcfArchive.Open(WithDueDate(archive, second));
+
+        Assert.Equal(Assert.Single(a.Topics).DueDate!.Value.UtcTicks, Assert.Single(b.Topics).DueDate!.Value.UtcTicks);
+        Assert.Equal(DueDateText(ReadMarkup(a)), DueDateText(ReadMarkup(b)));
+    }
+
+    [Fact]
+    public void BcfArchive_Open_KeepsASpaceBetweenCommentsInADueDate()
+    {
+        var archive = new BcfArchive("Split");
+        archive.AddTopic("Due", "Split by comments", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        var reopened = BcfArchive.Open(WithDueDate(archive, "2026-12-31<!-- --> <!-- -->T18:30:00Z"));
+        Assert.Null(Assert.Single(reopened.Topics).DueDate);
+        Assert.DoesNotContain("<DueDate>", ReadMarkup(reopened));
+    }
+
+    private static string DueDateText(string markup) =>
+        System.Text.RegularExpressions.Regex.Match(markup, "<DueDate>([^<]*)</DueDate>").Groups[1].Value;
 
     private static void AssertDueDateSavedAs(string dueDate, string? saved)
     {

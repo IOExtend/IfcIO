@@ -1173,8 +1173,8 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
 
     // At a limiting radius the horizontal or vertical straight inner leg disappears.
     internal (bool Width, bool Depth) FilletTangentLimits =>
-        (EffectiveFilletRadius > 0 && Width - (Thickness + EffectiveFilletRadius) <= LengthTolerance,
-         EffectiveFilletRadius > 0 && Depth - (Thickness + EffectiveFilletRadius) <= LengthTolerance);
+        (EffectiveFilletRadius > 0 && Width - (Thickness + EffectiveFilletRadius) <= 2e-15 * Width,
+         EffectiveFilletRadius > 0 && Depth - (Thickness + EffectiveFilletRadius) <= 2e-15 * Depth);
 
     public IfcLShapeProfileDef() { }
 

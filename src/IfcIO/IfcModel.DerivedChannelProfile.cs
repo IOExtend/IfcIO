@@ -78,7 +78,7 @@ public sealed partial class IfcModel
             double? radius = parent.IsNullParameter(6) ? null : parent.GetReal(6) ?? double.NaN;
             double maxRadius = Math.Min(width, depth) - thickness;
             // Dimension subtraction can round the exact tangent radius down by a few ULPs.
-            double radiusRoundoff = 2e-15 * Math.Max(width, depth);
+            double radiusRoundoff = 2e-15 * maxRadius;
             if (radius is double r && (!double.IsFinite(r) || r < 0 || r - maxRadius > radiusRoundoff))
                 return null;
             var section = new IfcLShapeProfileDef(depth, width, thickness, radius);

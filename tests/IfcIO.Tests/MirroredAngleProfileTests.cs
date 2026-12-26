@@ -236,7 +236,7 @@ public class MirroredAngleProfileTests
     public void Import_RejectsRoundedAngleRadiusBeyondTheShortLeg(bool composite)
     {
         var body = new StepBody();
-        int mirrored = MirroredAngle(body, "10000000.,0.06,0.045,0.024,$,$");
+        int mirrored = MirroredAngle(body, "10000000.,0.06,0.045,0.01500001,$,$");
         int profile = composite ? Composite(body, mirrored) : mirrored;
         var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", Sweep(body, profile));
 
@@ -245,14 +245,16 @@ public class MirroredAngleProfileTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Import_AcceptsRoundedAngleRadiusAtTheShortLegTangent(bool composite)
+    [InlineData(false, 0.015, 37)]
+    [InlineData(true, 0.015, 37)]
+    [InlineData(false, 0.0101, 38)]
+    [InlineData(true, 0.0101, 38)]
+    public void Import_RoundedAngleKeepsShortLegRunUnlessTangent(bool composite, double radius, int ringCount)
     {
         var body = new StepBody();
         int direction = body.Direction(0, 0, 1);
         int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
-        int parent = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,'Angle',#{parentPosition},10000000.,0.06,0.045,0.015,$,$)");
+        int parent = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,'Angle',#{parentPosition},10000000.,0.06,0.045,{StepBody.Real(radius)},$,$)");
         int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,'Mirror',#{parent},*,$)");
         int profile = mirrored;
         if (composite)
@@ -264,10 +266,20 @@ public class MirroredAngleProfileTests
         int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#6,#{direction},3.)");
         var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
 
-        Assert.Empty(model.RepresentationImportWarnings);
-        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
-        Assert.Equal(composite ? 82 : 74, mesh.Vertices.Count);
-        GeometryItemFile.AssertClosed(mesh);
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            Assert.Equal(2 * ringCount + (composite ? 8 : 0), mesh.Vertices.Count);
+            const double insideY = -5000000 + .045;
+            Assert.Contains(mesh.Vertices, p => (p - new IfcVector3(-.03, insideY, 0)).Length < 1e-9);
+            Assert.Contains(mesh.Vertices, p => (p - new IfcVector3(.03 - .045 - radius, insideY, 0)).Length < 1e-9);
+            GeometryItemFile.AssertClosed(mesh);
+        }
     }
 
     [Fact]

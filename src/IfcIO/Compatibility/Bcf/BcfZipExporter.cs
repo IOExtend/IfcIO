@@ -483,6 +483,8 @@ public static class BcfZipExporter
         {
             if (!TimeSpan.TryParseExact(offsetText[1..], @"hh\:mm", CultureInfo.InvariantCulture, out offset))
                 return false;
+            if (offset > TimeSpan.FromHours(14))
+                return false; // xs:dateTime offsets reach ±14:00, as DateTimeOffset's do
             if (offsetText[0] == '-') offset = -offset;
         }
         long utcTicks = day.Ticks + TimeSpan.TicksPerDay - offset.Ticks;

@@ -452,9 +452,21 @@ public static class BcfZipExporter
     private static string? ChildValue(this XContainer parent, string localName) =>
         parent.FindChild(localName) is { } element
             ? string.Concat(element.DescendantNodes().OfType<XText>()
-                .Where(t => t is XCData || t.Value.AsSpan().TrimStart(" \t\r\n").Length > 0)
+                .Where(t => t is XCData || t.Value.AsSpan().TrimStart(" \t\r\n").Length > 0 || PreservesSpace(t.Parent))
                 .Select(t => t.Value))
             : null;
+
+    // Whether the nearest xml:space on the element or an ancestor is "preserve", under which whitespace-only text is
+    // kept, as a load without PreserveWhitespace keeps it
+    private static bool PreservesSpace(XElement? element)
+    {
+        for (; element is not null; element = element.Parent)
+        {
+            if (element.Attribute(XNamespace.Xml + "space") is { } space)
+                return space.Value.AsSpan().Trim(" \t\r\n") is "preserve"; // XML whitespace around it is allowed
+        }
+        return false;
+    }
 
     // A date's text as written, all of it; null when the element holds child elements, which xs:dateTime does not allow
     private static string? ChildDateText(this XContainer parent, string localName) =>

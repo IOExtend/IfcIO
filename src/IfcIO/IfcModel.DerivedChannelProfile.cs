@@ -119,7 +119,7 @@ public sealed partial class IfcModel
                 double tolerance = 1e-9 * Math.Max(width, overallDepth);
                 int expected = 140
                     - (Math.Abs(flangeClearance - effectiveRadius) <= tolerance ? 4 : 0)
-                    - (Math.Abs(webClearance - effectiveRadius) <= tolerance ? 2 : 0);
+                    - (2 * Math.Abs(webClearance - effectiveRadius) <= tolerance ? 2 : 0);
                 if (effectiveRadius <= tolerance || outer.Length != expected) return null;
             }
             else if (outer.Length != 12) return null;

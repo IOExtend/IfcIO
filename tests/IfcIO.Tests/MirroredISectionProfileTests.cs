@@ -50,6 +50,8 @@ public class MirroredISectionProfileTests
     [InlineData("IFC4", true, 3, 4, 1.25, 136)]
     [InlineData("IFC4X3_ADD2", false, 4, 3, 1, 138)]
     [InlineData("IFC4X3_ADD2", true, 2.5, 3, 1, 134)]
+    [InlineData("IFC4X3_ADD2", false, 4, 3, 0.999999997, 140)]
+    [InlineData("IFC4X3_ADD2", true, 4, 3, 0.999999997, 140)]
     public void Import_RoundedISectionRetainsFourRootFillets(string schema, bool composite,
         double width, double depth, double radius, int ringCount)
     {

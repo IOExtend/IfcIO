@@ -96,7 +96,20 @@ public sealed partial class IfcModel
                 HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
                 ParseProfile(ctx, id, out var rotation) is { } rectangle)
             {
-                outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
+                if (hasComposedMirroredSection)
+                {
+                    // Keep the rectangular corners local too. Adding them to a large profile
+                    // origin can round away overlap or change the width before the sweep cancels it.
+                    var rectangleFrame = ParseAxis2Placement(ctx.Step, child.GetRef(2));
+                    outer = new IfcRectangleProfileDef(width, height).GetBoundaryPoints();
+                    componentTransform = transform.Append(rectangleFrame);
+                    boundsOrigin = rectangleFrame.Origin;
+                    exactBounds = IfcBoundingBox.FromPoints(outer.Select(rectangleFrame.ApplyVector).ToArray());
+                }
+                else
+                {
+                    outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
+                }
             }
             else if ((child.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
                       child.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase)) &&

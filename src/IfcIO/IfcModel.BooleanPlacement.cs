@@ -53,6 +53,7 @@ public sealed partial class IfcModel
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
         var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved, rebase, path, composed);
         IfcMesh? mesh = null;
+        bool validateVolume = swept is not null;
         if (extruded is null && (revolved is null || keepRevolvedMesh))
         {
             mesh = swept;
@@ -62,7 +63,21 @@ public sealed partial class IfcModel
                 var meshPath = rebase is { } offset && !offset.IsExactIdentity
                     ? new GeometryPlacementPath(offset, IfcTransform.Identity, path) : path;
                 mesh = ParseMeshEntity(ctx, item, "Mesh", meshPath, ref incomplete);
-                if (mesh is not null && rebase is { } placement) mesh = placement.ApplyTo(mesh);
+                if (rebase is { } placement)
+                {
+                    if (meshPath != path && meshPath.PlacementRejections != 0)
+                    {
+                        var (id, kind) = meshPath.LastPlacementRejection;
+                        path.RejectPlacedOperand(id, kind);
+                    }
+                    if (mesh is not null)
+                    {
+                        // Preserve existing handling of open surface operands. Only require
+                        // finite nonzero volume when the unre-based mesh had it.
+                        validateVolume = SweepSurvivesPlacement(mesh, null);
+                        mesh = placement.ApplyTo(mesh);
+                    }
+                }
             }
         }
 
@@ -77,6 +92,19 @@ public sealed partial class IfcModel
             }
         }
         if (!IsSweptDiskEntity(item)) ctx.ChargeVertices((swept ?? mesh)?.Vertices.Count ?? 0);
+        if (rebase is not null && validateVolume)
+        {
+            // Boolean evaluation prefers the explicit mesh, then the relocated parametric
+            // solid. Check the actual operand at the common datum and after final placement.
+            var evaluated = mesh ?? extruded?.ToMesh() ?? revolved?.ToMesh();
+            if (evaluated is not null && !ReferenceEquals(evaluated, mesh))
+                ctx.ChargeVertices(evaluated.Vertices.Count);
+            if (evaluated is not null && !SweepSurvivesPlacement(evaluated, path))
+            {
+                path.RejectPlacedOperand(item.Id, "rebased Boolean");
+                return (null, null, null);
+            }
+        }
         return (extruded, revolved, mesh);
     }
 }

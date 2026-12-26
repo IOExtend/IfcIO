@@ -241,11 +241,15 @@ public class BcfArchiveTests
     }
 
     [Theory]
-    [InlineData("<Description xml:space=\"preserve\">first<!--a--> <!--b-->last</Description>", false, "first last")]
-    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", true, "first last")]
-    [InlineData("<Description xml:space=\"default\">first<!--a--> <!--b-->last</Description>", true, "firstlast")]
-    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", false, "firstlast")]
-    public void BcfArchive_Open_KeepsWhitespaceUnderXmlSpacePreserve(string description, bool preserveOnMarkup, string expected)
+    [InlineData("<Description xml:space=\"preserve\">first<!--a--> <!--b-->last</Description>", null, "first last")]
+    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", "preserve", "first last")]
+    [InlineData("<Description xml:space=\"default\">first<!--a--> <!--b-->last</Description>", "preserve", "firstlast")]
+    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", null, "firstlast")]
+    [InlineData("<Description xml:space=\" preserve \">first<!--a--> <!--b-->last</Description>", null, "first last")]
+    [InlineData("<Description xml:space=\"&#x9;preserve&#x9;\">first<!--a--> <!--b-->last</Description>", null, "first last")]
+    [InlineData("<Description xml:space=\" default \">first<!--a--> <!--b-->last</Description>", "preserve", "firstlast")]
+    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", "&#x9;preserve&#x9;", "first last")]
+    public void BcfArchive_Open_KeepsWhitespaceUnderXmlSpacePreserve(string description, string? markupSpace, string expected)
     {
         var archive = new BcfArchive("Space");
         archive.AddTopic("Due", "Space", "Issue", "Normal").Description = "placeholder";
@@ -258,8 +262,8 @@ public class BcfArchiveTests
             string markup;
             using (var reader = new StreamReader(entry.Open())) markup = reader.ReadToEnd();
             markup = markup.Replace("<Description>placeholder</Description>", description, StringComparison.Ordinal);
-            if (preserveOnMarkup)
-                markup = System.Text.RegularExpressions.Regex.Replace(markup, "<Markup(?=[ >])", "<Markup xml:space=\"preserve\"");
+            if (markupSpace is not null)
+                markup = System.Text.RegularExpressions.Regex.Replace(markup, "<Markup(?=[ >])", $"<Markup xml:space=\"{markupSpace}\"");
             entry.Delete();
             using var writer = new StreamWriter(zip.CreateEntry(entry.FullName).Open());
             writer.Write(markup);

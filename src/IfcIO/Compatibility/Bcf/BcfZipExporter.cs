@@ -463,7 +463,7 @@ public static class BcfZipExporter
         for (; element is not null; element = element.Parent)
         {
             if (element.Attribute(XNamespace.Xml + "space") is { } space)
-                return space.Value == "preserve";
+                return space.Value.AsSpan().Trim(" \t\r\n") is "preserve"; // XML whitespace around it is allowed
         }
         return false;
     }

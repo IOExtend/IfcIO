@@ -62,12 +62,13 @@ Trapezium profiles preserve the two edge lengths, height, horizontal top-left of
 The centre of the trapezium's bounding rectangle is the origin of its 2D placement.
 IFC2x3 and IFC4 export reject invalid values.
 
-IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp U-, L-, Z-, T- or I-section parent, or a sharp or rounded lipped C-section parent, in ordinary extrusions,
+IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp U-, L- or Z-section parent, a sharp or root-filleted T- or symmetric I-section parent, or a sharp or rounded lipped C-section parent, in ordinary extrusions,
 including separated children of `IfcCompositeProfileDef`. The implicit mirror follows the parent's rotation
 and translation. Single profiles can be retained as equivalent closed polygons, not as new public parametric
 profile types. Mirrored I-section sweeps compose the reflected parent and sweep placements before forming
 vertices and retain the resulting mesh, as do composite sweeps. A C-section with omitted radius remains sharp;
 explicit zero retains its outer bends, and fitting positive radii retain both inner and outer bends (128 chords/full turn).
+Mirrored I-sections retain all four fitting root fillets and mirrored T-sections retain both, at the same chord count.
 Unresolved bends, other fillets, edge radii, slopes, other parent types, nested mirrors,
 tapered sweeps and revolutions are not supported in this path. Invalid or collapsed geometry is reported as skipped.
 

@@ -240,6 +240,35 @@ public class BcfArchiveTests
         Assert.DoesNotContain("<Description>", ReadMarkup(reopened));
     }
 
+    [Theory]
+    [InlineData("<Description xml:space=\"preserve\">first<!--a--> <!--b-->last</Description>", false, "first last")]
+    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", true, "first last")]
+    [InlineData("<Description xml:space=\"default\">first<!--a--> <!--b-->last</Description>", true, "firstlast")]
+    [InlineData("<Description>first<!--a--> <!--b-->last</Description>", false, "firstlast")]
+    public void BcfArchive_Open_KeepsWhitespaceUnderXmlSpacePreserve(string description, bool preserveOnMarkup, string expected)
+    {
+        var archive = new BcfArchive("Space");
+        archive.AddTopic("Due", "Space", "Issue", "Normal").Description = "placeholder";
+
+        using var saved = new MemoryStream();
+        archive.Save(saved);
+        using (var zip = new System.IO.Compression.ZipArchive(saved, System.IO.Compression.ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = zip.Entries.Single(e => e.Name == "markup.bcf");
+            string markup;
+            using (var reader = new StreamReader(entry.Open())) markup = reader.ReadToEnd();
+            markup = markup.Replace("<Description>placeholder</Description>", description, StringComparison.Ordinal);
+            if (preserveOnMarkup)
+                markup = System.Text.RegularExpressions.Regex.Replace(markup, "<Markup(?=[ >])", "<Markup xml:space=\"preserve\"");
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(entry.FullName).Open());
+            writer.Write(markup);
+        }
+        saved.Position = 0;
+
+        Assert.Equal(expected, Assert.Single(BcfArchive.Open(saved).Topics).Description);
+    }
+
     private static string DueDateText(string markup) =>
         System.Text.RegularExpressions.Regex.Match(markup, "<DueDate>([^<]*)</DueDate>").Groups[1].Value;
 

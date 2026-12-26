@@ -32,13 +32,13 @@ public sealed partial class IfcModel
             ReadCompositeDirection(ctx.Step, extrusion.GetRef(2), dimensions: 3) is not { } direction || direction.Z == 0)
             return null;
 
-        bool hasMirroredISection = refs.Any(id => ctx.Step.Find(id) is { } child && IsMirroredISectionDefinition(ctx.Step, child));
-        var sweepPlacement = hasMirroredISection
-            ? ReadMirroredISectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
+        bool hasComposedMirroredSection = refs.Any(id => ctx.Step.Find(id) is { } child && UsesComposedMirroredSectionFrame(ctx.Step, child));
+        var sweepPlacement = hasComposedMirroredSection
+            ? ReadComposedMirroredSectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
             : ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-        var transform = hasMirroredISection
+        var transform = hasComposedMirroredSection
             ? placementPath.ComposedFrame.Append(position).Append(shear)
             : new GeometryFrame(position.Multiply(shear));
         var vertices = new List<IfcVector3>();
@@ -96,7 +96,20 @@ public sealed partial class IfcModel
                 HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
                 ParseProfile(ctx, id, out var rotation) is { } rectangle)
             {
-                outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
+                if (hasComposedMirroredSection)
+                {
+                    // Keep the rectangular corners local too. Adding them to a large profile
+                    // origin can round away overlap or change the width before the sweep cancels it.
+                    var rectangleFrame = ParseAxis2Placement(ctx.Step, child.GetRef(2));
+                    outer = new IfcRectangleProfileDef(width, height).GetBoundaryPoints();
+                    componentTransform = transform.Append(rectangleFrame);
+                    boundsOrigin = rectangleFrame.Origin;
+                    exactBounds = IfcBoundingBox.FromPoints(outer.Select(rectangleFrame.ApplyVector).ToArray());
+                }
+                else
+                {
+                    outer = rectangle.GetBoundaryPoints().Select(rotation.Apply).ToArray();
+                }
             }
             else if ((child.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
                       child.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase)) &&
@@ -112,12 +125,23 @@ public sealed partial class IfcModel
                 {
                     centre = circle.Position;
                     radius = circle.Radius;
-                    outer = circle.GetBoundaryPoints(segments).Select(circleRotation.Apply).ToArray();
+                    if (hasComposedMirroredSection)
+                    {
+                        circle.Position = IfcVector3.Zero;
+                        componentTransform = transform.Append(ParseAxis2Placement(ctx.Step, child.GetRef(2)));
+                        outer = circle.GetBoundaryPoints(segments);
+                    }
+                    else outer = circle.GetBoundaryPoints(segments).Select(circleRotation.Apply).ToArray();
                 }
                 else if (profile is IfcCircleHollowProfileDef tube && tube.IsValid)
                 {
                     centre = tube.Position;
                     radius = tube.Radius;
+                    if (hasComposedMirroredSection)
+                    {
+                        tube.Position = IfcVector3.Zero;
+                        componentTransform = transform.Append(IfcTransform.Translation(centre));
+                    }
                     outer = tube.GetBoundaryPoints(segments);
                     cap = tube.CreateCap(segments);
                 }
@@ -127,7 +151,8 @@ public sealed partial class IfcModel
                 }
 
                 var extent = new IfcVector3(radius, radius, 0);
-                exactBounds = new IfcBoundingBox(centre - extent, centre + extent);
+                boundsOrigin = hasComposedMirroredSection ? centre : IfcVector3.Zero;
+                exactBounds = hasComposedMirroredSection ? new IfcBoundingBox(-extent, extent) : new IfcBoundingBox(centre - extent, centre + extent);
             }
             else if (child.Type.Equals("IFCELLIPSEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
@@ -135,31 +160,50 @@ public sealed partial class IfcModel
                 ellipse.HasValidSemiAxes && ellipse.HasValidPlacement)
             {
                 const int segments = 128;
+                var centre = ellipse.Position;
+                if (hasComposedMirroredSection)
+                {
+                    ellipse.Position = IfcVector3.Zero;
+                    componentTransform = transform.Append(IfcTransform.Translation(centre));
+                }
                 outer = ellipse.GetBoundaryPoints(segments);
                 // The extrema of a rotated ellipse need not be present in its sampled ring.
                 double cos = Math.Cos(ellipse.RotationRadians), sin = Math.Sin(ellipse.RotationRadians);
                 var extent = new IfcVector3(
                     double.Hypot(ellipse.SemiAxis1 * cos, ellipse.SemiAxis2 * sin),
                     double.Hypot(ellipse.SemiAxis1 * sin, ellipse.SemiAxis2 * cos), 0);
-                exactBounds = new IfcBoundingBox(ellipse.Position - extent, ellipse.Position + extent);
+                boundsOrigin = hasComposedMirroredSection ? centre : IfcVector3.Zero;
+                exactBounds = hasComposedMirroredSection ? new IfcBoundingBox(-extent, extent) : new IfcBoundingBox(centre - extent, centre + extent);
             }
             else if (child.Type.Equals("IFCROUNDEDRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 HasValidCompositePlacement(ctx.Step, child, 2, dimensions: 2, allowOmitted: optionalPosition) &&
                 ParseProfile(ctx, id, out _) is IfcRoundedRectangleProfileDef rounded &&
                 rounded.HasValidDimensions && rounded.HasValidPlacement)
             {
+                var centre = rounded.Position;
+                if (hasComposedMirroredSection)
+                {
+                    rounded.Position = IfcVector3.Zero;
+                    componentTransform = transform.Append(IfcTransform.Translation(centre));
+                }
                 outer = rounded.GetBoundaryPoints(128);
-                exactBounds = RoundedRectangleBounds(rounded.Position, rounded.XDim, rounded.YDim,
+                exactBounds = CenteredBounds(centre, rounded.XDim, rounded.YDim,
                     rounded.RoundingRadius, rounded.RotationRadians);
             }
             else if (child.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcRectangleHollowProfileDef hollow &&
                 hollow.HasValidDimensions && hollow.HasValidPlacement)
             {
+                var centre = hollow.Position;
+                if (hasComposedMirroredSection)
+                {
+                    hollow.Position = IfcVector3.Zero;
+                    componentTransform = transform.Append(IfcTransform.Translation(centre));
+                }
                 outer = hollow.GetBoundaryPoints(128);
                 cap = hollow.TriangulateCap(128);
                 if (cap is null) return null; // Never replace a hollow section with a filled cap.
-                exactBounds = RoundedRectangleBounds(hollow.Position, hollow.XDim, hollow.YDim,
+                exactBounds = CenteredBounds(centre, hollow.XDim, hollow.YDim,
                     hollow.EffectiveOuterRadius, hollow.RotationRadians);
             }
             else if (child.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
@@ -171,7 +215,7 @@ public sealed partial class IfcModel
                 componentTransform = transform.Append(channel.GetPlacementTransform());
                 // A rotated enclosing rectangle is conservative for the open channel,
                 // including the concentric bend arcs between samples.
-                exactBounds = RoundedRectangleBounds(channel.Position, channel.Width, channel.Depth, 0, channel.RotationRadians);
+                exactBounds = CenteredBounds(channel.Position, channel.Width, channel.Depth, 0, channel.RotationRadians);
             }
             else if (child.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcZShapeProfileDef zed)
@@ -185,7 +229,7 @@ public sealed partial class IfcModel
                 double overallWidth = 2 * (zed.FlangeWidth - 0.5 * zed.WebThickness);
                 if (!double.IsFinite(overallWidth))
                     return null;
-                exactBounds = RoundedRectangleBounds(zed.Position, overallWidth, zed.Depth, 0, zed.RotationRadians);
+                exactBounds = CenteredBounds(zed.Position, overallWidth, zed.Depth, 0, zed.RotationRadians);
             }
             else if (child.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                 ParseProfile(ctx, id, out _) is IfcTShapeProfileDef tee)
@@ -199,7 +243,7 @@ public sealed partial class IfcModel
                 componentTransform = transform.Append(sectionPlacement);
                 // The rotated enclosing rectangle contains both root arcs and the sharp corners,
                 // including extrema between sampled points. Reject potentially overlapping children.
-                exactBounds = RoundedRectangleBounds(tee.Position, tee.FlangeWidth, tee.Depth, 0, tee.RotationRadians);
+                exactBounds = CenteredBounds(tee.Position, tee.FlangeWidth, tee.Depth, 0, tee.RotationRadians);
             }
             else if (child.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             {
@@ -255,7 +299,7 @@ public sealed partial class IfcModel
 
                 outer = section.GetCompositeBoundaryPoints();
                 componentTransform = transform.Append(section.GetPlacementTransform());
-                exactBounds = RoundedRectangleBounds(section.Position, section.OverallWidth,
+                exactBounds = CenteredBounds(section.Position, section.OverallWidth,
                     section.OverallDepth, 0, section.RotationRadians);
             }
             else if (child.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -294,12 +338,12 @@ public sealed partial class IfcModel
                 var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
                 var centreOffset = IfcLShapeProfileDef.CentreOffset(angleWidth, angleDepth);
                 var centre = sectionPlacement.Origin;
+                componentTransform = transform.Append(sectionPlacement);
                 if (ctx.LegacyIfcIoLShapePositionIsCorner)
                     centre = sectionPlacement.Apply(centreOffset);
                 else
-                    sectionPlacement = sectionPlacement.Multiply(IfcTransform.Translation(-centreOffset));
-                componentTransform = transform.Append(sectionPlacement);
-                exactBounds = RoundedRectangleBounds(centre, angleWidth, angleDepth, 0,
+                    componentTransform = componentTransform.Append(IfcTransform.Translation(-centreOffset));
+                exactBounds = CenteredBounds(centre, angleWidth, angleDepth, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
             else if (child.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -333,7 +377,7 @@ public sealed partial class IfcModel
                 // The outline uses the back of the web as X=0; IFC places the bounding-box centre.
                 componentTransform = transform.Append(sectionPlacement)
                     .Append(IfcTransform.Translation(new(-widthU * 0.5, 0, 0)));
-                exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthU, depthU, 0,
+                exactBounds = CenteredBounds(sectionPlacement.Origin, widthU, depthU, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
             else if (IsMirroredLocalSectionDefinition(ctx.Step, child))
@@ -344,7 +388,7 @@ public sealed partial class IfcModel
                 // supplies the section bounds and the final extruded coordinates.
                 outer = section.Outer;
                 componentTransform = transform.Append(section.Frame);
-                if (IsMirroredISectionDefinition(ctx.Step, child))
+                if (UsesComposedMirroredSectionFrame(ctx.Step, child))
                 {
                     boundsOrigin = section.Frame.Origin;
                     exactBounds = IfcBoundingBox.FromPoints(section.Outer.Select(section.Frame.ApplyVector).ToArray());
@@ -385,11 +429,24 @@ public sealed partial class IfcModel
                 ParseProfile(ctx, id, out _) is IfcTrapeziumProfileDef trapezium)
             {
                 // The profile parser validates the dimensions and placement and retains its rotation.
+                if (hasComposedMirroredSection)
+                {
+                    boundsOrigin = trapezium.Position;
+                    trapezium.Position = IfcVector3.Zero;
+                    componentTransform = transform.Append(IfcTransform.Translation(boundsOrigin));
+                }
                 outer = trapezium.GetBoundaryPoints();
             }
             else
             {
                 return null;
+            }
+
+            IfcBoundingBox CenteredBounds(IfcVector3 centre, double width, double height, double radius, double rotation)
+            {
+                if (!hasComposedMirroredSection) return RoundedRectangleBounds(centre, width, height, radius, rotation);
+                boundsOrigin = centre;
+                return RoundedRectangleBounds(IfcVector3.Zero, width, height, radius, rotation);
             }
 
             // A shared interface would need a geometric union, not two capped solids.
@@ -421,7 +478,7 @@ public sealed partial class IfcModel
                 // Thin sections may collapse at a distant placement, including in a mapped
                 // instance. Do not keep other children when a section has lost its volume.
                 placementPath.MarkInstanceDependent();
-                if (!SweepSurvivesPlacement(component, hasMirroredISection ? null : placementPath))
+                if (!SweepSurvivesPlacement(component, hasComposedMirroredSection ? null : placementPath))
                 {
                     ctx.ChargeVertices(first + component.Vertices.Count);
                     string kind = centerline ? "centerline strip" : "profile child";
@@ -441,7 +498,7 @@ public sealed partial class IfcModel
                 indices.Add(first + faces[i + (mirror ? 1 : 2)]);
             }
         }
-        inWorldFrame = hasMirroredISection;
+        inWorldFrame = hasComposedMirroredSection;
         return IfcMesh.Create(0, meshName, vertices, indices);
 
         static bool EndsBefore(double max, double maxOrigin, double min, double minOrigin)
@@ -564,7 +621,7 @@ public sealed partial class IfcModel
 
     // For a validated sweep placement, an explicit, nonparallel reference determines X even
     // when its projection is tiny. Use cross products instead of subtracting along Z.
-    private static IfcTransform? ReadMirroredISectionSweepPlacement(StepFile step, int? id)
+    private static IfcTransform? ReadComposedMirroredSectionSweepPlacement(StepFile step, int? id)
     {
         if (step.Find(id) is not { } placement || placement.IsNullParameter(2))
             return ParseAxis2Placement(step, id);

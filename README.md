@@ -227,7 +227,11 @@ flanges. Root fillets are supported when both radii fit on the flanges and betwe
 IFC2x3 imports an omitted top radius as the bottom radius; write both positive radii when the bottom is rounded.
 Nonzero edge radii and slopes remain unsupported. Independent tapered outlines require matching fillet tangencies. If an asymmetric I-section
 extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
-rather than keeping the damaged geometry. A Boolean with a collapsed operand is skipped as a whole.
+rather than keeping the damaged geometry. When the reader uses a temporary Boolean datum for a mirrored section,
+detected loss of operand placement or material edge distortion while rebasing normally skips the Boolean with a diagnostic.
+If bounds prove the operands are disjoint, a difference can keep its host and an intersection can be treated as empty
+even when a discarded operand fails placement. IFC export writes the evaluated mesh for these recovered results.
+The evaluated result, not discarded cutters, is checked for volume collapse in the final product frame.
 
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
@@ -250,15 +254,15 @@ Edge radii and flange slope still use a sharp-sided approximation.
 mirroring and unequal scale factors. The derived section is exported as an equivalent closed
 polyline, not as a parametric channel. Other parent types, nested derivations, fillets and flange slopes
 remain unsupported in this path.
-IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U-, L-, Z-, T- and I-section parents, as well as sharp or rounded lipped C-sections, in ordinary
+IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp U-, L-, Z- and I-section parents, sharp or root-filleted T-sections, and sharp or rounded lipped C-sections, in ordinary
 extrusions (including disjoint composite children). The implicit Y-axis mirror is applied after the
 parent profile's placement; the STEP operator is derived, not an explicit reference. Invalid or
-collapsed sections reject the sweep. Sharp mirrored I-sections are meshed after composing enclosing placements,
-so cancelling offsets do not erase their web or flange corners. An explicitly parallel sweep axis and
+collapsed sections reject the sweep. Sharp mirrored I-sections and root-filleted mirrored T-sections are meshed after composing enclosing placements,
+keeping their own web and flange corners local until final placement. Other operands remain subject to ordinary double-precision limits. An explicitly parallel sweep axis and
 reference direction are invalid; a nonzero projection determines the section orientation even if it is small.
 For lipped C-sections an omitted radius remains sharp; explicit zero
 retains rounded outer bends, and fitting positive radii retain concentric bends. Rounded outlines use
-128 chords per full turn; unresolved bends are rejected. Other mirrored parent shapes, tapered sweeps and revolutions are unsupported.
+128 chords per full turn; unresolved bends are rejected. Mirrored T-sections retain both fitting root fillets, with the same chord count; edge radii and slopes remain unsupported. Other mirrored parent shapes, tapered sweeps and revolutions are unsupported.
 
 Constant-thickness `IfcCenterLineProfileDef` sections with simple open 2D straight-segment paths
 (up to 256 points) are imported with flat ends and mitered bends. IFC2x3 and IFC4 write the

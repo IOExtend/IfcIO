@@ -5,31 +5,161 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcVector3? FindBooleanMirroredISectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
+    private static IfcVector3? FindBooleanMirroredSectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
     {
-        if (ctx.BooleanMirroredISectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
+        if (ctx.BooleanMirroredSectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
         if (active.Contains(item.Id))
             throw new InvalidDataException($"Boolean operand cycle at #{item.Id}.");
         if (active.Count >= MaxBooleanDepth)
             throw new InvalidDataException($"Boolean operands at #{item.Id} exceed the depth limit ({MaxBooleanDepth}).");
         active.Add(item.Id);
-        var origin = ReadOrigin(1) ?? ReadOrigin(2);
-        active.Remove(item.Id);
-        return ctx.BooleanMirroredISectionOrigins[item.Id] = origin;
-
-        IfcVector3? ReadOrigin(int index)
+        var origin = ReadOrigin(1);
+        if (origin is null && ReadOrigin(2) is { } cutterOrigin)
         {
-            var step = ctx.Step;
-            if (step.Find(item.GetRef(index)) is not { } operand) return null;
-            if (IsBooleanEntity(operand)) return FindBooleanMirroredISectionOrigin(ctx, operand, active);
-            if (!IsMirroredISectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
-                ReadMirroredISectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
-                ReadMirroredLocalSection(ctx, step.Find(operand.GetRef(0))!) is not { } section)
-                return null;
-            var centre = position.Apply(section.Frame.Origin);
-            return double.IsFinite(centre.X) && double.IsFinite(centre.Y) && double.IsFinite(centre.Z) ? centre : null;
+            // An overlapping cutter needs its local datum as much as the host does. Only
+            // exclude it from datum selection if source bounds prove it cannot affect the host.
+            if (string.Equals(item.GetRaw(0), ".DIFFERENCE.", StringComparison.OrdinalIgnoreCase) &&
+                AreSeparated(ReadBooleanSourceBounds(ctx, item.GetRef(1), []),
+                    ReadBooleanSourceBounds(ctx, item.GetRef(2), []), IfcVector3.Zero))
+                ctx.DisjointBooleanDifferences.Add(item.Id);
+            else
+                origin = cutterOrigin;
         }
+        active.Remove(item.Id);
+        return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
+
+        IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
+            : IsBooleanEntity(operand) ? FindBooleanMirroredSectionOrigin(ctx, operand, active)
+            : ReadMirroredSectionOrigin(ctx, operand);
     }
+
+    private static IfcVector3? ReadMirroredSectionOrigin(GeometryReadContext ctx, StepEntity operand)
+    {
+        var step = ctx.Step;
+        if (!UsesComposedMirroredSectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
+            ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
+            ReadMirroredLocalSection(ctx, step.Find(operand.GetRef(0))!) is not { } section)
+            return null;
+        var centre = position.Apply(section.Frame.Origin);
+        return double.IsFinite(AbsMax(centre)) ? centre : null;
+    }
+
+    private static IfcBoundingBox ReadBooleanSourceBounds(GeometryReadContext ctx, int? id, HashSet<int> active)
+    {
+        if (ctx.Step.Find(id) is not { } item) return IfcBoundingBox.Empty;
+        if (ctx.BooleanSourceBounds.TryGetValue(item.Id, out var cached)) return cached;
+        IfcBoundingBox bounds;
+        if (IsBooleanEntity(item))
+        {
+            if (active.Count >= MaxBooleanDepth || !active.Add(item.Id))
+                return IfcBoundingBox.Empty; // The operand reader reports invalid trees.
+            ctx.ChargeBooleanNode(item.Id);
+            var first = ReadBooleanSourceBounds(ctx, item.GetRef(1), active);
+            bounds = item.GetRaw(0)?.ToUpperInvariant() switch
+            {
+                ".DIFFERENCE." => first,
+                ".INTERSECTION." => first.IsEmpty ? ReadBooleanSourceBounds(ctx, item.GetRef(2), active) : first,
+                ".UNION." => EncloseBoth(first, ReadBooleanSourceBounds(ctx, item.GetRef(2), active)),
+                _ => IfcBoundingBox.Empty,
+            };
+            active.Remove(item.Id);
+        }
+        else
+        {
+            // Probe each source at most once and retain only its bounds. Mesh a mirrored
+            // section near its own datum so the proof does not depend on rounded corners.
+            var anchor = ReadMirroredSectionOrigin(ctx, item) ?? IfcVector3.Zero;
+            var path = new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null);
+            bool incomplete = false;
+            var operand = ReadBooleanOperand(ctx, item, path, IfcTransform.Translation(-anchor),
+                keepRevolvedMesh: false, ref incomplete);
+            bounds = operand.Bounds;
+            if (incomplete || path.PlacementRejections != 0 || bounds.IsEmpty)
+                bounds = IfcBoundingBox.Empty;
+            else
+            {
+                double scale = Math.Max(AbsMax(anchor), Math.Max(AbsMax(bounds.Min), AbsMax(bounds.Max)));
+                if (item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase))
+                    scale = Math.Max(scale, AbsMax(ParseAxis2Placement(ctx.Step, item.GetRef(1)).Origin));
+                double margin = Math.ScaleB(Math.Max(scale, 1.0), -48);
+                var padding = new IfcVector3(margin, margin, margin);
+                bounds = new(bounds.Min + anchor - padding, bounds.Max + anchor + padding);
+            }
+        }
+        return ctx.BooleanSourceBounds[item.Id] = bounds;
+    }
+
+    private static bool BooleanOperandsAreSeparated(IfcBooleanResult result, IfcTransform? rebase)
+    {
+        if (rebase is not { } translation ||
+            !TryGetBooleanOperandBounds(result, first: true, out var firstBox) ||
+            !TryGetBooleanOperandBounds(result, first: false, out var secondBox))
+            return false;
+
+        return AreSeparated(firstBox, secondBox, translation.Origin);
+    }
+
+    private static bool AreSeparated(IfcBoundingBox firstBox, IfcBoundingBox secondBox, IfcVector3 shift)
+    {
+        if (firstBox.IsEmpty || secondBox.IsEmpty) return false;
+        // Allow for roundoff before treating the operands as provably disjoint.
+        double largest = Math.Max(
+            Math.Max(AbsMax(firstBox.Min), AbsMax(firstBox.Max)),
+            Math.Max(Math.Max(AbsMax(secondBox.Min), AbsMax(secondBox.Max)), AbsMax(shift)));
+        if (!double.IsFinite(largest)) return false;
+        double margin = Math.ScaleB(Math.Max(largest, 1.0), -50);
+        return firstBox.Max.X + margin < secondBox.Min.X || secondBox.Max.X + margin < firstBox.Min.X
+            || firstBox.Max.Y + margin < secondBox.Min.Y || secondBox.Max.Y + margin < firstBox.Min.Y
+            || firstBox.Max.Z + margin < secondBox.Min.Z || secondBox.Max.Z + margin < firstBox.Min.Z;
+    }
+
+    private static double AbsMax(IfcVector3 value) =>
+        Math.Max(Math.Abs(value.X), Math.Max(Math.Abs(value.Y), Math.Abs(value.Z)));
+
+    private static bool TryGetBooleanOperandBounds(IfcBooleanResult result, bool first, out IfcBoundingBox bounds)
+    {
+        if (first)
+        {
+            if (result.FirstBoolean is { } child) return TryGetBooleanResultBounds(child, out bounds);
+            bounds = result.FirstBounds;
+            if (bounds.IsEmpty && (result.FirstEvaluationMesh ?? result.FirstMesh) is { } mesh)
+                bounds = mesh.BoundingBox;
+        }
+        else
+        {
+            if (result.SecondBoolean is { } child) return TryGetBooleanResultBounds(child, out bounds);
+            bounds = result.SecondBounds;
+            if (bounds.IsEmpty && (result.SecondEvaluationMesh ?? result.SecondMesh) is { } mesh)
+                bounds = mesh.BoundingBox;
+        }
+        return !bounds.IsEmpty;
+    }
+
+    // Conservative bounds of a Boolean subtree as an operand: a difference is within its first
+    // operand, an intersection within either operand, and a union within both.
+    private static bool TryGetBooleanResultBounds(IfcBooleanResult result, out IfcBoundingBox bounds)
+    {
+        bool hasFirst = TryGetBooleanOperandBounds(result, first: true, out var first);
+        if (result.Operator == IfcBooleanOperator.Difference)
+        {
+            bounds = first;
+            return hasFirst;
+        }
+        bool hasSecond = TryGetBooleanOperandBounds(result, first: false, out var second);
+        if (result.Operator == IfcBooleanOperator.Intersection)
+        {
+            if (hasFirst) { bounds = first; return true; }
+            bounds = second;
+            return hasSecond;
+        }
+        bounds = EncloseBoth(first, second);
+        return hasFirst && hasSecond;
+    }
+
+    private static IfcBoundingBox EncloseBoth(IfcBoundingBox first, IfcBoundingBox second) =>
+        first.IsEmpty || second.IsEmpty ? IfcBoundingBox.Empty : new(
+            new(Math.Min(first.Min.X, second.Min.X), Math.Min(first.Min.Y, second.Min.Y), Math.Min(first.Min.Z, second.Min.Z)),
+            new(Math.Max(first.Max.X, second.Max.X), Math.Max(first.Max.Y, second.Max.Y), Math.Max(first.Max.Z, second.Max.Z)));
 
     private readonly record struct BooleanRebase(IfcTransform Translation, GeometryPlacementPath Remaining);
 
@@ -45,14 +175,19 @@ public sealed partial class IfcModel
         return new(IfcTransform.Translation(-anchor), new GeometryPlacementPath(remaining, IfcTransform.Identity, null));
     }
 
-    private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh) ReadBooleanOperand(
+    private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh, IfcMesh? EvaluationMesh, IfcBoundingBox Bounds) ReadBooleanOperand(
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete)
     {
-        var composed = rebase is { } translation && IsMirroredISectionExtrusion(ctx.Step, item)
+        var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
-        var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved, rebase, path, composed);
+        Action? reportPrecisionLoss = rebase is { IsExactIdentity: false }
+            ? () => path.RejectPlacedOperand(item.Id, "rebased Boolean") : null;
+        var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved,
+            rebase, path, composed, reportPrecisionLoss);
+        var bounds = swept?.BoundingBox ?? IfcBoundingBox.Empty;
         IfcMesh? mesh = null;
+        bool validateVolume = swept is not null;
         if (extruded is null && (revolved is null || keepRevolvedMesh))
         {
             mesh = swept;
@@ -61,8 +196,37 @@ public sealed partial class IfcModel
                 // These readers produce a mesh in the original representation frame.
                 var meshPath = rebase is { } offset && !offset.IsExactIdentity
                     ? new GeometryPlacementPath(offset, IfcTransform.Identity, path) : path;
-                mesh = ParseMeshEntity(ctx, item, "Mesh", meshPath, ref incomplete);
-                if (mesh is not null && rebase is { } placement) mesh = placement.ApplyTo(mesh);
+                // Keep a disk's valid source mesh until its bounds are available. Like
+                // other mesh operands, validate the temporary translation below.
+                bool sweptDisk = IsSweptDiskEntity(item);
+                mesh = rebase is not null && sweptDisk
+                    ? ParseSweptDisk(ctx, item, "Mesh", meshPath, validateEnclosing: false)
+                    : ParseMeshEntity(ctx, item, "Mesh", meshPath, ref incomplete);
+                if (rebase is { } placement)
+                {
+                    if (meshPath != path && meshPath.PlacementRejections != 0)
+                    {
+                        var (id, kind) = meshPath.LastPlacementRejection;
+                        path.RejectPlacedOperand(id, kind);
+                    }
+                    if (mesh is not null)
+                    {
+                        // Preserve existing handling of open surface operands. Only require
+                        // finite nonzero volume when the unre-based mesh had it.
+                        validateVolume = sweptDisk || SweepSurvivesPlacement(mesh, null);
+                        var sourceBounds = mesh.BoundingBox;
+                        if (!sourceBounds.IsEmpty)
+                            bounds = new(placement.Apply(sourceBounds.Min), placement.Apply(sourceBounds.Max));
+                        var placed = placement.ApplyTo(mesh);
+                        if (validateVolume && !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i], origin: placement.Origin))
+                        {
+                            ctx.ChargeVertices(placed.Vertices.Count);
+                            path.RejectPlacedOperand(item.Id, "rebased Boolean");
+                            return (null, null, placed, null, bounds);
+                        }
+                        mesh = placed;
+                    }
+                }
             }
         }
 
@@ -77,6 +241,30 @@ public sealed partial class IfcModel
             }
         }
         if (!IsSweptDiskEntity(item)) ctx.ChargeVertices((swept ?? mesh)?.Vertices.Count ?? 0);
-        return (extruded, revolved, mesh);
+        IfcMesh? evaluationMesh = null;
+        if (rebase is not null && validateVolume)
+        {
+            // The mesh was already built (and charged) by the swept-solid reader.
+            // Use that exact mesh for evaluation, not a second parametric tessellation.
+            var evaluated = mesh ?? swept;
+            if (evaluated is not null)
+            {
+                bounds = evaluated.BoundingBox;
+                if (!SweepSurvivesPlacement(evaluated, path))
+                {
+                    path.RejectPlacedOperand(item.Id, "rebased Boolean");
+                    if (mesh is null) evaluationMesh = evaluated;
+                    return (extruded, revolved, mesh, evaluationMesh, bounds);
+                }
+            }
+            if (mesh is null) evaluationMesh = evaluated;
+        }
+        if (bounds.IsEmpty)
+        {
+            if (mesh is { } placedMesh) bounds = placedMesh.BoundingBox;
+            else if (swept is { } sweptMesh) bounds = sweptMesh.BoundingBox;
+            else if (evaluationMesh is { } evalMesh) bounds = evalMesh.BoundingBox;
+        }
+        return (extruded, revolved, mesh, evaluationMesh, bounds);
     }
 }

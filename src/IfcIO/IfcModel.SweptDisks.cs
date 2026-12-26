@@ -10,7 +10,8 @@ public sealed partial class IfcModel
     private static bool IsSweptDiskEntity(StepEntity item) =>
         IsEntity(item, "IFCSWEPTDISKSOLID") || IsEntity(item, "IFCSWEPTDISKSOLIDPOLYGONAL");
 
-    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName, GeometryPlacementPath placementPath)
+    private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName,
+        GeometryPlacementPath placementPath, bool validateEnclosing = true)
     {
         // Cache only the source mesh, even when the first mapped instance collapses.
         // The full map result and its diagnostics still depend on each placement path.
@@ -26,7 +27,7 @@ public sealed partial class IfcModel
         }
 
         placementPath.MarkInstanceDependent();
-        if (!SweepSurvivesPlacement(mesh, placementPath))
+        if (!SweepSurvivesPlacement(mesh, validateEnclosing ? placementPath : null))
         {
             // Failed instances still do placement work but never reach the mapped-output charge.
             if (reusedSource) ctx.ChargeVertices(mesh.Vertices.Count);

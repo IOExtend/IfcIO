@@ -43,6 +43,10 @@ public sealed partial class IfcModel
         IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile) ||
         IsMirroredISectionDefinition(step, profile);
 
+    private static bool UsesComposedMirroredSectionFrame(StepFile step, StepEntity profile) =>
+        IsMirroredISectionDefinition(step, profile) ||
+        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(7) is > 0);
+
     private static (IfcVector3[] Outer, IfcTransform Frame, IfcBoundingBox? RoundedBounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
@@ -104,17 +108,28 @@ public sealed partial class IfcModel
         }
         else if (parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            // A sharp T-section is centred on its bounding box, with the flange at +Y.
+            // A T-section is centred on its bounding box, with the flange at +Y.
             double width = parent.GetReal(4) ?? double.NaN;
             double flange = parent.GetReal(6) ?? double.NaN;
-            if (parent.Arguments.Count != 12 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+            if (parent.Arguments.Count != 12 || !IsZeroOrOmitted(8) ||
                 !IsZeroOrOmitted(9) || !IsZeroOrOmitted(10) || !IsZeroOrOmitted(11) ||
                 !double.IsFinite(width) || width <= thickness ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= depth)
                 return null;
-            var section = new IfcTShapeProfileDef(depth, width, thickness, flange);
-            outer = section.GetUnplacedBoundaryPoints(16).ToArray();
-            if (outer.Length != 8) return null;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            var section = new IfcTShapeProfileDef(depth, width, thickness, flange) { FilletRadius = radius };
+            if (!section.HasValidFillet) return null;
+            outer = section.GetUnplacedBoundaryPoints(128).ToArray();
+            if (radius is > 0)
+            {
+                // Each quarter arc contributes 32 chords. Only tangent endpoints shared
+                // with the flange edge or web tip may be removed; never flatten a fillet.
+                if (section.EffectiveFilletRadius <= 0) return null;
+                int expected = 72 - ((section.FilletTangentMask & 1) != 0 ? 2 : 0)
+                    - ((section.FilletTangentMask & 2) != 0 ? 2 : 0);
+                if (outer.Length != expected) return null;
+            }
+            else if (outer.Length != 8) return null;
         }
         else if (parent.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
@@ -188,7 +203,7 @@ public sealed partial class IfcModel
     private static IfcArbitraryClosedProfileDef? ParseDerivedOrMirroredProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
-        if (IsMirroredLocalSectionDefinition(ctx.Step, derived) && !IsMirroredISectionDefinition(ctx.Step, derived))
+        if (IsMirroredLocalSectionDefinition(ctx.Step, derived) && !UsesComposedMirroredSectionFrame(ctx.Step, derived))
         {
             if (ReadMirroredLocalSection(ctx, derived) is not { } section ||
                 PlaceMirroredRing(section.Outer, section.Frame) is not { } placed ||

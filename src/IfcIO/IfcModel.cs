@@ -3088,6 +3088,8 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcMesh> MappedSweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
+        public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];
+        public HashSet<int> DisjointBooleanDifferences { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
@@ -3142,7 +3144,7 @@ public sealed partial class IfcModel
 
     /// <summary>Parametric form of the first body item, with a residual placement for a rebased Boolean.</summary>
     private readonly record struct ParametricBody(IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved,
-        IfcBooleanResult? Boolean, IfcTransform? BooleanPlacement = null);
+        IfcBooleanResult? Boolean, IfcTransform? BooleanPlacement = null, bool WriteBooleanAsMesh = false);
 
     /// <summary>
     /// Reads the product shape into one world-space mesh (all items of the body representation merged).
@@ -3221,7 +3223,7 @@ public sealed partial class IfcModel
         if ((selected ?? incompleteBody) is not { } chosen) return null;
         if (elementLog is not null) elementLog.ImportedItems += (selectedLog ?? incompleteBodyLog)?.ImportedItems ?? 0;
         material = chosen.Material;
-        booleanResult = chosen.Parametric?.Boolean;
+        booleanResult = chosen.Parametric?.Boolean is { HasReducedOperands: false } completeBoolean ? completeBoolean : null;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
@@ -3330,7 +3332,7 @@ public sealed partial class IfcModel
             // when its transformed mesh is consumed by the enclosing representation.
             if (!reusedStaticItem && itemParametric?.Boolean is null && !IsSweptDiskEntity(itemEnt))
                 ctx.ChargeVertices(mesh.Vertices.Count);
-            hasBoolean |= itemParametric?.Boolean is not null;
+            hasBoolean |= itemParametric is { Boolean: not null, WriteBooleanAsMesh: false };
             parametric = parts.Count == 0 ? itemParametric : null;
             parts.Add((mesh, placed));
             inWorldFrame |= placed;
@@ -3353,8 +3355,9 @@ public sealed partial class IfcModel
 
         static bool HasBooleanBase(IfcBooleanResult result)
         {
-            while (result.FirstBoolean is { } child) result = child;
-            return result.FirstMesh is { TriangleCount: > 0 } || result.FirstSolid is not null || result.FirstRevolved is not null;
+            while (!result.SeparatedAfterPlacementRejection && result.FirstBoolean is { } child) result = child;
+            return result.SeparatedAfterPlacementRejection || result.FirstMesh is { TriangleCount: > 0 }
+                || result.FirstSolid is not null || result.FirstRevolved is not null;
         }
     }
 
@@ -3447,7 +3450,12 @@ public sealed partial class IfcModel
             }
             if (itemEnt.GetRef(1) is int firstOperand)
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
-            var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
+            bool unevaluated = false;
+            var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning =>
+            {
+                unevaluated = true;
+                ctx.BooleanWarnings.Add(warning);
+            });
             var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
             // Boolean tessellation can introduce tiny edges at cut/facet intersections.
             // Their relative roundoff at site coordinates is not evidence of a lost solid.
@@ -3455,7 +3463,10 @@ public sealed partial class IfcModel
                 !SweepSurvivesPlacement(placedBoolean, null))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
             inWorldFrame = rebase is not null;
-            parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin);
+            // A removed operand may not be representable in the written IFC. Keep normal
+            // Boolean trees parametric, but write the evaluated mesh for a reduced tree.
+            parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
+                WriteBooleanAsMesh: boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands());
             return placedBoolean;
         }
 
@@ -4010,14 +4021,13 @@ public sealed partial class IfcModel
         int? secondOpId = itemEnt.GetRef(2);
 
         var boolResult = new IfcBooleanResult { Operator = op, SourceId = itemEnt.Id };
+        int rejectionsBefore = placementPath.PlacementRejections;
+        var lastBefore = placementPath.LastPlacementRejection;
         bool firstRejected = false;
         bool secondRejected = false;
-        int secondRejectionsBefore = 0;
-        (int Id, string Kind) secondLastBefore = default;
 
         if (step.Find(firstOpId) is { } firstEnt)
         {
-            int rejectionsBefore = placementPath.PlacementRejections;
             if (IsBooleanEntity(firstEnt))
             {
                 boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, placementPath, rebase, ref incomplete);
@@ -4032,8 +4042,7 @@ public sealed partial class IfcModel
 
         if (step.Find(secondOpId) is { } secondEnt)
         {
-            secondRejectionsBefore = placementPath.PlacementRejections;
-            secondLastBefore = placementPath.LastPlacementRejection;
+            int secondRejectionsBefore = placementPath.PlacementRejections;
             if (IsBooleanEntity(secondEnt))
             {
                 boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, rebase, ref incomplete);
@@ -4059,13 +4068,21 @@ public sealed partial class IfcModel
             secondRejected = placementPath.PlacementRejections != secondRejectionsBefore;
         }
 
-        if (secondRejected && !firstRejected && op == IfcBooleanOperator.Difference &&
-            rebase is { IsExactIdentity: false } &&
-            BooleanOperandsAreSeparated(boolResult, rebase))
+        bool irrelevantRejection = op switch
         {
-            // A cutter that is provably disjoint from the host does not contribute to a difference.
-            // Only the host result matters, so do not reject it for the cutter's temporary datum.
-            placementPath.RestorePlacementRejections(secondRejectionsBefore, secondLastBefore);
+            IfcBooleanOperator.Difference => secondRejected && !firstRejected,
+            IfcBooleanOperator.Intersection => firstRejected || secondRejected,
+            _ => false,
+        };
+        if (irrelevantRejection && (ctx.DisjointBooleanDifferences.Contains(itemEnt.Id) ||
+            (rebase is { IsExactIdentity: false } && BooleanOperandsAreSeparated(boolResult, rebase))))
+        {
+            // A disjoint difference is its host; a disjoint intersection is empty. The
+            // rejected geometry contributes to neither, even inside a larger Boolean.
+            placementPath.RestorePlacementRejections(rejectionsBefore, lastBefore);
+            boolResult.SeparatedAfterPlacementRejection = true;
+            active.Remove(itemEnt.Id);
+            return boolResult;
         }
 
         if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)

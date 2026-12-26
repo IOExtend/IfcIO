@@ -106,6 +106,19 @@ public sealed class IfcBooleanResult
     // operand is rejected so that a rejected disjoint cutter can be proven not to affect the result.
     internal IfcBoundingBox FirstBounds { get; set; } = IfcBoundingBox.Empty;
     internal IfcBoundingBox SecondBounds { get; set; } = IfcBoundingBox.Empty;
+    // Import proved that the operands are separated even though one failed placement.
+    internal bool SeparatedAfterPlacementRejection { get; set; }
+    internal bool HasReducedOperands => SeparatedAfterPlacementRejection ||
+        FirstBoolean?.HasReducedOperands == true || SecondBoolean?.HasReducedOperands == true;
+    internal bool HasRequiredOperands()
+    {
+        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection) return true;
+        bool hasFirst = FirstBoolean?.HasRequiredOperands() ??
+            (FirstMesh is not null || FirstSolid is not null || FirstRevolved is not null);
+        return hasFirst && (SeparatedAfterPlacementRejection || (SecondBoolean?.HasRequiredOperands() ??
+            (SecondMesh is not null || SecondSolid is not null || SecondRevolved is not null ||
+             SecondHalfSpace is not null || SecondBoundedHalfSpace is not null)));
+    }
 
     /// <summary>
     /// True if this represents an IFCBOOLEANCLIPPINGRESULT (difference with a half-space solid).
@@ -155,6 +168,8 @@ public sealed class IfcBooleanResult
         var secondEvaluation = SecondEvaluationMesh;
         FirstEvaluationMesh = null;
         SecondEvaluationMesh = null;
+        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
+            return IfcMesh.Create(0, meshName, [], []);
         var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
             ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
         if (baseMesh is null)
@@ -162,6 +177,8 @@ public sealed class IfcBooleanResult
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
         }
 
+        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Difference)
+            return baseMesh;
         string label = SourceId is int id ? $"Boolean #{id}" : "Boolean";
         var halfSpace = SecondHalfSpace ?? SecondBoundedHalfSpace?.HalfSpace;
         if (halfSpace is not null)

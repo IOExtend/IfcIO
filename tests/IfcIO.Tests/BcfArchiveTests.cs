@@ -69,7 +69,7 @@ public class BcfArchiveTests
         var archive = new BcfArchive("Dates");
         var topic = archive.AddTopic("Offset dates", "Written by a tool in UTC+3", "Issue", "Normal");
         topic.CreationDate = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.FromHours(3));
-        topic.DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.FromHours(-5));
+        topic.DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, 125, TimeSpan.FromHours(-5));
         topic.AddComment("Check on site.", "Site Lead");
         topic.Comments[0].Date = new DateTimeOffset(2026, 12, 26, 9, 15, 0, TimeSpan.FromHours(1));
 
@@ -79,7 +79,62 @@ public class BcfArchiveTests
         var loaded = Assert.Single(BcfArchive.Open(ms).Topics);
 
         Assert.Equal(new DateTimeOffset(2026, 12, 25, 7, 0, 0, TimeSpan.Zero), loaded.CreationDate);
-        Assert.Equal(new DateTimeOffset(2026, 12, 31, 23, 30, 0, TimeSpan.Zero), loaded.DueDate);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 23, 30, 0, 125, TimeSpan.Zero), loaded.DueDate);
         Assert.Equal(new DateTimeOffset(2026, 12, 26, 8, 15, 0, TimeSpan.Zero), Assert.Single(loaded.Comments).Date);
+    }
+
+    [Fact]
+    public void BcfArchive_WritesTopicFieldsInBcf21OrderAndWholeSecondsWithoutAFraction()
+    {
+        var archive = new BcfArchive("Order");
+        var topic = archive.AddTopic("Ordered", "Has a description", "Issue", "Normal");
+        topic.CreationDate = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
+        topic.AssignedTo = "Site Lead";
+        topic.DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        string markup = ReadMarkup(archive);
+
+        int creation = markup.IndexOf("<CreationDate>2026-12-25T10:00:00Z</CreationDate>", StringComparison.Ordinal);
+        int due = markup.IndexOf("<DueDate>2026-12-31T18:30:00Z</DueDate>", StringComparison.Ordinal);
+        int assigned = markup.IndexOf("<AssignedTo>", StringComparison.Ordinal);
+        int description = markup.IndexOf("<Description>", StringComparison.Ordinal);
+        Assert.True(creation >= 0 && due > creation && assigned > due && description > assigned, markup);
+    }
+
+    [Theory]
+    [InlineData("18:30:00")]
+    [InlineData("2026-12-31")]
+    [InlineData("31/12/2026 18:30")]
+    public void BcfArchive_Open_LeavesAnIncompleteDueDateUnset(string dueDate)
+    {
+        var archive = new BcfArchive("Incomplete");
+        var topic = archive.AddTopic("Due", "Time only", "Issue", "Normal");
+        topic.DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        using var edited = new MemoryStream();
+        archive.Save(edited);
+        using (var zip = new System.IO.Compression.ZipArchive(edited, System.IO.Compression.ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = zip.Entries.Single(e => e.Name == "markup.bcf");
+            string markup;
+            using (var reader = new StreamReader(entry.Open())) markup = reader.ReadToEnd();
+            markup = markup.Replace("<DueDate>2026-12-31T18:30:00Z</DueDate>", $"<DueDate>{dueDate}</DueDate>", StringComparison.Ordinal);
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(entry.FullName).Open());
+            writer.Write(markup);
+        }
+        edited.Position = 0;
+
+        Assert.Null(Assert.Single(BcfArchive.Open(edited).Topics).DueDate);
+    }
+
+    private static string ReadMarkup(BcfArchive archive)
+    {
+        using var ms = new MemoryStream();
+        archive.Save(ms);
+        ms.Position = 0;
+        using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
+        using var reader = new StreamReader(zip.Entries.Single(e => e.Name == "markup.bcf").Open());
+        return reader.ReadToEnd();
     }
 }

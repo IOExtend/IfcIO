@@ -152,11 +152,11 @@ public static class BcfZipExporter
                 AssignedTo = topicElem.ChildValue("AssignedTo"),
             };
 
-            if (DateTimeOffset.TryParse(topicElem.ChildValue("CreationDate"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var cDate))
+            if (TryParseBcfDate(topicElem.ChildValue("CreationDate"), out var cDate))
             {
                 topic.CreationDate = cDate;
             }
-            if (DateTimeOffset.TryParse(topicElem.ChildValue("DueDate"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dueDate))
+            if (TryParseBcfDate(topicElem.ChildValue("DueDate"), out var dueDate))
             {
                 topic.DueDate = dueDate;
             }
@@ -174,7 +174,7 @@ public static class BcfZipExporter
                     Author = cElem.ChildValue("Author") ?? string.Empty,
                     Comment = cElem.ChildValue("Comment") ?? string.Empty,
                 };
-                if (DateTimeOffset.TryParse(cElem.ChildValue("Date"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
+                if (TryParseBcfDate(cElem.ChildValue("Date"), out var dt))
                 {
                     comment.Date = dt;
                 }
@@ -235,11 +235,13 @@ public static class BcfZipExporter
 
         xml.WriteElementString("Title", topic.Title);
         if (!string.IsNullOrEmpty(topic.Priority)) xml.WriteElementString("Priority", topic.Priority);
-        if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
+        // BCF 2.1 Topic order: ... CreationDate, CreationAuthor, ModifiedDate, ModifiedAuthor, DueDate, AssignedTo,
+        // Stage, Description, ...
         xml.WriteElementString("CreationDate", BcfDate(topic.CreationDate));
         xml.WriteElementString("CreationAuthor", topic.CreationAuthor);
-        if (!string.IsNullOrEmpty(topic.AssignedTo)) xml.WriteElementString("AssignedTo", topic.AssignedTo);
         if (topic.DueDate.HasValue) xml.WriteElementString("DueDate", BcfDate(topic.DueDate.Value));
+        if (!string.IsNullOrEmpty(topic.AssignedTo)) xml.WriteElementString("AssignedTo", topic.AssignedTo);
+        if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
 
         for (int i = 0; i < topic.Viewpoints.Count; i++)
         {
@@ -449,6 +451,20 @@ public static class BcfZipExporter
 
     // "Z" in a .NET format string is a literal letter: convert to UTC first, or a date with an offset (as other tools
     // write them) would keep its local clock time under a UTC label and move by the offset on every save.
+    // Fractional seconds are kept when present; "F" drops them, and the point, when they are zero.
     private static string BcfDate(DateTimeOffset date) =>
-        date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+
+    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC).
+    // DateTimeOffset.TryParse alone accepts a bare time and fills in today's date.
+    private static bool TryParseBcfDate(string? text, out DateTimeOffset date)
+    {
+        date = default;
+        return text is not null && BcfDateText.IsMatch(text.Trim()) &&
+               DateTimeOffset.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
+        @"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 }

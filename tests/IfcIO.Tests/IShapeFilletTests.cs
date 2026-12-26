@@ -77,6 +77,44 @@ public class IShapeFilletTests
         }
     }
 
+    // Features only a few times the outline tolerance: the unmirrored composite cap needs
+    // the full chord count here.
+    [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void CompositeWithSubNanometreRootsKeepsItsCap(string schema)
+    {
+        var body = new StepBody();
+        int section = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,0.04,0.05,1.E-10,1.E-10,1.25E-10,$,$)");
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(5, 0)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{placement},2.,2.)");
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{section},#{rectangle}),$)");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#6,#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid", sweep);
+        Check(model);
+        if (schema == "IFC4")
+        {
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        static void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(56, mesh.Vertices.Count);
+            GeometryItemFile.AssertClosed(mesh);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.True(IfcVector3.Cross(b - a, c - a).Length > 0);
+            }
+            Assert.Equal(12, GeometryItemFile.SignedVolume(mesh), 8);
+        }
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(60)]

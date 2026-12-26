@@ -1025,9 +1025,12 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
     // A fillet within the outline's length tolerance would collapse to a
     // single off-web point instead of an exact sharp corner.
     internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments) =>
-        GetCompositeBoundaryPoints(segments, out _);
+        EffectiveFilletRadius <= LengthTolerance
+            ? GetSharpBoundaryPoints()
+            : BuildBoundary(segments, exactTangents: true);
 
-    internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments, out bool rootsPreserved)
+    // A mirrored section import must keep every root fillet, so it samples small ones adaptively.
+    internal IReadOnlyList<IfcVector3> GetMirroredBoundaryPoints(int segments, out bool rootsPreserved)
     {
         if (EffectiveFilletRadius <= LengthTolerance)
         {

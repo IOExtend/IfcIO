@@ -110,7 +110,7 @@ public sealed partial class IfcModel
                 r - Math.Min(flangeClearance, webClearance) > radiusRoundoff))
                 return null;
             var section = new IfcIShapeProfileDef(width, overallDepth, thickness, flange, radius);
-            outer = section.GetCompositeBoundaryPoints(128, out bool rootsPreserved).ToArray();
+            outer = section.GetMirroredBoundaryPoints(128, out bool rootsPreserved).ToArray();
             if (radius is > 0)
             {
                 // Keep at least one interior sample on each root fillet; tangent endpoints

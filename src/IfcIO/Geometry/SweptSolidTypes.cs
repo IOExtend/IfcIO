@@ -1025,14 +1025,37 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
     // A fillet within the outline's length tolerance would collapse to a
     // single off-web point instead of an exact sharp corner.
     internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments) =>
-        EffectiveFilletRadius <= LengthTolerance
-            ? GetSharpBoundaryPoints()
-            : BuildBoundary(segments, exactTangents: true);
+        GetCompositeBoundaryPoints(segments, out _);
 
-    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents)
+    internal IReadOnlyList<IfcVector3> GetCompositeBoundaryPoints(int segments, out bool rootsPreserved)
+    {
+        if (EffectiveFilletRadius <= LengthTolerance)
+        {
+            rootsPreserved = false;
+            return GetSharpBoundaryPoints();
+        }
+
+        // Reduce the chord count for small fillets so the arc sagitta stays within
+        // the outline tolerance instead of merging its oversampled points.
+        int maxPerCorner = (Math.Clamp(segments, 8, 1024) + 3) / 4;
+        int perCorner = 2;
+        while (perCorner < maxPerCorner &&
+            EffectiveFilletRadius * (1 - Math.Cos(Math.PI / (4.0 * perCorner))) > LengthTolerance)
+            perCorner = Math.Min(perCorner * 2, maxPerCorner);
+        return BuildBoundary(4 * perCorner, exactTangents: true, out rootsPreserved);
+    }
+
+    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents) =>
+        BuildBoundary(segments, exactTangents, out _);
+
+    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents, out bool rootsPreserved)
     {
         double r = EffectiveFilletRadius;
-        if (r <= 0) return GetSharpBoundaryPoints();
+        if (r <= 0)
+        {
+            rootsPreserved = false;
+            return GetSharpBoundaryPoints();
+        }
 
         double hB = OverallWidth * 0.5;
         double hH = OverallDepth * 0.5;
@@ -1044,14 +1067,16 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         double tolerance = LengthTolerance;
         double lastX = double.NaN, lastY = double.NaN;
         var points = new List<IfcVector3>(12 + 4 * perCorner);
-        void Add(double x, double y)
+        var sampledRoots = new bool[4];
+        bool Add(double x, double y)
         {
             // At the maximum radius a straight side shrinks to zero, up to rounding.
-            if (Math.Abs(x - lastX) <= tolerance && Math.Abs(y - lastY) <= tolerance) return;
+            if (Math.Abs(x - lastX) <= tolerance && Math.Abs(y - lastY) <= tolerance) return false;
             var point = new IfcVector3(px + x, py + y, 0);
-            if (points.Count > 0 && point == points[^1]) return;
+            if (points.Count > 0 && point == points[^1]) return false;
             points.Add(point);
             (lastX, lastY) = (x, y);
+            return true;
         }
         void Fillet(double cx, double cy, int startQuarter)
         {
@@ -1065,7 +1090,7 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
                     if (quadrant is 0 or 2) x = quadrant == 0 ? -hTw : hTw;
                     else y = quadrant == 1 ? innerY : -innerY;
                 }
-                Add(x, y);
+                if (Add(x, y) && i > 0 && i < perCorner) sampledRoots[startQuarter] = true;
             }
         }
 
@@ -1082,6 +1107,7 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         Fillet(-hTw - r, -innerY + r, 3);
         Fillet(-hTw - r, innerY - r, 0);
         Add(-hB, innerY);
+        rootsPreserved = sampledRoots[0] && sampledRoots[1] && sampledRoots[2] && sampledRoots[3];
         return points;
     }
 

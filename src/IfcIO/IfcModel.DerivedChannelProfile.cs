@@ -110,17 +110,12 @@ public sealed partial class IfcModel
                 r - Math.Min(flangeClearance, webClearance) > radiusRoundoff))
                 return null;
             var section = new IfcIShapeProfileDef(width, overallDepth, thickness, flange, radius);
-            outer = section.GetCompositeBoundaryPoints(128).ToArray();
+            outer = section.GetCompositeBoundaryPoints(128, out bool rootsPreserved).ToArray();
             if (radius is > 0)
             {
-                // Preserve all four sampled roots, allowing only the tangent endpoints
-                // shared with flange tips or the opposite root. Reject unresolved fillets.
-                double effectiveRadius = section.EffectiveFilletRadius;
-                double tolerance = 1e-9 * Math.Max(width, overallDepth);
-                int expected = 140
-                    - (Math.Abs(flangeClearance - effectiveRadius) <= tolerance ? 4 : 0)
-                    - (2 * Math.Abs(webClearance - effectiveRadius) <= tolerance ? 2 : 0);
-                if (effectiveRadius <= tolerance || outer.Length != expected) return null;
+                // Keep at least one interior sample on each root fillet; tangent endpoints
+                // may still merge with the adjacent edge or the opposite root.
+                if (!rootsPreserved) return null;
             }
             else if (outer.Length != 12) return null;
         }

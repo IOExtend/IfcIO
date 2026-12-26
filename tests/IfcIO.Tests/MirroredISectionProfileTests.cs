@@ -85,6 +85,64 @@ public class MirroredISectionProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    [InlineData("IFC4X3_ADD2", true)]
+    public void Import_RoundedISectionNearFlangeTangencyUsesSampledEndpoints(string schema, bool composite)
+    {
+        const double width = 0.04, depth = 0.05, web = 0.01, flange = 0.001;
+        const double radius = 0.01499999995;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4") Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(280 + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = 2 * flange * width + web * (depth - 2 * flange)
+                + 4 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    [InlineData("IFC4X3_ADD2", true)]
+    public void Import_RoundedISectionWithSmallFilletAdaptsItsChordCount(string schema, bool composite)
+    {
+        const double width = 0.3, depth = 0.4, web = 0.005, flange = 0.008;
+        const double radius = 1.0E-08;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4") Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(56 + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = 2 * flange * width + web * (depth - 2 * flange)
+                + 4 * radius * radius * (1 - 2 * Math.Sin(Math.PI / 8));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
     [Fact]
     public void Import_OmittedPositionUsesBoundingCentre()
     {

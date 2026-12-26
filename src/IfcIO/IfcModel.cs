@@ -3409,8 +3409,21 @@ public sealed partial class IfcModel
                 !HasValidCompositePlacement(step, ent, 1, dimensions: 3, allowOmitted: true) ||
                 ReadCompositeDirection(step, ent.GetRef(2), dimensions: 3) is not { } mirrorDirection || mirrorDirection.Z == 0)
                 return null;
-            profileRotation = IfcTransform.Identity;
-            profile = ParseDerivedOrMirroredProfile(ctx, profileEntity!, profileEntity!.GetString(1) ?? "Profile");
+            string name = profileEntity!.GetString(1) ?? "Profile";
+            if (IsMirroredISectionDefinition(step, profileEntity))
+            {
+                if (ReadMirroredLocalSection(ctx, profileEntity) is not { } section)
+                    return null;
+                // Keep the corners local. The frame includes a reflection, so the simplified
+                // solid cannot represent it; the mesh path composes it with the actual sweep frame.
+                profile = new IfcArbitraryClosedProfileDef(section.Outer, name);
+                profileRotation = section.Frame;
+            }
+            else
+            {
+                profileRotation = IfcTransform.Identity;
+                profile = ParseDerivedOrMirroredProfile(ctx, profileEntity, name);
+            }
         }
         else
         {

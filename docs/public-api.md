@@ -64,9 +64,10 @@ IFC2x3 and IFC4 export reject invalid values.
 
 IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp U-, L-, Z-, T- or I-section parent, or a sharp or rounded lipped C-section parent, in ordinary extrusions,
 including separated children of `IfcCompositeProfileDef`. The implicit mirror follows the parent's rotation
-and translation. The single profile is retained as an equivalent closed polygon, not a new public parametric
-profile type; composite sweeps retain the mesh. A C-section with omitted radius remains sharp; explicit zero
-retains its outer bends, and fitting positive radii retain both inner and outer bends (128 chords/full turn).
+and translation. Single profiles can be retained as equivalent closed polygons, not as new public parametric
+profile types. Mirrored I-section sweeps compose the reflected parent and sweep placements before forming
+vertices and retain the resulting mesh, as do composite sweeps. A C-section with omitted radius remains sharp;
+explicit zero retains its outer bends, and fitting positive radii retain both inner and outer bends (128 chords/full turn).
 Unresolved bends, other fillets, edge radii, slopes, other parent types, nested mirrors,
 tapered sweeps and revolutions are not supported in this path. Invalid or collapsed geometry is reported as skipped.
 

@@ -43,7 +43,7 @@ public sealed partial class IfcModel
         IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile) ||
         IsMirroredISectionDefinition(step, profile);
 
-    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed, IfcBoundingBox Bounds)? ReadMirroredLocalSection(
+    private static (IfcVector3[] Outer, IfcTransform Frame, IfcBoundingBox? RoundedBounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
         var step = ctx.Step;
@@ -161,36 +161,41 @@ public sealed partial class IfcModel
             return null;
         }
 
+        if (!IsValidMirroredRing(outer))
+            return null;
         var parentFrame = ParseAxis2Placement(step, parent.GetRef(2));
         // Mirror the parent after its own placement, not at its local origin.
         var reflection = new IfcTransform(IfcVector3.UnitX * -1, IfcVector3.UnitY, IfcVector3.UnitZ, IfcVector3.Zero);
         var frame = reflection.Multiply(parentFrame);
-        var placed = outer.Select(frame.Apply).ToArray();
-        if (!ValidRing(outer) || !ValidRing(placed))
-            return null;
-
         // The full rounded outer envelope is conservative between arc samples as well.
-        var bounds = roundedWidth is double w
+        IfcBoundingBox? bounds = roundedWidth is double w
             ? RoundedRectangleBounds(frame.Origin, w, depth, roundedRadius, Math.Atan2(frame.X.Y, frame.X.X))
-            : IfcBoundingBox.FromPoints(placed);
-        return (outer, frame, placed, bounds);
+            : null;
+        return (outer, frame, bounds);
 
         bool IsZeroOrOmitted(int index) => parent.IsNullParameter(index) || parent.GetReal(index) == 0;
+    }
 
-        static bool ValidRing(IfcVector3[] ring) =>
-            ring.All(p => double.IsFinite(p.X) && double.IsFinite(p.Y)) && ring.Distinct().Count() == ring.Length;
+    private static bool IsValidMirroredRing(IfcVector3[] ring) =>
+        ring.All(p => double.IsFinite(p.X) && double.IsFinite(p.Y)) && ring.Distinct().Count() == ring.Length;
+
+    private static IfcVector3[]? PlaceMirroredRing(IfcVector3[] outer, IfcTransform frame)
+    {
+        var placed = outer.Select(frame.Apply).ToArray();
+        return IsValidMirroredRing(placed) ? placed : null;
     }
 
     private static IfcArbitraryClosedProfileDef? ParseDerivedOrMirroredProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
-        if (IsMirroredLocalSectionDefinition(ctx.Step, derived))
+        if (IsMirroredLocalSectionDefinition(ctx.Step, derived) && !IsMirroredISectionDefinition(ctx.Step, derived))
         {
             if (ReadMirroredLocalSection(ctx, derived) is not { } section ||
-                IfcArbitraryProfileDefWithVoids.TriangulateCap(section.Placed, []) is null)
+                PlaceMirroredRing(section.Outer, section.Frame) is not { } placed ||
+                IfcArbitraryProfileDefWithVoids.TriangulateCap(placed, []) is null)
                 return null;
-            Array.Reverse(section.Placed);
-            return new IfcArbitraryClosedProfileDef(section.Placed.Append(section.Placed[0]), name);
+            Array.Reverse(placed);
+            return new IfcArbitraryClosedProfileDef(placed.Append(placed[0]), name);
         }
 
         if (ReadDerivedChannel(ctx, derived) is not { } definition)

@@ -333,8 +333,21 @@ public sealed partial class IfcModel
                 // Cap the small local ring before placement. The same reflected frame
                 // supplies the section bounds and the final extruded coordinates.
                 outer = section.Outer;
-                exactBounds = section.Bounds;
                 componentTransform = transform.Multiply(section.Frame);
+                if (IsMirroredISectionDefinition(ctx.Step, child))
+                {
+                    // Test separation in profile coordinates using only the translated extents.
+                    // The sweep translation can cancel an offset that would collapse the ring here.
+                    var relativeBounds = IfcBoundingBox.FromPoints(section.Outer.Select(section.Frame.ApplyVector).ToArray());
+                    exactBounds = new IfcBoundingBox(relativeBounds.Min + section.Frame.Origin,
+                        relativeBounds.Max + section.Frame.Origin);
+                }
+                else
+                {
+                    if (PlaceMirroredRing(section.Outer, section.Frame) is not { } placed)
+                        return null;
+                    exactBounds = section.RoundedBounds ?? IfcBoundingBox.FromPoints(placed);
+                }
             }
             else if (IsDerivedOrMirroredProfileDefinition(child))
             {

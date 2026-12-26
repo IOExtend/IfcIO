@@ -62,6 +62,91 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
+    [InlineData(4503599627370496d, 1.25, false)]
+    [InlineData(4503599627370496d, 1.25, true)]
+    [InlineData(9007199254740992d, 0.5, false)]
+    [InlineData(9007199254740992d, 0.5, true)]
+    public void ImportAndReopen_PreserveWebWhenParentAndSweepOffsetsCancel(double offset, double web, bool composite)
+    {
+        var body = new StepBody();
+        string dimensions = $"8.,4.,{StepBody.Real(web)},0.5,$,$,$";
+        int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},{dimensions})");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int profile = mirrored;
+        if (composite)
+        {
+            // A separate unmirrored child at the same X exercises the separation check.
+            int otherPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-offset, 10)},$)");
+            int other = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{otherPlacement},{dimensions})");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{mirrored},#{other}),$)");
+        }
+
+        int frame = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        AssertGeometry(model);
+        AssertGeometry(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void AssertGeometry(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertBox(mesh, new(-4, -2, 0), new(4, composite ? 12 : 2, 3));
+            Assert.Equal(composite ? 48 : 24, mesh.Vertices.Count);
+            Assert.Equal((composite ? 2 : 1) * (8 + 3 * web) * 3, GeometryItemFile.SignedVolume(mesh), 9);
+            GeometryItemFile.AssertClosed(mesh);
+            foreach (double x in new[] { -web / 2, web / 2 })
+            foreach (double y in new[] { -1.5, 1.5 })
+            {
+                Assert.Contains(new IfcVector3(x, y, 0), mesh.Vertices);
+                Assert.Contains(new IfcVector3(x, y, 3), mesh.Vertices);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ImportAndReopen_ApplySmallSweepRotationToEveryCorner(bool composite)
+    {
+        const double slope = 5e-10;
+        var control = Open(0);
+        var rotated = Open(slope);
+        CompareCorners(control, rotated);
+        CompareCorners(IfcModel.Open(new StringReader(control.ToStepString())),
+            IfcModel.Open(new StringReader(rotated.ToStepString())));
+
+        IfcModel Open(double refY)
+        {
+            var body = new StepBody();
+            int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(6400000, 0)},$)");
+            int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,0.5,0.5,$,$,$)");
+            int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+            int profile = composite ? Composite(body, mirrored) : mirrored;
+            int direction = body.Direction(0, 0, 1);
+            int frame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, 0)},#{direction},#{body.Direction(1, refY, 0)})");
+            int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{direction},3.)");
+            return GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        }
+
+        static void CompareCorners(IfcModel control, IfcModel rotated)
+        {
+            Assert.Empty(control.RepresentationImportWarnings);
+            Assert.Empty(rotated.RepresentationImportWarnings);
+            var original = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(control));
+            var turned = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(rotated));
+            Assert.Equal(original.Vertices.Count, turned.Vertices.Count);
+            foreach (var p in original.Vertices)
+            {
+                // cos(theta) rounds to 1; sin(theta) rounds to the direction's slope.
+                var expected = new IfcVector3(p.X - p.Y * slope, p.Y + p.X * slope, p.Z);
+                Assert.Contains(turned.Vertices, q => (expected - q).Length < 1e-8);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("IFC4", "3.,4.,0.5,0.5,0.25,$,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,0.1,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,$,0.1", "*")]

@@ -143,6 +143,51 @@ public class MirroredISectionProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("IFC4", false, 5.0E-10)]
+    [InlineData("IFC4", true, 5.0E-10)]
+    [InlineData("IFC4X3_ADD2", false, 4.1E-10)]
+    [InlineData("IFC4X3_ADD2", true, 5.6E-10)]
+    public void Import_RoundedISectionKeepsTheOnlyInteriorPointOfATinyRoot(string schema, bool composite, double radius)
+    {
+        const double width = 0.3, depth = 0.4, web = 0.005, flange = 0.008;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4")
+        {
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(40 + (composite ? 8 : 0), mesh.Vertices.Count);
+            GeometryItemFile.AssertClosed(mesh);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.True(IfcVector3.Cross(b - a, c - a).Length > 0);
+            }
+            double innerY = depth * .5 - flange, inset = radius * (1 - Math.Sqrt(.5));
+            foreach (double sx in new[] { -1.0, 1.0 })
+            foreach (double sy in new[] { -1.0, 1.0 })
+            foreach (var (x, y) in new[]
+                { (web / 2, innerY - radius), (web / 2 + inset, innerY - inset), (web / 2 + radius, innerY) })
+            {
+                var expected = new IfcVector3(10 - .6 * sx * x - .8 * sy * y, -70 - .8 * sx * x + .6 * sy * y, 4);
+                Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-12);
+            }
+        }
+    }
+
     [Fact]
     public void Import_OmittedPositionUsesBoundingCentre()
     {

@@ -1045,13 +1045,14 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         while (perCorner < maxPerCorner &&
             EffectiveFilletRadius * (1 - Math.Cos(Math.PI / (4.0 * perCorner))) > LengthTolerance)
             perCorner = Math.Min(perCorner * 2, maxPerCorner);
-        return BuildBoundary(4 * perCorner, exactTangents: true, out rootsPreserved);
+        return BuildBoundary(4 * perCorner, exactTangents: true, keepArcPoints: true, out rootsPreserved);
     }
 
     private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents) =>
-        BuildBoundary(segments, exactTangents, out _);
+        BuildBoundary(segments, exactTangents, keepArcPoints: false, out _);
 
-    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents, out bool rootsPreserved)
+    private IReadOnlyList<IfcVector3> BuildBoundary(int segments, bool exactTangents, bool keepArcPoints,
+        out bool rootsPreserved)
     {
         double r = EffectiveFilletRadius;
         if (r <= 0)
@@ -1071,10 +1072,12 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
         double lastX = double.NaN, lastY = double.NaN;
         var points = new List<IfcVector3>(12 + 4 * perCorner);
         var sampledRoots = new bool[4];
-        bool Add(double x, double y)
+        bool Add(double x, double y, bool insideArc = false)
         {
             // At the maximum radius a straight side shrinks to zero, up to rounding.
-            if (Math.Abs(x - lastX) <= tolerance && Math.Abs(y - lastY) <= tolerance) return false;
+            // A tiny two-chord arc is narrower than the tolerance: there, merge only identical points.
+            double merge = insideArc && keepArcPoints ? 0 : tolerance;
+            if (Math.Abs(x - lastX) <= merge && Math.Abs(y - lastY) <= merge) return false;
             var point = new IfcVector3(px + x, py + y, 0);
             if (points.Count > 0 && point == points[^1]) return false;
             points.Add(point);
@@ -1093,7 +1096,7 @@ public sealed class IfcIShapeProfileDef : IfcProfileDef
                     if (quadrant is 0 or 2) x = quadrant == 0 ? -hTw : hTw;
                     else y = quadrant == 1 ? innerY : -innerY;
                 }
-                if (Add(x, y) && i > 0 && i < perCorner) sampledRoots[startQuarter] = true;
+                if (Add(x, y, insideArc: i > 0) && i > 0 && i < perCorner) sampledRoots[startQuarter] = true;
             }
         }
 

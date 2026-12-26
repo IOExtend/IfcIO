@@ -373,10 +373,10 @@ public sealed class IfcExtrudedAreaSolid
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid") =>
         ToMesh(segments, meshName, IfcTransform.Identity);
 
-    internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform)
+    internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform, Action? reportPrecisionLoss = null)
     {
         var frame = transform.Multiply(GetProfileFrame()).Multiply(Profile.GetPlacementTransform());
-        var mesh = ExtrudeWithFrame(segments, meshName, frame);
+        var mesh = ExtrudeWithFrame(segments, meshName, frame, reportPrecisionLoss);
         return frame.Determinant < 0 ? FlipWinding(mesh) : mesh;
     }
 
@@ -388,17 +388,17 @@ public sealed class IfcExtrudedAreaSolid
         return IfcMesh.Create(mesh.Id, mesh.Name, mesh.Vertices, flipped);
     }
 
-    private IfcMesh ExtrudeWithFrame(int segments, string meshName, IfcTransform frame)
+    private IfcMesh ExtrudeWithFrame(int segments, string meshName, IfcTransform frame, Action? reportPrecisionLoss)
     {
         if (Profile is IfcCircleHollowProfileDef tube)
             return tube.IsValid
-                ? ExtrudeCap(tube.CreateCap(segments), frame, Depth, meshName)
+                ? ExtrudeCap(tube.CreateCap(segments), frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss)
                 : IfcMesh.Create(0, meshName, [], []);
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
-            return ExtrudeVoidedProfile(voided, frame, meshName);
+            return ExtrudeVoidedProfile(voided, frame, meshName, reportPrecisionLoss);
         if (Profile is IfcRectangleHollowProfileDef hollow)
             return hollow.TriangulateCap(Math.Max(segments, 128)) is { } cap
-                ? ExtrudeCap(cap, frame, Depth, meshName)
+                ? ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss)
                 : IfcMesh.Create(0, meshName, [], []);
 
         var boundary2D = GetCounterClockwiseBoundary(Profile.GetLocalBoundaryPoints(segments));
@@ -492,19 +492,23 @@ public sealed class IfcExtrudedAreaSolid
             indices.Add(bottomTris[i + 2] + n);
         }
 
+        if (reportPrecisionLoss is not null && !TranslationPreservesEdges(vertices, indices,
+                i => i < n ? localPoints[i] : localPoints[i - n] + extrudeOffset))
+            reportPrecisionLoss();
         return IfcMesh.Create(0, meshName, vertices, indices);
     }
 
-    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, IfcTransform frame, string meshName)
+    private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, IfcTransform frame, string meshName,
+        Action? reportPrecisionLoss)
     {
         if (profile.TriangulatedCap is not { } cap)
             return IfcMesh.Create(0, meshName, [], []);
 
-        return ExtrudeCap(cap, frame, Depth, meshName);
+        return ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss);
     }
 
     internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth,
-        string meshName, double endScale = 1, int meshId = 0)
+        string meshName, double endScale = 1, int meshId = 0, Action? reportPrecisionLoss = null)
     {
         int n = cap.Vertices.Count;
         var vertices = new List<IfcVector3>(2 * n);
@@ -536,7 +540,35 @@ public sealed class IfcExtrudedAreaSolid
         foreach (var (from, to) in cap.BoundaryEdges)
             faces.AddRange([from, to, to + n, from, to + n, from + n]);
 
+        if (reportPrecisionLoss is not null && !TranslationPreservesEdges(vertices, faces,
+                i => i < n ? localPoints[i] : localPoints[i - n] * endScale + offset))
+            reportPrecisionLoss();
         return IfcMesh.Create(meshId, meshName, vertices, faces);
+    }
+
+    // A common Boolean datum is only a translation: it must not substantially change
+    // local edge vectors, even if every triangle still has nonzero area. Compare at
+    // each edge's own scale rather than using the extent of a distant operand.
+    internal static bool TranslationPreservesEdges(IReadOnlyList<IfcVector3> placed, IReadOnlyList<int> indices,
+        Func<int, IfcVector3> before, IfcTransform? linear = null)
+    {
+        for (int i = 0; i < indices.Count; i += 3)
+        {
+            if (!Preserved(indices[i], indices[i + 1]) || !Preserved(indices[i + 1], indices[i + 2])
+                || !Preserved(indices[i + 2], indices[i])) return false;
+        }
+        return true;
+
+        bool Preserved(int a, int b)
+        {
+            var edge = before(b) - before(a);
+            var expected = linear is { } transform ? transform.ApplyVector(edge) : edge;
+            var error = placed[b] - placed[a] - expected;
+            double scale = Math.Max(Math.Abs(expected.X), Math.Max(Math.Abs(expected.Y), Math.Abs(expected.Z)));
+            // Permit ordinary floating-point rounding, not a material change to an edge.
+            double tolerance = scale * 1e-6;
+            return Math.Abs(error.X) <= tolerance && Math.Abs(error.Y) <= tolerance && Math.Abs(error.Z) <= tolerance;
+        }
     }
 
     internal readonly record struct Vector2D(double X, double Y);

@@ -91,6 +91,11 @@ public sealed class IfcBooleanResult
     public IfcRevolvedAreaSolid? SecondRevolved { get; set; }
     public IfcMesh? SecondMesh { get; set; }
     internal IfcBooleanResult? SecondBoolean { get; set; }
+
+    // Import-only meshes, consumed on the initial evaluation. Keep the parametric
+    // operands separately so that export and later public mutations remain supported.
+    internal IfcMesh? FirstEvaluationMesh { get; set; }
+    internal IfcMesh? SecondEvaluationMesh { get; set; }
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 
@@ -141,7 +146,11 @@ public sealed class IfcBooleanResult
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
     internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated)
     {
-        var baseMesh = FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
+        var firstEvaluation = FirstEvaluationMesh;
+        var secondEvaluation = SecondEvaluationMesh;
+        FirstEvaluationMesh = null;
+        SecondEvaluationMesh = null;
+        var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
             ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
         if (baseMesh is null)
         {
@@ -175,7 +184,7 @@ public sealed class IfcBooleanResult
             return baseMesh;
         }
 
-        var second = SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
+        var second = secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
             ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
         if (second is null)
         {

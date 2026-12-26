@@ -39,7 +39,7 @@ public sealed partial class IfcModel
         var transform = position.Multiply(shear);
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
-        var sections = new List<IfcBoundingBox>();
+        var sections = new List<(IfcBoundingBox Bounds, IfcVector3 Origin)>();
         bool checkAllChildren = refs.Any(id =>
             ctx.Step.Find(id) is { } profile &&
             (profile.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase) ||
@@ -52,6 +52,7 @@ public sealed partial class IfcModel
             IReadOnlyList<IfcVector3> outer;
             IfcArbitraryProfileDefWithVoids.Cap? cap = null;
             IfcBoundingBox? exactBounds = null;
+            var boundsOrigin = IfcVector3.Zero;
             var componentTransform = transform;
             bool centerline = false;
             if (child.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -223,7 +224,8 @@ public sealed partial class IfcModel
                 outer = profile.GetCompositeBoundaryPoints(128);
                 var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
                 componentTransform = transform.Multiply(sectionPlacement);
-                exactBounds = RoundedRectangleBounds(sectionPlacement.Origin, widthI, depthI, 0,
+                boundsOrigin = sectionPlacement.Origin;
+                exactBounds = RoundedRectangleBounds(IfcVector3.Zero, widthI, depthI, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }
             else if (child.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -340,11 +342,8 @@ public sealed partial class IfcModel
                 componentTransform = transform.Multiply(section.Frame);
                 if (IsMirroredISectionDefinition(ctx.Step, child))
                 {
-                    // Test separation in profile coordinates using only the translated extents.
-                    // The sweep translation can cancel an offset that would collapse the ring here.
-                    var relativeBounds = IfcBoundingBox.FromPoints(section.Outer.Select(section.Frame.ApplyVector).ToArray());
-                    exactBounds = new IfcBoundingBox(relativeBounds.Min + section.Frame.Origin,
-                        relativeBounds.Max + section.Frame.Origin);
+                    boundsOrigin = section.Frame.Origin;
+                    exactBounds = IfcBoundingBox.FromPoints(section.Outer.Select(section.Frame.ApplyVector).ToArray());
                 }
                 else
                 {
@@ -392,10 +391,16 @@ public sealed partial class IfcModel
             // A shared interface would need a geometric union, not two capped solids.
             // Disjoint XY bounding boxes are a conservative sufficient condition.
             var bounds = exactBounds ?? IfcBoundingBox.FromPoints(outer);
-            if (sections.Any(b => b.Min.X <= bounds.Max.X && b.Max.X >= bounds.Min.X &&
-                                  b.Min.Y <= bounds.Max.Y && b.Max.Y >= bounds.Min.Y))
-                return null;
-            sections.Add(bounds);
+            foreach (var (other, origin) in sections)
+            {
+                // Compare the difference of the origins to the required clearance. Adding each
+                // origin to its extents first can round a genuine gap down to contact.
+                var delta = boundsOrigin - origin;
+                if (!(other.Max.X - bounds.Min.X < delta.X || bounds.Max.X - other.Min.X < -delta.X ||
+                      other.Max.Y - bounds.Min.Y < delta.Y || bounds.Max.Y - other.Min.Y < -delta.Y))
+                    return null;
+            }
+            sections.Add((bounds, boundsOrigin));
             cap ??= centerline
                 ? CompositeCenterlineCap(outer)
                 : IfcArbitraryProfileDefWithVoids.TriangulateCap(outer, []);

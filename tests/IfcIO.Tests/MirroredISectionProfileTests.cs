@@ -106,6 +106,49 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
+    [InlineData(0, 1.5, false)]
+    [InlineData(9007199254740992d, 1.5, false)]
+    [InlineData(9007199254740992d, 1.5, true)]
+    [InlineData(9007199254740992d, 2, false)]
+    [InlineData(9007199254740992d, 2, true)]
+    public void ImportAndReopen_CompareCompositeGapBeforeAddingTheChildOrigins(double offset, double width, bool reverse)
+    {
+        var body = new StepBody();
+        int first = Section(offset), second = Section(offset - 2);
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{(reverse ? second : first)},#{(reverse ? first : second)}),$)");
+        int position = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#{position},#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        if (width == 2)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == sweep);
+            return;
+        }
+
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        int Section(double x)
+        {
+            int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(x, 0)},$)");
+            int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{placement},{StepBody.Real(width)},4.,0.5,0.5,$,$,$)");
+            return body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        }
+
+        static void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertBox(mesh, new(-0.75, -2, 0), new(2.75, 2, 3));
+            Assert.Equal(0.5, mesh.Vertices.Where(p => p.X > 1).Min(p => p.X) -
+                mesh.Vertices.Where(p => p.X < 1).Max(p => p.X));
+            Assert.Equal(18, GeometryItemFile.SignedVolume(mesh), 9);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ImportAndReopen_ApplySmallSweepRotationToEveryCorner(bool composite)

@@ -229,8 +229,8 @@ Nonzero edge radii and slopes remain unsupported. Independent tapered outlines r
 extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
 rather than keeping the damaged geometry. When the reader uses a temporary Boolean datum for a mirrored section,
 detected loss of operand placement or material edge distortion while rebasing normally skips the Boolean with a diagnostic.
-If bounds prove the operands are disjoint, a union can avoid a datum that would move an operand farther from the origin,
-while retaining a shared datum that keeps both operands local. A difference can keep its host and an intersection can be treated as empty
+If bounds prove the operands are disjoint, a union can omit the datum components that would move either operand farther from the origin
+on those axes, while retaining the useful components on other axes. A difference can keep its host and an intersection can be treated as empty
 even when a discarded operand fails placement. IFC export writes the evaluated mesh for these recovered results.
 The evaluated result, not discarded cutters, is checked for volume collapse in the final product frame.
 

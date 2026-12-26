@@ -234,11 +234,15 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void Import_DisjointUnionPreservesRoundedSectionWhenProductCancelsDatum(bool swap, bool angle)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void Import_DisjointUnionPreservesRoundedSectionWhenProductCancelsDatum(bool swap, bool angle, bool shiftSection)
     {
         const double offset = 4503599627370496d;
         var body = new StepBody();
@@ -246,10 +250,10 @@ public class MirroredTeeProfileTests
             : "IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
         int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
         int direction = body.Direction(0, 0, 1);
-        int sectionFrame = body.Axis(new(-offset, 0, 0), IfcVector3.UnitZ);
+        int sectionFrame = body.Axis(new(-offset, shiftSection ? 100 : 0, 0), IfcVector3.UnitZ);
         int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
         int rectangle = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,2.)");
-        int boxFrame = body.Axis(new(-offset, 100, 0), IfcVector3.UnitZ);
+        int boxFrame = body.Axis(new(-offset, shiftSection ? 0 : 100, 0), IfcVector3.UnitZ);
         int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},3.)");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : sweep)},#{(swap ? sweep : box)})");
         int placement = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
@@ -263,11 +267,11 @@ public class MirroredTeeProfileTests
             Assert.Empty(result.RepresentationImportWarnings);
             Assert.Empty(result.BooleanImportWarnings);
             var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
-            GeometryItemFile.AssertBox(mesh, new(-2, -2, 0), new(2, 101, 3));
+            GeometryItemFile.AssertBox(mesh, new(-2, shiftSection ? -1 : -2, 0), new(2, shiftSection ? 102 : 101, 3));
             GeometryItemFile.AssertClosed(mesh);
             double oneRoot = 3 * .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));
-            Assert.Equal(9.75 + (angle ? oneRoot : 2 * oneRoot), GeometryItemFile.SignedVolume(mesh, p => p.Y < 50), 8);
-            Assert.Equal(24, GeometryItemFile.SignedVolume(mesh, p => p.Y > 50), 8);
+            Assert.Equal(9.75 + (angle ? oneRoot : 2 * oneRoot), GeometryItemFile.SignedVolume(mesh, p => (p.Y > 50) == shiftSection), 8);
+            Assert.Equal(24, GeometryItemFile.SignedVolume(mesh, p => (p.Y > 50) != shiftSection), 8);
         }
     }
 

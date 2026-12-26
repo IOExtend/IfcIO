@@ -30,12 +30,16 @@ public sealed partial class IfcModel
         {
             var first = ReadBooleanSourceBounds(ctx, item.GetRef(1), []);
             var second = ReadBooleanSourceBounds(ctx, item.GetRef(2), []);
-            // Retain a useful shared datum so the enclosing placement can cancel it.
-            // For a proven disjoint union, avoid rebasing if it moves an operand farther
-            // from the origin along an axis and can therefore cost it precision.
-            if (AreSeparated(first, second, IfcVector3.Zero) &&
-                (MovesFartherFromOrigin(first, datum) || MovesFartherFromOrigin(second, datum)))
-                origin = null;
+            if (AreSeparated(first, second, IfcVector3.Zero))
+            {
+                // Drop only the axes on which rebasing can cost an operand precision.
+                // An orthogonal offset must not discard the datum that cancels a large placement.
+                var shared = new IfcVector3(
+                    KeepDatumComponent(first.Min.X, first.Max.X, second.Min.X, second.Max.X, datum.X),
+                    KeepDatumComponent(first.Min.Y, first.Max.Y, second.Min.Y, second.Max.Y, datum.Y),
+                    KeepDatumComponent(first.Min.Z, first.Max.Z, second.Min.Z, second.Max.Z, datum.Z));
+                origin = shared == IfcVector3.Zero ? null : shared;
+            }
         }
         active.Remove(item.Id);
         return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
@@ -45,10 +49,9 @@ public sealed partial class IfcModel
             : ReadMirroredSectionOrigin(ctx, operand);
     }
 
-    private static bool MovesFartherFromOrigin(IfcBoundingBox bounds, IfcVector3 datum)
+    private static double KeepDatumComponent(double firstMin, double firstMax, double secondMin, double secondMax, double datum)
     {
-        return Farther(bounds.Min.X, bounds.Max.X, datum.X) || Farther(bounds.Min.Y, bounds.Max.Y, datum.Y) ||
-            Farther(bounds.Min.Z, bounds.Max.Z, datum.Z);
+        return Farther(firstMin, firstMax, datum) || Farther(secondMin, secondMax, datum) ? 0 : datum;
 
         static bool Farther(double min, double max, double offset) =>
             Math.Max(Math.Abs(min - offset), Math.Abs(max - offset)) > Math.Max(Math.Abs(min), Math.Abs(max));

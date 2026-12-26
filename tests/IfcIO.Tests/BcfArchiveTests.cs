@@ -137,6 +137,9 @@ public class BcfArchiveTests
     [Theory]
     [InlineData("2026-12-31T24:00:00Z", "2027-01-01T00:00:00Z")]
     [InlineData("2026-12-31T24:00:00.000+02:00", "2026-12-31T22:00:00Z")]
+    [InlineData("9999-12-31T24:00:00+02:00", "9999-12-31T22:00:00Z")]
+    [InlineData("0001-01-01T24:00:00+14:00", "0001-01-01T10:00:00Z")]
+    [InlineData("9999-12-31T24:00:00Z", null)]
     [InlineData("2026-12-31T24:00:01Z", null)]
     [InlineData("2026-12-31T24:00:00.5Z", null)]
     public void BcfArchive_Open_ReadsTheEndOfDayAsMidnightOfTheNextDay(string dueDate, string? saved)

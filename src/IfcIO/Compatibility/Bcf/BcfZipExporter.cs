@@ -469,12 +469,26 @@ public static class BcfZipExporter
         if (endOfDay && (match.Groups["rest"].Value != "00:00" || match.Groups["fraction"].Value.Trim('.', '0').Length > 0))
             return false;
 
-        string parsed = endOfDay
-            ? $"{match.Groups["date"].Value}T00:00:00{match.Groups["offset"].Value}"
-            : text.Trim();
-        if (!DateTimeOffset.TryParse(parsed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date))
+        if (!endOfDay)
+            return DateTimeOffset.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
+
+        // Midnight of the next day minus the offset, in ticks, so that 9999-12-31T24:00:00+02:00 (22:00 UTC) and
+        // 0001-01-01T24:00:00+14:00 (10:00 UTC) are read although the clock time itself is out of DateTime's range.
+        if (!DateTime.TryParseExact(match.Groups["date"].Value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var day))
             return false;
-        if (endOfDay) date = date.AddDays(1);
+        TimeSpan offset = TimeSpan.Zero;
+        string offsetText = match.Groups["offset"].Value;
+        if (offsetText.Length > 1)
+        {
+            if (!TimeSpan.TryParseExact(offsetText[1..], @"hh\:mm", CultureInfo.InvariantCulture, out offset))
+                return false;
+            if (offsetText[0] == '-') offset = -offset;
+        }
+        long utcTicks = day.Ticks + TimeSpan.TicksPerDay - offset.Ticks;
+        if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
+            return false;
+        date = new DateTimeOffset(utcTicks, TimeSpan.Zero);
         return true;
     }
 

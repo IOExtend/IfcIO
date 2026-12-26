@@ -95,4 +95,71 @@ public class StandardPsetTests
         Assert.Equal("W-100", reopenedPset.GetValue("Reference"));
         Assert.Equal("EI 45", reopenedPset.GetValue("FireRating"));
     }
+
+    [Fact]
+    public void RealProperties_AreWrittenAsStepRealsWithADecimalPoint()
+    {
+        var model = IfcModel.Create("RealPsets");
+        var wall = model.AddExtrudedRectangle("Wall", 200, 3000, 2800);
+        var pset = new IfcPropertySet { Name = "Pset_Test" };
+        pset.Add("Whole", 2.0);
+        pset.Add("Tiny", 1e-5);
+        pset.Add("Big", 1e20);
+        pset.Add("Fraction", 0.28);
+        wall.PropertySets.Add(pset);
+
+        using var ms = new MemoryStream();
+        model.Save(ms);
+        string step = Encoding.UTF8.GetString(ms.ToArray());
+
+        Assert.Contains("'Whole',$,IFCREAL(2.),$", step);
+        Assert.Contains("'Tiny',$,IFCREAL(1.E-05),$", step);
+        Assert.Contains("'Big',$,IFCREAL(1.E+20),$", step);
+        Assert.Contains("'Fraction',$,IFCREAL(0.28),$", step);
+
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, Encoding.UTF8);
+        var reopened = Assert.Single(IfcModel.Open(reader, "Reopened").AllElements)
+            .PropertySets.Single(p => p.Name == "Pset_Test");
+        Assert.Equal(2.0, double.Parse(reopened.GetValue("Whole")!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(1e-5, double.Parse(reopened.GetValue("Tiny")!, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void RealProperties_KeepTheirExactTextThroughSaveAndReopen()
+    {
+        var model = IfcModel.Create("ExactReals");
+        var wall = model.AddExtrudedRectangle("Wall", 200, 3000, 2800);
+        var pset = new IfcPropertySet { Name = "Pset_Exact" };
+        // 2^53 + 1 is not a double, and 1E-324 underflows to 0: both must keep their digits
+        foreach (var (name, text) in new[] { ("Beyond53Bits", "9007199254740993"), ("Underflow", "1.E-324"),
+                     ("LowerCaseExponent", "-25e-3"), ("NoWholePart", ".5"), ("PaddedExponent", "  1e-5  "),
+                     ("PaddedWhole", "\t2 "), ("PaddedFraction", " .5"), ("PaddedValid", " 2.5 ") })
+        {
+            pset.Properties.Add(new IfcPropertySingleValue { Name = name, Value = text, Type = "IfcReal" });
+        }
+        pset.Add("Max", double.MaxValue);
+        wall.PropertySets.Add(pset);
+
+        using var ms = new MemoryStream();
+        model.Save(ms);
+        string step = Encoding.UTF8.GetString(ms.ToArray());
+        Assert.Contains("'Beyond53Bits',$,IFCREAL(9007199254740993.),$", step);
+        Assert.Contains("'Underflow',$,IFCREAL(1.E-324),$", step);
+        Assert.Contains("'LowerCaseExponent',$,IFCREAL(-25.E-3),$", step);
+        Assert.Contains("'NoWholePart',$,IFCREAL(0.5),$", step);
+        Assert.Contains("'PaddedExponent',$,IFCREAL(1.E-5),$", step);
+        Assert.Contains("'PaddedWhole',$,IFCREAL(2.),$", step);
+        Assert.Contains("'PaddedFraction',$,IFCREAL(0.5),$", step);
+        Assert.Contains("'PaddedValid',$,IFCREAL(2.5),$", step);
+        Assert.Contains("'Max',$,IFCREAL(1.7976931348623157E+308),$", step);
+
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, Encoding.UTF8);
+        var reopened = Assert.Single(IfcModel.Open(reader, "Reopened").AllElements)
+            .PropertySets.Single(p => p.Name == "Pset_Exact");
+        Assert.Equal("9007199254740993.", reopened.GetValue("Beyond53Bits"));
+        Assert.Equal("1.E-324", reopened.GetValue("Underflow"));
+        Assert.Equal(double.MaxValue, double.Parse(reopened.GetValue("Max")!, System.Globalization.CultureInfo.InvariantCulture));
+    }
 }

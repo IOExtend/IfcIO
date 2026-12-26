@@ -44,7 +44,17 @@ public sealed class IfcPropertySingleValue
         new() { Name = name, Value = value.ToString(System.Globalization.CultureInfo.InvariantCulture), Type = "IfcInteger" };
 
     public static IfcPropertySingleValue FromReal(string name, double value) =>
-        new() { Name = name, Value = value.ToString("G15", System.Globalization.CultureInfo.InvariantCulture), Type = "IfcReal" };
+        new() { Name = name, Value = RealText(value), Type = "IfcReal" };
+
+    // G15 keeps stored values short, but rounds values near double.MaxValue out of range ("1.79769313486232E+308"
+    // reads back as infinity); those keep their round-trip text.
+    private static string RealText(double value)
+    {
+        string text = value.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
+        return double.IsFinite(value) && !double.IsFinite(double.Parse(text, System.Globalization.CultureInfo.InvariantCulture))
+            ? value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+            : text;
+    }
 
     public static IfcPropertySingleValue FromBool(string name, bool value) =>
         new() { Name = name, Value = value ? ".T." : ".F.", Type = "IfcBoolean" };

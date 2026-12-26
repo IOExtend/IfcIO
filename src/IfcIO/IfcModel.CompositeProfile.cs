@@ -30,7 +30,11 @@ public sealed partial class IfcModel
             ReadCompositeDirection(ctx.Step, extrusion.GetRef(2), dimensions: 3) is not { } direction || direction.Z == 0)
             return null;
 
-        var position = ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
+        bool hasMirroredISection = refs.Any(id => ctx.Step.Find(id) is { } child && IsMirroredISectionDefinition(ctx.Step, child));
+        var sweepPlacement = hasMirroredISection
+            ? ReadMirroredISectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
+            : ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
+        if (sweepPlacement is not { } position) return null;
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
         var transform = position.Multiply(shear);
         var vertices = new List<IfcVector3>();
@@ -531,4 +535,36 @@ public sealed partial class IfcModel
         ReadProfileVector(step.Find(id), "IFCDIRECTION", dimensions) is { } direction
             ? NormalizeDirection(direction)
             : null;
+
+    // For a validated sweep placement, an explicit, nonparallel reference determines X even
+    // when its projection is tiny. Use cross products instead of subtracting along Z.
+    private static IfcTransform? ReadMirroredISectionSweepPlacement(StepFile step, int? id)
+    {
+        if (step.Find(id) is not { } placement || placement.IsNullParameter(2))
+            return ParseAxis2Placement(step, id);
+
+        var axis = ReadProfileVector(step.Find(placement.GetRef(1)), "IFCDIRECTION", 3) ?? IfcVector3.UnitZ;
+        var reference = ReadProfileVector(step.Find(placement.GetRef(2)), "IFCDIRECTION", 3)!.Value;
+        var a = ScaleRatios(axis);
+        var b = ScaleRatios(reference);
+        var cross = new IfcVector3(DifferenceOfProducts(a.Y, b.Z, a.Z, b.Y),
+            DifferenceOfProducts(a.Z, b.X, a.X, b.Z), DifferenceOfProducts(a.X, b.Y, a.Y, b.X));
+        if (NormalizeDirection(cross) is not { } y) return null; // Explicitly parallel: invalid IFC placement.
+        var z = a.Normalized();
+        var x = IfcVector3.Cross(y, z).Normalized();
+        return new IfcTransform(x, IfcVector3.Cross(z, x), z, ParseCoordinates(step.Find(placement.GetRef(0))));
+
+        static IfcVector3 ScaleRatios(IfcVector3 v)
+        {
+            // Power-of-two scaling avoids introducing a skew before testing parallelism.
+            int exponent = Math.ILogB(Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z))));
+            return new(Math.ScaleB(v.X, -exponent), Math.ScaleB(v.Y, -exponent), Math.ScaleB(v.Z, -exponent));
+        }
+
+        static double DifferenceOfProducts(double a, double b, double c, double d)
+        {
+            double cd = c * d;
+            return Math.FusedMultiplyAdd(a, b, -cd) + Math.FusedMultiplyAdd(-c, d, cd);
+        }
+    }
 }

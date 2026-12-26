@@ -3399,6 +3399,7 @@ public sealed partial class IfcModel
         var step = ctx.Step;
         var profileEntity = step.Find(ent.GetRef(0));
         bool mirrored = profileEntity is not null && IsMirroredProfileDefinition(profileEntity);
+        bool mirroredISection = mirrored && IsMirroredISectionDefinition(step, profileEntity!);
         IfcProfileDef? profile;
         IfcTransform profileRotation;
         if (mirrored)
@@ -3410,7 +3411,7 @@ public sealed partial class IfcModel
                 ReadCompositeDirection(step, ent.GetRef(2), dimensions: 3) is not { } mirrorDirection || mirrorDirection.Z == 0)
                 return null;
             string name = profileEntity!.GetString(1) ?? "Profile";
-            if (IsMirroredISectionDefinition(step, profileEntity))
+            if (mirroredISection)
             {
                 if (ReadMirroredLocalSection(ctx, profileEntity) is not { } section)
                     return null;
@@ -3431,7 +3432,10 @@ public sealed partial class IfcModel
         }
         if (profile is null) return null;
 
-        var position = ParseAxis2Placement(step, ent.GetRef(1));
+        var sweepPlacement = mirroredISection
+            ? ReadMirroredISectionSweepPlacement(step, ent.GetRef(1))
+            : ParseAxis2Placement(step, ent.GetRef(1));
+        if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;
         if (isExtruded)
         {

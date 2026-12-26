@@ -147,6 +147,42 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
+    [InlineData(1, false)]
+    [InlineData(1e-12, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(1e-12, true)]
+    [InlineData(0, true)]
+    public void ImportAndReopen_UseTheNonzeroSweepReferenceProjection(double refY, bool composite)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,8.,4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int profile = composite ? Composite(body, mirrored, 20) : mirrored;
+        int z = body.Direction(0, 0, 1);
+        int frame = body.Add($"IFCAXIS2PLACEMENT3D(#5,#{z},#{body.Direction(0, refY, 2)})");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{z},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        if (refY == 0)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == sweep);
+            return;
+        }
+
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertBox(mesh, new(-2, -4, 0), new(2, composite ? 21 : 4, 3));
+            Assert.Contains(new IfcVector3(1.5, 0.25, 0), mesh.Vertices);
+        }
+    }
+
+    [Theory]
     [InlineData("IFC4", "3.,4.,0.5,0.5,0.25,$,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,0.1,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,$,0.1", "*")]
@@ -272,9 +308,9 @@ public class MirroredISectionProfileTests
         return body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,'Mirror',#{parent},{operation},$)");
     }
 
-    private static int Composite(StepBody body, int mirrored)
+    private static int Composite(StepBody body, int mirrored, double postX = -3)
     {
-        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-3, 0)},$)");
+        int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(postX, 0)},$)");
         int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'Post',#{placement},2.,2.)");
         return body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{mirrored}),$)");
     }

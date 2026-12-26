@@ -133,7 +133,9 @@ public static class BcfZipExporter
             if (markupEntry is null) continue;
 
             using var s = markupEntry.Open();
-            var doc = XDocument.Load(s);
+            // Whitespace-only text is kept for the dates, so that a value split by comments is checked as written;
+            // ChildValue leaves it out of every other field, as loading without the option did.
+            var doc = XDocument.Load(s, LoadOptions.PreserveWhitespace);
             var topicElem = doc.FindDescendants("Topic").FirstOrDefault();
             if (topicElem is null) continue;
 
@@ -152,9 +154,13 @@ public static class BcfZipExporter
                 AssignedTo = topicElem.ChildValue("AssignedTo"),
             };
 
-            if (DateTimeOffset.TryParse(topicElem.ChildValue("CreationDate"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var cDate))
+            if (TryParseBcfDate(topicElem.ChildDateText("CreationDate"), out var cDate))
             {
                 topic.CreationDate = cDate;
+            }
+            if (TryParseBcfDate(topicElem.ChildDateText("DueDate"), out var dueDate, exactFraction: true))
+            {
+                topic.DueDate = dueDate;
             }
 
             // Comments
@@ -170,7 +176,7 @@ public static class BcfZipExporter
                     Author = cElem.ChildValue("Author") ?? string.Empty,
                     Comment = cElem.ChildValue("Comment") ?? string.Empty,
                 };
-                if (DateTimeOffset.TryParse(cElem.ChildValue("Date"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
+                if (TryParseBcfDate(cElem.ChildDateText("Date"), out var dt))
                 {
                     comment.Date = dt;
                 }
@@ -220,7 +226,7 @@ public static class BcfZipExporter
         xml.WriteStartElement("Header");
         xml.WriteStartElement("File");
         xml.WriteElementString("Filename", projectName);
-        xml.WriteElementString("Date", topic.CreationDate.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        xml.WriteElementString("Date", BcfDate(topic.CreationDate));
         xml.WriteEndElement(); // File
         xml.WriteEndElement(); // Header
 
@@ -231,11 +237,13 @@ public static class BcfZipExporter
 
         xml.WriteElementString("Title", topic.Title);
         if (!string.IsNullOrEmpty(topic.Priority)) xml.WriteElementString("Priority", topic.Priority);
-        if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
-        xml.WriteElementString("CreationDate", topic.CreationDate.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        // BCF 2.1 Topic order: ... CreationDate, CreationAuthor, ModifiedDate, ModifiedAuthor, DueDate, AssignedTo,
+        // Stage, Description, ...
+        xml.WriteElementString("CreationDate", BcfDate(topic.CreationDate));
         xml.WriteElementString("CreationAuthor", topic.CreationAuthor);
+        if (topic.DueDate.HasValue) xml.WriteElementString("DueDate", BcfDate(topic.DueDate.Value));
         if (!string.IsNullOrEmpty(topic.AssignedTo)) xml.WriteElementString("AssignedTo", topic.AssignedTo);
-        if (topic.DueDate.HasValue) xml.WriteElementString("DueDate", topic.DueDate.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+        if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
 
         for (int i = 0; i < topic.Viewpoints.Count; i++)
         {
@@ -259,7 +267,7 @@ public static class BcfZipExporter
             {
                 xml.WriteStartElement("Comment");
                 xml.WriteAttributeString("Guid", comment.CommentGuid.ToString("D"));
-                xml.WriteElementString("Date", comment.Date.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+                xml.WriteElementString("Date", BcfDate(comment.Date));
                 xml.WriteElementString("Author", comment.Author);
                 xml.WriteElementString("Comment", comment.Comment);
                 if (comment.ViewpointGuid.HasValue)
@@ -440,6 +448,104 @@ public static class BcfZipExporter
     private static IEnumerable<XElement> FindDescendants(this XContainer parent, string localName) =>
         parent.Descendants().Where(e => e.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
 
+    // The element's text without whitespace-only text nodes, which a load without PreserveWhitespace drops
     private static string? ChildValue(this XContainer parent, string localName) =>
-        parent.FindChild(localName)?.Value;
+        parent.FindChild(localName) is { } element
+            ? string.Concat(element.DescendantNodes().OfType<XText>()
+                .Where(t => t is XCData || t.Value.AsSpan().TrimStart(" \t\r\n").Length > 0)
+                .Select(t => t.Value))
+            : null;
+
+    // A date's text as written, all of it; null when the element holds child elements, which xs:dateTime does not allow
+    private static string? ChildDateText(this XContainer parent, string localName) =>
+        parent.FindChild(localName) is { } element && !element.HasElements
+            ? string.Concat(element.Nodes().OfType<XText>().Select(t => t.Value))
+            : null;
+
+    // "Z" in a .NET format string is a literal letter: convert to UTC first, or a date with an offset (as other tools
+    // write them) would keep its local clock time under a UTC label and move by the offset on every save.
+    // Fractional seconds are kept when present; "F" drops them, and the point, when they are zero.
+    private static string BcfDate(DateTimeOffset date) =>
+        date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+
+    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC). The text is
+    // checked against the xs:dateTime lexical form first, because DateTimeOffset.TryParse alone accepts a bare time
+    // and fills in today's date. An ordinary date is then read by DateTimeOffset.TryParse as before. It rejects
+    // 24:00:00 (the end of a day, midnight of the next one) and range-checks the local clock time before the offset,
+    // so for those dates the instant is computed in ticks and only it is range-checked. With exactFraction every date
+    // takes the tick path, whose decimal rounding does not depend on the spelling; the due date, which was not read
+    // back before, uses it, while creation and comment dates keep the rounding they always had.
+    private static bool TryParseBcfDate(string? text, out DateTimeOffset date, bool exactFraction = false)
+    {
+        date = default;
+        if (text is null) return false;
+        // Only XML Schema whitespace is collapsed; string.Trim would also take a no-break space
+        string trimmed = text.Trim(' ', '\t', '\r', '\n');
+        var match = BcfDateText.Match(trimmed);
+        if (!match.Success) return false;
+
+        // The local date may be 10000-01-01 when a positive offset brings the instant back into DateTime's range,
+        // or -0001-12-31 (1 BCE, the day before 0001-01-01 in XML Schema 1.0) when a negative one does
+        long dayTicks;
+        string dateText = match.Groups["date"].Value;
+        if (dateText == "10000-01-01")
+            dayTicks = DateTime.MaxValue.Ticks + 1;
+        else if (dateText == "-0001-12-31")
+            dayTicks = -TimeSpan.TicksPerDay;
+        else if (dateText.Length == 10 && DateTime.TryParseExact(dateText, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                     DateTimeStyles.None, out var day))
+            dayTicks = day.Ticks;
+        else
+            return false;
+        int hour = int.Parse(match.Groups["hour"].Value, CultureInfo.InvariantCulture);
+        int minute = int.Parse(match.Groups["minute"].Value, CultureInfo.InvariantCulture);
+        int second = int.Parse(match.Groups["second"].Value, CultureInfo.InvariantCulture);
+        string fraction = match.Groups["fraction"].Value;
+        if (hour > 24 || minute > 59 || second > 59) return false;
+        if (hour == 24 && (minute != 0 || second != 0 || fraction.Trim('0').Length > 0)) return false;
+
+        if (!exactFraction && hour < 24 && dateText.Length == 10 &&
+            DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date))
+        {
+            return true;
+        }
+
+        // Ticks of the fraction, rounded at the eighth digit half to even like DateTime parsing; a carry adds a second
+        long fractionTicks = 0;
+        for (int i = 0; i < 7; i++)
+            fractionTicks = fractionTicks * 10 + (i < fraction.Length ? fraction[i] - '0' : 0);
+        if (fraction.Length > 7 && (fraction[7] > '5' ||
+                                    (fraction[7] == '5' && (fraction.AsSpan(8).TrimEnd('0').Length > 0 || fractionTicks % 2 == 1))))
+        {
+            fractionTicks++;
+        }
+
+        TimeSpan offset = TimeSpan.Zero;
+        string offsetText = match.Groups["offset"].Value;
+        if (offsetText.Length > 1)
+        {
+            int offsetHours = int.Parse(offsetText.AsSpan(1, 2), CultureInfo.InvariantCulture);
+            int offsetMinutes = int.Parse(offsetText.AsSpan(4, 2), CultureInfo.InvariantCulture);
+            if (offsetMinutes > 59) return false;
+            offset = new TimeSpan(offsetHours, offsetMinutes, 0);
+            if (offset > TimeSpan.FromHours(14)) return false; // xs:dateTime offsets reach ±14:00
+            if (offsetText[0] == '-') offset = -offset;
+        }
+
+        long utcTicks = dayTicks + hour * TimeSpan.TicksPerHour + minute * TimeSpan.TicksPerMinute
+            + second * TimeSpan.TicksPerSecond + fractionTicks - offset.Ticks;
+        if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
+            return false;
+        // Keep the file's offset, as the reader always has, unless the local clock time falls outside DateTime's
+        // range; BcfDate writes the UTC instant either way.
+        long localTicks = utcTicks + offset.Ticks;
+        date = localTicks >= DateTime.MinValue.Ticks && localTicks <= DateTime.MaxValue.Ticks
+            ? new DateTimeOffset(localTicks, offset)
+            : new DateTimeOffset(utcTicks, TimeSpan.Zero);
+        return true;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
+        @"^(?<date>-0001-12-31|[0-9]{4,5}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture);
 }

@@ -1,5 +1,6 @@
 using System.Text;
 using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -96,10 +97,12 @@ public class StandardPsetTests
         Assert.Equal("EI 45", reopenedPset.GetValue("FireRating"));
     }
 
-    [Fact]
-    public void RealProperties_AreWrittenAsStepRealsWithADecimalPoint()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RealProperties_AreWrittenAsStepRealsWithADecimalPoint(IfcSchema schema)
     {
-        var model = IfcModel.Create("RealPsets");
+        var model = IfcModel.Create("RealPsets", schema);
         var wall = model.AddExtrudedRectangle("Wall", 200, 3000, 2800);
         var pset = new IfcPropertySet { Name = "Pset_Test" };
         pset.Add("Whole", 2.0);
@@ -125,10 +128,12 @@ public class StandardPsetTests
         Assert.Equal(1e-5, double.Parse(reopened.GetValue("Tiny")!, System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    [Fact]
-    public void RealProperties_KeepTheirExactTextThroughSaveAndReopen()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RealProperties_KeepTheirExactTextThroughSaveAndReopen(IfcSchema schema)
     {
-        var model = IfcModel.Create("ExactReals");
+        var model = IfcModel.Create("ExactReals", schema);
         var wall = model.AddExtrudedRectangle("Wall", 200, 3000, 2800);
         var pset = new IfcPropertySet { Name = "Pset_Exact" };
         // 2^53 + 1 is not a double, and 1E-324 underflows to 0: both must keep their digits

@@ -1515,12 +1515,31 @@ public sealed partial class IfcModel
         bool valid = wholeLength > 0 && hasPoint && (exponentMark == token.Length || token[exponentMark] == 'E');
         if (valid && token.Length == value.Length) return value;
 
-        var text = new StringBuilder(token.Length + 2);
-        text.Append(token[..signLength]);
-        if (wholeLength > 0) text.Append(token.Slice(wholeStart, wholeLength)); else text.Append('0');
-        text.Append('.').Append(token.Slice(fractionStart, fractionLength));
-        if (exponentMark < token.Length) text.Append('E').Append(token[(exponentMark + 1)..]);
-        return text.ToString();
+        // At most two characters are added (a leading 0 and the point), so the result is built in one buffer and
+        // allocated once.
+        Span<char> buffer = token.Length + 2 <= 256 ? stackalloc char[token.Length + 2] : new char[token.Length + 2];
+        int length = 0;
+        token[..signLength].CopyTo(buffer);
+        length += signLength;
+        if (wholeLength > 0)
+        {
+            token.Slice(wholeStart, wholeLength).CopyTo(buffer[length..]);
+            length += wholeLength;
+        }
+        else
+        {
+            buffer[length++] = '0';
+        }
+        buffer[length++] = '.';
+        token.Slice(fractionStart, fractionLength).CopyTo(buffer[length..]);
+        length += fractionLength;
+        if (exponentMark < token.Length)
+        {
+            buffer[length++] = 'E';
+            token[(exponentMark + 1)..].CopyTo(buffer[length..]);
+            length += token.Length - exponentMark - 1;
+        }
+        return new string(buffer[..length]);
     }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)

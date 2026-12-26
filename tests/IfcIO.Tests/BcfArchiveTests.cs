@@ -144,6 +144,8 @@ public class BcfArchiveTests
     [InlineData("2026-12-31T24:00:00+14:01", null)]
     [InlineData("2026-12-31T24:00:00-14:01", null)]
     [InlineData("9999-12-31T24:00:00Z", null)]
+    [InlineData("10000-01-01T00:00:00+02:00", "9999-12-31T22:00:00Z")]
+    [InlineData("10000-01-01T02:00:00+02:00", null)]
     [InlineData("9999-12-31T23:59:59.99999999+02:00", "9999-12-31T22:00:00Z")] // the fraction rounds up a second
     [InlineData("2026-12-31T23:59:59.1234567-05:00", "2027-01-01T04:59:59.1234567Z")]
     [InlineData("2026-12-31T25:00:00Z", null)]
@@ -167,6 +169,20 @@ public class BcfArchiveTests
         {
             Assert.Contains($"<DueDate>{saved}</DueDate>", markup);
         }
+    }
+
+    [Fact]
+    public void BcfArchive_Open_KeepsTheOffsetOfTheFileAndSavesTheUtcInstant()
+    {
+        var archive = new BcfArchive("Offsets");
+        archive.AddTopic("Due", "Offset kept", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        var reopened = BcfArchive.Open(WithDueDate(archive, "2026-01-01T00:30:00.125+03:00"));
+
+        var due = Assert.Single(reopened.Topics).DueDate!.Value;
+        Assert.Equal(TimeSpan.FromHours(3), due.Offset);
+        Assert.Equal(new DateTime(2026, 1, 1, 0, 30, 0, 125), due.DateTime);
+        Assert.Contains("<DueDate>2025-12-31T21:30:00.125Z</DueDate>", ReadMarkup(reopened));
     }
 
     private static MemoryStream WithDueDate(BcfArchive archive, string dueDate)

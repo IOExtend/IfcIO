@@ -466,8 +466,15 @@ public static class BcfZipExporter
         var match = BcfDateText.Match(text.Trim());
         if (!match.Success) return false;
 
-        if (!DateTime.TryParseExact(match.Groups["date"].Value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var day))
+        // The local date may be 10000-01-01 when a positive offset brings the instant back into DateTime's range
+        long dayTicks;
+        string dateText = match.Groups["date"].Value;
+        if (dateText == "10000-01-01")
+            dayTicks = DateTime.MaxValue.Ticks + 1;
+        else if (dateText.Length == 10 && DateTime.TryParseExact(dateText, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                     DateTimeStyles.None, out var day))
+            dayTicks = day.Ticks;
+        else
             return false;
         int hour = int.Parse(match.Groups["hour"].Value, CultureInfo.InvariantCulture);
         int minute = int.Parse(match.Groups["minute"].Value, CultureInfo.InvariantCulture);
@@ -494,15 +501,20 @@ public static class BcfZipExporter
             if (offsetText[0] == '-') offset = -offset;
         }
 
-        long utcTicks = day.Ticks + hour * TimeSpan.TicksPerHour + minute * TimeSpan.TicksPerMinute
+        long utcTicks = dayTicks + hour * TimeSpan.TicksPerHour + minute * TimeSpan.TicksPerMinute
             + second * TimeSpan.TicksPerSecond + fractionTicks - offset.Ticks;
         if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
             return false;
-        date = new DateTimeOffset(utcTicks, TimeSpan.Zero);
+        // Keep the file's offset, as the reader always has, unless the local clock time falls outside DateTime's
+        // range; BcfDate writes the UTC instant either way.
+        long localTicks = utcTicks + offset.Ticks;
+        date = localTicks >= DateTime.MinValue.Ticks && localTicks <= DateTime.MaxValue.Ticks
+            ? new DateTimeOffset(localTicks, offset)
+            : new DateTimeOffset(utcTicks, TimeSpan.Zero);
         return true;
     }
 
     private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
-        @"^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
+        @"^(?<date>[0-9]{4,5}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture);
 }

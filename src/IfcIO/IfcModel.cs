@@ -1483,19 +1483,45 @@ public sealed partial class IfcModel
 
     // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
     // G15 text, so a whole or tiny value comes without one. The text is normalized as text, never through a double,
-    // so a caller's exact digits ("9007199254740993", "1.E-324") are kept; text that is not a number is written as is.
+    // so a caller's exact digits ("9007199254740993", "1.E-324") are kept. Blanks around the number are dropped, a
+    // valid REAL is returned as the same string, and text that is not a number is written as is.
     private static string StepReal(string value)
     {
-        var match = StepRealText.Match(value);
-        if (!match.Success || (match.Groups[2].Length == 0 && match.Groups[3].Length == 0)) return value;
-        string whole = match.Groups[2].Length > 0 ? match.Groups[2].Value : "0";
-        string exponent = match.Groups[4].Success ? "E" + match.Groups[4].Value : "";
-        return $"{match.Groups[1].Value}{whole}.{match.Groups[3].Value}{exponent}";
-    }
+        ReadOnlySpan<char> token = value.AsSpan().Trim();
+        int i = 0;
+        int signLength = token.Length > 0 && token[0] is ('+' or '-') ? 1 : 0;
+        i += signLength;
+        int wholeStart = i;
+        while (i < token.Length && char.IsAsciiDigit(token[i])) i++;
+        int wholeLength = i - wholeStart;
+        bool hasPoint = i < token.Length && token[i] == '.';
+        if (hasPoint) i++;
+        int fractionStart = i;
+        while (i < token.Length && char.IsAsciiDigit(token[i])) i++;
+        int fractionLength = i - fractionStart;
+        if (wholeLength == 0 && fractionLength == 0) return value;
 
-    private static readonly System.Text.RegularExpressions.Regex StepRealText = new(
-        @"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        int exponentMark = i;
+        if (i < token.Length)
+        {
+            if (token[i] is not ('e' or 'E')) return value;
+            i++;
+            if (i < token.Length && token[i] is ('+' or '-')) i++;
+            int exponentDigits = i;
+            while (i < token.Length && char.IsAsciiDigit(token[i])) i++;
+            if (i == exponentDigits || i != token.Length) return value;
+        }
+
+        bool valid = wholeLength > 0 && hasPoint && (exponentMark == token.Length || token[exponentMark] == 'E');
+        if (valid && token.Length == value.Length) return value;
+
+        var text = new StringBuilder(token.Length + 2);
+        text.Append(token[..signLength]);
+        if (wholeLength > 0) text.Append(token.Slice(wholeStart, wholeLength)); else text.Append('0');
+        text.Append('.').Append(token.Slice(fractionStart, fractionLength));
+        if (exponentMark < token.Length) text.Append('E').Append(token[(exponentMark + 1)..]);
+        return text.ToString();
+    }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {

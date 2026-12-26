@@ -133,7 +133,8 @@ public class StandardPsetTests
         var pset = new IfcPropertySet { Name = "Pset_Exact" };
         // 2^53 + 1 is not a double, and 1E-324 underflows to 0: both must keep their digits
         foreach (var (name, text) in new[] { ("Beyond53Bits", "9007199254740993"), ("Underflow", "1.E-324"),
-                     ("LowerCaseExponent", "-25e-3"), ("NoWholePart", ".5") })
+                     ("LowerCaseExponent", "-25e-3"), ("NoWholePart", ".5"), ("PaddedExponent", "  1e-5  "),
+                     ("PaddedWhole", "\t2 "), ("PaddedFraction", " .5"), ("PaddedValid", " 2.5 ") })
         {
             pset.Properties.Add(new IfcPropertySingleValue { Name = name, Value = text, Type = "IfcReal" });
         }
@@ -147,6 +148,10 @@ public class StandardPsetTests
         Assert.Contains("'Underflow',$,IFCREAL(1.E-324),$", step);
         Assert.Contains("'LowerCaseExponent',$,IFCREAL(-25.E-3),$", step);
         Assert.Contains("'NoWholePart',$,IFCREAL(0.5),$", step);
+        Assert.Contains("'PaddedExponent',$,IFCREAL(1.E-5),$", step);
+        Assert.Contains("'PaddedWhole',$,IFCREAL(2.),$", step);
+        Assert.Contains("'PaddedFraction',$,IFCREAL(0.5),$", step);
+        Assert.Contains("'PaddedValid',$,IFCREAL(2.5),$", step);
         Assert.Contains("'Max',$,IFCREAL(1.7976931348623157E+308),$", step);
 
         ms.Position = 0;

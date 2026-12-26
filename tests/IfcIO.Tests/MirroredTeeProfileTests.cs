@@ -233,6 +233,93 @@ public class MirroredTeeProfileTests
         Assert.Equal(21.75 + (rounded ? RootVolume : 0), GeometryItemFile.SignedVolume(mesh), 8);
     }
 
+    [Theory]
+    [InlineData(false, 9007199254740992d, true)]
+    [InlineData(true, 9007199254740992d, true)]
+    [InlineData(false, 1000000000000d, false)]
+    [InlineData(true, 1000000000000d, false)]
+    public void Import_BooleanRejectsAnOperandCollapsedByTheCommonDatum(bool swap, double offset, bool collapsed)
+    {
+        var body = new StepBody();
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCTSHAPEPROFILEDEF(.AREA.,$,#{parentPosition},16384.,16384.,4096.,4096.,4096.,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
+        int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(20000, 0)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},0.5,2.)");
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#6,#{direction},3.)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : tee)},#{(swap ? tee : box)})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+        if (collapsed)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == union &&
+                item.Reason.Contains($"operand #{box} collapsed", StringComparison.Ordinal));
+        }
+        else
+        {
+            Check(model);
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        static void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            var boxVertices = mesh.Vertices.Where(v => v.X > 10000).Distinct().ToArray();
+            Assert.Equal(8, boxVertices.Length);
+            Assert.Equal(19999.75, boxVertices.Min(v => v.X), 9);
+            Assert.Equal(20000.25, boxVertices.Max(v => v.X), 9);
+            Assert.Equal(3, GeometryItemFile.SignedVolume(mesh, v => v.X > 10000), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(0d, true, false)]
+    [InlineData(0d, false, true)]
+    [InlineData(9007199254740992d, true, false)]
+    [InlineData(9007199254740992d, true, true)]
+    [InlineData(9007199254740992d, false, false)]
+    [InlineData(9007199254740992d, false, true)]
+    public void Import_CompositeKeepsRectangleBoundsAndCornersLocal(double offset, bool overlap, bool swap)
+    {
+        var body = new StepBody();
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCTSHAPEPROFILEDEF(.AREA.,$,#{parentPosition},4.,3.5,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-offset - 4, overlap ? 1.75 : 10)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},5.,0.25)");
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{(swap ? rectangle : mirrored)},#{(swap ? mirrored : rectangle)}),$)");
+        int sweepFrame = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#{sweepFrame},#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        if (overlap)
+        {
+            Assert.Null(GeometryItemFile.Mesh(model));
+            Assert.NotEmpty(model.RepresentationImportWarnings);
+        }
+        else
+        {
+            Check(model);
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        static void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertClosed(mesh);
+            var boxVertices = mesh.Vertices.Where(v => v.Y > 5).ToArray();
+            Assert.Equal(8, boxVertices.Length);
+            Assert.Equal(-6.5, boxVertices.Min(v => v.X), 9);
+            Assert.Equal(-1.5, boxVertices.Max(v => v.X), 9);
+            Assert.Equal(3.75, GeometryItemFile.SignedVolume(mesh, v => v.Y > 5), 8);
+        }
+    }
+
     [Fact]
     public void Import_TouchingMirroredTeeRejectsWholeComposite()
     {

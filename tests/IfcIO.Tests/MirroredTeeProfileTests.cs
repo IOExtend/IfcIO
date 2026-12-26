@@ -367,6 +367,86 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Import_BooleanKeepsFineCutGeometryAtSiteCoordinates(bool iSection, bool endCut)
+    {
+        var body = new StepBody();
+        int parent = body.Add(iSection
+            ? "IFCISHAPEPROFILEDEF(.AREA.,$,$,0.15,0.3,0.0071,0.0107,$,$,$)"
+            : "IFCTSHAPEPROFILEDEF(.AREA.,$,$,0.15,0.15,0.0071,0.0107,0.012,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int section = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
+        int cut;
+        if (endCut)
+        {
+            int planeFrame = body.Axis(new(0, 0, 2.98765), new(0.19, 0.17, 1));
+            int plane = body.Add($"IFCPLANE(#{planeFrame})");
+            cut = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        }
+        else
+        {
+            int circle = body.Add("IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.009)");
+            int cylinderFrame = body.Axis(new(-0.1, 0.0137, 1.12345), IfcVector3.UnitX);
+            cut = body.Add($"IFCEXTRUDEDAREASOLID(#{circle},#{cylinderFrame},#{direction},0.2)");
+        }
+        int difference = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{section},#{cut})");
+        var local = GeometryItemFile.Open("IFC4", body, "CSG", difference);
+        var expected = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(local));
+        Assert.Empty(local.RepresentationImportWarnings);
+        Assert.True(GeometryItemFile.Volume(expected) > 0);
+        var origin = iSection ? new IfcVector3(500123.456, 5512345.678, 0) : new IfcVector3(1234.567, 2345.678, 0);
+        int placement = body.Axis(origin, IfcVector3.UnitZ);
+        var placed = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", placement, difference);
+        Check(placed, exactTessellation: true);
+        Check(IfcModel.Open(new StringReader(placed.ToStepString())), exactTessellation: false);
+
+        void Check(IfcModel model, bool exactTessellation)
+        {
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+            Assert.Empty(model.RepresentationImportWarnings);
+            Assert.True(mesh.TriangleCount > 0);
+            if (exactTessellation) Assert.Equal(expected.TriangleCount, mesh.TriangleCount);
+            GeometryItemFile.AssertBox(mesh, expected.BoundingBox.Min + origin, expected.BoundingBox.Max + origin, 1e-7);
+            var unplaced = IfcMesh.Create(mesh.Id, mesh.Name, mesh.Vertices.Select(v => v - origin).ToArray(), mesh.Indices);
+            Assert.Equal(GeometryItemFile.Volume(expected), GeometryItemFile.Volume(unplaced), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(0d, false)]
+    [InlineData(9007199254740992d, false)]
+    [InlineData(9007199254740992d, true)]
+    public void Import_CompositeKeepsCentredAngleCornerLocal(double offset, bool swap)
+    {
+        var body = new StepBody();
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
+        int parent = body.Add($"IFCTSHAPEPROFILEDEF(.AREA.,$,#{parentPosition},4.,3.5,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int anglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-offset - 4, 1.875)},$)");
+        int angle = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,$,#{anglePosition},0.25,4.375,0.125,$,$,$)");
+        int composite = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{(swap ? angle : mirrored)},#{(swap ? mirrored : angle)}),$)");
+        int sweepFrame = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{composite},#{sweepFrame},#{body.Direction(0, 0, 1)},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        static void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertClosed(mesh);
+            Assert.Equal(-6.1875, mesh.BoundingBox.Min.X, 9);
+            Assert.Contains(mesh.Vertices, v => v.X == -1.8125 && v.Y == 1.75);
+            Assert.DoesNotContain(mesh.Vertices, v => v.X == -1.625 && v.Y == 1.75);
+        }
+    }
+
+    [Theory]
     [InlineData(0d, false, false)]
     [InlineData(0d, true, true)]
     [InlineData(35184372088832d, false, false)]

@@ -33,11 +33,17 @@ public sealed partial class IfcModel
         step.Find(profile.GetRef(2)) is { } parent &&
         parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsMirroredISectionDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredProfileDefinition(profile) &&
+        step.Find(profile.GetRef(2)) is { } parent &&
+        parent.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsMirroredLocalSectionDefinition(StepFile step, StepEntity profile) =>
         IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
-        IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile);
+        IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile) ||
+        IsMirroredISectionDefinition(step, profile);
 
-    private static (IfcVector3[] Outer, IfcTransform Frame, IfcVector3[] Placed, IfcBoundingBox Bounds)? ReadMirroredLocalSection(
+    private static (IfcVector3[] Outer, IfcTransform Frame, IfcBoundingBox? RoundedBounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
         var step = ctx.Step;
@@ -46,10 +52,12 @@ public sealed partial class IfcModel
             step.Find(mirrored.GetRef(2)) is not { } parent ||
             !string.Equals(parent.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
             !HasValidCompositePlacement(step, parent, 2, dimensions: 2, allowOmitted: true) ||
-            parent.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0 ||
+            parent.GetReal(3) is not double firstDimension || !double.IsFinite(firstDimension) || firstDimension <= 0 ||
             parent.GetReal(5) is not double thickness || !double.IsFinite(thickness) || thickness <= 0)
             return null;
 
+        // The I-section stores width first, unlike the other local section types.
+        double depth = firstDimension;
         IfcVector3[] outer;
         double? roundedWidth = null;
         double roundedRadius = 0;
@@ -80,6 +88,19 @@ public sealed partial class IfcModel
             var section = new IfcZShapeProfileDef(depth, width, thickness, flange);
             outer = section.GetUnplacedBoundaryPoints(16).ToArray();
             if (outer.Length != 8) return null;
+        }
+        else if (parent.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            double width = firstDimension;
+            double overallDepth = parent.GetReal(4) ?? double.NaN;
+            double flange = parent.GetReal(6) ?? double.NaN;
+            if (parent.Arguments.Count != 10 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+                !IsZeroOrOmitted(9) || width <= thickness || !double.IsFinite(overallDepth) ||
+                !double.IsFinite(flange) || flange <= 0 || flange >= overallDepth * 0.5)
+                return null;
+            var section = new IfcIShapeProfileDef(width, overallDepth, thickness, flange);
+            outer = section.GetSharpBoundaryPoints().ToArray();
+            if (outer.Length != 12) return null;
         }
         else if (parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
@@ -140,36 +161,41 @@ public sealed partial class IfcModel
             return null;
         }
 
+        if (!IsValidMirroredRing(outer))
+            return null;
         var parentFrame = ParseAxis2Placement(step, parent.GetRef(2));
         // Mirror the parent after its own placement, not at its local origin.
         var reflection = new IfcTransform(IfcVector3.UnitX * -1, IfcVector3.UnitY, IfcVector3.UnitZ, IfcVector3.Zero);
         var frame = reflection.Multiply(parentFrame);
-        var placed = outer.Select(frame.Apply).ToArray();
-        if (!ValidRing(outer) || !ValidRing(placed))
-            return null;
-
         // The full rounded outer envelope is conservative between arc samples as well.
-        var bounds = roundedWidth is double w
+        IfcBoundingBox? bounds = roundedWidth is double w
             ? RoundedRectangleBounds(frame.Origin, w, depth, roundedRadius, Math.Atan2(frame.X.Y, frame.X.X))
-            : IfcBoundingBox.FromPoints(placed);
-        return (outer, frame, placed, bounds);
+            : null;
+        return (outer, frame, bounds);
 
         bool IsZeroOrOmitted(int index) => parent.IsNullParameter(index) || parent.GetReal(index) == 0;
+    }
 
-        static bool ValidRing(IfcVector3[] ring) =>
-            ring.All(p => double.IsFinite(p.X) && double.IsFinite(p.Y)) && ring.Distinct().Count() == ring.Length;
+    private static bool IsValidMirroredRing(IfcVector3[] ring) =>
+        ring.All(p => double.IsFinite(p.X) && double.IsFinite(p.Y)) && ring.Distinct().Count() == ring.Length;
+
+    private static IfcVector3[]? PlaceMirroredRing(IfcVector3[] outer, IfcTransform frame)
+    {
+        var placed = outer.Select(frame.Apply).ToArray();
+        return IsValidMirroredRing(placed) ? placed : null;
     }
 
     private static IfcArbitraryClosedProfileDef? ParseDerivedOrMirroredProfile(
         GeometryReadContext ctx, StepEntity derived, string name)
     {
-        if (IsMirroredLocalSectionDefinition(ctx.Step, derived))
+        if (IsMirroredLocalSectionDefinition(ctx.Step, derived) && !IsMirroredISectionDefinition(ctx.Step, derived))
         {
             if (ReadMirroredLocalSection(ctx, derived) is not { } section ||
-                IfcArbitraryProfileDefWithVoids.TriangulateCap(section.Placed, []) is null)
+                PlaceMirroredRing(section.Outer, section.Frame) is not { } placed ||
+                IfcArbitraryProfileDefWithVoids.TriangulateCap(placed, []) is null)
                 return null;
-            Array.Reverse(section.Placed);
-            return new IfcArbitraryClosedProfileDef(section.Placed.Append(section.Placed[0]), name);
+            Array.Reverse(placed);
+            return new IfcArbitraryClosedProfileDef(placed.Append(placed[0]), name);
         }
 
         if (ReadDerivedChannel(ctx, derived) is not { } definition)

@@ -3000,13 +3000,24 @@ public sealed partial class IfcModel
         return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
     }
 
-    // Preserve the actual order of materialised transforms: combining them first can hide rounding.
-    // The flag keeps instance-dependent geometry/diagnostics out of the reusable map cache.
+    // Most readers still materialise their meshes at each placement. A mirrored I-section instead
+    // uses the composed frame while its vertices are still local. In either case the flag keeps
+    // instance-dependent geometry and diagnostics out of the reusable map cache.
     private sealed class GeometryPlacementPath(IfcTransform origin, IfcTransform target, GeometryPlacementPath? enclosing)
     {
         public IfcTransform Origin { get; } = origin;
         public IfcTransform Target { get; } = target;
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
+        private GeometryFrame? _composedFrame;
+        public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
+            ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
+
+        public IfcMesh PlaceInWorld(IfcMesh mesh)
+        {
+            for (GeometryPlacementPath? path = this; path is not null; path = path.Enclosing)
+                mesh = path.Target.ApplyTo(path.Origin.ApplyTo(mesh));
+            return mesh;
+        }
 
         /// <summary>The product placement while reading the product's own items; null inside a representation map.</summary>
         public IfcTransform? ProductPlacement => Enclosing is null ? Origin : null;
@@ -3025,6 +3036,27 @@ public sealed partial class IfcModel
             for (GeometryPlacementPath? path = this; path is not null && !path.RequiresInstanceValidation; path = path.Enclosing)
                 path.RequiresInstanceValidation = true;
         }
+    }
+
+    private readonly record struct GeometryFrame(IfcTransform Frame, IfcVector3 OriginError = default)
+    {
+        public IfcTransform Transform => Frame with { Origin = Frame.Origin + OriginError };
+
+        public GeometryFrame Append(IfcTransform inner)
+        {
+            var offset = Frame.ApplyVector(inner.Origin);
+            var sum = Frame.Origin + offset;
+            // Retain a small translation between large opposing offsets until the complete
+            // frame is ready. The section vertices themselves never carry the large origin.
+            var error = new IfcVector3(
+                Residual(Frame.Origin.X, offset.X, sum.X), Residual(Frame.Origin.Y, offset.Y, sum.Y),
+                Residual(Frame.Origin.Z, offset.Z, sum.Z));
+            var linear = Frame.Multiply(inner with { Origin = IfcVector3.Zero });
+            return new(linear with { Origin = sum }, OriginError + error);
+        }
+
+        private static double Residual(double a, double b, double sum) =>
+            Math.Abs(a) >= Math.Abs(b) ? (a - sum) + b : (b - sum) + a;
     }
 
     /// <summary>State shared while reading product geometry: caches for placements and mapped representations.</summary>
@@ -3049,6 +3081,7 @@ public sealed partial class IfcModel
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
         public Dictionary<int, IfcMesh> MappedSweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
+        public Dictionary<int, IfcVector3?> BooleanMirroredISectionOrigins { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
@@ -3101,8 +3134,9 @@ public sealed partial class IfcModel
     private const long MinVertexBudget = 1_000_000;
     private const long VerticesPerEntity = 256;
 
-    /// <summary>Parametric form of the first body item, in the item's own coordinates.</summary>
-    private readonly record struct ParametricBody(IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcBooleanResult? Boolean);
+    /// <summary>Parametric form of the first body item, with a residual placement for a rebased Boolean.</summary>
+    private readonly record struct ParametricBody(IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved,
+        IfcBooleanResult? Boolean, IfcTransform? BooleanPlacement = null);
 
     /// <summary>
     /// Reads the product shape into one world-space mesh (all items of the body representation merged).
@@ -3160,7 +3194,8 @@ public sealed partial class IfcModel
             if (incompleteBody is not null && !IsBody(rep) && !IsFallback(rep)) break;
             IfcMaterial? repMaterial = null;
             var repLog = ctx.ItemLog = new ItemImportLog();
-            var mesh = ParseRepresentationItems(ctx, rep, meshName, placementPath, ref repMaterial, out var parametric, out bool hasBoolean, out bool incomplete);
+            var mesh = ParseRepresentationItems(ctx, rep, meshName, placementPath, ref repMaterial,
+                out var parametric, out bool hasBoolean, out bool incomplete, out _);
             ctx.ItemLog = elementLog;
             // Every representation that was read lists its skipped items; only the one that supplies the mesh counts as imported.
             elementLog?.AddSkipped(repLog);
@@ -3196,15 +3231,16 @@ public sealed partial class IfcModel
             }
         }
 
-        if (booleanResult is not null && !placement.IsExactIdentity)
-            PlaceBooleanOperands(booleanResult, placement);
+        var booleanPlacement = chosen.Parametric?.BooleanPlacement ?? placement;
+        if (booleanResult is not null && !booleanPlacement.IsExactIdentity)
+            PlaceBooleanOperands(booleanResult, booleanPlacement);
         var world = chosen.Mesh;
         return IfcMesh.Create(world.Id, meshName, world.Vertices, world.Indices);
     }
 
     /// <summary>
-    /// Merges all readable items of a shape representation into one mesh. The mesh is in the representation's
-    /// coordinates, or in the product's when the representation is read for the product itself.
+    /// Merges all readable items of a shape representation. Ordinary map meshes stay in representation
+    /// coordinates; product bodies and maps containing a composed item are returned in world coordinates.
     /// </summary>
     private static IfcMesh? ParseRepresentationItems(
         GeometryReadContext ctx,
@@ -3215,17 +3251,17 @@ public sealed partial class IfcModel
         out ParametricBody? parametric,
         out bool hasBoolean,
         out bool incomplete,
+        out bool inWorldFrame,
         Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>? staticItems = null)
     {
         parametric = null;
         hasBoolean = false;
         incomplete = false;
+        inWorldFrame = placementPath.ProductPlacement is not null;
         if (repEnt is null) return null;
 
         var itemIds = repEnt.GetRefList(3);
-        var parts = new List<IfcMesh>(itemIds.Count);
-        // Only the product's own items are placed here; items of a representation map stay in the map's coordinates.
-        var product = placementPath.ProductPlacement;
+        var parts = new List<(IfcMesh Mesh, bool Placed)>(itemIds.Count);
         for (int i = 0; i < itemIds.Count; i++)
         {
             int itemId = itemIds[i];
@@ -3242,7 +3278,7 @@ public sealed partial class IfcModel
             IfcMaterial? itemMaterial;
             IfcMesh? mesh;
             ParametricBody? itemParametric = null;
-            bool itemIncomplete, reusedStaticItem = false;
+            bool itemIncomplete, reusedStaticItem = false, placed = false;
             if (staticItems is not null && staticItems.TryGetValue(i, out var cached))
             {
                 (mesh, itemMaterial, itemIncomplete) = cached;
@@ -3251,16 +3287,14 @@ public sealed partial class IfcModel
             else
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
-                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out bool inProductFrame);
-                if (staticItems is not null && mesh is { TriangleCount: > 0 } &&
+                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out placed);
+                if (staticItems is not null && !placed && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
                     !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsMirroredProfileExtrusion(ctx.Step, itemEnt) &&
                     !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
                     staticItems.Add(i, (mesh, itemMaterial, itemIncomplete));
-                if (mesh is not null && product is { } frame && !inProductFrame)
-                    mesh = frame.ApplyTo(mesh);
             }
             if (mesh is null)
             {
@@ -3292,21 +3326,24 @@ public sealed partial class IfcModel
                 ctx.ChargeVertices(mesh.Vertices.Count);
             hasBoolean |= itemParametric?.Boolean is not null;
             parametric = parts.Count == 0 ? itemParametric : null;
-            parts.Add(mesh);
+            parts.Add((mesh, placed));
+            inWorldFrame |= placed;
         }
 
         if (parts.Count == 0) return null;
-        if (parts.Count == 1) return parts[0];
+        if (parts.Count == 1)
+            return inWorldFrame && !parts[0].Placed ? placementPath.PlaceInWorld(parts[0].Mesh) : parts[0].Mesh;
 
-        var vertices = new List<IfcVector3>(parts.Sum(p => p.Vertices.Count));
-        var indices = new List<int>(parts.Sum(p => p.Indices.Count));
-        foreach (var part in parts)
+        var vertices = new List<IfcVector3>(parts.Sum(p => p.Mesh.Vertices.Count));
+        var indices = new List<int>(parts.Sum(p => p.Mesh.Indices.Count));
+        foreach (var (mesh, placed) in parts)
         {
+            var part = inWorldFrame && !placed ? placementPath.PlaceInWorld(mesh) : mesh;
             int offset = vertices.Count;
             vertices.AddRange(part.Vertices);
             foreach (int index in part.Indices) indices.Add(index + offset);
         }
-        return IfcMesh.Create(parts[0].Id, meshName, vertices, indices);
+        return IfcMesh.Create(parts[0].Mesh.Id, meshName, vertices, indices);
 
         static bool HasBooleanBase(IfcBooleanResult result)
         {
@@ -3342,7 +3379,7 @@ public sealed partial class IfcModel
             : warning with { HasInvalidSweptProfileReference = true };
     }
 
-    /// <summary>Reads one representation item into a mesh in the coordinates of its representation.</summary>
+    /// <summary>Reads one representation item in representation or world coordinates.</summary>
     private static IfcMesh? ParseRepresentationItem(
         GeometryReadContext ctx,
         StepEntity itemEnt,
@@ -3351,11 +3388,11 @@ public sealed partial class IfcModel
         ref IfcMaterial? material,
         out ParametricBody? parametric,
         out bool incomplete,
-        out bool inProductFrame)
+        out bool inWorldFrame)
     {
         parametric = null;
         incomplete = false;
-        inProductFrame = false;
+        inWorldFrame = false;
         var step = ctx.Step;
 
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
@@ -3366,14 +3403,17 @@ public sealed partial class IfcModel
         if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
             step.Find(itemEnt.GetRef(0)) is { } composite &&
             composite.Type.Equals("IFCCOMPOSITEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
-            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName, placementPath);
+            return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName, placementPath, out inWorldFrame);
 
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
+        bool composed = IsMirroredISectionExtrusion(step, itemEnt);
+        if (composed) placementPath.MarkInstanceDependent();
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
-            placementPath.ProductPlacement, placementPath.Enclosing is null ? null : placementPath);
+            placementPath.ProductPlacement, !composed && placementPath.Enclosing is not null ? placementPath : null,
+            composed ? placementPath.ComposedFrame : null);
         if (swept is not null)
         {
-            inProductFrame = placementPath.ProductPlacement is not null;
+            inWorldFrame = composed || placementPath.ProductPlacement is not null;
             if (extruded is not null || revolved is not null)
                 parametric = new ParametricBody(extruded, revolved, null);
             return swept;
@@ -3382,20 +3422,25 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            int previousRejections = placementPath.PlacementRejections;
-            var boolRes = ParseBooleanResult(ctx, itemEnt, [], placementPath, ref incomplete);
-            if (placementPath.PlacementRejections != previousRejections)
+            BooleanRebase? rebase = FindBooleanMirroredISectionOrigin(ctx, itemEnt, []) is { } anchor
+                ? RebaseBoolean(placementPath, anchor) : null;
+            var remaining = rebase?.Remaining ?? placementPath;
+            int previousRejections = remaining.PlacementRejections;
+            var boolRes = ParseBooleanResult(ctx, itemEnt, [], remaining, rebase?.Translation, ref incomplete);
+            if (remaining.PlacementRejections != previousRejections)
             {
                 // A collapsed operand makes the Boolean unsupported. It is not an empty cutter.
-                var (id, kind) = placementPath.LastPlacementRejection;
+                var (id, kind) = remaining.LastPlacementRejection;
                 ctx.SkipReasons[itemEnt.Id] = string.Create(CultureInfo.InvariantCulture,
                     $"{kind} operand #{id} collapsed after placement");
                 return null;
             }
             if (itemEnt.GetRef(1) is int firstOperand)
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
-            parametric = new ParametricBody(null, null, boolRes);
-            return boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
+            inWorldFrame = rebase is not null;
+            parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin);
+            var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
+            return rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
         }
 
         // F. IFCMAPPEDITEM: MappingTarget * MappingOrigin * mapped representation.
@@ -3409,7 +3454,7 @@ public sealed partial class IfcModel
             }
 
             var target = ParseCartesianTransformationOperator(step, itemEnt.GetRef(1));
-            var (mapMesh, mapMaterial, mapIncomplete) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, placementPath);
+            var (mapMesh, mapMaterial, mapIncomplete, mapInWorldFrame) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, placementPath);
             incomplete = mapIncomplete;
             material ??= mapMaterial;
             if (mapMesh is null)
@@ -3418,7 +3463,8 @@ public sealed partial class IfcModel
                     $"the representation map #{mapId.Value} is missing, not an IfcRepresentationMap, or has no readable items");
                 return null;
             }
-            return target.ApplyTo(mapMesh);
+            inWorldFrame = mapInWorldFrame;
+            return mapInWorldFrame ? mapMesh : target.ApplyTo(mapMesh);
         }
 
         return null;
@@ -3432,6 +3478,10 @@ public sealed partial class IfcModel
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && IsMirroredProfileDefinition(profile);
 
+    private static bool IsMirroredISectionExtrusion(StepFile step, StepEntity item) =>
+        item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
+        step.Find(item.GetRef(0)) is { } profile && IsMirroredISectionDefinition(step, profile);
+
     /// <summary>
     /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
     /// The mesh is in representation coordinates, or in the product's when <paramref name="product"/> is given.
@@ -3443,6 +3493,7 @@ public sealed partial class IfcModel
     /// <param name="revolved">The equivalent parametric revolution, in representation coordinates, if any.</param>
     /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
     /// <param name="uncomposedPlacement">Enclosing placement applied after meshing inside a map or Boolean.</param>
+    /// <param name="composedFrame">Enclosing frame used before forming mirrored I-section vertices.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
@@ -3450,7 +3501,8 @@ public sealed partial class IfcModel
         out IfcExtrudedAreaSolid? extruded,
         out IfcRevolvedAreaSolid? revolved,
         IfcTransform? product = null,
-        GeometryPlacementPath? uncomposedPlacement = null)
+        GeometryPlacementPath? uncomposedPlacement = null,
+        GeometryFrame? composedFrame = null)
     {
         extruded = null;
         revolved = null;
@@ -3460,18 +3512,29 @@ public sealed partial class IfcModel
         var step = ctx.Step;
         var profileEntity = step.Find(ent.GetRef(0));
         bool mirrored = profileEntity is not null && IsMirroredProfileDefinition(profileEntity);
+        bool mirroredISection = mirrored && IsMirroredISectionDefinition(step, profileEntity!);
         IfcProfileDef? profile;
         IfcTransform profileRotation;
         if (mirrored)
         {
             // Only the untapered extrusion path supports the implicit mirror operator.
-            if (!isExtruded || ent.Arguments.Count != 4 ||
-                ent.GetReal(3) is not double mirrorDepth || !double.IsFinite(mirrorDepth) || mirrorDepth <= 0 ||
-                !HasValidCompositePlacement(step, ent, 1, dimensions: 3, allowOmitted: true) ||
-                ReadCompositeDirection(step, ent.GetRef(2), dimensions: 3) is not { } mirrorDirection || mirrorDirection.Z == 0)
+            if (!isExtruded || !HasValidMirroredExtrusion(step, ent))
                 return null;
-            profileRotation = IfcTransform.Identity;
-            profile = ParseDerivedOrMirroredProfile(ctx, profileEntity!, profileEntity!.GetString(1) ?? "Profile");
+            string name = profileEntity!.GetString(1) ?? "Profile";
+            if (mirroredISection)
+            {
+                if (ReadMirroredLocalSection(ctx, profileEntity) is not { } section)
+                    return null;
+                // Keep the corners local. The frame includes a reflection, so the simplified
+                // solid cannot represent it; the mesh path composes it with the actual sweep frame.
+                profile = new IfcArbitraryClosedProfileDef(section.Outer, name);
+                profileRotation = section.Frame;
+            }
+            else
+            {
+                profileRotation = IfcTransform.Identity;
+                profile = ParseDerivedOrMirroredProfile(ctx, profileEntity, name);
+            }
         }
         else
         {
@@ -3479,7 +3542,10 @@ public sealed partial class IfcModel
         }
         if (profile is null) return null;
 
-        var position = ParseAxis2Placement(step, ent.GetRef(1));
+        var sweepPlacement = mirroredISection
+            ? ReadMirroredISectionSweepPlacement(step, ent.GetRef(1))
+            : ParseAxis2Placement(step, ent.GetRef(1));
+        if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;
         if (isExtruded)
         {
@@ -3499,8 +3565,11 @@ public sealed partial class IfcModel
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
+            var meshFrame = composedFrame is { } enclosing
+                ? enclosing.Append(position).Append(shear).Append(profileRotation).Transform
+                : productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
             return CheckWrappedExtrusion(new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
-                productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation)));
+                meshFrame));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3520,8 +3589,7 @@ public sealed partial class IfcModel
         IfcMesh? CheckWrappedExtrusion(IfcMesh mesh)
         {
             if (!mirrored && (profile is not IfcAsymmetricIShapeProfileDef || uncomposedPlacement is null)) return mesh;
-            // Validate mirrored sweeps even when directly placed. Wrapped sweeps must survive
-            // every materialised transform; a later translation cannot recover collapsed geometry.
+            // Validate the actual materialised mesh and any transforms still to be applied.
             uncomposedPlacement?.MarkInstanceDependent();
             if (SweepSurvivesPlacement(mesh, uncomposedPlacement)) return mesh;
             ctx.ChargeVertices(mesh.Vertices.Count);
@@ -3529,7 +3597,8 @@ public sealed partial class IfcModel
                 ? IsMirroredAngleDefinition(step, profileEntity!) ? "mirrored angle extrusion"
                     : IsMirroredZedDefinition(step, profileEntity!) ? "mirrored Z-section extrusion"
                     : IsMirroredLippedChannelDefinition(step, profileEntity!) ? "mirrored C-section extrusion"
-                    : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion" : "mirrored channel extrusion"
+                    : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion"
+                    : IsMirroredISectionDefinition(step, profileEntity!) ? "mirrored I-section extrusion" : "mirrored channel extrusion"
                 : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");
@@ -3542,19 +3611,19 @@ public sealed partial class IfcModel
     /// validated per placement, since a rejection depends on the actual instance coordinates.
     /// A swept disk's unplaced source mesh is cached separately.
     /// </remarks>
-    private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete) ParseMappedRepresentation(
+    private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, bool InWorldFrame) ParseMappedRepresentation(
         GeometryReadContext ctx, int mapId, string meshName, IfcTransform target, GeometryPlacementPath enclosing)
     {
         if (ctx.MappedRepresentations.TryGetValue(mapId, out var cached))
         {
             ctx.ItemLog?.Add(cached.Log);
-            return (cached.Mesh, cached.Material, cached.Incomplete);
+            return (cached.Mesh, cached.Material, cached.Incomplete, false);
         }
 
         var mapEnt = ctx.Step.Find(mapId);
         if (mapEnt is null || !mapEnt.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase))
         {
-            return (null, null, true);
+            return (null, null, true, false);
         }
 
         if (ctx.MapsInProgress.Count >= MaxMappingDepth)
@@ -3574,17 +3643,17 @@ public sealed partial class IfcModel
         var placementPath = new GeometryPlacementPath(origin, target, enclosing);
         var staticItems = ctx.PlacementDependentMapStaticItems.GetValueOrDefault(mapId) ?? [];
         var mesh = ParseRepresentationItems(ctx, ctx.Step.Find(mapEnt.GetRef(1)), meshName, placementPath,
-            ref material, out _, out _, out bool incomplete, staticItems);
+            ref material, out _, out _, out bool incomplete, out bool inWorldFrame, staticItems);
         ctx.ItemLog = outerLog;
         outerLog?.Add(mapLog);
-        var placed = mesh is null ? null : origin.ApplyTo(mesh);
+        var placed = mesh is null || inWorldFrame ? mesh : origin.ApplyTo(mesh);
 
         ctx.MapsInProgress.Remove(mapId);
         if (!placementPath.RequiresInstanceValidation)
             ctx.MappedRepresentations[mapId] = (placed, material, incomplete, mapLog);
         else if (staticItems.Count > 0)
             ctx.PlacementDependentMapStaticItems[mapId] = staticItems;
-        return (placed, material, incomplete);
+        return (placed, material, incomplete, inWorldFrame);
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
@@ -3889,7 +3958,7 @@ public sealed partial class IfcModel
         || entity.Type.Equals("IFCBOOLEANCLIPPINGRESULT", StringComparison.OrdinalIgnoreCase);
 
     private static IfcBooleanResult ParseBooleanResult(GeometryReadContext ctx, StepEntity itemEnt, HashSet<int> active,
-        GeometryPlacementPath placementPath, ref bool incomplete)
+        GeometryPlacementPath placementPath, IfcTransform? rebase, ref bool incomplete)
     {
         if (active.Contains(itemEnt.Id))
             throw new InvalidDataException($"Boolean operand cycle at #{itemEnt.Id}.");
@@ -3916,17 +3985,12 @@ public sealed partial class IfcModel
         {
             if (IsBooleanEntity(firstEnt))
             {
-                boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, placementPath, ref incomplete);
+                boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, placementPath, rebase, ref incomplete);
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(ctx, firstEnt, "BooleanOperand",
-                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
-                boolResult.FirstSolid = extruded;
-                boolResult.FirstRevolved = revolved;
-                if (extruded is null && revolved is null)
-                    boolResult.FirstMesh = sweptMesh ?? ParseMeshEntity(ctx, firstEnt, "Mesh", placementPath, ref incomplete);
-                if (!IsSweptDiskEntity(firstEnt)) ctx.ChargeVertices((sweptMesh ?? boolResult.FirstMesh)?.Vertices.Count ?? 0);
+                (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh) =
+                    ReadBooleanOperand(ctx, firstEnt, placementPath, rebase, keepRevolvedMesh: false, ref incomplete);
             }
         }
 
@@ -3934,27 +3998,25 @@ public sealed partial class IfcModel
         {
             if (IsBooleanEntity(secondEnt))
             {
-                boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, ref incomplete);
+                boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, rebase, ref incomplete);
             }
             else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
                 || secondEnt.Type.Equals("IFCBOXEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
             {
                 // The enclosure of a boxed half-space only narrows the search; it does not change the result.
                 boolResult.SecondHalfSpace = ParseHalfSpaceSolid(step, secondEnt.Id);
+                if (rebase is { } translation && boolResult.SecondHalfSpace?.BaseSurface is { } plane)
+                    boolResult.SecondHalfSpace.BaseSurface = new IfcPlane(translation.Apply(plane.Location), plane.Normal);
             }
             else if (secondEnt.Type.Equals("IFCPOLYGONALBOUNDEDHALFSPACE", StringComparison.OrdinalIgnoreCase))
             {
                 boolResult.SecondBoundedHalfSpace = ParsePolygonalBoundedHalfSpace(ctx, secondEnt);
+                if (rebase is { } translation) boolResult.SecondBoundedHalfSpace?.Place(translation);
             }
             else
             {
-                var sweptMesh = ParseSweptSolid(ctx, secondEnt, "BooleanOperand",
-                    out var extruded, out var revolved, uncomposedPlacement: placementPath);
-                boolResult.SecondSolid = extruded;
-                boolResult.SecondRevolved = revolved;
-                if (extruded is null)
-                    boolResult.SecondMesh = sweptMesh ?? ParseMeshEntity(ctx, secondEnt, "Mesh", placementPath, ref incomplete);
-                if (!IsSweptDiskEntity(secondEnt)) ctx.ChargeVertices((sweptMesh ?? boolResult.SecondMesh)?.Vertices.Count ?? 0);
+                (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh) =
+                    ReadBooleanOperand(ctx, secondEnt, placementPath, rebase, keepRevolvedMesh: true, ref incomplete);
             }
         }
 

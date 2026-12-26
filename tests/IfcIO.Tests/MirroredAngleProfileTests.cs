@@ -230,6 +230,46 @@ public class MirroredAngleProfileTests
         Assert.Equal(0.0006, ComponentVolume(mesh, p => p.X > -1), 9);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_RejectsRoundedAngleRadiusBeyondTheShortLeg(bool composite)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredAngle(body, "10000000.,0.06,0.045,0.024,$,$");
+        int profile = composite ? Composite(body, mirrored) : mirrored;
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", Sweep(body, profile));
+
+        Assert.Null(GeometryItemFile.Mesh(model));
+        Assert.NotEmpty(model.RepresentationImportWarnings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_AcceptsRoundedAngleRadiusAtTheShortLegTangent(bool composite)
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+        int parent = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,'Angle',#{parentPosition},10000000.,0.06,0.045,0.015,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,'Mirror',#{parent},*,$)");
+        int profile = mirrored;
+        if (composite)
+        {
+            int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-10, 0)},$)");
+            int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'Post',#{rectanglePosition},2.,2.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{rectangle},#{mirrored}),$)");
+        }
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#6,#{direction},3.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(composite ? 82 : 74, mesh.Vertices.Count);
+        GeometryItemFile.AssertClosed(mesh);
+    }
+
     [Fact]
     public void Import_TouchingMirroredAngleRejectsWholeComposite()
     {

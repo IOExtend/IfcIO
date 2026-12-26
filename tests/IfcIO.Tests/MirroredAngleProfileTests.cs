@@ -202,6 +202,34 @@ public class MirroredAngleProfileTests
         Assert.Equal(21.75 + (rounded ? RootVolume : 0), GeometryItemFile.SignedVolume(mesh), 8);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_DisjointUnionKeepsAngleAndBoxInTheirOwnFrames(bool swap)
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(6400000, 0)},$)");
+        int parent = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,'Angle',#{parentPosition},4.,3.,0.5,0.25,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,'Mirror',#{parent},*,$)");
+        int angle = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#6,#{direction},3.)");
+        int boxPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 6)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,'Box',#{boxPosition},0.0001,2.)");
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#6,#{direction},3.)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : angle)},#{(swap ? angle : box)})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        GeometryItemFile.AssertClosed(mesh);
+        GeometryItemFile.AssertBox(mesh, new(-6400001.5, -2, 0), new(0.00005, 7, 3), 1e-6);
+        double angleArea = .5 * (3 + 4 - .5) + .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));
+        double angleVolume = ComponentVolume(mesh, p => p.X < -1);
+        Assert.True(Math.Abs(angleVolume - 3 * angleArea) < 1e-5, $"Angle volume {angleVolume}, expected {3 * angleArea}");
+        Assert.Equal(0.0006, ComponentVolume(mesh, p => p.X > -1), 9);
+    }
+
     [Fact]
     public void Import_TouchingMirroredAngleRejectsWholeComposite()
     {
@@ -227,6 +255,24 @@ public class MirroredAngleProfileTests
         Assert.Null(GeometryItemFile.Mesh(model));
         Assert.Contains(model.SkippedRepresentationItems, skipped => skipped.ItemId == sweep &&
             skipped.Reason.Contains("mirrored angle extrusion collapsed", StringComparison.Ordinal));
+    }
+
+    private static double ComponentVolume(IfcMesh mesh, Func<IfcVector3, bool> include)
+    {
+        var triangles = new List<(IfcVector3 A, IfcVector3 B, IfcVector3 C)>();
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            if (include((a + b + c) * (1.0 / 3.0))) triangles.Add((a, b, c));
+        }
+        Assert.NotEmpty(triangles);
+        var origin = triangles[0].A;
+        double sum = 0;
+        foreach (var (a, b, c) in triangles)
+            sum += IfcVector3.Dot(a - origin, IfcVector3.Cross(b - origin, c - origin));
+        return Math.Abs(sum) / 6.0;
     }
 
     private static double RootVolume => 3 * .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));

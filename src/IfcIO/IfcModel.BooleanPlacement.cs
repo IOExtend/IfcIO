@@ -25,6 +25,14 @@ public sealed partial class IfcModel
             else
                 origin = cutterOrigin;
         }
+        if (origin is not null && string.Equals(item.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase) &&
+            AreSeparated(ReadBooleanSourceBounds(ctx, item.GetRef(1), []),
+                ReadBooleanSourceBounds(ctx, item.GetRef(2), []), IfcVector3.Zero))
+        {
+            // A disjoint union needs no common datum: keep each operand in its own frame
+            // instead of moving one of them to the other's site coordinates.
+            origin = null;
+        }
         active.Remove(item.Id);
         return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
 

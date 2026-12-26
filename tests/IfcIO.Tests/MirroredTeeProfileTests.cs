@@ -234,15 +234,15 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
-    [InlineData(false, 9007199254740992d, true)]
-    [InlineData(true, 9007199254740992d, true)]
-    [InlineData(false, 1000000000000d, false)]
-    [InlineData(true, 1000000000000d, false)]
-    [InlineData(false, 9007199254740992d, true, 3)]
-    [InlineData(true, 9007199254740992d, true, 3)]
-    [InlineData(false, 1000000000000d, false, 3)]
-    [InlineData(true, 1000000000000d, false, 3)]
-    public void Import_BooleanRejectsAnOperandCollapsedByTheCommonDatum(bool swap, double offset, bool collapsed, double width = 0.5)
+    [InlineData(false, 9007199254740992d)]
+    [InlineData(true, 9007199254740992d)]
+    [InlineData(false, 1000000000000d)]
+    [InlineData(true, 1000000000000d)]
+    [InlineData(false, 9007199254740992d, 3)]
+    [InlineData(true, 9007199254740992d, 3)]
+    [InlineData(false, 1000000000000d, 3)]
+    [InlineData(true, 1000000000000d, 3)]
+    public void Import_DisjointUnionKeepsFineOperandInItsOwnFrame(bool swap, double offset, double width = 0.5)
     {
         var body = new StepBody();
         int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
@@ -255,18 +255,9 @@ public class MirroredTeeProfileTests
         int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#6,#{direction},3.)");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : tee)},#{(swap ? tee : box)})");
         var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
-        if (collapsed)
-        {
-            Assert.Null(GeometryItemFile.Mesh(model));
-            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == union &&
-                item.Reason.Contains($"operand #{box} collapsed", StringComparison.Ordinal));
-        }
-        else
-        {
-            Check(model);
-            using var reader = new StringReader(model.ToStepString());
-            Check(IfcModel.Open(reader));
-        }
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
 
         void Check(IfcModel result)
         {
@@ -464,20 +455,11 @@ public class MirroredTeeProfileTests
         int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{first},#{second})");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? intersection : tee)},#{(swap ? tee : intersection)})");
         var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
-        if (offset == 0)
-        {
-            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
-            Assert.Empty(model.RepresentationImportWarnings);
-            var intersectionVertices = mesh.Vertices.Where(v => v.X > 1000000).ToArray();
-            Assert.NotEmpty(intersectionVertices);
-            Assert.Equal(0.002, intersectionVertices.Max(v => v.X) - intersectionVertices.Min(v => v.X), 6);
-        }
-        else
-        {
-            Assert.Null(GeometryItemFile.Mesh(model));
-            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == union &&
-                item.Reason.Contains("lost precision", StringComparison.Ordinal));
-        }
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var intersectionVertices = mesh.Vertices.Where(v => v.X > 1000000).ToArray();
+        Assert.NotEmpty(intersectionVertices);
+        Assert.Equal(0.002, intersectionVertices.Max(v => v.X) - intersectionVertices.Min(v => v.X), 6);
 
         int Box(double x, double z, double depth)
         {

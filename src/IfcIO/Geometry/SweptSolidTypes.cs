@@ -375,8 +375,19 @@ public sealed class IfcExtrudedAreaSolid
 
     internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform, Action? reportPrecisionLoss = null)
     {
-        var frame = transform.Multiply(GetProfileFrame()).Multiply(Profile.GetPlacementTransform());
+        var profileFrame = GetProfileFrame();
+        var sweepFrame = transform.Multiply(profileFrame);
+        var profilePlacement = Profile.GetPlacementTransform();
+        var frame = sweepFrame.Multiply(profilePlacement);
         var mesh = ExtrudeWithFrame(segments, meshName, frame, reportPrecisionLoss);
+        if (reportPrecisionLoss is not null)
+        {
+            // A whole profile can move by rounding the frame origins even when every
+            // edge is unchanged. Test both sums in the frame construction.
+            var error = TranslationRoundoff(transform.ApplyVector(profileFrame.Origin), transform.Origin, sweepFrame.Origin)
+                + TranslationRoundoff(sweepFrame.ApplyVector(profilePlacement.Origin), sweepFrame.Origin, frame.Origin);
+            if (!PreservesTranslationOffset(mesh, error)) reportPrecisionLoss();
+        }
         return frame.Determinant < 0 ? FlipWinding(mesh) : mesh;
     }
 
@@ -416,6 +427,7 @@ public sealed class IfcExtrudedAreaSolid
         // large (non-cancelling) translation does not round the sweep twice.
         var anchor = IfcVector3.Zero;
         var origin = frame.Origin;
+        var anchorRoundoff = IfcVector3.Zero;
         if (origin != IfcVector3.Zero)
         {
             double minX = boundary2D[0].X, maxX = minX, minY = boundary2D[0].Y, maxY = minY;
@@ -433,6 +445,7 @@ public sealed class IfcExtrudedAreaSolid
                 || Cancels(shift.Z, origin.Z, combined.Z))
             {
                 anchor = centre;
+                anchorRoundoff = TranslationRoundoff(shift, origin, combined);
                 origin = combined;
             }
         }
@@ -492,10 +505,12 @@ public sealed class IfcExtrudedAreaSolid
             indices.Add(bottomTris[i + 2] + n);
         }
 
-        if (reportPrecisionLoss is not null && !TranslationPreservesEdges(vertices, indices,
-                i => i < n ? localPoints[i] : localPoints[i - n] + extrudeOffset))
+        var mesh = IfcMesh.Create(0, meshName, vertices, indices);
+        if (reportPrecisionLoss is not null &&
+            (!TranslationPreservesEdges(vertices, indices, i => i < n ? localPoints[i] : localPoints[i - n] + extrudeOffset, origin: origin)
+             || !PreservesTranslationOffset(mesh, anchorRoundoff)))
             reportPrecisionLoss();
-        return IfcMesh.Create(0, meshName, vertices, indices);
+        return mesh;
     }
 
     private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, IfcTransform frame, string meshName,
@@ -541,7 +556,7 @@ public sealed class IfcExtrudedAreaSolid
             faces.AddRange([from, to, to + n, from, to + n, from + n]);
 
         if (reportPrecisionLoss is not null && !TranslationPreservesEdges(vertices, faces,
-                i => i < n ? localPoints[i] : localPoints[i - n] * endScale + offset))
+                i => i < n ? localPoints[i] : localPoints[i - n] * endScale + offset, origin: frame.Origin))
             reportPrecisionLoss();
         return IfcMesh.Create(meshId, meshName, vertices, faces);
     }
@@ -550,7 +565,7 @@ public sealed class IfcExtrudedAreaSolid
     // local edge vectors, even if every triangle still has nonzero area. Compare at
     // each edge's own scale rather than using the extent of a distant operand.
     internal static bool TranslationPreservesEdges(IReadOnlyList<IfcVector3> placed, IReadOnlyList<int> indices,
-        Func<int, IfcVector3> before, IfcTransform? linear = null)
+        Func<int, IfcVector3> before, IfcTransform? linear = null, IfcVector3? origin = null)
     {
         for (int i = 0; i < indices.Count; i += 3)
         {
@@ -567,7 +582,41 @@ public sealed class IfcExtrudedAreaSolid
             double scale = Math.Max(Math.Abs(expected.X), Math.Max(Math.Abs(expected.Y), Math.Abs(expected.Z)));
             // Permit ordinary floating-point rounding, not a material change to an edge.
             double tolerance = scale * 1e-6;
-            return Math.Abs(error.X) <= tolerance && Math.Abs(error.Y) <= tolerance && Math.Abs(error.Z) <= tolerance;
+            // If both vertices round by the same amount the edge check alone misses
+            // a translation of the entire operand relative to its neighbours.
+            return IsWithin(error, tolerance) && (origin is not { } shift ||
+                (IsWithin(TranslationRoundoff(before(a), shift, placed[a]), tolerance) &&
+                 IsWithin(TranslationRoundoff(before(b), shift, placed[b]), tolerance)));
+        }
+    }
+
+    internal static IfcVector3 TranslationRoundoff(IfcVector3 a, IfcVector3 b, IfcVector3 sum) =>
+        new(Residual(a.X, b.X, sum.X), Residual(a.Y, b.Y, sum.Y), Residual(a.Z, b.Z, sum.Z));
+
+    private static double Residual(double a, double b, double sum) =>
+        Math.Abs(a) >= Math.Abs(b) ? (a - sum) + b : (b - sum) + a;
+
+    private static bool IsWithin(IfcVector3 error, double tolerance) =>
+        Math.Abs(error.X) <= tolerance && Math.Abs(error.Y) <= tolerance && Math.Abs(error.Z) <= tolerance;
+
+    internal static bool PreservesTranslationOffset(IfcMesh mesh, IfcVector3 error)
+    {
+        if (error == IfcVector3.Zero) return true;
+        // Compare origin error against the same local edge tolerance as the mesh
+        // check; overall model extent may be dominated by another operand.
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            if (!Preserved(mesh.Indices[i], mesh.Indices[i + 1]) ||
+                !Preserved(mesh.Indices[i + 1], mesh.Indices[i + 2]) ||
+                !Preserved(mesh.Indices[i + 2], mesh.Indices[i])) return false;
+        }
+        return true;
+
+        bool Preserved(int a, int b)
+        {
+            var edge = mesh.Vertices[b] - mesh.Vertices[a];
+            double scale = Math.Max(Math.Abs(edge.X), Math.Max(Math.Abs(edge.Y), Math.Abs(edge.Z)));
+            return IsWithin(error, scale * 1e-6);
         }
     }
 

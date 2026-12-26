@@ -13,7 +13,11 @@ public sealed partial class IfcModel
         if (active.Count >= MaxBooleanDepth)
             throw new InvalidDataException($"Boolean operands at #{item.Id} exceed the depth limit ({MaxBooleanDepth}).");
         active.Add(item.Id);
-        var origin = ReadOrigin(1) ?? ReadOrigin(2);
+        // A difference lies within its first operand, so only the host may choose the common datum.
+        // Letting a disjoint cutter choose it would move the host to the cutter's site coordinates.
+        var origin = string.Equals(item.GetRaw(0), ".DIFFERENCE.", StringComparison.OrdinalIgnoreCase)
+            ? ReadOrigin(1)
+            : ReadOrigin(1) ?? ReadOrigin(2);
         active.Remove(item.Id);
         return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
 

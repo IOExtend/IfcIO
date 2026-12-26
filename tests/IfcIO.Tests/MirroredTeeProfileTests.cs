@@ -597,6 +597,43 @@ public class MirroredTeeProfileTests
         Assert.Equal(120, GeometryItemFile.SignedVolume(relative), 6);
     }
 
+    [Theory]
+    [InlineData(-40d)]
+    [InlineData(-5512345.678)]
+    public void Import_DisjointMirroredCutterKeepsHostInItsOwnFrame(double cutterX)
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int p1 = body.Point(-2, -1);
+        int p2 = body.Point(2 - 0.0001, -1);
+        int p3 = body.Point(2, -1 + 0.0001);
+        int p4 = body.Point(2, 1);
+        int p5 = body.Point(-2, 1);
+        int polyline = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p5},#{p1}))");
+        int profile = body.Add($"IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Chamfered',#{polyline})");
+        int hostFrame = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ);
+        int host = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{hostFrame},#{direction},3.)");
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,16.,4.,8.,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int cutterFrame = body.Axis(new(cutterX, 0, 0), IfcVector3.UnitZ);
+        int cutter = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{cutterFrame},#{direction},3.)");
+        int result = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{host},#{cutter})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", result);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        static void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            Assert.Empty(imported.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(16, mesh.TriangleCount);
+            GeometryItemFile.AssertBox(mesh, new(-2, -1, 0), new(2, 1, 3), 1e-9);
+            Assert.Equal(24, GeometryItemFile.SignedVolume(mesh), 6);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
     [Fact]
     public void Import_MappedBooleanDoesNotChargeTheSameOperandTwice()
     {

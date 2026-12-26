@@ -102,6 +102,11 @@ public sealed class IfcBooleanResult
     /// <summary>The STEP id of the Boolean entity this was read from, for diagnostics.</summary>
     internal int? SourceId { get; set; }
 
+    // Conservative bounds of the operands in the Boolean evaluation frame, retained even when an
+    // operand is rejected so that a rejected disjoint cutter can be proven not to affect the result.
+    internal IfcBoundingBox FirstBounds { get; set; } = IfcBoundingBox.Empty;
+    internal IfcBoundingBox SecondBounds { get; set; } = IfcBoundingBox.Empty;
+
     /// <summary>
     /// True if this represents an IFCBOOLEANCLIPPINGRESULT (difference with a half-space solid).
     /// </summary>

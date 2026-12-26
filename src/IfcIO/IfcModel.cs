@@ -4012,7 +4012,6 @@ public sealed partial class IfcModel
         var boolResult = new IfcBooleanResult { Operator = op, SourceId = itemEnt.Id };
         bool firstRejected = false;
         bool secondRejected = false;
-        bool secondIsBoolean = false;
         int secondRejectionsBefore = 0;
         (int Id, string Kind) secondLastBefore = default;
 
@@ -4025,7 +4024,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh, boolResult.FirstEvaluationMesh) =
+                (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh, boolResult.FirstEvaluationMesh, boolResult.FirstBounds) =
                     ReadBooleanOperand(ctx, firstEnt, placementPath, rebase, keepRevolvedMesh: false, ref incomplete);
             }
             firstRejected = placementPath.PlacementRejections != rejectionsBefore;
@@ -4037,7 +4036,6 @@ public sealed partial class IfcModel
             secondLastBefore = placementPath.LastPlacementRejection;
             if (IsBooleanEntity(secondEnt))
             {
-                secondIsBoolean = true;
                 boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, rebase, ref incomplete);
             }
             else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
@@ -4055,16 +4053,14 @@ public sealed partial class IfcModel
             }
             else
             {
-                (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh, boolResult.SecondEvaluationMesh) =
+                (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh, boolResult.SecondEvaluationMesh, boolResult.SecondBounds) =
                     ReadBooleanOperand(ctx, secondEnt, placementPath, rebase, keepRevolvedMesh: true, ref incomplete);
             }
             secondRejected = placementPath.PlacementRejections != secondRejectionsBefore;
         }
 
-        if (secondRejected && !firstRejected && !secondIsBoolean && op == IfcBooleanOperator.Difference &&
+        if (secondRejected && !firstRejected && op == IfcBooleanOperator.Difference &&
             rebase is { IsExactIdentity: false } &&
-            (boolResult.SecondSolid is not null || boolResult.SecondRevolved is not null
-                || boolResult.SecondMesh is not null || boolResult.SecondEvaluationMesh is not null) &&
             BooleanOperandsAreSeparated(boolResult, rebase))
         {
             // A cutter that is provably disjoint from the host does not contribute to a difference.

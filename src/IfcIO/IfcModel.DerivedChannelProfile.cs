@@ -98,13 +98,26 @@ public sealed partial class IfcModel
             double width = firstDimension;
             double overallDepth = parent.GetReal(4) ?? double.NaN;
             double flange = parent.GetReal(6) ?? double.NaN;
-            if (parent.Arguments.Count != 10 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
+            if (parent.Arguments.Count != 10 || !IsZeroOrOmitted(8) ||
                 !IsZeroOrOmitted(9) || width <= thickness || !double.IsFinite(overallDepth) ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= overallDepth * 0.5)
                 return null;
-            var section = new IfcIShapeProfileDef(width, overallDepth, thickness, flange);
-            outer = section.GetSharpBoundaryPoints().ToArray();
-            if (outer.Length != 12) return null;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            double flangeClearance = (width - thickness) * 0.5;
+            double webClearance = overallDepth * 0.5 - flange;
+            double radiusRoundoff = 2e-15 * Math.Max(width, overallDepth);
+            if (radius is double r && (!double.IsFinite(r) || r < 0 ||
+                r - Math.Min(flangeClearance, webClearance) > radiusRoundoff))
+                return null;
+            var section = new IfcIShapeProfileDef(width, overallDepth, thickness, flange, radius);
+            outer = section.GetMirroredBoundaryPoints(128, out bool rootsPreserved).ToArray();
+            if (radius is > 0)
+            {
+                // Keep at least one interior sample on each root fillet; tangent endpoints
+                // may still merge with the adjacent edge or the opposite root.
+                if (!rootsPreserved) return null;
+            }
+            else if (outer.Length != 12) return null;
         }
         else if (parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {

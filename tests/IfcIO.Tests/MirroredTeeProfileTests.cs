@@ -570,6 +570,33 @@ public class MirroredTeeProfileTests
         }
     }
 
+    [Theory]
+    [InlineData(-5512345.678, 0.0001)]
+    [InlineData(0d, 0.0001)]
+    [InlineData(-5512345.678, 0.001)]
+    public void Import_DisjointFineCutterDoesNotNeedTheHostDatum(double hostX, double cutterWidth)
+    {
+        var body = new StepBody();
+        int direction = body.Direction(0, 0, 1);
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,16.,4.,8.,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int sectionFrame = body.Axis(new(hostX, 0, 0), IfcVector3.UnitZ);
+        int section = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        int rectanglePosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(40, 0)},$)");
+        int rectangle = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{rectanglePosition},{StepBody.Real(cutterWidth)},2.)");
+        int boxFrame = body.Axis(new(0, 0, -1), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},5.)");
+        int result = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{section},#{box})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", result);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(44, mesh.TriangleCount);
+        GeometryItemFile.AssertBox(mesh, new(hostX - 8, -2, 0), new(hostX + 8, 2, 3), 1e-6);
+        GeometryItemFile.AssertClosed(mesh);
+        var relative = IfcMesh.Create(0, "Relative", mesh.Vertices.Select(v => v - new IfcVector3(hostX, 0, 0)).ToArray(), mesh.Indices);
+        Assert.Equal(120, GeometryItemFile.SignedVolume(relative), 6);
+    }
+
     [Fact]
     public void Import_MappedBooleanDoesNotChargeTheSameOperandTwice()
     {

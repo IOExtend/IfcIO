@@ -31,6 +31,31 @@ public sealed partial class IfcModel
         }
     }
 
+    private static bool BooleanOperandsAreSeparated(IfcBooleanResult result, IfcTransform? rebase)
+    {
+        if (rebase is not { } translation ||
+            (result.FirstEvaluationMesh ?? result.FirstMesh) is not { } first ||
+            (result.SecondEvaluationMesh ?? result.SecondMesh) is not { } second)
+            return false;
+        var firstBox = first.BoundingBox;
+        var secondBox = second.BoundingBox;
+        if (firstBox.IsEmpty || secondBox.IsEmpty) return false;
+
+        // Rebasing only translates the operands, so each coordinate can round by a fraction of an
+        // ulp of the largest translated coordinate. Require more than that gap before treating the
+        // cutter as provably disjoint from the host.
+        double largest = Math.Max(
+            Math.Max(AbsMax(firstBox.Min), AbsMax(firstBox.Max)),
+            Math.Max(Math.Max(AbsMax(secondBox.Min), AbsMax(secondBox.Max)), AbsMax(translation.Origin)));
+        double margin = Math.ScaleB(Math.Max(largest, 1.0), -50);
+        return firstBox.Max.X + margin < secondBox.Min.X || secondBox.Max.X + margin < firstBox.Min.X
+            || firstBox.Max.Y + margin < secondBox.Min.Y || secondBox.Max.Y + margin < firstBox.Min.Y
+            || firstBox.Max.Z + margin < secondBox.Min.Z || secondBox.Max.Z + margin < firstBox.Min.Z;
+
+        static double AbsMax(IfcVector3 value) =>
+            Math.Max(Math.Abs(value.X), Math.Max(Math.Abs(value.Y), Math.Abs(value.Z)));
+    }
+
     private readonly record struct BooleanRebase(IfcTransform Translation, GeometryPlacementPath Remaining);
 
     private static BooleanRebase RebaseBoolean(

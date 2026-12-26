@@ -3036,6 +3036,12 @@ public sealed partial class IfcModel
             for (GeometryPlacementPath? path = this; path is not null && !path.RequiresInstanceValidation; path = path.Enclosing)
                 path.RequiresInstanceValidation = true;
         }
+
+        public void RestorePlacementRejections(int count, (int Id, string Kind) last)
+        {
+            PlacementRejections = count;
+            LastPlacementRejection = last;
+        }
     }
 
     private readonly record struct GeometryFrame(IfcTransform Frame, IfcVector3 OriginError = default)
@@ -4004,9 +4010,15 @@ public sealed partial class IfcModel
         int? secondOpId = itemEnt.GetRef(2);
 
         var boolResult = new IfcBooleanResult { Operator = op, SourceId = itemEnt.Id };
+        bool firstRejected = false;
+        bool secondRejected = false;
+        bool secondIsBoolean = false;
+        int secondRejectionsBefore = 0;
+        (int Id, string Kind) secondLastBefore = default;
 
         if (step.Find(firstOpId) is { } firstEnt)
         {
+            int rejectionsBefore = placementPath.PlacementRejections;
             if (IsBooleanEntity(firstEnt))
             {
                 boolResult.FirstBoolean = ParseBooleanResult(ctx, firstEnt, active, placementPath, rebase, ref incomplete);
@@ -4016,12 +4028,16 @@ public sealed partial class IfcModel
                 (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh, boolResult.FirstEvaluationMesh) =
                     ReadBooleanOperand(ctx, firstEnt, placementPath, rebase, keepRevolvedMesh: false, ref incomplete);
             }
+            firstRejected = placementPath.PlacementRejections != rejectionsBefore;
         }
 
         if (step.Find(secondOpId) is { } secondEnt)
         {
+            secondRejectionsBefore = placementPath.PlacementRejections;
+            secondLastBefore = placementPath.LastPlacementRejection;
             if (IsBooleanEntity(secondEnt))
             {
+                secondIsBoolean = true;
                 boolResult.SecondBoolean = ParseBooleanResult(ctx, secondEnt, active, placementPath, rebase, ref incomplete);
             }
             else if (secondEnt.Type.Equals("IFCHALFSPACESOLID", StringComparison.OrdinalIgnoreCase)
@@ -4042,6 +4058,18 @@ public sealed partial class IfcModel
                 (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh, boolResult.SecondEvaluationMesh) =
                     ReadBooleanOperand(ctx, secondEnt, placementPath, rebase, keepRevolvedMesh: true, ref incomplete);
             }
+            secondRejected = placementPath.PlacementRejections != secondRejectionsBefore;
+        }
+
+        if (secondRejected && !firstRejected && !secondIsBoolean && op == IfcBooleanOperator.Difference &&
+            rebase is { IsExactIdentity: false } &&
+            (boolResult.SecondSolid is not null || boolResult.SecondRevolved is not null
+                || boolResult.SecondMesh is not null || boolResult.SecondEvaluationMesh is not null) &&
+            BooleanOperandsAreSeparated(boolResult, rebase))
+        {
+            // A cutter that is provably disjoint from the host does not contribute to a difference.
+            // Only the host result matters, so do not reject it for the cutter's temporary datum.
+            placementPath.RestorePlacementRejections(secondRejectionsBefore, secondLastBefore);
         }
 
         if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)

@@ -144,6 +144,10 @@ public class BcfArchiveTests
     [InlineData("2026-12-31T24:00:00+14:01", null)]
     [InlineData("2026-12-31T24:00:00-14:01", null)]
     [InlineData("9999-12-31T24:00:00Z", null)]
+    [InlineData("9999-12-31T23:59:59.99999999+02:00", "9999-12-31T22:00:00Z")] // the fraction rounds up a second
+    [InlineData("2026-12-31T23:59:59.1234567-05:00", "2027-01-01T04:59:59.1234567Z")]
+    [InlineData("2026-12-31T25:00:00Z", null)]
+    [InlineData("2026-02-30T12:00:00Z", null)]
     [InlineData("2026-12-31T24:00:01Z", null)]
     [InlineData("2026-12-31T24:00:00.5Z", null)]
     public void BcfArchive_Open_ReadsTheEndOfDayAsMidnightOfTheNextDay(string dueDate, string? saved)

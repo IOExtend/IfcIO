@@ -455,9 +455,10 @@ public static class BcfZipExporter
     private static string BcfDate(DateTimeOffset date) =>
         date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
 
-    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC).
-    // DateTimeOffset.TryParse alone accepts a bare time and fills in today's date. xs:dateTime also allows
-    // 24:00:00 for the end of a day, which is midnight of the next one; DateTimeOffset does not.
+    // An xs:dateTime: a full date and time, an optional fraction and an optional offset (none means UTC), read as a
+    // UTC instant. DateTimeOffset.TryParse alone accepts a bare time and fills in today's date, rejects 24:00:00 (the
+    // end of a day, midnight of the next one) and range-checks the local clock time before the offset, so instants
+    // near the ends of DateTime's range were lost. The instant is computed in ticks and only it is range-checked.
     private static bool TryParseBcfDate(string? text, out DateTimeOffset date)
     {
         date = default;
@@ -465,29 +466,36 @@ public static class BcfZipExporter
         var match = BcfDateText.Match(text.Trim());
         if (!match.Success) return false;
 
-        bool endOfDay = match.Groups["hour"].Value == "24";
-        if (endOfDay && (match.Groups["rest"].Value != "00:00" || match.Groups["fraction"].Value.Trim('.', '0').Length > 0))
-            return false;
-
-        if (!endOfDay)
-            return DateTimeOffset.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out date);
-
-        // Midnight of the next day minus the offset, in ticks, so that 9999-12-31T24:00:00+02:00 (22:00 UTC) and
-        // 0001-01-01T24:00:00+14:00 (10:00 UTC) are read although the clock time itself is out of DateTime's range.
         if (!DateTime.TryParseExact(match.Groups["date"].Value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.None, out var day))
             return false;
+        int hour = int.Parse(match.Groups["hour"].Value, CultureInfo.InvariantCulture);
+        int minute = int.Parse(match.Groups["minute"].Value, CultureInfo.InvariantCulture);
+        int second = int.Parse(match.Groups["second"].Value, CultureInfo.InvariantCulture);
+        string fraction = match.Groups["fraction"].Value;
+        if (hour > 24 || minute > 59 || second > 59) return false;
+        if (hour == 24 && (minute != 0 || second != 0 || fraction.Trim('0').Length > 0)) return false;
+
+        // Ticks of the fraction, rounded at the eighth digit like DateTime parsing; a carry adds a second
+        long fractionTicks = 0;
+        for (int i = 0; i < 7; i++)
+            fractionTicks = fractionTicks * 10 + (i < fraction.Length ? fraction[i] - '0' : 0);
+        if (fraction.Length > 7 && fraction[7] >= '5') fractionTicks++;
+
         TimeSpan offset = TimeSpan.Zero;
         string offsetText = match.Groups["offset"].Value;
         if (offsetText.Length > 1)
         {
-            if (!TimeSpan.TryParseExact(offsetText[1..], @"hh\:mm", CultureInfo.InvariantCulture, out offset))
-                return false;
-            if (offset > TimeSpan.FromHours(14))
-                return false; // xs:dateTime offsets reach ±14:00, as DateTimeOffset's do
+            int offsetHours = int.Parse(offsetText.AsSpan(1, 2), CultureInfo.InvariantCulture);
+            int offsetMinutes = int.Parse(offsetText.AsSpan(4, 2), CultureInfo.InvariantCulture);
+            if (offsetMinutes > 59) return false;
+            offset = new TimeSpan(offsetHours, offsetMinutes, 0);
+            if (offset > TimeSpan.FromHours(14)) return false; // xs:dateTime offsets reach ±14:00
             if (offsetText[0] == '-') offset = -offset;
         }
-        long utcTicks = day.Ticks + TimeSpan.TicksPerDay - offset.Ticks;
+
+        long utcTicks = day.Ticks + hour * TimeSpan.TicksPerHour + minute * TimeSpan.TicksPerMinute
+            + second * TimeSpan.TicksPerSecond + fractionTicks - offset.Ticks;
         if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
             return false;
         date = new DateTimeOffset(utcTicks, TimeSpan.Zero);
@@ -495,6 +503,6 @@ public static class BcfZipExporter
     }
 
     private static readonly System.Text.RegularExpressions.Regex BcfDateText = new(
-        @"^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<rest>[0-9]{2}:[0-9]{2})(?<fraction>\.[0-9]+)?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
+        @"^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]+))?(?<offset>Z|[+-][0-9]{2}:[0-9]{2})?$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.ExplicitCapture);
 }

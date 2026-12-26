@@ -79,7 +79,7 @@ public sealed partial class IfcModel
                         // finite nonzero volume when the unre-based mesh had it.
                         validateVolume = SweepSurvivesPlacement(mesh, null);
                         var placed = placement.ApplyTo(mesh);
-                        if (validateVolume && !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i]))
+                        if (validateVolume && !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i], origin: placement.Origin))
                         {
                             ctx.ChargeVertices(placed.Vertices.Count);
                             path.RejectPlacedOperand(item.Id, "rebased Boolean");

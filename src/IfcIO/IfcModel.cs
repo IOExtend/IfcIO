@@ -3425,12 +3425,16 @@ public sealed partial class IfcModel
             BooleanRebase? rebase = FindBooleanMirroredSectionOrigin(ctx, itemEnt, []) is { } anchor
                 ? RebaseBoolean(placementPath, anchor) : null;
             var remaining = rebase?.Remaining ?? placementPath;
-            int previousRejections = remaining.PlacementRejections;
-            var boolRes = ParseBooleanResult(ctx, itemEnt, [], remaining, rebase?.Translation, ref incomplete);
-            if (remaining.PlacementRejections != previousRejections)
+            // Operands are evaluated before product placement. A discarded cutter need
+            // not be representable in the final product frame; only the result must be.
+            var evaluationPath = rebase is null ? remaining :
+                new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null);
+            int previousRejections = evaluationPath.PlacementRejections;
+            var boolRes = ParseBooleanResult(ctx, itemEnt, [], evaluationPath, rebase?.Translation, ref incomplete);
+            if (evaluationPath.PlacementRejections != previousRejections)
             {
                 // A collapsed operand makes the Boolean unsupported. It is not an empty cutter.
-                var (id, kind) = remaining.LastPlacementRejection;
+                var (id, kind) = evaluationPath.LastPlacementRejection;
                 ctx.SkipReasons[itemEnt.Id] = string.Create(CultureInfo.InvariantCulture,
                     $"{kind} operand #{id} collapsed or lost precision after placement");
                 return null;
@@ -3572,11 +3576,15 @@ public sealed partial class IfcModel
 
             // IFC keeps the profile in the XY plane of Position. Sweep along local Z, then shear Z onto ExtrudedDirection.
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-            var meshFrame = composedFrame is { } enclosing
-                ? enclosing.Append(position).Append(shear).Append(profileRotation).Transform
-                : productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
-            return CheckWrappedExtrusion(new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
-                meshFrame, reportPrecisionLoss));
+            var precisionFrame = composedFrame ?? (reportPrecisionLoss is not null ? new GeometryFrame(productFrame) : null);
+            var composedPlacement = precisionFrame?.Append(position).Append(shear).Append(profileRotation);
+            var meshFrame = composedPlacement?.Transform ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
+            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName, meshFrame, reportPrecisionLoss);
+            if (reportPrecisionLoss is not null && composedPlacement is { } exact &&
+                !IfcExtrudedAreaSolid.PreservesTranslationOffset(extrusion,
+                    IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, meshFrame.Origin)))
+                reportPrecisionLoss();
+            return CheckWrappedExtrusion(extrusion);
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3597,7 +3605,7 @@ public sealed partial class IfcModel
         {
             var placed = productFrame.ApplyTo(mesh);
             if (reportPrecisionLoss is not null &&
-                !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i]))
+                !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i], origin: productFrame.Origin))
                 reportPrecisionLoss();
             return placed;
         }

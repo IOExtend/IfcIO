@@ -234,6 +234,78 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Import_DisjointUnionPreservesRoundedSectionWhenProductCancelsDatum(bool swap, bool angle)
+    {
+        const double offset = 4503599627370496d;
+        var body = new StepBody();
+        int parent = body.Add(angle ? "IFCLSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.25,$,$)"
+            : "IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int sectionFrame = body.Axis(new(-offset, 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        int rectangle = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,2.)");
+        int boxFrame = body.Axis(new(-offset, 100, 0), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},3.)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : sweep)},#{(swap ? sweep : box)})");
+        int placement = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", placement, union);
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            Assert.Empty(result.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertBox(mesh, new(-2, -2, 0), new(2, 101, 3));
+            GeometryItemFile.AssertClosed(mesh);
+            double oneRoot = 3 * .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(9.75 + (angle ? oneRoot : 2 * oneRoot), GeometryItemFile.SignedVolume(mesh, p => p.Y < 50), 8);
+            Assert.Equal(24, GeometryItemFile.SignedVolume(mesh, p => p.Y > 50), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(60000, 0)]
+    [InlineData(70000, 0)]
+    [InlineData(70000, -1)]
+    public void Import_DisjointUnionDoesNotTessellateFaceSetTwice(int tetrahedra, double sectionX)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int sectionFrame = body.Axis(new(sectionX, 0, 0), IfcVector3.UnitZ);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        var points = new System.Text.StringBuilder();
+        var faces = new System.Text.StringBuilder();
+        for (int i = 0; i < tetrahedra; i++)
+        {
+            if (i != 0) { points.Append(','); faces.Append(','); }
+            int x = 10 + 2 * i, a = 4 * i + 1;
+            points.Append(System.Globalization.CultureInfo.InvariantCulture, $"({x}.,0.,0.),({x + 1}.,0.,0.),({x}.,1.,0.),({x}.,0.,1.)");
+            faces.Append(System.Globalization.CultureInfo.InvariantCulture, $"({a},{a + 2},{a + 1}),({a},{a + 1},{a + 3}),({a},{a + 3},{a + 2}),({a + 1},{a + 2},{a + 3})");
+        }
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+        int faceSet = body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,({faces}),$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{tee},#{faceSet})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(tetrahedra * 4 + 144, mesh.Vertices.Count);
+        Assert.Equal(tetrahedra * 4 + 284, mesh.TriangleCount);
+        GeometryItemFile.AssertBox(mesh, new(sectionX - 1.5, -2, 0), new(9 + 2 * tetrahedra, 2, 3));
+    }
+
+    [Theory]
     [InlineData(false, 9007199254740992d)]
     [InlineData(true, 9007199254740992d)]
     [InlineData(false, 1000000000000d)]

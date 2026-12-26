@@ -3089,6 +3089,7 @@ public sealed partial class IfcModel
         public HashSet<int> MapsInProgress { get; } = [];
         public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
         public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];
+        public Dictionary<int, IfcBoundingBox> BooleanPointListBounds { get; } = [];
         public HashSet<int> DisjointBooleanDifferences { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];

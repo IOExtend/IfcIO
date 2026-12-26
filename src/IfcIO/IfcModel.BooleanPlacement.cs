@@ -5,9 +5,9 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcVector3? FindBooleanMirroredISectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
+    private static IfcVector3? FindBooleanMirroredSectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
     {
-        if (ctx.BooleanMirroredISectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
+        if (ctx.BooleanMirroredSectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
         if (active.Contains(item.Id))
             throw new InvalidDataException($"Boolean operand cycle at #{item.Id}.");
         if (active.Count >= MaxBooleanDepth)
@@ -15,15 +15,15 @@ public sealed partial class IfcModel
         active.Add(item.Id);
         var origin = ReadOrigin(1) ?? ReadOrigin(2);
         active.Remove(item.Id);
-        return ctx.BooleanMirroredISectionOrigins[item.Id] = origin;
+        return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
 
         IfcVector3? ReadOrigin(int index)
         {
             var step = ctx.Step;
             if (step.Find(item.GetRef(index)) is not { } operand) return null;
-            if (IsBooleanEntity(operand)) return FindBooleanMirroredISectionOrigin(ctx, operand, active);
-            if (!IsMirroredISectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
-                ReadMirroredISectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
+            if (IsBooleanEntity(operand)) return FindBooleanMirroredSectionOrigin(ctx, operand, active);
+            if (!UsesComposedMirroredSectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
+                ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
                 ReadMirroredLocalSection(ctx, step.Find(operand.GetRef(0))!) is not { } section)
                 return null;
             var centre = position.Apply(section.Frame.Origin);
@@ -49,7 +49,7 @@ public sealed partial class IfcModel
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete)
     {
-        var composed = rebase is { } translation && IsMirroredISectionExtrusion(ctx.Step, item)
+        var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
         var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved, rebase, path, composed);
         IfcMesh? mesh = null;

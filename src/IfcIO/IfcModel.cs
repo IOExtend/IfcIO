@@ -3081,7 +3081,7 @@ public sealed partial class IfcModel
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
         public Dictionary<int, IfcMesh> MappedSweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
-        public Dictionary<int, IfcVector3?> BooleanMirroredISectionOrigins { get; } = [];
+        public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
         public HashSet<string> BooleanWarnings { get; } = [];
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
@@ -3406,7 +3406,7 @@ public sealed partial class IfcModel
             return ParseCompositeExtrusion(ctx, itemEnt, composite, meshName, placementPath, out inWorldFrame);
 
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
-        bool composed = IsMirroredISectionExtrusion(step, itemEnt);
+        bool composed = UsesComposedMirroredSectionExtrusion(step, itemEnt);
         if (composed) placementPath.MarkInstanceDependent();
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
             placementPath.ProductPlacement, !composed && placementPath.Enclosing is not null ? placementPath : null,
@@ -3422,7 +3422,7 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            BooleanRebase? rebase = FindBooleanMirroredISectionOrigin(ctx, itemEnt, []) is { } anchor
+            BooleanRebase? rebase = FindBooleanMirroredSectionOrigin(ctx, itemEnt, []) is { } anchor
                 ? RebaseBoolean(placementPath, anchor) : null;
             var remaining = rebase?.Remaining ?? placementPath;
             int previousRejections = remaining.PlacementRejections;
@@ -3478,9 +3478,9 @@ public sealed partial class IfcModel
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && IsMirroredProfileDefinition(profile);
 
-    private static bool IsMirroredISectionExtrusion(StepFile step, StepEntity item) =>
+    private static bool UsesComposedMirroredSectionExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
-        step.Find(item.GetRef(0)) is { } profile && IsMirroredISectionDefinition(step, profile);
+        step.Find(item.GetRef(0)) is { } profile && UsesComposedMirroredSectionFrame(step, profile);
 
     /// <summary>
     /// Meshes a swept solid and returns its parametric form only when the public solid can reproduce that geometry.
@@ -3493,7 +3493,7 @@ public sealed partial class IfcModel
     /// <param name="revolved">The equivalent parametric revolution, in representation coordinates, if any.</param>
     /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
     /// <param name="uncomposedPlacement">Enclosing placement applied after meshing inside a map or Boolean.</param>
-    /// <param name="composedFrame">Enclosing frame used before forming mirrored I-section vertices.</param>
+    /// <param name="composedFrame">Enclosing frame used before forming local mirrored section vertices.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
@@ -3512,7 +3512,7 @@ public sealed partial class IfcModel
         var step = ctx.Step;
         var profileEntity = step.Find(ent.GetRef(0));
         bool mirrored = profileEntity is not null && IsMirroredProfileDefinition(profileEntity);
-        bool mirroredISection = mirrored && IsMirroredISectionDefinition(step, profileEntity!);
+        bool composedMirroredSection = mirrored && UsesComposedMirroredSectionFrame(step, profileEntity!);
         IfcProfileDef? profile;
         IfcTransform profileRotation;
         if (mirrored)
@@ -3521,7 +3521,7 @@ public sealed partial class IfcModel
             if (!isExtruded || !HasValidMirroredExtrusion(step, ent))
                 return null;
             string name = profileEntity!.GetString(1) ?? "Profile";
-            if (mirroredISection)
+            if (composedMirroredSection)
             {
                 if (ReadMirroredLocalSection(ctx, profileEntity) is not { } section)
                     return null;
@@ -3542,8 +3542,8 @@ public sealed partial class IfcModel
         }
         if (profile is null) return null;
 
-        var sweepPlacement = mirroredISection
-            ? ReadMirroredISectionSweepPlacement(step, ent.GetRef(1))
+        var sweepPlacement = composedMirroredSection
+            ? ReadComposedMirroredSectionSweepPlacement(step, ent.GetRef(1))
             : ParseAxis2Placement(step, ent.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;

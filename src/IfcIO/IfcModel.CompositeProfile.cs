@@ -32,13 +32,13 @@ public sealed partial class IfcModel
             ReadCompositeDirection(ctx.Step, extrusion.GetRef(2), dimensions: 3) is not { } direction || direction.Z == 0)
             return null;
 
-        bool hasMirroredISection = refs.Any(id => ctx.Step.Find(id) is { } child && IsMirroredISectionDefinition(ctx.Step, child));
-        var sweepPlacement = hasMirroredISection
-            ? ReadMirroredISectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
+        bool hasComposedMirroredSection = refs.Any(id => ctx.Step.Find(id) is { } child && UsesComposedMirroredSectionFrame(ctx.Step, child));
+        var sweepPlacement = hasComposedMirroredSection
+            ? ReadComposedMirroredSectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
             : ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
-        var transform = hasMirroredISection
+        var transform = hasComposedMirroredSection
             ? placementPath.ComposedFrame.Append(position).Append(shear)
             : new GeometryFrame(position.Multiply(shear));
         var vertices = new List<IfcVector3>();
@@ -344,7 +344,7 @@ public sealed partial class IfcModel
                 // supplies the section bounds and the final extruded coordinates.
                 outer = section.Outer;
                 componentTransform = transform.Append(section.Frame);
-                if (IsMirroredISectionDefinition(ctx.Step, child))
+                if (UsesComposedMirroredSectionFrame(ctx.Step, child))
                 {
                     boundsOrigin = section.Frame.Origin;
                     exactBounds = IfcBoundingBox.FromPoints(section.Outer.Select(section.Frame.ApplyVector).ToArray());
@@ -421,7 +421,7 @@ public sealed partial class IfcModel
                 // Thin sections may collapse at a distant placement, including in a mapped
                 // instance. Do not keep other children when a section has lost its volume.
                 placementPath.MarkInstanceDependent();
-                if (!SweepSurvivesPlacement(component, hasMirroredISection ? null : placementPath))
+                if (!SweepSurvivesPlacement(component, hasComposedMirroredSection ? null : placementPath))
                 {
                     ctx.ChargeVertices(first + component.Vertices.Count);
                     string kind = centerline ? "centerline strip" : "profile child";
@@ -441,7 +441,7 @@ public sealed partial class IfcModel
                 indices.Add(first + faces[i + (mirror ? 1 : 2)]);
             }
         }
-        inWorldFrame = hasMirroredISection;
+        inWorldFrame = hasComposedMirroredSection;
         return IfcMesh.Create(0, meshName, vertices, indices);
 
         static bool EndsBefore(double max, double maxOrigin, double min, double minOrigin)
@@ -564,7 +564,7 @@ public sealed partial class IfcModel
 
     // For a validated sweep placement, an explicit, nonparallel reference determines X even
     // when its projection is tiny. Use cross products instead of subtracting along Z.
-    private static IfcTransform? ReadMirroredISectionSweepPlacement(StepFile step, int? id)
+    private static IfcTransform? ReadComposedMirroredSectionSweepPlacement(StepFile step, int? id)
     {
         if (step.Find(id) is not { } placement || placement.IsNullParameter(2))
             return ParseAxis2Placement(step, id);

@@ -7,7 +7,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 ### Added
 
 - Import IFC4/IFC4X3 mirrored T-section profiles with fitting root fillets in ordinary and disjoint composite extrusions.
-- Diagnose loss of precision in rebased mirrored-section Boolean operations and reuse their operand tessellations within the geometry budget.
+- Diagnose loss of precision in rebased mirrored-section Boolean operations, reuse their operand tessellations within the geometry budget, and keep analytical sibling bounds local in composed composite profiles.
 - Import IFC4/IFC4X3 mirrored sharp symmetric I-section profiles in ordinary and disjoint composite extrusions.
 
 - Import IFC4/IFC4X3 mirrored sharp T-section profiles in ordinary and disjoint composite extrusions.

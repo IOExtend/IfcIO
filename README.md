@@ -228,7 +228,7 @@ IFC2x3 imports an omitted top radius as the bottom radius; write both positive r
 Nonzero edge radii and slopes remain unsupported. Independent tapered outlines require matching fillet tangencies. If an asymmetric I-section
 extrusion collapses from coordinate rounding inside a representation map or Boolean result, import reports it
 rather than keeping the damaged geometry. A Boolean with a collapsed operand is skipped as a whole.
-When the reader uses a temporary Boolean datum for a mirrored section, detected material edge distortion or collapse of a volume during rebase or final placement also causes the Boolean to be skipped with a diagnostic.
+When the reader uses a temporary Boolean datum for a mirrored section, detected loss of relative operand placement or material edge distortion during rebase also causes the Boolean to be skipped with a diagnostic. The evaluated result, not discarded cutters, is checked for volume collapse and edge distortion in the final product frame.
 
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
 `IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported

@@ -201,6 +201,45 @@ public class BcfArchiveTests
         Assert.DoesNotContain("<DueDate>", ReadMarkup(reopened));
     }
 
+    [Fact]
+    public void BcfArchive_Open_LeavesADueDateWithAChildElementUnset()
+    {
+        var archive = new BcfArchive("Child");
+        archive.AddTopic("Due", "Child element", "Issue", "Normal").DueDate = new DateTimeOffset(2026, 12, 31, 18, 30, 0, TimeSpan.Zero);
+
+        var reopened = BcfArchive.Open(WithDueDate(archive, "2026-12-31<X/>T18:30:00Z"));
+        Assert.Null(Assert.Single(reopened.Topics).DueDate);
+        Assert.DoesNotContain("<DueDate>", ReadMarkup(reopened));
+
+        // the same text split only by a comment is a valid date
+        Assert.NotNull(Assert.Single(BcfArchive.Open(WithDueDate(archive, "2026-12-31<!-- -->T18:30:00Z")).Topics).DueDate);
+    }
+
+    [Fact]
+    public void BcfArchive_Open_ReadsAWhitespaceOnlyDescriptionAsEmpty()
+    {
+        var archive = new BcfArchive("Blank");
+        archive.AddTopic("Due", "Blank description", "Issue", "Normal").Description = "placeholder";
+
+        using var saved = new MemoryStream();
+        archive.Save(saved);
+        using (var zip = new System.IO.Compression.ZipArchive(saved, System.IO.Compression.ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = zip.Entries.Single(e => e.Name == "markup.bcf");
+            string markup;
+            using (var reader = new StreamReader(entry.Open())) markup = reader.ReadToEnd();
+            markup = markup.Replace("<Description>placeholder</Description>", "<Description>   </Description>", StringComparison.Ordinal);
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(entry.FullName).Open());
+            writer.Write(markup);
+        }
+        saved.Position = 0;
+
+        var reopened = BcfArchive.Open(saved);
+        Assert.Equal(string.Empty, Assert.Single(reopened.Topics).Description);
+        Assert.DoesNotContain("<Description>", ReadMarkup(reopened));
+    }
+
     private static string DueDateText(string markup) =>
         System.Text.RegularExpressions.Regex.Match(markup, "<DueDate>([^<]*)</DueDate>").Groups[1].Value;
 

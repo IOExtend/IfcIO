@@ -133,7 +133,8 @@ public static class BcfZipExporter
             if (markupEntry is null) continue;
 
             using var s = markupEntry.Open();
-            // Whitespace-only text is kept, so that a value split by comments reads as written
+            // Whitespace-only text is kept for the dates, so that a value split by comments is checked as written;
+            // ChildValue leaves it out of every other field, as loading without the option did.
             var doc = XDocument.Load(s, LoadOptions.PreserveWhitespace);
             var topicElem = doc.FindDescendants("Topic").FirstOrDefault();
             if (topicElem is null) continue;
@@ -153,11 +154,11 @@ public static class BcfZipExporter
                 AssignedTo = topicElem.ChildValue("AssignedTo"),
             };
 
-            if (TryParseBcfDate(topicElem.ChildValue("CreationDate"), out var cDate))
+            if (TryParseBcfDate(topicElem.ChildDateText("CreationDate"), out var cDate))
             {
                 topic.CreationDate = cDate;
             }
-            if (TryParseBcfDate(topicElem.ChildValue("DueDate"), out var dueDate, exactFraction: true))
+            if (TryParseBcfDate(topicElem.ChildDateText("DueDate"), out var dueDate, exactFraction: true))
             {
                 topic.DueDate = dueDate;
             }
@@ -175,7 +176,7 @@ public static class BcfZipExporter
                     Author = cElem.ChildValue("Author") ?? string.Empty,
                     Comment = cElem.ChildValue("Comment") ?? string.Empty,
                 };
-                if (TryParseBcfDate(cElem.ChildValue("Date"), out var dt))
+                if (TryParseBcfDate(cElem.ChildDateText("Date"), out var dt))
                 {
                     comment.Date = dt;
                 }
@@ -447,8 +448,19 @@ public static class BcfZipExporter
     private static IEnumerable<XElement> FindDescendants(this XContainer parent, string localName) =>
         parent.Descendants().Where(e => e.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
 
+    // The element's text without whitespace-only text nodes, which a load without PreserveWhitespace drops
     private static string? ChildValue(this XContainer parent, string localName) =>
-        parent.FindChild(localName)?.Value;
+        parent.FindChild(localName) is { } element
+            ? string.Concat(element.DescendantNodes().OfType<XText>()
+                .Where(t => t is XCData || t.Value.AsSpan().TrimStart(" \t\r\n").Length > 0)
+                .Select(t => t.Value))
+            : null;
+
+    // A date's text as written, all of it; null when the element holds child elements, which xs:dateTime does not allow
+    private static string? ChildDateText(this XContainer parent, string localName) =>
+        parent.FindChild(localName) is { } element && !element.HasElements
+            ? string.Concat(element.Nodes().OfType<XText>().Select(t => t.Value))
+            : null;
 
     // "Z" in a .NET format string is a literal letter: convert to UTC first, or a date with an offset (as other tools
     // write them) would keep its local clock time under a UTC label and move by the offset on every save.

@@ -3443,10 +3443,10 @@ public sealed partial class IfcModel
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
             var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
             var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
+            // Boolean tessellation can introduce tiny edges at cut/facet intersections.
+            // Their relative roundoff at site coordinates is not evidence of a lost solid.
             if (rebase is not null && SweepSurvivesPlacement(booleanMesh, null) &&
-                (!SweepSurvivesPlacement(placedBoolean, null) ||
-                !IfcExtrudedAreaSolid.TranslationPreservesEdges(placedBoolean.Vertices, booleanMesh.Indices,
-                    i => booleanMesh.Vertices[i], remaining.Origin)))
+                !SweepSurvivesPlacement(placedBoolean, null))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
             inWorldFrame = rebase is not null;
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin);

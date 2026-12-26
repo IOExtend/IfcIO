@@ -338,11 +338,11 @@ public sealed partial class IfcModel
                 var sectionPlacement = ParseAxis2Placement(ctx.Step, child.GetRef(2));
                 var centreOffset = IfcLShapeProfileDef.CentreOffset(angleWidth, angleDepth);
                 var centre = sectionPlacement.Origin;
+                componentTransform = transform.Append(sectionPlacement);
                 if (ctx.LegacyIfcIoLShapePositionIsCorner)
                     centre = sectionPlacement.Apply(centreOffset);
                 else
-                    sectionPlacement = sectionPlacement.Multiply(IfcTransform.Translation(-centreOffset));
-                componentTransform = transform.Append(sectionPlacement);
+                    componentTransform = componentTransform.Append(IfcTransform.Translation(-centreOffset));
                 exactBounds = CenteredBounds(centre, angleWidth, angleDepth, 0,
                     Math.Atan2(sectionPlacement.X.Y, sectionPlacement.X.X));
             }

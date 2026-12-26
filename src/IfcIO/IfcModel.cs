@@ -3432,15 +3432,21 @@ public sealed partial class IfcModel
                 // A collapsed operand makes the Boolean unsupported. It is not an empty cutter.
                 var (id, kind) = remaining.LastPlacementRejection;
                 ctx.SkipReasons[itemEnt.Id] = string.Create(CultureInfo.InvariantCulture,
-                    $"{kind} operand #{id} collapsed after placement");
+                    $"{kind} operand #{id} collapsed or lost precision after placement");
                 return null;
             }
             if (itemEnt.GetRef(1) is int firstOperand)
                 material ??= ctx.GeomToMaterialMap.GetValueOrDefault(firstOperand);
+            var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
+            var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
+            if (rebase is not null && SweepSurvivesPlacement(booleanMesh, null) &&
+                (!SweepSurvivesPlacement(placedBoolean, null) ||
+                !IfcExtrudedAreaSolid.TranslationPreservesEdges(placedBoolean.Vertices, booleanMesh.Indices,
+                    i => booleanMesh.Vertices[i], remaining.Origin)))
+                return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
             inWorldFrame = rebase is not null;
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin);
-            var booleanMesh = boolRes.ToMesh(meshName, ctx.ChargeVertices, warning => ctx.BooleanWarnings.Add(warning));
-            return rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
+            return placedBoolean;
         }
 
         // F. IFCMAPPEDITEM: MappingTarget * MappingOrigin * mapped representation.
@@ -3494,6 +3500,7 @@ public sealed partial class IfcModel
     /// <param name="product">The product placement to compose before any vertex is formed, or null to stay in representation coordinates.</param>
     /// <param name="uncomposedPlacement">Enclosing placement applied after meshing inside a map or Boolean.</param>
     /// <param name="composedFrame">Enclosing frame used before forming local mirrored section vertices.</param>
+    /// <param name="reportPrecisionLoss">Reports a material edge change while forming vertices in a temporary Boolean datum.</param>
     private static IfcMesh? ParseSweptSolid(
         GeometryReadContext ctx,
         StepEntity ent,
@@ -3502,7 +3509,7 @@ public sealed partial class IfcModel
         out IfcRevolvedAreaSolid? revolved,
         IfcTransform? product = null,
         GeometryPlacementPath? uncomposedPlacement = null,
-        GeometryFrame? composedFrame = null)
+        GeometryFrame? composedFrame = null, Action? reportPrecisionLoss = null)
     {
         extruded = null;
         revolved = null;
@@ -3557,7 +3564,7 @@ public sealed partial class IfcModel
                 var frame = solid.GetProfileFrame();
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
-                    var mesh = CheckWrappedExtrusion(solid.ToMesh(16, meshName, productFrame));
+                    var mesh = CheckWrappedExtrusion(solid.ToMesh(16, meshName, productFrame, reportPrecisionLoss));
                     if (mesh is not null) extruded = solid;
                     return mesh;
                 }
@@ -3569,7 +3576,7 @@ public sealed partial class IfcModel
                 ? enclosing.Append(position).Append(shear).Append(profileRotation).Transform
                 : productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
             return CheckWrappedExtrusion(new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName,
-                meshFrame));
+                meshFrame, reportPrecisionLoss));
         }
 
         double angle = ent.GetReal(3) is double fileAngle ? fileAngle * ctx.RadiansPerAngleUnit : Math.Tau;
@@ -3579,12 +3586,21 @@ public sealed partial class IfcModel
         {
             axis.Location += position.Origin;
             revolved = new IfcRevolvedAreaSolid(profile, angle, position.Origin, axis);
-            return productFrame.ApplyTo(revolved.ToMesh(16, 24, meshName));
+            return PlaceRevolution(revolved.ToMesh(16, 24, meshName));
         }
 
         if (!profileRotation.IsIdentity)
             profile = new IfcArbitraryClosedProfileDef(profile.GetBoundaryPoints().Select(profileRotation.Apply), profile.ProfileName);
-        return productFrame.ApplyTo(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
+        return PlaceRevolution(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
+
+        IfcMesh PlaceRevolution(IfcMesh mesh)
+        {
+            var placed = productFrame.ApplyTo(mesh);
+            if (reportPrecisionLoss is not null &&
+                !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i]))
+                reportPrecisionLoss();
+            return placed;
+        }
 
         IfcMesh? CheckWrappedExtrusion(IfcMesh mesh)
         {
@@ -3989,7 +4005,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh) =
+                (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh, boolResult.FirstEvaluationMesh) =
                     ReadBooleanOperand(ctx, firstEnt, placementPath, rebase, keepRevolvedMesh: false, ref incomplete);
             }
         }
@@ -4015,7 +4031,7 @@ public sealed partial class IfcModel
             }
             else
             {
-                (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh) =
+                (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh, boolResult.SecondEvaluationMesh) =
                     ReadBooleanOperand(ctx, secondEnt, placementPath, rebase, keepRevolvedMesh: true, ref incomplete);
             }
         }

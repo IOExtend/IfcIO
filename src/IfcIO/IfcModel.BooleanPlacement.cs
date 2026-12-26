@@ -45,13 +45,16 @@ public sealed partial class IfcModel
         return new(IfcTransform.Translation(-anchor), new GeometryPlacementPath(remaining, IfcTransform.Identity, null));
     }
 
-    private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh) ReadBooleanOperand(
+    private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh, IfcMesh? EvaluationMesh) ReadBooleanOperand(
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete)
     {
         var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
-        var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved, rebase, path, composed);
+        Action? reportPrecisionLoss = rebase is { IsExactIdentity: false }
+            ? () => path.RejectPlacedOperand(item.Id, "rebased Boolean") : null;
+        var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved,
+            rebase, path, composed, reportPrecisionLoss);
         IfcMesh? mesh = null;
         bool validateVolume = swept is not null;
         if (extruded is null && (revolved is null || keepRevolvedMesh))
@@ -75,7 +78,14 @@ public sealed partial class IfcModel
                         // Preserve existing handling of open surface operands. Only require
                         // finite nonzero volume when the unre-based mesh had it.
                         validateVolume = SweepSurvivesPlacement(mesh, null);
-                        mesh = placement.ApplyTo(mesh);
+                        var placed = placement.ApplyTo(mesh);
+                        if (validateVolume && !IfcExtrudedAreaSolid.TranslationPreservesEdges(placed.Vertices, mesh.Indices, i => mesh.Vertices[i]))
+                        {
+                            ctx.ChargeVertices(placed.Vertices.Count);
+                            path.RejectPlacedOperand(item.Id, "rebased Boolean");
+                            return (null, null, null, null);
+                        }
+                        mesh = placed;
                     }
                 }
             }
@@ -92,19 +102,19 @@ public sealed partial class IfcModel
             }
         }
         if (!IsSweptDiskEntity(item)) ctx.ChargeVertices((swept ?? mesh)?.Vertices.Count ?? 0);
+        IfcMesh? evaluationMesh = null;
         if (rebase is not null && validateVolume)
         {
-            // Boolean evaluation prefers the explicit mesh, then the relocated parametric
-            // solid. Check the actual operand at the common datum and after final placement.
-            var evaluated = mesh ?? extruded?.ToMesh() ?? revolved?.ToMesh();
-            if (evaluated is not null && !ReferenceEquals(evaluated, mesh))
-                ctx.ChargeVertices(evaluated.Vertices.Count);
+            // The mesh was already built (and charged) by the swept-solid reader.
+            // Use that exact mesh for evaluation, not a second parametric tessellation.
+            var evaluated = mesh ?? swept;
             if (evaluated is not null && !SweepSurvivesPlacement(evaluated, path))
             {
                 path.RejectPlacedOperand(item.Id, "rebased Boolean");
-                return (null, null, null);
+                return (null, null, null, null);
             }
+            if (mesh is null) evaluationMesh = evaluated;
         }
-        return (extruded, revolved, mesh);
+        return (extruded, revolved, mesh, evaluationMesh);
     }
 }

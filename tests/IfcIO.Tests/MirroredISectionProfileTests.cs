@@ -45,6 +45,149 @@ public class MirroredISectionProfileTests
         }
     }
 
+    [Theory]
+    [InlineData("IFC4", false, 3, 4, .25, 140)]
+    [InlineData("IFC4", true, 3, 4, 1.25, 136)]
+    [InlineData("IFC4X3_ADD2", false, 4, 3, 1, 138)]
+    [InlineData("IFC4X3_ADD2", true, 2.5, 3, 1, 134)]
+    [InlineData("IFC4X3_ADD2", false, 4, 3, 0.999999997, 140)]
+    [InlineData("IFC4X3_ADD2", true, 4, 3, 0.999999997, 140)]
+    public void Import_RoundedISectionRetainsFourRootFillets(string schema, bool composite,
+        double width, double depth, double radius, int ringCount)
+    {
+        var body = new StepBody();
+        int mirrored = MirroredISection(body, $"{StepBody.Real(width)},{StepBody.Real(depth)},0.5,0.5,{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid", Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4") Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            double hx = .6 * width / 2 + .8 * depth / 2;
+            double hy = .8 * width / 2 + .6 * depth / 2;
+            GeometryItemFile.AssertBox(mesh, new(10 - hx, -70 - hy, 4),
+                composite ? new(21, 28, 7) : new(10 + hx, -70 + hy, 7));
+            Assert.Equal(2 * ringCount + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = width + .5 * (depth - 1) + 4 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+            foreach (double sx in new[] { -1.0, 1.0 })
+            foreach (double sy in new[] { -1.0, 1.0 })
+            {
+                double x = sx * (.25 + radius * (1 - Math.Sqrt(.5)));
+                double y = sy * (depth * .5 - .5 - radius * (1 - Math.Sqrt(.5)));
+                var expected = new IfcVector3(10 - .6 * x - .8 * y, -70 - .8 * x + .6 * y, 4);
+                Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
+                Assert.Contains(mesh.Vertices, p => (p - expected - new IfcVector3(0, 0, 3)).Length < 1e-9);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    [InlineData("IFC4X3_ADD2", true)]
+    public void Import_RoundedISectionNearFlangeTangencyUsesSampledEndpoints(string schema, bool composite)
+    {
+        const double width = 0.04, depth = 0.05, web = 0.01, flange = 0.001;
+        const double radius = 0.01499999995;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4") Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(280 + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = 2 * flange * width + web * (depth - 2 * flange)
+                + 4 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    [InlineData("IFC4X3_ADD2", true)]
+    public void Import_RoundedISectionWithSmallFilletAdaptsItsChordCount(string schema, bool composite)
+    {
+        const double width = 0.3, depth = 0.4, web = 0.005, flange = 0.008;
+        const double radius = 1.0E-08;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4") Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(56 + (composite ? 8 : 0), mesh.Vertices.Count);
+            double area = 2 * flange * width + web * (depth - 2 * flange)
+                + 4 * radius * radius * (1 - 2 * Math.Sin(Math.PI / 8));
+            Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4", false, 5.0E-10)]
+    [InlineData("IFC4", true, 5.0E-10)]
+    [InlineData("IFC4X3_ADD2", false, 4.1E-10)]
+    [InlineData("IFC4X3_ADD2", true, 5.6E-10)]
+    public void Import_RoundedISectionKeepsTheOnlyInteriorPointOfATinyRoot(string schema, bool composite, double radius)
+    {
+        const double width = 0.3, depth = 0.4, web = 0.005, flange = 0.008;
+        var body = new StepBody();
+        int mirrored = MirroredISection(body,
+            $"{StepBody.Real(width)},{StepBody.Real(depth)},{StepBody.Real(web)},{StepBody.Real(flange)},{StepBody.Real(radius)},$,$");
+        var model = GeometryItemFile.Open(schema, body, "SweptSolid",
+            Sweep(body, composite ? Composite(body, mirrored) : mirrored));
+        Check(model);
+        if (schema == "IFC4")
+        {
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            Assert.Equal(40 + (composite ? 8 : 0), mesh.Vertices.Count);
+            GeometryItemFile.AssertClosed(mesh);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.True(IfcVector3.Cross(b - a, c - a).Length > 0);
+            }
+            double innerY = depth * .5 - flange, inset = radius * (1 - Math.Sqrt(.5));
+            foreach (double sx in new[] { -1.0, 1.0 })
+            foreach (double sy in new[] { -1.0, 1.0 })
+            foreach (var (x, y) in new[]
+                { (web / 2, innerY - radius), (web / 2 + inset, innerY - inset), (web / 2 + radius, innerY) })
+            {
+                var expected = new IfcVector3(10 - .6 * sx * x - .8 * sy * y, -70 - .8 * sx * x + .6 * sy * y, 4);
+                Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-12);
+            }
+        }
+    }
+
     [Fact]
     public void Import_OmittedPositionUsesBoundingCentre()
     {
@@ -115,8 +258,11 @@ public class MirroredISectionProfileTests
     [InlineData("boolean", 9007199254740992d, 0.5, false, 0.25)]
     [InlineData("boolean-swapped", 4503599627370496d, 1.25, false)]
     [InlineData("mapped-boolean", 9007199254740992d, 0.5, false, 0.25)]
+    [InlineData("product", 9007199254740992d, 0.5, true, 0.25, 0.25)]
+    [InlineData("map", 9007199254740992d, 0.5, false, 0.25, 0.25)]
+    [InlineData("mapped-boolean", 9007199254740992d, 0.5, false, 0.25, 0.25)]
     public void ImportAndReopen_ComposeEnclosingPlacementBeforeMeshingTheSection(string wrapper, double offset, double web,
-        bool composite, double sweepX = 0)
+        bool composite, double sweepX = 0, double radius = 0)
     {
         var body = new StepBody();
         int direction = body.Direction(0, 0, 1);
@@ -159,7 +305,7 @@ public class MirroredISectionProfileTests
         int Section(double y)
         {
             int parentPlacement = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, y)},$)");
-            int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,{StepBody.Real(web)},0.5,$,$,$)");
+            int parent = body.Add($"IFCISHAPEPROFILEDEF(.AREA.,$,#{parentPlacement},8.,4.,{StepBody.Real(web)},0.5,{(radius == 0 ? "$" : StepBody.Real(radius))},$,$)");
             return body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
         }
 
@@ -185,11 +331,11 @@ public class MirroredISectionProfileTests
             double minY = yOffset - (wrapper == "mapped-boolean" ? 11 : 2);
             double maxY = yOffset + (wrapper == "mapped-boolean" ? 2 : composite ? 12 : boolean ? 11 : 2);
             GeometryItemFile.AssertBox(mesh, new(xScale * (sweepX - 4), minY, 0), new(xScale * (sweepX + 4), maxY, 3));
-            Assert.Equal(xScale * ((composite ? 2 : 1) * (8 + 3 * web) * 3 + (boolean ? 12 : 0)),
+            Assert.Equal(xScale * ((composite ? 2 : 1) * (8 + 3 * web + 4 * radius * radius * (1 - 16 * Math.Sin(Math.PI / 64))) * 3 + (boolean ? 12 : 0)),
                 GeometryItemFile.SignedVolume(mesh), 9);
             GeometryItemFile.AssertClosed(mesh);
             foreach (double x in new[] { (sweepX - web / 2) * xScale, (sweepX + web / 2) * xScale })
-            foreach (double y in composite ? new[] { -1.5, 1.5, 8.5, 11.5 } : new[] { -1.5, 1.5 })
+            foreach (double y in composite ? new[] { -1.5 + radius, 1.5 - radius, 8.5 + radius, 11.5 - radius } : new[] { -1.5 + radius, 1.5 - radius })
             {
                 Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 0), mesh.Vertices);
                 Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 3), mesh.Vertices);
@@ -348,7 +494,9 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
-    [InlineData("IFC4", "3.,4.,0.5,0.5,0.25,$,$", "*")]
+    [InlineData("IFC4", "3.,4.,0.5,0.5,1.251,$,$", "*")]
+    [InlineData("IFC4", "3.,4.,0.5,0.5,-0.25,$,$", "*")]
+    [InlineData("IFC4", "3.,4.,0.5,0.5,1.E-12,$,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,0.1,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,$,$,0.1", "*")]
     [InlineData("IFC4", "3.,4.,3.,0.5,$,$,$", "*")]

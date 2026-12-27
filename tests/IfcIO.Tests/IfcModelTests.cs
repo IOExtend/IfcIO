@@ -165,10 +165,22 @@ public class IfcModelTests
     }
 
     [Fact]
-    public void StepWriter_KeepsALoneSurrogateInX2()
+    public void StepWriter_ReplacesIsolatedSurrogatesWithReplacementCharacter()
     {
-        string text = "a" + (char)0xD83D;
-        Assert.Equal(@"a\X2\D83D\X0\", StepWriter.Escape(text));
+        // Built here rather than in InlineData: test-data serialization mangles lone surrogates.
+        string high = ((char)0xD83D).ToString();
+        string low = ((char)0xDE00).ToString();
+
+        Assert.Equal(@"a\X2\FFFD\X0\", StepWriter.Escape("a" + high));
+        Assert.Equal(@"a\X2\FFFD\X0\", StepWriter.Escape("a" + low));
+        Assert.Equal(@"\X2\FFFD\X0\b", StepWriter.Escape(high + "b"));
+        Assert.Equal(@"a\X4\0001F600\X0\\X2\FFFD\X0\b", StepWriter.Escape("a" + char.ConvertFromUtf32(0x1F600) + low + "b"));
+    }
+
+    [Fact]
+    public void StepWriter_ReadsLegacyX2SurrogatePairs()
+    {
+        Assert.Equal("\U0001F600", StepWriter.Unescape(@"\X2\D83DDE00\X0\"));
     }
 
     [Fact]

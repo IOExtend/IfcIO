@@ -114,6 +114,7 @@ public sealed class StepWriter
     /// Escapes string according to ISO 10303-21 STEP rules:
     /// - Extended Unicode characters (e.g. Cyrillic) encoded as \X2\HHHH...\X0\
     /// - Characters outside the Basic Multilingual Plane (e.g. emoji) encoded as \X4\HHHHHHHH...\X0\
+    /// - Isolated surrogates, which are not ISO 10646 characters, written as U+FFFD
     /// - Latin-1 control characters encoded as \X\HH
     /// - Single quotes escaped as ''
     /// - Backslashes escaped as \\
@@ -153,8 +154,11 @@ public sealed class StepWriter
             {
                 Open("\\X4\\");
                 sb.Append(char.ConvertToUtf32(c, s[++i]).ToString("X8", CultureInfo.InvariantCulture));
+                continue;
             }
-            else if (c < 0x100 && (c > 0x7E || c < 0x20))
+            // An isolated surrogate does not represent an ISO 10646 character; write U+FFFD in its place.
+            if (char.IsSurrogate(c)) c = '\uFFFD';
+            if (c < 0x100 && (c > 0x7E || c < 0x20))
             {
                 Close();
                 sb.Append("\\X\\").Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));

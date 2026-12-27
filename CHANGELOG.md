@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Import partial IFC4/IFC4X3 tapered revolutions of equally oriented rectangular profiles on one side of the axis.
+
 - Import IFC4/IFC4X3 mirrored L-section profiles with fitting root fillets in ordinary and disjoint composite extrusions.
 - Import IFC4/IFC4X3 mirrored symmetric I-section profiles with fitting root fillets in ordinary and disjoint composite extrusions.
 - Import IFC4/IFC4X3 mirrored T-section profiles with fitting root fillets in ordinary and disjoint composite extrusions.

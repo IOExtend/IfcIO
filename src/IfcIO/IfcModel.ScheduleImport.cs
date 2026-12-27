@@ -14,9 +14,16 @@ public sealed partial class IfcModel
         ScheduleImportWarnings = warnings;
         // IFC2X3 time measures are in the project's time unit, seconds unless it names another
         double secondsPerTimeUnit = ParseProjectUnitFactor(step, unitAssignment, ".TIMEUNIT.", out _) ?? 1.0;
-        TimeSpan? Ifc2x3Time(double? value) =>
-            value is double v && double.IsFinite(v * secondsPerTimeUnit) && Math.Abs(v * secondsPerTimeUnit) < TimeSpan.MaxValue.TotalSeconds
-                ? TimeSpan.FromSeconds(v * secondsPerTimeUnit) : null;
+        // A time the model cannot hold is not read, and the entity that gives it is named
+        TimeSpan? Ifc2x3Time(StepEntity owner, double? value)
+        {
+            if (value is not double v) return null;
+            double seconds = v * secondsPerTimeUnit;
+            if (double.IsFinite(seconds) && Math.Abs(seconds) < TimeSpan.MaxValue.TotalSeconds) return TimeSpan.FromSeconds(seconds);
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{owner.Type} #{owner.Id}: a time of {v} is out of range and not imported."));
+            return null;
+        }
 
         var schedules = new Dictionary<int, IfcWorkSchedule>();
         foreach (var entity in step.IndexedOfType("IFCWORKSCHEDULE"))
@@ -32,7 +39,7 @@ public sealed partial class IfcModel
                     : entity.GetRaw(10) is { } rawFloat && rawFloat.TrimStart().StartsWith('\'')
                         ? entity.GetString(10) is { } totalFloat ? IfcLagTime.ReadFixedDuration(totalFloat) : null
                         // IFC2X3 gives the total float as a time measure
-                        : Ifc2x3Time(entity.GetReal(10)),
+                        : Ifc2x3Time(entity, entity.GetReal(10)),
             };
             if (ReadScheduleDate(step, entity, 6) is { } created) schedule.CreationDate = created;
             schedules.Add(entity.Id, schedule);
@@ -96,7 +103,7 @@ public sealed partial class IfcModel
                     continue;
                 }
                 timeOf.Add(taskId, time.Id);
-                task.Time = ReadScheduleTimeControl(step, time, Ifc2x3Time);
+                task.Time = ReadScheduleTimeControl(step, time, value => Ifc2x3Time(time, value));
             }
         }
 
@@ -152,7 +159,7 @@ public sealed partial class IfcModel
                 lag.Type.Equals("IFCLAGTIME", StringComparison.OrdinalIgnoreCase))
                 link.Lag = ReadIfcLagTime(lag);
             // IFC2X3 gives the lag as a time measure
-            else if (Schema == IfcSchema.Ifc2x3 && Ifc2x3Time(relation.GetReal(6)) is { } lagTime && lagTime != TimeSpan.Zero)
+            else if (Schema == IfcSchema.Ifc2x3 && Ifc2x3Time(relation, relation.GetReal(6)) is { } lagTime && lagTime != TimeSpan.Zero)
                 link.TimeLag = lagTime;
         }
 

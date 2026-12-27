@@ -490,4 +490,21 @@ public class Ifc2x3ScheduleAndCostWriterTests
             """));
         Assert.Equal(["First", "Second"], Assert.Single(model.WorkSchedules).RootTasks.Select(t => t.Name));
     }
+
+    [Fact]
+    public void Open_ReportsATotalFloatThatIsOutOfRangeAndReadsTheRest()
+    {
+        var model = Open(File("""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'WS',$,$,'WS-1',$,$,$,$,1.E+12,$,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'A',$,$,.F.,$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,$,$,$,$,$,1.E+300,$,$,$,$,$,$,$,$,$);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            """));
+        var schedule = Assert.Single(model.WorkSchedules);
+        Assert.Null(schedule.TotalFloat);
+        Assert.Equal("Build", Assert.Single(schedule.RootTasks).Name);
+        Assert.Equal(2, model.ScheduleImportWarnings.Count);
+        Assert.Contains(model.ScheduleImportWarnings, w => w.StartsWith("IFCWORKSCHEDULE #10", StringComparison.Ordinal));
+        Assert.Contains(model.ScheduleImportWarnings, w => w.StartsWith("IFCSCHEDULETIMECONTROL #12", StringComparison.Ordinal));
+    }
 }

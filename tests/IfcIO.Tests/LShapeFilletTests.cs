@@ -51,6 +51,46 @@ public class LShapeFilletTests
     }
 
     [Theory]
+    [InlineData(false, 6400000, 1.4999999999)]
+    [InlineData(true, 6400000, 1.4999999999)]
+    [InlineData(false, 6400000, 1.49999999)]
+    [InlineData(true, 6400000, 1.49999999)]
+    [InlineData(false, 0, 1.4999999999)]
+    [InlineData(true, 0, 1.4999999999)]
+    public void NearTangentOrdinaryAngleHasNoDegenerateTriangles(bool composite, double x, double radius)
+    {
+        var body = new StepBody();
+        int profile = body.Add($"IFCLSHAPEPROFILEDEF(.AREA.,$,$,3.,2.,0.5,{StepBody.Real(radius)},$,$)");
+        if (composite)
+        {
+            int siblingPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 5)},$)");
+            int sibling = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{siblingPosition},2.,2.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{profile},#{sibling}),$)");
+        }
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#6,#{body.Direction(0, 0, 1)},3.)");
+        int placement = body.Axis(new(x, 0, 0), IfcVector3.UnitZ);
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "SweptSolid", placement, sweep);
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertBox(mesh, new(x - 1, -1.5, 0), new(x + 1, composite ? 6 : 1.5, 3));
+            GeometryItemFile.AssertClosed(mesh);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(-1)]
     [InlineData(100)]
     public void UnfittingRadius_ReportedAndRoundTripsWithSharpCorners(double radius)

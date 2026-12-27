@@ -234,15 +234,124 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
-    [InlineData(false, 9007199254740992d, true)]
-    [InlineData(true, 9007199254740992d, true)]
-    [InlineData(false, 1000000000000d, false)]
-    [InlineData(true, 1000000000000d, false)]
-    [InlineData(false, 9007199254740992d, true, 3)]
-    [InlineData(true, 9007199254740992d, true, 3)]
-    [InlineData(false, 1000000000000d, false, 3)]
-    [InlineData(true, 1000000000000d, false, 3)]
-    public void Import_BooleanRejectsAnOperandCollapsedByTheCommonDatum(bool swap, double offset, bool collapsed, double width = 0.5)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void Import_DisjointUnionPreservesRoundedSectionWhenProductCancelsDatum(bool swap, bool angle, bool shiftSection)
+    {
+        const double offset = 4503599627370496d;
+        var body = new StepBody();
+        int parent = body.Add(angle ? "IFCLSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.25,$,$)"
+            : "IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int sectionFrame = body.Axis(new(-offset, shiftSection ? 100 : 0, 0), IfcVector3.UnitZ);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        int rectangle = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,2.)");
+        int boxFrame = body.Axis(new(-offset, shiftSection ? 0 : 100, 0), IfcVector3.UnitZ);
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#{boxFrame},#{direction},3.)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : sweep)},#{(swap ? sweep : box)})");
+        int placement = body.Axis(new(offset, 0, 0), IfcVector3.UnitZ);
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", placement, union);
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            Assert.Empty(result.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertBox(mesh, new(-2, shiftSection ? -1 : -2, 0), new(2, shiftSection ? 102 : 101, 3));
+            GeometryItemFile.AssertClosed(mesh);
+            double oneRoot = 3 * .25 * .25 * (1 - 16 * Math.Sin(Math.PI / 64));
+            Assert.Equal(9.75 + (angle ? oneRoot : 2 * oneRoot), GeometryItemFile.SignedVolume(mesh, p => (p.Y > 50) == shiftSection), 8);
+            Assert.Equal(24, GeometryItemFile.SignedVolume(mesh, p => (p.Y > 50) != shiftSection), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(60000, 0)]
+    [InlineData(70000, 0)]
+    [InlineData(70000, -1)]
+    public void Import_DisjointUnionDoesNotTessellateFaceSetTwice(int tetrahedra, double sectionX)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int sectionFrame = body.Axis(new(sectionX, 0, 0), IfcVector3.UnitZ);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+        var points = new System.Text.StringBuilder();
+        var faces = new System.Text.StringBuilder();
+        for (int i = 0; i < tetrahedra; i++)
+        {
+            if (i != 0) { points.Append(','); faces.Append(','); }
+            int x = 10 + 2 * i, a = 4 * i + 1;
+            points.Append(System.Globalization.CultureInfo.InvariantCulture, $"({x}.,0.,0.),({x + 1}.,0.,0.),({x}.,1.,0.),({x}.,0.,1.)");
+            faces.Append(System.Globalization.CultureInfo.InvariantCulture, $"({a},{a + 2},{a + 1}),({a},{a + 1},{a + 3}),({a},{a + 3},{a + 2}),({a + 1},{a + 2},{a + 3})");
+        }
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+        int faceSet = body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,({faces}),$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{tee},#{faceSet})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(tetrahedra * 4 + 144, mesh.Vertices.Count);
+        Assert.Equal(tetrahedra * 4 + 284, mesh.TriangleCount);
+        GeometryItemFile.AssertBox(mesh, new(sectionX - 1.5, -2, 0), new(9 + 2 * tetrahedra, 2, 3));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_DisjointUnionDoesNotTessellateSweptDiskTwice(bool swap)
+    {
+        const int rings = 11000;
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int frame = body.Axis(new(-1, 0, 0), IfcVector3.UnitZ);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{frame},#{direction},3.)");
+        var points = new System.Text.StringBuilder();
+        for (int i = 0; i < rings; i++)
+        {
+            if (i != 0) points.Append(',');
+            points.Append(System.Globalization.CultureInfo.InvariantCulture, $"(40.,{i % 2}.,{2 * i}.)");
+        }
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+        int directrix = body.Add($"IFCINDEXEDPOLYCURVE(#{coordinates},$,.F.)");
+        int disk = body.Add($"IFCSWEPTDISKSOLID(#{directrix},0.25,0.125,$,$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? disk : tee)},#{(swap ? tee : disk)})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(rings * 32 + 144, mesh.Vertices.Count);
+        Assert.Equal(rings * 64 + 284, mesh.TriangleCount);
+        Assert.Equal(40.25, mesh.BoundingBox.Max.X, 9);
+        Assert.Equal(9.75 + RootVolume, GeometryItemFile.SignedVolume(mesh, p => p.X < 10), 8);
+    }
+
+    [Theory]
+    [InlineData(false, 9007199254740992d)]
+    [InlineData(true, 9007199254740992d)]
+    [InlineData(false, 1000000000000d)]
+    [InlineData(true, 1000000000000d)]
+    [InlineData(false, 9007199254740992d, 3)]
+    [InlineData(true, 9007199254740992d, 3)]
+    [InlineData(false, 1000000000000d, 3)]
+    [InlineData(true, 1000000000000d, 3)]
+    public void Import_DisjointUnionKeepsFineOperandInItsOwnFrame(bool swap, double offset, double width = 0.5)
     {
         var body = new StepBody();
         int parentPosition = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(offset, 0)},$)");
@@ -255,18 +364,9 @@ public class MirroredTeeProfileTests
         int box = body.Add($"IFCEXTRUDEDAREASOLID(#{rectangle},#6,#{direction},3.)");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? box : tee)},#{(swap ? tee : box)})");
         var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
-        if (collapsed)
-        {
-            Assert.Null(GeometryItemFile.Mesh(model));
-            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == union &&
-                item.Reason.Contains($"operand #{box} collapsed", StringComparison.Ordinal));
-        }
-        else
-        {
-            Check(model);
-            using var reader = new StringReader(model.ToStepString());
-            Check(IfcModel.Open(reader));
-        }
+        Check(model);
+        using var reader = new StringReader(model.ToStepString());
+        Check(IfcModel.Open(reader));
 
         void Check(IfcModel result)
         {
@@ -464,20 +564,11 @@ public class MirroredTeeProfileTests
         int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{first},#{second})");
         int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? intersection : tee)},#{(swap ? tee : intersection)})");
         var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
-        if (offset == 0)
-        {
-            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
-            Assert.Empty(model.RepresentationImportWarnings);
-            var intersectionVertices = mesh.Vertices.Where(v => v.X > 1000000).ToArray();
-            Assert.NotEmpty(intersectionVertices);
-            Assert.Equal(0.002, intersectionVertices.Max(v => v.X) - intersectionVertices.Min(v => v.X), 6);
-        }
-        else
-        {
-            Assert.Null(GeometryItemFile.Mesh(model));
-            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == union &&
-                item.Reason.Contains("lost precision", StringComparison.Ordinal));
-        }
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Empty(model.RepresentationImportWarnings);
+        var intersectionVertices = mesh.Vertices.Where(v => v.X > 1000000).ToArray();
+        Assert.NotEmpty(intersectionVertices);
+        Assert.Equal(0.002, intersectionVertices.Max(v => v.X) - intersectionVertices.Min(v => v.X), 6);
 
         int Box(double x, double z, double depth)
         {

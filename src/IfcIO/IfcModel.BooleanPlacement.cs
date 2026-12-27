@@ -25,12 +25,36 @@ public sealed partial class IfcModel
             else
                 origin = cutterOrigin;
         }
+        if (origin is { } datum && datum != IfcVector3.Zero &&
+            string.Equals(item.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
+        {
+            var first = ReadBooleanSourceBounds(ctx, item.GetRef(1), []);
+            var second = ReadBooleanSourceBounds(ctx, item.GetRef(2), []);
+            if (AreSeparated(first, second, IfcVector3.Zero))
+            {
+                // Drop only the axes on which rebasing can cost an operand precision.
+                // An orthogonal offset must not discard the datum that cancels a large placement.
+                var shared = new IfcVector3(
+                    KeepDatumComponent(first.Min.X, first.Max.X, second.Min.X, second.Max.X, datum.X),
+                    KeepDatumComponent(first.Min.Y, first.Max.Y, second.Min.Y, second.Max.Y, datum.Y),
+                    KeepDatumComponent(first.Min.Z, first.Max.Z, second.Min.Z, second.Max.Z, datum.Z));
+                origin = shared == IfcVector3.Zero ? null : shared;
+            }
+        }
         active.Remove(item.Id);
         return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
             : IsBooleanEntity(operand) ? FindBooleanMirroredSectionOrigin(ctx, operand, active)
             : ReadMirroredSectionOrigin(ctx, operand);
+    }
+
+    private static double KeepDatumComponent(double firstMin, double firstMax, double secondMin, double secondMax, double datum)
+    {
+        return Farther(firstMin, firstMax, datum) || Farther(secondMin, secondMax, datum) ? 0 : datum;
+
+        static bool Farther(double min, double max, double offset) =>
+            Math.Max(Math.Abs(min - offset), Math.Abs(max - offset)) > Math.Max(Math.Abs(min), Math.Abs(max));
     }
 
     private static IfcVector3? ReadMirroredSectionOrigin(GeometryReadContext ctx, StepEntity operand)
@@ -64,6 +88,19 @@ public sealed partial class IfcModel
             };
             active.Remove(item.Id);
         }
+        else if (item.Type.Equals("IFCTRIANGULATEDFACESET", StringComparison.OrdinalIgnoreCase) ||
+                 item.Type.Equals("IFCPOLYGONALFACESET", StringComparison.OrdinalIgnoreCase))
+        {
+            // Every referenced vertex is in the coordinate list, even with PnIndex.
+            // Reuse the list the face reader needs without decoding or allocating triangles.
+            bounds = ReadBooleanPointListBounds(ctx, item.GetRef(0));
+        }
+        else if (IsSweptDiskEntity(item))
+        {
+            // Miters can extend beyond a simple radius around the directrix. Reuse the
+            // charged source mesh for evaluation instead of building it just for bounds.
+            bounds = GetSweptDiskSource(ctx, item, "Mesh", cacheSource: true, out _)?.BoundingBox ?? IfcBoundingBox.Empty;
+        }
         else
         {
             // Probe each source at most once and retain only its bounds. Mesh a mirrored
@@ -87,6 +124,21 @@ public sealed partial class IfcModel
             }
         }
         return ctx.BooleanSourceBounds[item.Id] = bounds;
+    }
+
+    private static IfcBoundingBox ReadBooleanPointListBounds(GeometryReadContext ctx, int? id)
+    {
+        if (id is not int pointListId) return IfcBoundingBox.Empty;
+        if (ctx.BooleanPointListBounds.TryGetValue(pointListId, out var cached)) return cached;
+        if (ReadCartesianPointList(ctx, pointListId) is not { } points) return IfcBoundingBox.Empty;
+        var bounds = IfcBoundingBox.Empty;
+        foreach (var point in points)
+        {
+            if (point is not { } p) continue;
+            var pointBounds = new IfcBoundingBox(p, p);
+            bounds = bounds.IsEmpty ? pointBounds : EncloseBoth(bounds, pointBounds);
+        }
+        return ctx.BooleanPointListBounds[pointListId] = bounds;
     }
 
     private static bool BooleanOperandsAreSeparated(IfcBooleanResult result, IfcTransform? rebase)

@@ -1173,8 +1173,15 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
 
     // At a limiting radius the horizontal or vertical straight inner leg disappears.
     internal (bool Width, bool Depth) FilletTangentLimits =>
-        (EffectiveFilletRadius > 0 && Width - (Thickness + EffectiveFilletRadius) <= LengthTolerance,
-         EffectiveFilletRadius > 0 && Depth - (Thickness + EffectiveFilletRadius) <= LengthTolerance);
+        GetFilletTangentLimits(LengthTolerance, LengthTolerance);
+
+    private (bool Width, bool Depth) GetFilletTangentLimits(double widthTolerance, double depthTolerance)
+    {
+        double radius = EffectiveFilletRadius;
+        double tangent = Thickness + radius;
+        return (radius > 0 && Width - tangent <= widthTolerance,
+                radius > 0 && Depth - tangent <= depthTolerance);
+    }
 
     public IfcLShapeProfileDef() { }
 
@@ -1197,7 +1204,18 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
     // IFC2x3 and IFC4 place the profile origin at the centre of the bounding box, not at the outer corner.
     internal static IfcVector3 CentreOffset(double width, double depth) => new(width * 0.5, depth * 0.5, 0);
 
-    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16) =>
+        GetBoundaryPoints(segments, FilletTangentLimits);
+
+    internal IReadOnlyList<IfcVector3> GetMirroredBoundaryPoints(int segments, out (bool Width, bool Depth) limits)
+    {
+        // The mirrored section is sampled locally. A long leg's tolerance must not
+        // snap a still-resolvable straight run off the short leg.
+        limits = GetFilletTangentLimits(2e-15 * Width, 2e-15 * Depth);
+        return GetBoundaryPoints(segments, limits);
+    }
+
+    private IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments, (bool Width, bool Depth) limits)
     {
         double r = EffectiveFilletRadius;
         if (r <= 0) return GetSharpBoundaryPoints();
@@ -1214,7 +1232,6 @@ public sealed class IfcLShapeProfileDef : IfcProfileDef
         Add(0, 0);
         Add(Width, 0);
         Add(Width, t);
-        var limits = FilletTangentLimits;
         Add(limits.Width ? Width : centre, t);
         for (int i = 1; i < perCorner; i++)
         {

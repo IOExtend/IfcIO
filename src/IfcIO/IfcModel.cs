@@ -941,7 +941,8 @@ public sealed partial class IfcModel
                 string spaceGuid = ProductGuid(space, "IfcIO-Space");
                 // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED; an
                 // IFC4 space keeps the type it was read with unless its classification was changed
-                string intExt = Schema == IfcSchema.Ifc4 && space.ImportedIfc4PredefinedType is { } imported && imported.Value == space.InteriorOrExteriorSpace
+                var importedType = Schema == IfcSchema.Ifc4 ? space.ImportedIfc4PredefinedType : null;
+                string intExt = importedType is { } imported
                     ? imported.Token
                     : space.InteriorOrExteriorSpace switch
                     {
@@ -951,7 +952,7 @@ public sealed partial class IfcModel
                     };
 
                 int spaceId = w.Add("IFCSPACE",
-                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
+                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},{StepWriter.Str(importedType?.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
 
                 storeyElementIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -1962,9 +1963,12 @@ public sealed partial class IfcModel
                     LongName = longName ?? name,
                     SpaceNumber = spaceNum,
                     InteriorOrExteriorSpace = classification,
-                    // A user-defined type is not kept: the writer does not keep the ObjectType that names it
-                    ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4 && classificationToken != ".USERDEFINED."
-                        ? (classificationToken, classification) : null,
+                    // Only a declared IfcSpaceTypeEnum value, or an omitted one, is kept; a user-defined type only with
+                    // the ObjectType that names it
+                    ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
+                        && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
+                            || classificationToken == ".USERDEFINED." && entity.GetString(4) is { Length: > 0 })
+                        ? (classificationToken, classificationToken == ".USERDEFINED." ? entity.GetString(4) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,

@@ -268,6 +268,52 @@ public class WriterSchemaAttributeCountTests
         Assert.Contains(",.ELEMENT.,.INTERNAL.,", reopened.ToStepString(), StringComparison.Ordinal);
     }
 
+    // Setting the classification replaces the type read, even when the value set is the one read
+    [Theory]
+    [InlineData(".GFA.", IfcInternalOrExternal.NotDefined, ".NOTDEFINED.")]
+    [InlineData("$", IfcInternalOrExternal.NotDefined, ".NOTDEFINED.")]
+    [InlineData(".GFA.", IfcInternalOrExternal.External, ".EXTERNAL.")]
+    public void Save_WritesAClassificationThatWasSet(string written, IfcInternalOrExternal value, string saved)
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", written);
+        var space = Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces));
+        space.InteriorOrExteriorSpace = IfcInternalOrExternal.External;
+        space.InteriorOrExteriorSpace = value;
+        Assert.Contains($",.ELEMENT.,{saved},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // A value IfcSpaceTypeEnum does not declare, or a reference, is not written again
+    [Theory]
+    [InlineData(".WRONG.")]
+    [InlineData("#5")]
+    [InlineData(".USERDEFINED.")]
+    public void Save_WritesAnUndeclaredIfc4SpaceTypeAsNotDefined(string written)
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", written);
+        Assert.Equal(IfcInternalOrExternal.NotDefined, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        string saved = reopened.ToStepString();
+        Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
+        Assert.DoesNotContain($",.ELEMENT.,{written},", saved, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeWithItsName()
+    {
+        var model = IfcModel.Create("Spaces", IfcSchema.Ifc4);
+        model.AddSpace("Lab");
+        string text = model.ToStepString();
+        int start = text.IndexOf("=IFCSPACE(", StringComparison.Ordinal);
+        string line = text[start..text.IndexOf('\n', start)];
+        var args = line.Split(',');
+        args[4] = "'Laboratory'";
+        string edited = text.Replace(line, string.Join(',', args).Replace(",.ELEMENT.,.INTERNAL.,", ",.ELEMENT.,.USERDEFINED.,", StringComparison.Ordinal), StringComparison.Ordinal);
+        using var reader = new StringReader(edited);
+        var reopened = IfcModel.Open(reader);
+        string saved = reopened.ToStepString();
+        Assert.Contains(",'Laboratory',", saved, StringComparison.Ordinal);
+        Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Save_WritesAnIfc4SpaceTypeAsTheIfc2x3Classification()
     {

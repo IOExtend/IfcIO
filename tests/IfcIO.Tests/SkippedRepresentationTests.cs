@@ -212,9 +212,9 @@ public sealed class SkippedRepresentationTests
     [InlineData("IFCADVANCEDBREP(#999)", "", "the outer shell is missing")]
     [InlineData("IFCMAPPEDITEM(#999,#71)", "#71=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$);",
         "the representation map #999 is missing, not an IfcRepresentationMap, or has no readable items")]
-    // Types without a reader, however closely related to one that has.
+    // The axis of a tapered revolution must be in its profile plane.
     [InlineData("IFCREVOLVEDAREASOLIDTAPERED(#20,#6,#72,1.5,#20)", "#72=IFCAXIS1PLACEMENT(#5,#24);",
-        "unsupported representation item type IFCREVOLVEDAREASOLIDTAPERED")]
+        "the revolution axis must be valid and lie in the profile plane")]
     // An item that is readable in principle but has no data, or yields an empty mesh.
     [InlineData("IFCTRIANGULATEDFACESET(#40,$,.F.,(),$)", "",
         "the item has no readable geometry (its data is missing, invalid or unsupported)")]

@@ -362,4 +362,20 @@ public sealed class StepWriter
         }
         return false;
     }
+
+    // A raw STEP attribute without the spaces and print control directives (\N\, \F\) that separate it from its
+    // neighbours: they are token separators outside a string literal
+    internal static ReadOnlySpan<char> TrimSeparators(ReadOnlySpan<char> raw)
+    {
+        while (true)
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.StartsWith("\\N\\", StringComparison.Ordinal) || trimmed.StartsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[3..];
+            else if (trimmed.EndsWith("\\N\\", StringComparison.Ordinal) || trimmed.EndsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[..^3];
+            if (trimmed.Length == raw.Length) return raw;
+            raw = trimmed;
+        }
+    }
 }

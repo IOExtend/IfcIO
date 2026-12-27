@@ -462,9 +462,68 @@ public sealed class MepPortTests
         Assert.All(loaded.Ports, p => Assert.Same(loaded, p.HostElement));
 
         // Saving the reopened model keeps both relationship kinds
-        AssertMixedAttachments(IfcModel.Open(new StringReader(saved)).ToStepString(), expectedType, arity);
+        using var resavedReader = new StringReader(saved);
+        AssertMixedAttachments(IfcModel.Open(resavedReader).ToStepString(), expectedType, arity);
     }
 
+    // IFC2X3 declares no duct or pipe segment occurrence, whatever the case of the model's class name
+    [Theory]
+    [InlineData("IfcDuctSegment")]
+    [InlineData("IFCPIPESEGMENT")]
+    [InlineData("IfcFlowSegment")]
+    public void SaveAndOpen_ConnectsIfc2x3PortsToAFlowSegment(string ifcType)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc2x3);
+        var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: ifcType);
+        IfcModel.AddDistributionPort(segment, "End", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+
+        string saved = model.ToStepString();
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        var host = Assert.Single(step.OfType("IFCFLOWSEGMENT"));
+        Assert.Empty(step.OfType("IFCDUCTSEGMENT"));
+        Assert.Empty(step.OfType("IFCPIPESEGMENT"));
+        Assert.Equal(host.Id, Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT")).GetRef(5));
+
+        using var reopened = new StringReader(saved);
+        var loaded = Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Host");
+        Assert.Equal("End", Assert.Single(loaded.Ports).Name);
+    }
+
+    // Other bodiless occurrences are not imported, but dropping this one would drop its port without a word
+    [Theory]
+    [InlineData(IfcPortAttachment.Nested, true)]
+    [InlineData(IfcPortAttachment.Connected, true)]
+    [InlineData(IfcPortAttachment.Nested, false)]
+    public void Open_KeepsAnElementWithoutABodyOnlyForItsPorts(IfcPortAttachment attachment, bool hasPort)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        if (hasPort) IfcModel.AddDistributionPort(segment, "End", IfcFlowDirection.Source).Attachment = attachment;
+        string source = System.Text.RegularExpressions.Regex.Replace(model.ToStepString(),
+            @"=IFCDUCTSEGMENT\((.*),#\d+,('[^']*',\$\);)", "=IFCTANK($1,$$,$2");
+        Assert.Matches(@"=IFCTANK\(.*,\$,'[^']*',\$\);", source);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        if (!hasPort)
+        {
+            Assert.DoesNotContain(imported.AllElements, e => e.Name == "Host");
+            return;
+        }
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal("IFCTANK", host.IfcType);
+        Assert.Equal(attachment, Assert.Single(host.Ports).Attachment);
+
+        if (attachment == IfcPortAttachment.Connected)
+        {
+            using var output = new StringWriter();
+            Assert.Throws<NotSupportedException>(() => imported.Save(output));
+            return;
+        }
+        using var resaved = new StringReader(imported.ToStepString());
+        Assert.Equal("End", Assert.Single(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host").Ports).Name);
+    }
     [Theory]
     [InlineData("IFCTANK")]
     [InlineData("IFCFAN")]

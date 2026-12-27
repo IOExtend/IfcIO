@@ -99,6 +99,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   IFC4 duct and pipe segments write the required `PredefinedType` slot, left unset when no value is written.
   A generic IFC4 `IfcFlowSegment` also keeps its class and dynamic ports.
   IFC4 save reports an unsupported distribution host with a dynamic port instead of changing that port to a fixed nest.
+  An element with ports is read even when it has no Body, so its ports are no longer lost.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.

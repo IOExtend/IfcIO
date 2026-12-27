@@ -2036,13 +2036,14 @@ public sealed partial class IfcModel
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);
-        var voidHosts = FindVoidHosts(step, productTypes);
+        var hostsWithoutBody = FindVoidHosts(step, productTypes);
+        hostsWithoutBody.UnionWith(FindPortHosts(step, productTypes));
 
         foreach (var entity in step.EntityValues)
         {
             if (!productTypes.TryGetValue(entity.Type, out var occurrence)) continue;
             int? shapeDefId = entity.GetRef(6);
-            if (occurrence.NeedsBody && !voidHosts.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
+            if (occurrence.NeedsBody && !hostsWithoutBody.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
 
             string globalId = entity.GetString(0) ?? IfcGuid.NewGuid();
             string name = entity.GetString(2) ?? entity.Type;
@@ -5012,6 +5013,24 @@ public sealed partial class IfcModel
         return hosts;
     }
 
+    private static HashSet<int> FindPortHosts(StepFile step, Dictionary<string, ProductImportInfo> productTypes)
+    {
+        var hosts = new HashSet<int>();
+        void AddHost(int? hostId, int? portId)
+        {
+            if (step.Find(hostId) is { } host
+                && productTypes.TryGetValue(host.Type, out var hostType) && hostType.TagIndex == 7
+                && step.Find(portId) is { } port && port.Type.Equals("IFCDISTRIBUTIONPORT", StringComparison.OrdinalIgnoreCase))
+                hosts.Add(host.Id);
+        }
+        foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
+            AddHost(relation.GetRef(5), relation.GetRef(4));
+        foreach (var relation in step.IndexedOfType("IFCRELNESTS"))
+            foreach (int partId in relation.GetRefList(5))
+                AddHost(relation.GetRef(4), partId);
+        return hosts;
+    }
+
     private static Dictionary<string, ProductImportInfo> GetProductImportTypes(StepFile step, IfcSchema schema)
     {
         var productTypes = new Dictionary<string, ProductImportInfo>(StringComparer.OrdinalIgnoreCase);
@@ -5126,6 +5145,7 @@ public sealed partial class IfcModel
         !string.IsNullOrEmpty(element.IfcType)
             ? element.IfcType.ToUpperInvariant()
             : ClassifyElement(element.Name, element.Material?.Name);
+
     // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
     // category and priority.
     private string MaterialLayerArgs(int materialId, IfcMaterialLayer layer)

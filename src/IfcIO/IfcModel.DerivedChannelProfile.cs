@@ -84,13 +84,12 @@ public sealed partial class IfcModel
                 return null;
             var section = new IfcLShapeProfileDef(depth, width, thickness, radius);
             var centre = ctx.LegacyIfcIoLShapePositionIsCorner ? IfcVector3.Zero : IfcLShapeProfileDef.CentreOffset(width, depth);
-            outer = section.GetBoundaryPoints(128).Select(p => p - centre).ToArray();
+            outer = section.GetMirroredBoundaryPoints(128, out var limits).Select(p => p - centre).ToArray();
             if (radius is > 0)
             {
                 // The concave root contributes 32 chords. Only shared endpoints at
                 // limiting radii may disappear; a positive fillet must not become sharp.
                 if (section.EffectiveFilletRadius <= 0) return null;
-                var limits = section.FilletTangentLimits;
                 if (outer.Length != 38 - (limits.Width ? 1 : 0) - (limits.Depth ? 1 : 0))
                     return null;
             }

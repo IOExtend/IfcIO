@@ -19,6 +19,7 @@ public sealed class BcfArchive
     }
 
     /// <summary>Opens and parses a BCF 2.1 (.bcfzip) file from disk.</summary>
+    /// <exception cref="NotSupportedException">The archive's <c>bcf.version</c> names a version other than 2.0 or 2.1.</exception>
     public static BcfArchive Open(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -27,6 +28,7 @@ public sealed class BcfArchive
     }
 
     /// <summary>Opens and parses a BCF 2.1 (.bcfzip) zip archive from a stream.</summary>
+    /// <exception cref="NotSupportedException">The archive's <c>bcf.version</c> names a version other than 2.0 or 2.1.</exception>
     public static BcfArchive Open(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);

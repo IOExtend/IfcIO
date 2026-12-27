@@ -68,7 +68,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Changed
 
-- Breaking: `IfcPropertySet.Properties` is a `List<IfcProperty>`. Code that reads `Value` or `Type` of an item checks for `IfcPropertySingleValue` first; `IfcPropertySet.GetValue` still returns the text of a single value, and `IfcPropertySet.Find` returns a property of any kind. CSV import and `IfcPatch.SetProperties` replace a property of another kind with the same name by a single text value. A property set with no property that can be written is no longer written, as IFC requires at least one. The scene adapter and the diff name each property nested in a complex property after it, as `<Complex>.<Name>`.
+- Breaking: `IfcPropertySet.Properties` is a `List<IfcProperty>`. Code that reads `Value` or `Type` of an item checks for `IfcPropertySingleValue` first; `IfcPropertySet.GetValue` still returns the text of a single value, and `IfcPropertySet.Find` returns a property of any kind. CSV import and `IfcPatch.SetProperties` replace a property of another kind with the same name by a single text value. A property set with no property that can be written is no longer written, as IFC requires at least one. The scene adapter names each property nested in a complex property after it, as `<Complex>.<Name>`; the diff compares properties of the other kinds by their `ToString` text.
 
 ### Fixed
 

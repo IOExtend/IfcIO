@@ -430,7 +430,7 @@ public class PropertyKindTests
         ["IFCPROPERTYENUMERATION", "IFCPROPERTYENUMERATEDVALUE", "IFCPROPERTYLISTVALUE", "IFCPROPERTYBOUNDEDVALUE", "IFCCOMPLEXPROPERTY", "IFCPROPERTYSINGLEVALUE"];
 
     [Fact]
-    public void Diff_ComparesNestedPropertiesOfAComplexProperty()
+    public void Diff_ComparesPropertiesOfOtherKindsByTheirText()
     {
         string source = Source(IfcSchema.Ifc4,
             "#9101=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9102));\n#9102=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n", [9101]);
@@ -439,7 +439,7 @@ public class PropertyKindTests
 
         var report = IfcDiffEngine.Compare(IfcModel.Open(beforeReader), IfcModel.Open(afterReader));
         var change = Assert.Single(Assert.Single(report.Modified).PropertyChanges);
-        Assert.Equal(("Pset_Test", "Glazing.Panes", "3", "2"), (change.PropertySet, change.PropertyName, change.OldValue, change.NewValue));
+        Assert.Equal(("Pset_Test", "Glazing", "Panes: 3", "Panes: 2"), (change.PropertySet, change.PropertyName, change.OldValue, change.NewValue));
     }
 
     [Fact]

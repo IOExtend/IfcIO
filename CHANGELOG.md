@@ -62,6 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Write the attributes each schema declares for the entities `Save` emits, which other readers check by position: `IFCBUILDING` had one attribute too many in both schemas; in IFC4, `IFCWALL`, `IFCCOLUMN`, `IFCBEAM`, `IFCPIPESEGMENT` and `IFCDUCTSEGMENT` lacked `PredefinedType`, `IFCWINDOW`, `IFCDOOR` and `IFCREINFORCINGBAR` lacked their IFC4 attributes, area, volume, count and weight quantities lacked `Formula`, and `IFCMATERIALLAYER`, `IFCMATERIALLAYERSETUSAGE`, `IFCZONE` and `IFCDISTRIBUTIONSYSTEM` had the wrong number; in IFC2X3, `IFCDOOR`, `IFCREINFORCINGBAR`, `IFCMATERIALLAYER` and `IFCMATERIALLAYERSET` had attributes from IFC4, and pipe and duct segments, which IFC2X3 does not have, are written as `IFCFLOWSEGMENT`. `IFCGROUP` had no `ObjectType`, and `IFCSPACE` wrote `InteriorOrExteriorSpace` before `CompositionType`. IFC2X3 has no layer names or layer set descriptions, so those are left out there.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
 - Keep whitespace-only text in BCF topic and comment fields under an `xml:space="preserve"` on the element or an ancestor, as the reader did before it loaded markup with whitespace preserved; ordinary whitespace-only text is still left out.

@@ -802,7 +802,7 @@ public sealed partial class IfcModel
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
         int buildingId = w.Add("IFCBUILDING",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$,$");
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
 
         w.Add("IFCRELAGGREGATES",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
@@ -942,7 +942,7 @@ public sealed partial class IfcModel
                 string intExt = space.InteriorOrExteriorSpace == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
 
                 int spaceId = w.Add("IFCSPACE",
-                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},{intExt},.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
 
                 storeyElementIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -1002,7 +1002,7 @@ public sealed partial class IfcModel
         {
             string sysGuid = sys.GlobalId ?? IfcGuid.NewGuid();
             int sysId = (Schema == IfcSchema.Ifc4)
-                ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,$,.NOTDEFINED.")
+                ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,.NOTDEFINED.")
                 : w.Add("IFCSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)}");
 
             var memberIds = new List<int>();
@@ -1025,7 +1025,7 @@ public sealed partial class IfcModel
         {
             string grpGuid = grp.GlobalId ?? IfcGuid.NewGuid();
             int grpId = w.Add("IFCGROUP",
-                $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)}");
+                $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)},$");
 
             var memberIds = new List<int>();
             foreach (var elem in grp.Elements)
@@ -1048,7 +1048,7 @@ public sealed partial class IfcModel
         {
             string zoneGuid = zone.GlobalId ?? IfcGuid.NewGuid();
             int zoneId = w.Add("IFCZONE",
-                $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}");
+                $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
 
             var spaceMemberIds = new List<int>();
             foreach (var space in zone.Spaces)
@@ -1333,13 +1333,10 @@ public sealed partial class IfcModel
             foreach (var layer in ls.Layers)
             {
                 int matId = WriteMaterial(layer.Material);
-                string isVent = layer.IsVentilated ? ".T." : ".F.";
-                int layId = w.Add("IFCMATERIALLAYER",
-                    $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
+                int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
                 layerIds.Add(layId);
             }
-            int lsId = w.Add("IFCMATERIALLAYERSET",
-                $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(ls.LayerSetName)},{StepWriter.Str(ls.Description)}");
+            int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, ls));
             layerSetMap[ls] = lsId;
         }
 
@@ -1354,18 +1351,15 @@ public sealed partial class IfcModel
                     foreach (var layer in usage.ForLayerSet.Layers)
                     {
                         int matId = WriteMaterial(layer.Material);
-                        string isVent = layer.IsVentilated ? ".T." : ".F.";
-                        int layId = w.Add("IFCMATERIALLAYER",
-                            $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
+                        int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
                         layerIds.Add(layId);
                     }
-                    lsId = w.Add("IFCMATERIALLAYERSET",
-                        $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(usage.ForLayerSet.LayerSetName)},{StepWriter.Str(usage.ForLayerSet.Description)}");
+                    lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, usage.ForLayerSet));
                     layerSetMap[usage.ForLayerSet] = lsId;
                 }
 
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}");
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
             }
@@ -1587,13 +1581,13 @@ public sealed partial class IfcModel
                          IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
                              $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
-                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}"),
+                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}{formula}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",
-                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.Real(qv.VolumeValue)}"),
+                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.Real(qv.VolumeValue)}{formula}"),
                         IfcQuantityCount qc => w.Add("IFCQUANTITYCOUNT",
-                            $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}"),
+                            $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}{formula}"),
                         IfcQuantityWeight qw => w.Add("IFCQUANTITYWEIGHT",
-                            $"{StepWriter.Str(qw.Name)},{StepWriter.Str(qw.Description)},$,{StepWriter.Real(qw.WeightValue)}"),
+                            $"{StepWriter.Str(qw.Name)},{StepWriter.Str(qw.Description)},$,{StepWriter.Real(qw.WeightValue)}{formula}"),
                         _ => -1,
                     };
                     if (qId > 0) qIds.Add(qId);
@@ -4704,6 +4698,20 @@ public sealed partial class IfcModel
         return styleId;
     }
 
+    // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
+    // category and priority.
+    private string MaterialLayerArgs(int materialId, IfcMaterialLayer layer)
+    {
+        string common = $"{StepWriter.Ref(materialId)},{StepWriter.Real(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
+    }
+
+    private string MaterialLayerSetArgs(List<int> layerIds, IfcMaterialLayerSet layerSet)
+    {
+        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.LayerSetName)}";
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layerSet.Description)}" : common;
+    }
+
     private int AddIfcProduct(
         StepWriter w,
         string ifcType,
@@ -4717,23 +4725,26 @@ public sealed partial class IfcModel
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
 
+        // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
+        // has no IFCFLOWSEGMENT subtypes in IFC2X3.
+        bool ifc4 = Schema == IfcSchema.Ifc4;
         return ifcType switch
         {
-            "IFCWALL" => w.Add("IFCWALL", commonArgs),
+            "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},.FLOOR."),
-            "IFCCOLUMN" => w.Add("IFCCOLUMN", commonArgs),
-            "IFCBEAM" => w.Add("IFCBEAM", commonArgs),
-            "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", $"{commonArgs},$,$,$,$,$"),
-            "IFCWINDOW" => w.Add("IFCWINDOW", $"{commonArgs},$,$"),
-            "IFCDOOR" => w.Add("IFCDOOR", $"{commonArgs},$,$,$"),
+            "IFCCOLUMN" => w.Add("IFCCOLUMN", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCBEAM" => w.Add("IFCBEAM", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", ifc4 ? $"{commonArgs},$,$,$,$,$,$" : $"{commonArgs},$,$,$,$,.NOTDEFINED.,$"),
+            "IFCWINDOW" => w.Add("IFCWINDOW", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
+            "IFCDOOR" => w.Add("IFCDOOR", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
             "IFCFOOTING" => w.Add("IFCFOOTING", $"{commonArgs},.FOOTING_BEAM."),
             "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
-            "IFCPIPESEGMENT" => w.Add("IFCPIPESEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => w.Add("IFCDUCTSEGMENT", commonArgs),
-            "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", Schema == IfcSchema.Ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
-            _ => w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4
+            "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
+            _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},.NOTDEFINED."
                 : $"{commonArgs},.ELEMENT."),
         };

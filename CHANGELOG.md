@@ -105,6 +105,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   A radius that does not fit, or a tapered extrusion whose end outlines match only without fillets, keeps sharp
   corners and is reported in `IfcModel.GeometryImportWarnings`.
 
+- `IfcPatch.Merge` and `IfcModel.Merge` give an element a new GlobalId when an element merged before it has the same one, so that the merged file's GlobalIds are unique as IFC requires; the first keeps its own. An element without a GlobalId, in `Merge` and `Extract`, gets one in the IFC alphabet when the model is saved, instead of 22 hexadecimal digits, which were not a valid GlobalId when the first was above 3.
 - CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
   row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws
   `FormatException` with its starting line, and the model is left unchanged. A `"` inside an unquoted field is an

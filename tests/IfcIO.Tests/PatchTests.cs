@@ -147,6 +147,33 @@ public class PatchTests
         Assert.Equal([1, 2, 3], allIds);
     }
 
+    // IFC requires unique GlobalIds of the IFC alphabet: an element whose GlobalId an earlier one has, or that has none,
+    // gets a new one on saving, and the first keeps its own
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_GivesEachElementItsOwnGlobalId(IfcSchema schema)
+    {
+        const string shared = "2O2Fr$t4X7Zf8NOew3FLOH";
+        var first = IfcModel.Create("First", schema);
+        first.Storeys[0].AddWall("Wall").GlobalId = shared;
+        var second = IfcModel.Create("Second", schema);
+        second.Storeys[0].AddWall("Copy of wall").GlobalId = shared;
+        second.Storeys[0].Elements.Add(new IfcElement { Id = 50, Name = "Unnamed", IfcType = "IfcColumn" });
+        second.Storeys[0].Elements.Add(new IfcElement { Id = 51, Name = "Unnamed too", IfcType = "IfcColumn" });
+
+        var merged = IfcPatch.Merge([first, second]);
+        using var reader = new StringReader(merged.ToStepString());
+        var step = Core.StepReader.Read(reader);
+        string[] names = ["Wall", "Copy of wall", "Unnamed", "Unnamed too"];
+        var products = step.Entities.Values.Where(e => e.Arguments.Count > 2 && names.Contains(e.GetString(2))).ToList();
+        var ids = products.Select(p => p.GetString(0)!).ToList();
+        Assert.Equal(4, ids.Count);
+        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(shared, Assert.Single(products, p => p.GetString(2) == "Wall").GetString(0));
+        Assert.All(ids, id => Assert.Matches("^[0-3][0-9A-Za-z_$]{21}$", id));
+    }
+
     [Fact]
     public void MigrateSchema_UpdatesVersionAndTessellation()
     {

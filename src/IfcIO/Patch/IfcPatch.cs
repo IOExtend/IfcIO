@@ -230,6 +230,10 @@ public static class IfcPatch
     /// Merges multiple IFC models into a single coordinated model, reconciling storeys by name/elevation
     /// and assigning unique, non-colliding entity IDs.
     /// </summary>
+    /// <remarks>
+    /// An element keeps its GlobalId unless an element merged before it has the same one; that element, and one without a
+    /// GlobalId, gets a new one when the model is saved, as IFC requires every GlobalId to be unique.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -268,6 +272,7 @@ public static class IfcPatch
         merged.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var model in modelList)
         {
@@ -291,6 +296,7 @@ public static class IfcPatch
                 foreach (var elem in storey.Elements)
                 {
                     var clone = CloneElement(elem, nextId++);
+                    if (clone.GlobalId is { } globalId && !globalIds.Add(globalId)) clone.GlobalId = null;
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -308,7 +314,8 @@ public static class IfcPatch
             Id = newId,
             Name = source.Name,
             IfcType = source.IfcType,
-            GlobalId = source.GlobalId ?? Guid.NewGuid().ToString("N")[..22],
+            // Without a GlobalId, the writer generates one in the IFC alphabet that no other product has
+            GlobalId = source.GlobalId,
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,

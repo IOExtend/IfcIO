@@ -30,6 +30,9 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCIDENTIFIER('A-1')")]
     [InlineData("IFCBOOLEAN(.T.)")]
     [InlineData("IFCLOGICAL(.U.)")]
+    [InlineData("IFCPOSITIVEINTEGER(+3)")]
+    [InlineData("IFCBINARY(\"0F\")")]
+    [InlineData("IFCDATE('2026-01-01')")]
     [InlineData("IFCLENGTHMEASURE(3.5)")]
     [InlineData("IFCPOSITIVELENGTHMEASURE(1.E-3)")]
     [InlineData("IFCCOUNTMEASURE(12)")]
@@ -41,7 +44,65 @@ public class PropertyTypeRoundTripTests
         Assert.Contains($",$,{nominal},$);", saved, StringComparison.Ordinal);
 
         // And again from the saved file
-        Assert.Contains($",$,{nominal},$);", IfcModel.Open(new StringReader(saved)).ToStepString(), StringComparison.Ordinal);
+        using var reader = new StringReader(saved);
+        Assert.Contains($",$,{nominal},$);", IfcModel.Open(reader).ToStepString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL ('Fire')", "'Fire'", "Fire")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL ('Fire')", "'Fire'", "Fire")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL/* separator ( */('Fire')", "'Fire'", "Fire")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL/* separator ( */('Fire')", "'Fire'", "Fire")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL('\\S\\'')", "'\\S\\''", "§")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('\\S\\'')", "'\\S\\''", "§")]
+    public void Save_KeepsLabelWithStepSeparatorsAndEscapes(IfcSchema schema, string nominal, string literal, string decoded)
+    {
+        var source = Opened(nominal, schema);
+        Assert.Equal(decoded, Property(source).Value);
+        string saved = source.ToStepString();
+        Assert.Contains($",$,IFCLABEL({literal}),$);", saved, StringComparison.Ordinal);
+        using var reader = new StringReader(saved);
+        Assert.Equal(decoded, Property(IfcModel.Open(reader)).Value);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCINTEGER(1,2)")]
+    [InlineData(IfcSchema.Ifc4, "IFCINTEGER(1,2)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBOOLEAN('true')")]
+    [InlineData(IfcSchema.Ifc4, "IFCBOOLEAN('true')")]
+    [InlineData(IfcSchema.Ifc4, "IFCBOOLEAN(.U.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"0G\")")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('A' 'B')")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('\\X\\ZZ')")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL('\\X2\\00E9')")]
+    [InlineData(IfcSchema.Ifc4, "IFCINTEGER(1.5)")]
+    [InlineData(IfcSchema.Ifc4, "IFCREAL(1.E+)")]
+    [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((1.,2.,))")]
+    [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((1.,'2'))")]
+    [InlineData(IfcSchema.Ifc4, "IFCLENGTHMEASURE(3.5,4.5)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCPOSITIVEINTEGER(3)")]
+    [InlineData(IfcSchema.Ifc4, "IFCPOSITIVEINTEGER(0)")]
+    [InlineData(IfcSchema.Ifc4, "IFCUNKNOWNVALUE(1)")]
+    public void Save_WritesMalformedOrUnsupportedTypedValuesAsText(IfcSchema schema, string nominal)
+    {
+        var source = Opened(nominal, schema);
+        string decoded = Property(source).Value;
+        string saved = source.ToStepString();
+        Assert.Contains($",$,IFCTEXT({StepWriter.Str(decoded)}),$);", saved, StringComparison.Ordinal);
+        using var reader = new StringReader(saved);
+        Assert.Equal(decoded, Property(IfcModel.Open(reader)).Value);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsAValidComplexNumber(IfcSchema schema)
+    {
+        var source = Opened("IFCCOMPLEXNUMBER((1.,2.))", schema);
+        using var reader = new StringReader(source.ToStepString());
+        var step = StepReader.Read(reader);
+        var property = Assert.Single(step.OfType("IFCPROPERTYSINGLEVALUE"));
+        Assert.Equal("IFCCOMPLEXNUMBER((1.,2.))", property.GetRaw(2));
     }
 
     [Fact]
@@ -49,6 +110,15 @@ public class PropertyTypeRoundTripTests
     {
         var model = Opened("IFCAREAMEASURE(12.5)", IfcSchema.Ifc2x3);
         Assert.Contains(",$,IFCAREAMEASURE(12.5),$);", model.ToStepString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsAnImportedTimestamp(IfcSchema schema)
+    {
+        var source = Opened("IFCTIMESTAMP(1234567890)", schema);
+        Assert.Contains(",$,IFCTIMESTAMP(1234567890),$);", source.ToStepString(), StringComparison.Ordinal);
     }
 
     [Fact]

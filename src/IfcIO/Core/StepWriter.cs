@@ -160,9 +160,15 @@ public sealed class StepWriter
     /// Unescapes an ISO 10303-21 STEP string, including ISO 8859 page directives and
     /// the two- and four-byte Unicode forms.
     /// </summary>
-    public static string? Unescape(string escaped)
+    public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false);
+
+    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content) =>
+        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true) is not null;
+
+    // The reader tolerates malformed escapes for inspection; preserving a typed literal verbatim does not.
+    private static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes)
     {
-        if (string.IsNullOrEmpty(escaped)) return string.Empty;
+        if (escaped.IsEmpty) return string.Empty;
 
         var sb = new StringBuilder(escaped.Length);
         Encoding page = Encoding.Latin1;
@@ -180,12 +186,13 @@ public sealed class StepWriter
                 }
                 else
                 {
+                    if (requireValidEscapes) return null;
                     sb.Append('\'');
                 }
             }
             else if (c == '\\')
             {
-                ReadOnlySpan<char> suffix = escaped.AsSpan(i);
+                ReadOnlySpan<char> suffix = escaped[i..];
                 if (suffix.StartsWith("\\\\", StringComparison.Ordinal))
                 {
                     sb.Append('\\');
@@ -202,6 +209,7 @@ public sealed class StepWriter
                         : CodePagesEncodingProvider.Instance.GetEncoding(28591 + suffix[2] - 'A',
                             EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
                     if (encoding is not null) page = encoding;
+                    else if (requireValidEscapes) return null;
                     else sb.Append(suffix[..4]);
                     i += 3;
                 }
@@ -216,6 +224,7 @@ public sealed class StepWriter
                     }
                     catch (DecoderFallbackException)
                     {
+                        if (requireValidEscapes) return null;
                         sb.Append(suffix[..4]);
                     }
                     i += 3;
@@ -223,13 +232,14 @@ public sealed class StepWriter
                 else if (suffix.StartsWith("\\X\\", StringComparison.Ordinal))
                 {
                     if (i + 5 <= escaped.Length &&
-                        byte.TryParse(escaped.AsSpan(i + 3, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out byte latin1))
+                        byte.TryParse(escaped.Slice(i + 3, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out byte latin1))
                     {
                         sb.Append((char)latin1);
                         i += 4;
                     }
                     else
                     {
+                        if (requireValidEscapes) return null;
                         sb.Append(c);
                     }
                 }
@@ -242,6 +252,7 @@ public sealed class StepWriter
                         int checkpoint = sb.Length;
                         if (!AppendExtended(suffix.Slice(4, end), suffix[2] == '2' ? 4 : 8, sb))
                         {
+                            if (requireValidEscapes) return null;
                             sb.Length = checkpoint;
                             sb.Append(suffix[..length]);
                         }
@@ -249,11 +260,13 @@ public sealed class StepWriter
                     }
                     else
                     {
+                        if (requireValidEscapes) return null;
                         sb.Append(c);
                     }
                 }
                 else
                 {
+                    if (requireValidEscapes) return null;
                     sb.Append(c);
                 }
             }

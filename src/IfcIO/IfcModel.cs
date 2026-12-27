@@ -1542,7 +1542,7 @@ public sealed partial class IfcModel
         return new string(buffer[..length]);
     }
 
-    private static string? PropertyUnitType(string? nominalType) => nominalType?.ToUpperInvariant() switch
+    private static string? PropertyUnitType(string? nominalType) => nominalType switch
     {
         "IFCLENGTHMEASURE" or "IFCPOSITIVELENGTHMEASURE" or "IFCNONNEGATIVELENGTHMEASURE" => ".LENGTHUNIT.",
         "IFCAREAMEASURE" => ".AREAUNIT.",
@@ -1568,7 +1568,7 @@ public sealed partial class IfcModel
         if (sourceFactor == targetFactor.Value) return literal;
 
         // The property is written without a unit override. Convert its magnitude to the written project unit.
-        if (!double.TryParse(prop.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sourceValue)) return null;
+        if (!TryReadPropertyReal(prop.Value, out double sourceValue)) return null;
         double ratio = sourceFactor / targetFactor.Value;
         double value = sourceValue * ratio;
         if (!double.IsFinite(value) || (sourceValue != 0 && (value == 0
@@ -1841,11 +1841,12 @@ public sealed partial class IfcModel
                     string propName = pValEnt.GetString(0) ?? "Property";
                     string? rawVal = pValEnt.GetRaw(2);
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
-                    string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null;
+                    // StepReader has already replaced comments with separators.
+                    string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].TrimEnd().ToUpperInvariant() : null;
                     string value = ExtractNominalValue(rawVal);
                     double? unitFactor = null;
                     bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
-                    bool canKeepUnit;
+                    bool canKeepUnit = !hasExplicitUnit;
                     if (PropertyUnitType(nominalType) is { } unitType)
                     {
                         unitFactor = hasExplicitUnit
@@ -1853,20 +1854,13 @@ public sealed partial class IfcModel
                             : projectPropertyUnits[unitType];
                         canKeepUnit = unitFactor.HasValue;
                     }
-                    else
-                    {
-                        // A measure can acquire different semantics if its source unit is discarded.
-                        canKeepUnit = !hasExplicitUnit && (nominalType is null
-                            || !nominalType.EndsWith("MEASURE", StringComparison.OrdinalIgnoreCase)
-                            || nominalType.ToUpperInvariant() is "IFCCOUNTMEASURE" or "IFCRATIOMEASURE"
-                                or "IFCPOSITIVERATIOMEASURE" or "IFCNORMALISEDRATIOMEASURE");
-                    }
                     pset.Properties.Add(new IfcPropertySingleValue
                     {
                         Name = propName,
                         Value = value,
                         ImportedNominalType = nominalType,
-                        ImportedStepValue = canKeepUnit && IsTypedStepValue(rawVal) ? rawVal!.Trim() : null,
+                        ImportedStepValue = canKeepUnit && nominalType is not null
+                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema) : null,
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
@@ -4591,44 +4585,6 @@ public sealed partial class IfcModel
             result.Add(new IfcVector3(x, y, z));
         }
         return result;
-    }
-
-    // A nominal value written as a type name and one literal, such as IFCLABEL('A') or IFCBOOLEAN(.T.), which can be
-    // written back as read. A reference or anything else is not kept.
-    private static bool IsTypedStepValue(string? rawVal)
-    {
-        if (rawVal is null) return false;
-        var text = rawVal.AsSpan().Trim();
-        int open = text.IndexOf('(');
-        if (open <= 0 || text[^1] != ')' || !char.IsAsciiLetter(text[0])) return false;
-        foreach (char c in text[..open])
-        {
-            if (!char.IsAsciiLetterOrDigit(c) && c != '_') return false;
-        }
-
-        bool inString = false;
-        int depth = 0;
-        for (int i = open; i < text.Length; i++)
-        {
-            char c = text[i];
-            if (inString)
-            {
-                if (c == '\'') inString = false;
-                continue;
-            }
-
-            switch (c)
-            {
-                case '\'': inString = true; break;
-                case '(': depth++; break;
-                case ')':
-                    if (--depth == 0 && i != text.Length - 1) return false;
-                    break;
-                case '#' or '$' or '*' or '/': return false;
-            }
-        }
-
-        return !inString && depth == 0;
     }
 
     private static string ExtractNominalValue(string? rawVal)

@@ -45,9 +45,9 @@ public class BcfSchemaValidationTests
             settings.ValidationEventHandler += (_, e) => errors.Add($"{entry.FullName}: {e.Message}");
             using var stream = entry.Open();
             using var reader = XmlReader.Create(stream, settings);
+            // Reading the whole member is what runs the validation; the handler collects the errors
             while (reader.Read())
-            {
-            }
+                continue;
         }
         return errors;
     }

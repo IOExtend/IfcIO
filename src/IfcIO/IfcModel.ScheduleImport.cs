@@ -200,8 +200,22 @@ public sealed partial class IfcModel
         date.HasValue ? StepWriter.Str(Ifc4DateTime(date.Value)) : "$";
 
     // A user-defined schedule names its type in ObjectType, as IFC4 requires
-    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostScheduleType type) =>
-        Ifc4CostScheduleType(type) == ".USERDEFINED." ? StepWriter.Str(type.ToString().ToUpperInvariant()) : "$";
+    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule)
+    {
+        string? label = LegacyNamedCostScheduleType(schedule.ScheduleType.ToString()) is not null
+            ? schedule.ScheduleType.ToString().ToUpperInvariant() : schedule.ObjectType;
+        if (string.IsNullOrWhiteSpace(label) && Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED.")
+            label = "USERDEFINED";
+        return StepWriter.Str(label);
+    }
+
+    private static Model.Cost.IfcCostScheduleType? LegacyNamedCostScheduleType(string? objectType) => objectType?.ToUpperInvariant() switch
+    {
+        "ACTUAL" => Model.Cost.IfcCostScheduleType.Actual,
+        "VALUATION" => Model.Cost.IfcCostScheduleType.Valuation,
+        "PRICING" => Model.Cost.IfcCostScheduleType.Pricing,
+        _ => null,
+    };
 
     // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
     private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch
@@ -210,6 +224,9 @@ public sealed partial class IfcModel
         Model.Cost.IfcCostScheduleType.CostPlan => ".COSTPLAN.",
         Model.Cost.IfcCostScheduleType.Estimate => ".ESTIMATE.",
         Model.Cost.IfcCostScheduleType.Tender => ".TENDER.",
+        Model.Cost.IfcCostScheduleType.ScheduleOfRates => ".SCHEDULEOFRATES.",
+        Model.Cost.IfcCostScheduleType.PricedBillOfQuantities => ".PRICEDBILLOFQUANTITIES.",
+        Model.Cost.IfcCostScheduleType.UnpricedBillOfQuantities => ".UNPRICEDBILLOFQUANTITIES.",
         Model.Cost.IfcCostScheduleType.NotDefined => ".NOTDEFINED.",
         _ => ".USERDEFINED.",
     };

@@ -301,6 +301,100 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void SaveOpenSave_KeepsSeparateScheduleAndRateCurrencies()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        model.AddCostSchedule("EUR budget", "EUR").AddCostItem("EUR rate", unitRate: 10, quantity: 2);
+        var dollars = model.AddCostSchedule("USD budget", "USD");
+        dollars.AddCostItem("USD rate", unitRate: 20, quantity: 2);
+        dollars.AddCostItem("USD catalogue", unitRate: 30);
+        model.AddCostSchedule("GBP budget", "GBP");
+
+        var reopened = Open(model.ToStepString());
+        Assert.Equal(["EUR", "USD", "GBP"], reopened.CostSchedules.Select(s => s.Currency));
+        var second = ReadStep(reopened.ToStepString());
+        var dollarItem = Assert.Single(second.OfType("IFCCOSTITEM"), e => e.GetString(2) == "USD rate");
+        var value = second.Find(Assert.Single(dollarItem.GetRefList(7)))!;
+        var measure = second.Find(value.GetRef(2))!;
+        Assert.Equal("IFCMONETARYMEASURE(20.)", measure.GetRaw(0));
+        Assert.Equal("USD", second.Find(measure.GetRef(1))!.GetString(0));
+        var rateProperty = Assert.Single(second.OfType("IFCPROPERTYSINGLEVALUE"), e => e.GetString(0) == "UnitRate");
+        Assert.Equal("USD", second.Find(rateProperty.GetRef(3))!.GetString(0));
+    }
+
+    [Fact]
+    public void SaveOpenSave_DoesNotRetagAnExplicitRateWithTheProjectCurrency()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('EUR');
+            #4=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Cable',$,$,$,$,(#23),(#26));
+            #23=IFCCOSTVALUE('UnitRate',$,#25,$,$,$,$,$,$,$);
+            #25=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(20.),#4);
+            #26=IFCQUANTITYCOUNT('Count',$,$,2.,$);
+            """));
+        Assert.Equal("EUR", Assert.Single(model.CostSchedules).Currency);
+        Assert.Equal(40, Assert.Single(model.CostSchedules[0].RootCostItems).TotalCost);
+        var step = ReadStep(model.ToStepString());
+        var value = Assert.Single(step.OfType("IFCCOSTVALUE"));
+        Assert.Equal("USD", step.Find(step.Find(value.GetRef(2))?.GetRef(1))?.GetString(0));
+    }
+
+    [Fact]
+    public void Open_DoesNotUseAnIfc4ScheduleObjectTypeAsCurrency()
+    {
+        var model = Open(File(string.Empty).Replace("'CS',$,$,$,.ESTIMATE.", "'CS',$,'Tender review',$,.USERDEFINED.", StringComparison.Ordinal));
+        Assert.Equal("USD", Assert.Single(model.CostSchedules).Currency);
+        var saved = Assert.Single(ReadStep(model.ToStepString()).OfType("IFCCOSTSCHEDULE"));
+        Assert.Equal("Tender review", saved.GetString(4));
+    }
+
+    [Theory]
+    [InlineData("SCHEDULEOFRATES")]
+    [InlineData("PRICEDBILLOFQUANTITIES")]
+    [InlineData("UNPRICEDBILLOFQUANTITIES")]
+    public void SaveOpenSave_KeepsStandardCostScheduleClassifications(string type)
+    {
+        var model = Open(File(string.Empty).Replace(".ESTIMATE.", $".{type}.", StringComparison.Ordinal));
+        Assert.Equal(type, Assert.Single(model.CostSchedules).ScheduleType.ToString().ToUpperInvariant());
+        var saved = Assert.Single(ReadStep(model.ToStepString()).OfType("IFCCOSTSCHEDULE"));
+        Assert.Equal($".{type}.", saved.GetRaw(6));
+    }
+
+    [Theory]
+    [InlineData("ADD", "USD", null)]
+    [InlineData("SUBTRACT", "USD", null)]
+    [InlineData("ADD", "EUR", 30.0)]
+    [InlineData("SUBTRACT", "EUR", -10.0)]
+    public void Open_RequiresCompatibleCurrenciesInAdditionAndSubtraction(string op, string currency, double? expected)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('EUR');
+            #4=IFCMONETARYUNIT('{currency}');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Estimate',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE($,$,$,$,$,$,$,$,.{op}.,(#24,#25));
+            #24=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(10.),$,$,$,$,$,$,$);
+            #25=IFCCOSTVALUE($,$,#26,$,$,$,$,$,$,$);
+            #26=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(20.),#4);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        if (expected is double amount)
+        {
+            var value = Assert.Single(item.CostValues);
+            Assert.Equal((amount, "EUR"), (value.Amount, value.Currency));
+            Assert.Empty(model.CostImportWarnings);
+        }
+        else
+        {
+            Assert.Empty(item.CostValues);
+            Assert.Contains("currenc", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+            Assert.Empty(ReadStep(model.ToStepString()).OfType("IFCCOSTVALUE"));
+        }
+    }
+
+    [Fact]
     public void Open_TakesTheCurrencyFromTheProjectMonetaryUnit()
     {
         var costs = Assert.Single(Open(File("""

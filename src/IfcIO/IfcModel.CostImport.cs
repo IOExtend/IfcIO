@@ -9,6 +9,7 @@ public sealed partial class IfcModel
     /// <summary>Property set that holds a cost item's unit rate when IFC4 cost values cannot carry it without
     /// changing the item's total.</summary>
     internal const string CostItemPropertySetName = "IfcIO_CostItem";
+    private const string CostSchedulePropertySetName = "IfcIO_CostSchedule";
 
     /// <summary>Reads the cost values and quantities that an IFC4 cost item lists. With quantities, IFC4 defines
     /// the values as unit costs multiplied by the total quantity; without, as totals. The item gets the same total.</summary>
@@ -38,6 +39,7 @@ public sealed partial class IfcModel
         if (values.Count == 1 && IsUnitRateValue(values[0].Entity))
         {
             item.UnitRate = values[0].Amount;
+            item.UnitRateCurrency = values[0].Currency;
             if (values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
             return;
         }
@@ -103,6 +105,11 @@ public sealed partial class IfcModel
                 if (!TryReadAppliedValue(step, component, defaultCurrency, depth + 1, out double part, out string partCurrency, out problem))
                     return false;
                 if (parts.Count == 0) currency = partCurrency;
+                else if (op is ".ADD." or ".SUBTRACT." && !string.Equals(currency, partCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    problem = "its components have incompatible currencies";
+                    return false;
+                }
                 parts.Add(part);
             }
             double result = parts[0];
@@ -173,7 +180,7 @@ public sealed partial class IfcModel
 
     /// <summary>Quantities an IFC4 cost item defines as an element quantity, and the unit rate in IfcIO's property
     /// set: the item's informational quantity and rate where its cost values are totals.</summary>
-    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, List<string> warnings)
+    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, string projectCurrency, List<string> warnings)
     {
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
@@ -198,13 +205,36 @@ public sealed partial class IfcModel
                     switch (property.GetString(0))
                     {
                         case "UnitRate" when TryReadNumber(property.GetRaw(2), out double rate):
-                            foreach (var item in targets) item.UnitRate = rate;
+                            string currency = MonetaryCurrency(step.Find(property.GetRef(3))) ?? projectCurrency;
+                            foreach (var item in targets)
+                            {
+                                item.UnitRate = rate;
+                                item.UnitRateCurrency = currency;
+                            }
                             break;
                         case "UnitBasis" when ExtractNominalValue(property.GetRaw(2)) is { Length: > 0 } basis:
                             foreach (var item in targets) item.UnitBasis ??= basis;
                             break;
                     }
                 }
+            }
+        }
+    }
+
+    private static void ReadIfc4CostScheduleCurrencies(StepFile step, Dictionary<int, IfcCostSchedule> schedules)
+    {
+        if (schedules.Count == 0) return;
+        foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
+        {
+            if (step.Find(relation.GetRef(5)) is not { Type: "IFCPROPERTYSET" } set || set.GetString(2) != CostSchedulePropertySetName)
+                continue;
+            foreach (int id in set.GetRefList(4))
+            {
+                if (step.Find(id) is not { Type: "IFCPROPERTYSINGLEVALUE" } property || property.GetString(0) != "Currency") continue;
+                string currency = ExtractNominalValue(property.GetRaw(2));
+                if (string.IsNullOrWhiteSpace(currency)) continue;
+                foreach (int target in relation.GetRefList(4))
+                    if (schedules.TryGetValue(target, out var schedule)) schedule.Currency = currency;
             }
         }
     }

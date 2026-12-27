@@ -87,9 +87,11 @@ public sealed partial class IfcModel
             if (isIfc2x3)
             {
                 // IFC2X3 has no task type; IfcIO writes it in ObjectType
-                if (entity.GetString(4) is { } objectType &&
+                string? objectType = entity.GetString(4);
+                if (objectType is not null &&
                     Array.Find(Enum.GetNames<IfcTaskType>(), name => name.Equals(objectType, StringComparison.OrdinalIgnoreCase)) is { } named)
                     task.TaskType = Enum.Parse<IfcTaskType>(named);
+                task.Ifc2x3ObjectType = (task.TaskType, objectType);
             }
             else
             {
@@ -131,6 +133,9 @@ public sealed partial class IfcModel
                 task.Time = ReadScheduleTimeControl(step, time, value => Ifc2x3Time(time, value));
             }
         }
+
+        if (Schema == IfcSchema.Ifc2x3)
+            foreach (var task in tasks.Values) task.Ifc2x3ImportedTiming = task.CurrentTiming;
 
         var parents = new Dictionary<int, int>();
         foreach (var relation in step.IndexedOfType("IFCRELNESTS"))

@@ -867,6 +867,49 @@ public class Ifc2x3ScheduleAndCostWriterTests
         }
     }
 
+    [Theory]
+    [InlineData(".T.")]
+    [InlineData(".F.")]
+    public void SaveAndOpen_KeepTheExplicitMilestoneWithAnInferredDuration(string flag)
+    {
+        var model = Open(File($"""
+            #7=IFCCALENDARDATE(2,4,2050);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'A',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Handover',$,$,'A',$,$,{flag},$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,#7,$,$,$,#7,$,$,$,$,$,$,$,$,$,$);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            """));
+        var task = Assert.Single(Assert.Single(model.WorkSchedules).RootTasks);
+        Assert.Equal(TimeSpan.Zero, task.Time!.Duration);
+        string saved = model.ToStepString();
+        foreach (string text in new[] { saved, Open(saved).ToStepString() })
+            Assert.Equal(flag, Assert.Single(Step(text).Entities.Values, e => e.Type == "IFCTASK").GetRaw(8));
+
+        task.Time.Duration = TimeSpan.FromHours(1);
+        Assert.Equal(".F.", Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").GetRaw(8));
+    }
+
+    [Theory]
+    [InlineData("'Fixed work'")]
+    [InlineData("'Construction'")]
+    [InlineData("$")]
+    public void SaveAndOpen_KeepTheNativeTaskObjectTypeUntilTheTaskTypeChanges(string label)
+    {
+        var model = Open(File($"""
+            #7=IFCCALENDARDATE(2,4,2050);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'A',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,{label},'A',$,$,.F.,$);
+            #12=IFCRELASSIGNSTASKS('0000000000000000000012',$,$,$,(#11),$,#10,$);
+            """));
+        string saved = model.ToStepString();
+        foreach (string text in new[] { saved, Open(saved).ToStepString() })
+            Assert.Equal(label, Assert.Single(Step(text).Entities.Values, e => e.Type == "IFCTASK").Arguments[4]);
+
+        var task = Assert.Single(Assert.Single(model.WorkSchedules).RootTasks);
+        task.TaskType = IfcTaskType.Safety;
+        Assert.Equal("SAFETY", Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").GetString(4));
+    }
+
     [Fact]
     public void SaveAndOpen_KeepAMilestoneWhoseTimeGivesNoDuration()
     {

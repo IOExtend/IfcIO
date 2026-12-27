@@ -1174,8 +1174,9 @@ public sealed partial class IfcModel
                     : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
                 if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && fixedDuration is null)
                     saveWarnings.Add($"The duration '{explicitDuration}' of task '{task.Name}' is omitted because IFC2X3 requires a fixed number of seconds.");
-                // A task whose time gives no duration keeps the milestone flag it was read with
-                bool isMilestone = fixedDuration is null && task.ImportedIsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
+                // IFC2X3's explicit flag is independent of the duration until the task's timing is edited.
+                bool keepMilestone = Schema == IfcSchema.Ifc2x3 ? task.Ifc2x3ImportedTiming == task.CurrentTiming : fixedDuration is null;
+                bool isMilestone = keepMilestone && task.ImportedIsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;
@@ -1203,9 +1204,11 @@ public sealed partial class IfcModel
 
                 string timeRef = timeId.HasValue ? StepWriter.Ref(timeId.Value) : "$";
                 string prioStr = task.Priority.HasValue ? StepWriter.Number(task.Priority.Value) : "$";
+                string? ifc2x3ObjectType = task.Ifc2x3ObjectType is { } sourceType && sourceType.Type == task.TaskType
+                    ? sourceType.Label : task.TaskType.ToString().ToUpperInvariant();
                 int taskId = (Schema == IfcSchema.Ifc4)
                     ? w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{taskObjectType},{StepWriter.Str(task.Identification)},$,{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr},{timeRef},{tTypeStr}")
-                    : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(task.TaskType.ToString().ToUpperInvariant())},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
+                    : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(ifc2x3ObjectType)},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
                 taskEntityMap[task] = (taskId, fixedDuration);
                 // IFC2X3 assigns each task, with its time if it has one, to the schedule in a relation of its own

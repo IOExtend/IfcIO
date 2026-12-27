@@ -217,6 +217,10 @@ public sealed class IfcTask
     // The ObjectType label of a user-defined task read from IFC4, and its milestone flag, written back with it
     internal string? Ifc4ObjectType { get; set; }
     internal bool? ImportedIsMilestone { get; set; }
+    internal (IfcTaskType Type, string? Label)? Ifc2x3ObjectType { get; set; }
+    internal (IfcTaskTime? Time, DateTime? Start, DateTime? Finish, TimeSpan? Duration, string? ScheduleDuration) Ifc2x3ImportedTiming { get; set; }
+    internal (IfcTaskTime? Time, DateTime? Start, DateTime? Finish, TimeSpan? Duration, string? ScheduleDuration) CurrentTiming =>
+        (Time, Time?.PlannedStartDate, Time?.PlannedFinishDate, Time?.Duration, Time?.ScheduleDuration);
 
     /// <summary>Hierarchical subtasks subordinate to this task.</summary>
     public List<IfcTask> SubTasks { get; } = [];

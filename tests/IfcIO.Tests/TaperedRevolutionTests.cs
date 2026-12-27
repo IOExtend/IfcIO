@@ -68,6 +68,110 @@ public sealed class TaperedRevolutionTests
         }
     }
 
+    [Theory]
+    [InlineData(0.0, false, true)]
+    [InlineData(4096.0, false, false)]
+    [InlineData(4096.0, true, true)]
+    public void Open_NearlyCompleteTurnRequiresDistinctPlacedCaps(double shift, bool widerGap, bool accepted)
+    {
+        var body = new StepBody();
+        int position = body.Axis(new(0, 0, shift), IfcVector3.UnitZ);
+        double gap = widerGap ? 1e-5 : 16 * (Math.BitIncrement(Math.Tau) - Math.Tau);
+        var model = Open("IFC4", body, "AdvancedSweptSolid", Taper(body, angle: Math.Tau - gap, placement: position));
+        var mesh = Mesh(model);
+        if (!accepted)
+        {
+            Assert.Null(mesh);
+            Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+            return;
+        }
+        Assert.NotNull(mesh);
+        Assert.Empty(model.SkippedRepresentationItems);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = Mesh(IfcModel.Open(new StringReader(output.ToString())));
+        Assert.NotNull(reopened);
+        AssertClosed(reopened);
+        Assert.All(reopened.Vertices.Take(4), p => Assert.Equal(shift, p.Z));
+        Assert.All(reopened.Vertices.TakeLast(4), p => Assert.True(p.Z > shift));
+    }
+
+    [Fact]
+    public void Open_UnionCannotReintroduceCollapsedTaperCapsAtFinalPlacement()
+    {
+        var body = new StepBody();
+        int taper = Taper(body, angle: Math.Tau - 16 * (Math.BitIncrement(Math.Tau) - Math.Tau));
+        int section = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,8.)");
+        int extrusionFrame = body.Axis(new(20, 0, 0), IfcVector3.UnitZ);
+        int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{extrusionFrame},#{body.Direction(0, 0, 1)},2.)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{taper},#{extrusion})");
+        int product = body.Axis(new(0, 0, 4096), IfcVector3.UnitZ);
+        var model = OpenPlaced("IFC4", body, "CSG", product, union);
+        Assert.Null(Mesh(model));
+        Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData(4503599627370496.0)]
+    [InlineData(9007199254740992.0)]
+    public void Open_DiagonalAxisWithCancellingProfileAndProductOrigins(double offset)
+    {
+        var expected = Read(0);
+        var actual = Read(offset);
+        Assert.Equal(expected.Indices, actual.Indices);
+        Assert.Equal(expected.Vertices.Count, actual.Vertices.Count);
+        for (int i = 0; i < expected.Vertices.Count; i++)
+            Assert.True((expected.Vertices[i] - actual.Vertices[i]).Length < 1e-8);
+        Assert.Equal(SignedVolume(expected), SignedVolume(actual), 7);
+
+        static IfcMesh Read(double shift)
+        {
+            var body = new StepBody();
+            int start = Rectangle(body, shift + 8, 2, 2, y: shift);
+            int end = Rectangle(body, shift + 8, 1, 1, y: shift);
+            int axis = body.Add($"IFCAXIS1PLACEMENT(#{body.Point(shift, shift, 0)},#{body.Direction(3, 4, 0)})");
+            int taper = body.Add($"IFCREVOLVEDAREASOLIDTAPERED(#{start},#6,#{axis},{StepBody.Real(Math.PI / 2)},#{end})");
+            int product = body.Axis(new(-shift, -shift, 0), IfcVector3.UnitZ);
+            var model = OpenPlaced("IFC4", body, "AdvancedSweptSolid", product, taper);
+            Assert.Empty(model.SkippedRepresentationItems);
+            using var output = new StringWriter();
+            model.Save(output);
+            return Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(output.ToString()))));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_UnionWithCancellingSolidAndProductOrigins(bool reverse)
+    {
+        var expected = Read(0, reverse);
+        var actual = Read(4503599627370496.0, reverse);
+        Assert.Equal(208, actual.TriangleCount);
+        AssertBox(actual, expected.BoundingBox.Min, expected.BoundingBox.Max, 1e-8);
+        Assert.Equal(SignedVolume(expected), SignedVolume(actual), 7);
+        Assert.Equal(expected.Vertices.Count, actual.Vertices.Count);
+        Assert.All(actual.Vertices, p => Assert.Contains(expected.Vertices, q => (p - q).Length < 1e-8));
+
+        static IfcMesh Read(double shift, bool reverse)
+        {
+            var body = new StepBody();
+            int taper = Taper(body, placement: body.Axis(new(0, shift, 0), IfcVector3.UnitZ));
+            int section = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,8.)");
+            int extrusionFrame = body.Axis(new(20, shift, 0), IfcVector3.UnitZ);
+            int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{extrusionFrame},#{body.Direction(0, 0, 1)},2.)");
+            int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(reverse ? extrusion : taper)},#{(reverse ? taper : extrusion)})");
+            int product = body.Axis(new(0, -shift, 0), IfcVector3.UnitZ);
+            var model = OpenPlaced("IFC4", body, "CSG", product, union);
+            Assert.Empty(model.SkippedRepresentationItems);
+            using var output = new StringWriter();
+            model.Save(output);
+            var reopened = IfcModel.Open(new StringReader(output.ToString()));
+            Assert.Empty(reopened.SkippedRepresentationItems);
+            return Assert.IsType<IfcMesh>(Mesh(reopened));
+        }
+    }
+
     [Fact]
     public void Open_OffsetAxisAndTranslatedRotatedSolidAndProduct()
     {

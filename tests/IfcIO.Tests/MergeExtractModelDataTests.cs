@@ -1,0 +1,168 @@
+using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+// Extract and Merge copy spaces, openings with their fillings, ports with their connections, material sets, grid
+// locations, and the groups, systems and zones of what they copy
+public class MergeExtractModelDataTests
+{
+    // A wall with a door in an opening and a layer set, two connected pipes in a system, and a room bounded by the wall
+    private static IfcModel Source(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Source", schema);
+        var wall = model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+        wall.GridLocation = "A-1";
+        var door = new IfcElement
+        {
+            Id = 900,
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80, 980), 2080),
+        };
+        door.GetOrCreatePropertySet("Pset_DoorCommon").Add("FireRating", "EI30");
+        model.AddOpening(wall, "DoorOpening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: door);
+        var concrete = new IfcMaterial { Name = "Concrete" };
+        model.AssignMaterialLayerSet(wall, model.AddMaterialLayerSet("Wall 300",
+            [new IfcMaterialLayer { Material = concrete, LayerThickness = 300 }]));
+
+        var pipeA = model.AddExtrudedCircle("PipeA", 50, 1000, ifcType: "IFCPIPESEGMENT");
+        var pipeB = model.AddExtrudedCircle("PipeB", 50, 1000, ifcType: "IFCPIPESEGMENT");
+        var portA = IfcModel.AddDistributionPort(pipeA, "A-End", IfcFlowDirection.Source, new IfcVector3(0, 0, 1000));
+        var portB = IfcModel.AddDistributionPort(pipeB, "B-Start", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(portA, portB);
+        model.AddSystem("Water", "PLUMBING", [pipeA, pipeB]);
+        model.AddGroup("Envelope", elements: [wall]);
+
+        var room = model.AddSpace("Room", "101", grossFloorArea: 12);
+        room.Boundaries.Add(new IfcSpaceBoundary { Name = "WallSide", RelatedBuildingElement = wall });
+        model.AddZone("Office", "OCCUPANCY", [room]);
+        return model;
+    }
+
+    private static IfcModel Reopen(IfcModel model)
+    {
+        using var reader = new StringReader(model.ToStepString());
+        return IfcModel.Open(reader);
+    }
+
+    private static void AssertCopied(IfcModel source, IfcModel copy)
+    {
+        var sourceObjects = source.AllElements.Concat(source.AllSpaces).Concat(source.AllOpenings).ToHashSet(ReferenceEqualityComparer.Instance);
+        var wall = Assert.Single(copy.AllElements, e => e.Name == "Wall");
+        Assert.Equal("A-1", wall.GridLocation);
+        Assert.Equal("Wall 300", wall.MaterialLayerSet?.ForLayerSet.LayerSetName);
+        var opening = Assert.Single(wall.Openings);
+        Assert.Equal("DoorOpening", opening.Name);
+        Assert.Equal("Door", opening.Filling?.Name);
+        Assert.Equal("EI30", opening.Filling!.PropertySets.Single().GetValue("FireRating"));
+        Assert.DoesNotContain(opening, sourceObjects);
+        Assert.DoesNotContain(opening.Filling, sourceObjects);
+
+        var pipeA = Assert.Single(copy.AllElements, e => e.Name == "PipeA");
+        var pipeB = Assert.Single(copy.AllElements, e => e.Name == "PipeB");
+        var portA = Assert.Single(pipeA.Ports);
+        Assert.Same(pipeA, portA.HostElement);
+        Assert.Equal(new IfcVector3(0, 0, 1000), portA.Position);
+        Assert.Same(Assert.Single(pipeB.Ports), portA.ConnectedPort);
+        Assert.Same(portA, pipeB.Ports[0].ConnectedPort);
+
+        var water = Assert.Single(copy.Systems);
+        Assert.Equal("PLUMBING", water.SystemType);
+        Assert.Equal([pipeA, pipeB], water.Elements);
+        Assert.Same(wall, Assert.Single(Assert.Single(copy.Groups).Elements));
+
+        var room = Assert.Single(copy.AllSpaces);
+        Assert.Equal("101", room.SpaceNumber);
+        Assert.Equal(12, room.GrossFloorArea);
+        Assert.Same(wall, Assert.Single(room.Boundaries).RelatedBuildingElement);
+        Assert.Same(room, Assert.Single(Assert.Single(copy.Zones).Spaces));
+        Assert.DoesNotContain(room, sourceObjects);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Extract_CopiesTheModelDataOfWhatItKeeps(IfcSchema schema)
+    {
+        var source = Source(schema);
+        AssertCopied(source, IfcPatch.Extract(source, _ => true));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_CopiesTheModelDataOfEveryModel(IfcSchema schema)
+    {
+        var other = IfcModel.Create("Other", schema);
+        other.AddExtrudedRectangle("Column", 400, 400, 3000, ifcType: "IFCCOLUMN");
+        var source = Source(schema);
+        var merged = IfcPatch.Merge([other, source]);
+        AssertCopied(source, merged);
+        Assert.Contains(merged.AllElements, e => e.Name == "Column");
+    }
+
+    // A reopened door is a storey element and its opening's filling; the copies keep both roles in one copy
+    [Fact]
+    public void ExtractAndMerge_KeepAReopenedFillingOnce()
+    {
+        var reopened = Reopen(Source(IfcSchema.Ifc4));
+        foreach (var copy in new[] { IfcPatch.Extract(reopened, _ => true), IfcPatch.Merge([IfcModel.Create("Other"), reopened]) })
+        {
+            var door = Assert.Single(copy.AllElements, e => e.Name == "Door");
+            Assert.Same(door, Assert.Single(Assert.Single(copy.AllElements, e => e.Name == "Wall").Openings).Filling);
+        }
+    }
+
+    [Fact]
+    public void Extract_LeavesOutTheLinksToWhatItDoesNotKeep()
+    {
+        var source = Reopen(Source(IfcSchema.Ifc4));
+        var extracted = IfcPatch.Extract(source, e => e.Name is "Wall" or "PipeA");
+
+        var wall = Assert.Single(extracted.AllElements, e => e.Name == "Wall");
+        Assert.Null(Assert.Single(wall.Openings).Filling);
+        Assert.Null(Assert.Single(Assert.Single(extracted.AllElements, e => e.Name == "PipeA").Ports).ConnectedPort);
+        Assert.Equal(["PipeA"], Assert.Single(extracted.Systems).Elements.Select(e => e.Name));
+        Assert.Same(wall, Assert.Single(Assert.Single(extracted.Groups).Elements));
+        Assert.Empty(extracted.AllSpaces);
+        Assert.Empty(extracted.Zones);
+    }
+
+    [Fact]
+    public void Merge_GivesTheCopiesOfAModelMergedTwiceTheirOwnGlobalIds()
+    {
+        var source = Reopen(Source(IfcSchema.Ifc4));
+        var merged = IfcPatch.Merge([source, source]);
+
+        Assert.Equal(2, merged.AllSpaces.Count());
+        Assert.Equal(4, merged.AllPorts.Count());
+        var ids = merged.AllElements.Select(e => e.GlobalId).Concat(merged.AllSpaces.Select(s => s.GlobalId))
+            .Concat(merged.AllOpenings.Select(o => o.GlobalId)).Concat(merged.AllPorts.Select(p => p.GlobalId)).ToList();
+        Assert.All(ids, id => Assert.False(string.IsNullOrEmpty(id)));
+        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_SavesTheCopiedModelData(IfcSchema schema)
+    {
+        var other = IfcModel.Create("Other", schema);
+        other.AddExtrudedRectangle("Column", 400, 400, 3000, ifcType: "IFCCOLUMN");
+        var reopened = Reopen(IfcPatch.Merge([other, Source(schema)]));
+
+        var wall = Assert.Single(reopened.AllElements, e => e.Name == "Wall");
+        Assert.Equal("Door", Assert.Single(wall.Openings).Filling?.Name);
+        Assert.Equal("Wall 300", wall.MaterialLayerSet?.ForLayerSet.LayerSetName);
+        var pipeA = Assert.Single(reopened.AllElements, e => e.Name == "PipeA");
+        Assert.Equal("PipeB", Assert.Single(pipeA.Ports).ConnectedPort?.HostElement?.Name);
+        Assert.Equal(["PipeA", "PipeB"], Assert.Single(reopened.Systems).Elements.Select(e => e.Name).Order());
+        var room = Assert.Single(reopened.AllSpaces);
+        Assert.Equal("Room", Assert.Single(Assert.Single(reopened.Zones).Spaces).Name);
+        Assert.Equal("Wall", Assert.Single(room.Boundaries).RelatedBuildingElement?.Name);
+    }
+}

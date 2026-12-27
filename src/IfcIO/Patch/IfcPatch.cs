@@ -20,7 +20,7 @@ public sealed record IfcPurgeStats
 /// Provides powerful model repair, cleanup, coordinate shifting, extraction, and merging recipes
 /// for Industry Foundation Classes (IFC) models, conforming to the IfcOpenShell `ifcpatch` recipe architecture.
 /// </summary>
-public static class IfcPatch
+public static partial class IfcPatch
 {
     /// <summary>
     /// Purges unreferenced, empty, or duplicate property sets, quantity sets, and empty building storeys.
@@ -204,14 +204,13 @@ public static class IfcPatch
         };
         target.Storeys.Clear();
 
-        int nextId = 1;
-        var globalIds = new HashSet<string>(StringComparer.Ordinal);
-        var replacements = new List<IfcElement>();
+        var copies = new ModelCopy([source]);
 
         foreach (var srcStorey in source.Storeys)
         {
             var matchedElements = srcStorey.Elements.Where(predicate).ToList();
-            if (matchedElements.Count == 0) continue;
+            var matchedSpaces = srcStorey.Spaces.Where(predicate).ToList();
+            if (matchedElements.Count == 0 && matchedSpaces.Count == 0) continue;
 
             var targetStorey = new IfcBuildingStorey
             {
@@ -221,14 +220,16 @@ public static class IfcPatch
 
             foreach (var elem in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                var clone = copies.Copy(elem);
                 targetStorey.Elements.Add(clone);
             }
+            foreach (var space in matchedSpaces)
+                targetStorey.Spaces.Add((IfcSpace)copies.Copy(space));
 
             target.RegisterStorey(targetStorey);
         }
 
-        AssignReplacementGlobalIds(globalIds, replacements);
+        copies.Finish([source], target, keepEmptyGroups: false);
         return target;
     }
 
@@ -278,9 +279,7 @@ public static class IfcPatch
         };
         merged.Storeys.Clear();
 
-        int nextId = 1;
-        var globalIds = new HashSet<string>(StringComparer.Ordinal);
-        var replacements = new List<IfcElement>();
+        var copies = new ModelCopy(modelList);
 
         foreach (var model in modelList)
         {
@@ -303,16 +302,38 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                    var clone = copies.Copy(elem);
                     merged.AddElement(clone, targetStorey);
                 }
+                foreach (var space in storey.Spaces)
+                    targetStorey.AddExistingSpace((IfcSpace)copies.Copy(space));
             }
         }
 
-        AssignReplacementGlobalIds(globalIds, replacements);
+        copies.Finish(modelList, merged, keepEmptyGroups: true);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
+    }
+
+    private static IfcPropertySet ClonePropertySet(IfcPropertySet pset)
+    {
+        var psetClone = new IfcPropertySet(pset.Name);
+        foreach (var p in pset.Properties)
+        {
+            psetClone.Properties.Add(new IfcPropertySingleValue
+            {
+                Name = p.Name,
+                Value = p.Value,
+                Type = p.Type,
+                ImportedNominalType = p.ImportedNominalType,
+                ImportedStepValue = p.ImportedStepValue,
+                ImportedValue = p.ImportedValue,
+                ImportedSchema = p.ImportedSchema,
+                ImportedUnitFactor = p.ImportedUnitFactor,
+            });
+        }
+        return psetClone;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
@@ -329,49 +350,49 @@ public static class IfcPatch
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
     {
-        var clone = new IfcElement
+        // A space or an opening is copied as one, with the attributes of its kind
+        IfcElement clone = source switch
         {
-            Id = newId,
-            Name = source.Name,
-            IfcType = source.IfcType,
-            GlobalId = source.GlobalId,
-            Tag = source.Tag,
-            TypeProduct = source.TypeProduct,
-            Material = source.AssignedMaterial,
-            SurfaceMaterial = source.SurfaceMaterial,
-            Mesh = source.Mesh is not null ? IfcMesh.Create(
-                newId,
-                source.Mesh.Name,
-                new List<IfcVector3>(source.Mesh.Vertices),
-                new List<int>(source.Mesh.Indices)) : null,
-            Solid = source.Solid,
-            RevolvedSolid = source.RevolvedSolid,
-            BooleanResult = source.BooleanResult,
-            HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
+            IfcSpace space => new IfcSpace
+            {
+                Id = newId,
+                Name = source.Name,
+                LongName = space.LongName,
+                SpaceNumber = space.SpaceNumber,
+                InteriorOrExteriorSpace = space.InteriorOrExteriorSpace,
+                GrossFloorArea = space.GrossFloorArea,
+                NetFloorArea = space.NetFloorArea,
+                GrossPerimeter = space.GrossPerimeter,
+                Height = space.Height,
+                GrossVolume = space.GrossVolume,
+            },
+            IfcOpeningElement => new IfcOpeningElement { Id = newId, Name = source.Name },
+            _ => new IfcElement { Id = newId, Name = source.Name },
         };
+        clone.IfcType = source.IfcType;
+        clone.GlobalId = source.GlobalId;
+        clone.Tag = source.Tag;
+        clone.GridLocation = source.GridLocation;
+        clone.TypeProduct = source.TypeProduct;
+        clone.Material = source.AssignedMaterial;
+        clone.SurfaceMaterial = source.SurfaceMaterial;
+        clone.MaterialLayerSet = source.MaterialLayerSet;
+        clone.MaterialProfileSet = source.MaterialProfileSet;
+        clone.Mesh = source.Mesh is not null ? IfcMesh.Create(
+            newId,
+            source.Mesh.Name,
+            new List<IfcVector3>(source.Mesh.Vertices),
+            new List<int>(source.Mesh.Indices)) : null;
+        clone.Solid = source.Solid;
+        clone.RevolvedSolid = source.RevolvedSolid;
+        clone.BooleanResult = source.BooleanResult;
+        clone.HasUnwritableBooleanBody = source.HasUnwritableBooleanBody;
 
         if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
             replacements.Add(clone);
 
         foreach (var pset in source.PropertySets)
-        {
-            var psetClone = new IfcPropertySet(pset.Name);
-            foreach (var p in pset.Properties)
-            {
-                psetClone.Properties.Add(new IfcPropertySingleValue
-                {
-                    Name = p.Name,
-                    Value = p.Value,
-                    Type = p.Type,
-                    ImportedNominalType = p.ImportedNominalType,
-                    ImportedStepValue = p.ImportedStepValue,
-                    ImportedValue = p.ImportedValue,
-                    ImportedSchema = p.ImportedSchema,
-                    ImportedUnitFactor = p.ImportedUnitFactor,
-                });
-            }
-            clone.PropertySets.Add(psetClone);
-        }
+            clone.PropertySets.Add(ClonePropertySet(pset));
 
         foreach (var qto in source.QuantitySets)
         {

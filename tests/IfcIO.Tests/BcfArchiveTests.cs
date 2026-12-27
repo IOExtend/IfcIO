@@ -440,6 +440,21 @@ public class BcfArchiveTests
         Assert.Contains("'3.0'", Assert.Throws<NotSupportedException>(() => BcfArchive.Open(stream)).Message);
     }
 
+    // The declaration ends on the last byte within the limit; the bytes read together with the byte past it still count.
+    // Seeded random letters keep the deflate output irregular, so a read can straddle the limit.
+    [Fact]
+    public void Open_RejectsAnUnsupportedVersionThatEndsAtTheLimit()
+    {
+        const string declaration = "<Version VersionId=\"3.0\" />";
+        var random = new Random(0);
+        var letters = new char[64 * 1024 - "<!---->".Length - declaration.Length];
+        for (int i = 0; i < letters.Length; i++) letters[i] = (char)('A' + random.Next(26));
+        string versionXml = "<!--" + new string(letters) + "-->" + declaration + "<!--tail-->";
+        Assert.Equal(64 * 1024 + "<!--tail-->".Length, versionXml.Length);
+        using var stream = ArchiveWithVersion(versionXml);
+        Assert.Contains("'3.0'", Assert.Throws<NotSupportedException>(() => BcfArchive.Open(stream)).Message);
+    }
+
     [Fact]
     public void Open_ShowsAVersionWithLineBreaksOnOneLine()
     {

@@ -286,7 +286,8 @@ public static class BcfZipExporter
     {
     }
 
-    // Reads the member and stops once it is over the limit, which no real bcf.version reaches
+    // Reads up to the limit and then probes for one more byte, which no real bcf.version reaches; the bytes within the
+    // limit are always returned to the reader, even when they are read in the same call as the byte that goes past it
     private sealed class VersionMemberStream(Stream inner) : Stream
     {
         private long _read;
@@ -305,10 +306,18 @@ public static class BcfZipExporter
 
         public override int Read(Span<byte> buffer)
         {
-            int n = inner.Read(buffer[..(int)Math.Min(buffer.Length, VersionMemberLimit + 1 - _read)]);
-            _read += n;
-            if (_read > VersionMemberLimit) throw new VersionMemberTooLargeException();
-            return n;
+            if (_read < VersionMemberLimit)
+            {
+                int n = inner.Read(buffer[..(int)Math.Min(buffer.Length, VersionMemberLimit - _read)]);
+                _read += n;
+                return n;
+            }
+
+            // At the limit: any further byte makes the member too large
+            if (buffer.IsEmpty) return 0;
+            Span<byte> probe = stackalloc byte[1];
+            if (inner.Read(probe) > 0) throw new VersionMemberTooLargeException();
+            return 0;
         }
 
         protected override void Dispose(bool disposing)

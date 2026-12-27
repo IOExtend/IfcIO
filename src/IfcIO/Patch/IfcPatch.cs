@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Query;
@@ -163,6 +164,7 @@ public static class IfcPatch
     /// <summary>
     /// Extracts a subset of elements matching an <see cref="IfcSelector"/> query string into a new, self-contained IFC model.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, string query, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -176,6 +178,7 @@ public static class IfcPatch
     /// Extracts a subset of elements matching a predicate function into a new, self-contained IFC model.
     /// Preserves spatial storeys, project units, materials, and property sets of extracted elements.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, Func<IfcElement, bool> predicate, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -202,6 +205,8 @@ public static class IfcPatch
         target.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -216,13 +221,14 @@ public static class IfcPatch
 
             foreach (var elem in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++);
+                var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         return target;
     }
 
@@ -230,6 +236,11 @@ public static class IfcPatch
     /// Merges multiple IFC models into a single coordinated model, reconciling storeys by name/elevation
     /// and assigning unique, non-colliding entity IDs.
     /// </summary>
+    /// <remarks>
+    /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
+    /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -268,6 +279,8 @@ public static class IfcPatch
         merged.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
 
         foreach (var model in modelList)
         {
@@ -290,25 +303,38 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++);
+                    var clone = CloneElement(elem, nextId++, globalIds, replacements);
                     merged.AddElement(clone, targetStorey);
                 }
             }
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId)
+    private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
+    {
+        // All retained element IDs have been reserved before generating any replacements.
+        foreach (var element in replacements)
+        {
+            string id;
+            do { id = IfcGuid.NewGuid(); }
+            while (!globalIds.Add(id));
+            element.GlobalId = id;
+        }
+    }
+
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
     {
         var clone = new IfcElement
         {
             Id = newId,
             Name = source.Name,
             IfcType = source.IfcType,
-            GlobalId = source.GlobalId ?? Guid.NewGuid().ToString("N")[..22],
+            GlobalId = source.GlobalId,
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
@@ -323,6 +349,9 @@ public static class IfcPatch
             BooleanResult = source.BooleanResult,
             HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
         };
+
+        if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
+            replacements.Add(clone);
 
         foreach (var pset in source.PropertySets)
         {

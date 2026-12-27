@@ -712,6 +712,26 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void Open_ExtendsAnAmountWhoseConvertedBasisOverflows()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,.KILO.,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Kerb',$,IFCMONETARYMEASURE(1.E+308),#31,$,$,'Material',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E+306),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYLENGTH('Length',$,$,10.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        Assert.Equal(1.0, Assert.Single(model.CostSchedules).GetTotalCost(), 12);
+        Assert.Contains("cannot be saved", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        Assert.Equal(1.0, Assert.Single(Open(model.ToStepString()).CostSchedules).GetTotalCost(), 12);
+    }
+
+    [Fact]
     public void SaveAndOpen_UseTheTrimmedBasisForTheRateAndItsQuantity()
     {
         var model = IfcModel.Create("Costs", IfcSchema.Ifc2x3);
@@ -1023,6 +1043,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
     [InlineData("PT2H", false, "7200.", ".F.", false)]
     [InlineData("PT2H", true, "7200.", ".F.", false)]
     [InlineData("P1M", false, "$", ".F.", true)]
+    [InlineData("PT0.00000001S", false, "0.", ".F.", false)]
     public void Save_UsesTheWrittenDurationForTheMilestoneFlag(string? duration, bool zero, string seconds, string milestone, bool warn)
     {
         var model = IfcModel.Create("P", IfcSchema.Ifc2x3);

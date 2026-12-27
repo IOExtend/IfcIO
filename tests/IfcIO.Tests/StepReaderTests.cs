@@ -111,8 +111,9 @@ public class StepReaderTests
     [Fact]
     public void Read_IgnoresRawControlCharactersAsLineBreaks()
     {
-        var file = StepReader.Read(new StringReader(
-            "DATA;\t#1\t=\tIF\fCA('a\tb\u0001c\u007Fd\\X\\09e',.EXTER\tNAL.,'\\S\\\t'',#\t2);\u001A\0 ENDSEC;"));
+        using var reader = new StringReader(
+            "DATA;\t#1\t=\tIF\fCA('a\tb\u0001c\u007Fd\\X\\09e',.EXTER\tNAL.,'\\S\\\t'',#\t2);\u001A\0 ENDSEC;");
+        var file = StepReader.Read(reader);
 
         var entity = file.Find(1)!;
         Assert.Equal("IFCA", entity.Type);

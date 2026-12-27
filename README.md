@@ -140,6 +140,8 @@ Imported cost items preserve their individual roll-up categories, direct quantit
 local amounts. Rates use the explicit quantity unit, or the project unit when no override is given. Count-based
 catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
+Dates and conditions on applied values are retained when saving IFC4; reported totals do not evaluate those
+restrictions and the importer warns when they are present.
 IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
 schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and

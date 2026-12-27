@@ -1364,7 +1364,7 @@ public sealed partial class IfcModel
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
                         appliedValIds.Add(w.Add(costValueType,
-                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},$,$,$"));
+                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},{(ifc4 ? StepWriter.Str(cv.Ifc4Condition) : "$")},$,$"));
                     }
                 }
                 if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || catalogueRate))

@@ -48,6 +48,7 @@ public sealed class IfcCostValue
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
+    internal string? Ifc4Condition { get; set; }
 
     public IfcCostValue() { }
 

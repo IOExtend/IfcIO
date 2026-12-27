@@ -1084,6 +1084,39 @@ public class Ifc4ScheduleAndCostWriterTests
         return StepReader.Read(reader);
     }
 
+    [Theory]
+    [InlineData("'Owner must elect it'", "Owner must elect it")]
+    [InlineData("$", null)]
+    public void SaveOpenSave_KeepsAConditionOnAnAppliedRate(string token, string? condition)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Option',$,$,$,$,(#23),(#24));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(60.),$,$,$,'UnitRate',{token},$,$);
+            #24=IFCQUANTITYCOUNT('Count',$,$,2.,$);
+            """));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal(120, item.TotalCost);
+            if (condition is null)
+            {
+                Assert.Empty(model.CostImportWarnings);
+                Assert.Equal(60, item.UnitRate);
+            }
+            else
+            {
+                Assert.Contains("condition", Assert.Single(model.CostImportWarnings), StringComparison.OrdinalIgnoreCase);
+                Assert.Null(item.UnitRate);
+                Assert.Equal(120, Assert.Single(item.CostValues).Amount);
+            }
+            string saved = model.ToStepString();
+            Assert.Equal(condition, Assert.Single(Step(saved).OfType("IFCCOSTVALUE")).GetString(7));
+            model = Open(saved);
+        }
+    }
+
     [Fact]
     public void SaveAndOpen_BillAParentsOwnValuesBesideItsRollUp()
     {

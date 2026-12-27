@@ -67,10 +67,11 @@ public sealed partial class IfcModel
             item.Ifc4DirectRollupQuantity = (direct, normalized);
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
-        // A value limited to dates stays a value, which keeps them
-        static bool Dated(StepEntity value) => value.GetRaw(4) is not null || value.GetRaw(5) is not null;
+        // Qualified values stay values so their restrictions can be written back.
+        static bool Qualified(StepEntity value) =>
+            value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null;
         if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity) &&
-            !Dated(values[0].Entity))
+            !Qualified(values[0].Entity))
         {
             item.UnitRate = unitRate;
             item.Ifc4RateBilled = true;
@@ -79,7 +80,7 @@ public sealed partial class IfcModel
             return;
         }
         // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
-        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Dated(values[0].Entity) &&
+        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Qualified(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
@@ -92,12 +93,20 @@ public sealed partial class IfcModel
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
             if (basis is { } kept)
                 (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
-            // The model has no dates for a value, so the total counts it whenever it applies; the dates are kept for saving
-            (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate) = (value.GetString(4), value.GetString(5));
-            if (Dated(value))
-                warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} applies only between dates, which the total does not take into account; the dates are kept for saving."));
+            (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate, item.CostValues[^1].Ifc4Condition) =
+                (value.GetString(4), value.GetString(5), value.GetString(7));
+            ReportCostValueQualifications(entity, value, warnings);
         }
+    }
+
+    private static void ReportCostValueQualifications(StepEntity entity, StepEntity value, List<string> warnings)
+    {
+        if (value.GetRaw(4) is not null || value.GetRaw(5) is not null)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} applies only between dates, which the total does not take into account; the dates are kept for saving."));
+        if (value.GetRaw(7) is not null)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} has a condition whose applicability the total does not evaluate; the condition is kept for saving."));
     }
 
     // IfcIO writes a unit rate with both its name and its category UnitRate; another program's value of that name is

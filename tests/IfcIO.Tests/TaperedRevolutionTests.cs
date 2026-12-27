@@ -6,10 +6,10 @@ namespace IfcIO.Tests;
 
 public sealed class TaperedRevolutionTests
 {
-    private static int Rectangle(StepBody body, double center, double width, double height, bool rotated = false)
+    private static int Rectangle(StepBody body, double center, double width, double height, bool rotated = false, double y = 0, string? ratios = null)
     {
-        int point = body.Point(center, 0);
-        string reference = rotated ? $"#{body.Add("IFCDIRECTION((0.,1.))")}" : "$";
+        int point = body.Point(center, y);
+        string reference = ratios is not null ? $"#{body.Add($"IFCDIRECTION(({ratios}))")}" : rotated ? $"#{body.Add("IFCDIRECTION((0.,1.))")}" : "$";
         int placement = body.Add($"IFCAXIS2PLACEMENT2D(#{point},{reference})");
         return body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{placement},{StepBody.Real(width)},{StepBody.Real(height)})");
     }
@@ -121,6 +121,148 @@ public sealed class TaperedRevolutionTests
         var model = Open(schema, body, "AdvancedSweptSolid", Taper(body, start, end, angle, rotateEnd: rotate, endSize: endSize));
         Assert.Null(Mesh(model));
         Assert.Contains(reason, Assert.Single(model.SkippedRepresentationItems).Reason);
+    }
+
+    [Theory]
+    [InlineData(4503599627370496.0)]
+    [InlineData(9007199254740992.0)]
+    public void Open_AxisPointAlongLineDoesNotChangeGeometry(double ordinate)
+    {
+        var body = new StepBody();
+        var actual = Mesh(Open("IFC4", body, "AdvancedSweptSolid", Taper(body, axisOrigin: new IfcVector3(0, ordinate, 0))));
+        var control = new StepBody();
+        var expected = Mesh(Open("IFC4", control, "AdvancedSweptSolid", Taper(control)));
+        Assert.NotNull(actual);
+        Assert.NotNull(expected);
+        Assert.Equal(expected.Vertices, actual.Vertices);
+        Assert.Equal(expected.Indices, actual.Indices);
+    }
+
+    [Theory]
+    [InlineData(4503599627370496.0, false)]
+    [InlineData(9007199254740992.0, false)]
+    [InlineData(4503599627370496.0, true)]
+    [InlineData(9007199254740992.0, true)]
+    public void Open_CancellingPlacementsKeepLocalCorners(double offset, bool mapped)
+    {
+        var body = new StepBody();
+        int solid = body.Axis(new(0, mapped ? 0 : offset, 0), IfcVector3.UnitZ);
+        int product = body.Axis(new(0, -offset, 0), IfcVector3.UnitZ);
+        int taper = Taper(body, placement: solid);
+        IfcModel model;
+        if (mapped)
+        {
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','AdvancedSweptSolid',(#{taper}))");
+            int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+            int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(0, offset, 0)},$,$)");
+            int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+            model = OpenPlaced("IFC4", body, "MappedRepresentation", product, item);
+        }
+        else model = OpenPlaced("IFC4", body, "AdvancedSweptSolid", product, taper);
+        var actual = Mesh(model);
+        var control = new StepBody();
+        var expected = Mesh(Open("IFC4", control, "AdvancedSweptSolid", Taper(control)));
+        Assert.NotNull(actual);
+        Assert.NotNull(expected);
+        Assert.Equal(expected.Vertices, actual.Vertices);
+        Assert.Equal(expected.Indices, actual.Indices);
+        Assert.Empty(model.SkippedRepresentationItems);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = Mesh(IfcModel.Open(new StringReader(output.ToString())));
+        Assert.NotNull(reopened);
+        AssertBox(reopened, expected.BoundingBox.Min, expected.BoundingBox.Max, 1e-7);
+        Assert.Equal(SignedVolume(expected), SignedVolume(reopened), 7);
+    }
+
+    [Theory]
+    [InlineData("0.3,0.4", true)]
+    [InlineData("3.,4.", true)]
+    [InlineData("3.,4.00001", false)]
+    public void Open_EquivalentDirectionRatiosMatch(string ratios, bool accepted)
+    {
+        var body = new StepBody();
+        int start = Rectangle(body, 4, 2, 2, ratios: "3.,4.");
+        int end = Rectangle(body, 4, 1, 1, ratios: ratios);
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#5,#{body.Direction(0, 1, 0)})");
+        int taper = body.Add($"IFCREVOLVEDAREASOLIDTAPERED(#{start},#6,#{axis},{StepBody.Real(Math.PI / 2)},#{end})");
+        var model = Open("IFC4", body, "AdvancedSweptSolid", taper);
+        if (accepted)
+        {
+            var mesh = Mesh(model);
+            Assert.NotNull(mesh);
+            AssertClosed(mesh);
+            Assert.Equal(196, mesh.TriangleCount);
+        }
+        else
+        {
+            Assert.Null(Mesh(model));
+            Assert.Contains("orientations", Assert.Single(model.SkippedRepresentationItems).Reason);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.01)]
+    [InlineData(0.02)]
+    public void Open_ThinAxiallyMovingTaperHasNoCrossedSectionsAfterSaving(double height)
+    {
+        var body = new StepBody();
+        int start = Rectangle(body, 4, 2, height);
+        int end = Rectangle(body, 4, 1, height / 2, y: -4);
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#5,#{body.Direction(0, 1, 0)})");
+        int taper = body.Add($"IFCREVOLVEDAREASOLIDTAPERED(#{start},#6,#{axis},{StepBody.Real(Math.PI / 2)},#{end})");
+        var model = Open("IFC4", body, "AdvancedSweptSolid", taper);
+        var source = Mesh(model);
+        Assert.NotNull(source);
+        Assert.True(source.Vertices.Count > 100);
+        AssertClosed(source);
+        using var output = new StringWriter();
+        model.Save(output);
+        var mesh = Mesh(IfcModel.Open(new StringReader(output.ToString())));
+        Assert.NotNull(mesh);
+        int sections = source.Vertices.Count / 4 - 1;
+        for (int i = 0; i < sections; i += Math.Max(1, sections / 16))
+            foreach (double t in new[] { 0.125, 0.25, 0.5, 0.75, 0.875 })
+                AssertNonCrossingSlice(mesh, (i + t) * Math.PI / (2 * sections));
+        double volume = 4 * Math.PI / 2 * 7 / 3 * height / 2;
+        Assert.InRange(SignedVolume(mesh), volume * 0.99, volume * 1.01);
+    }
+
+    private static void AssertNonCrossingSlice(IfcMesh mesh, double angle)
+    {
+        var radial = new IfcVector3(Math.Cos(angle), 0, -Math.Sin(angle));
+        var normal = new IfcVector3(Math.Sin(angle), 0, Math.Cos(angle));
+        var segments = new List<(IfcVector3 A, IfcVector3 B)>();
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var points = new List<IfcVector3>(2);
+            for (int j = 0; j < 3; j++)
+            {
+                int ia = mesh.Indices[i + j], ib = mesh.Indices[i + (j + 1) % 3];
+                // Adjacent faces share an indexed edge. Intersect it in the
+                // same direction so their common slice endpoint is exact.
+                var a = mesh.Vertices[Math.Min(ia, ib)];
+                var b = mesh.Vertices[Math.Max(ia, ib)];
+                double x = IfcVector3.Dot(normal, a), y = IfcVector3.Dot(normal, b);
+                if ((x < 0) == (y < 0)) continue;
+                var p = a + (b - a) * (x / (x - y));
+                double r = IfcVector3.Dot(radial, p);
+                if (r > 0) points.Add(new IfcVector3(r, p.Y, 0));
+            }
+            if (points.Count == 2) segments.Add((points[0], points[1]));
+        }
+        Assert.Equal(8, segments.Count);
+        for (int i = 0; i < segments.Count; i++)
+            for (int j = i + 1; j < segments.Count; j++)
+            {
+                var (a, b) = segments[i];
+                var (c, d) = segments[j];
+                double p = Cross(a, b, c), q = Cross(a, b, d);
+                double r = Cross(c, d, a), s = Cross(c, d, b);
+                Assert.False(p * q < -1e-24 && r * s < -1e-24, FormattableString.Invariant($"Section crossing at {angle:R}: {a}--{b}, {c}--{d} ({p:R},{q:R},{r:R},{s:R})"));
+            }
+
+        static double Cross(IfcVector3 a, IfcVector3 b, IfcVector3 c) => IfcVector3.Cross(b - a, c - a).Z;
     }
 
     [Theory]

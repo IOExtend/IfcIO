@@ -91,7 +91,8 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(100, concrete.UnitRate);
         Assert.Equal(5, concrete.Quantity);
         Assert.Equal("m3", concrete.UnitBasis);
-        Assert.Equal(40, Assert.Single(concrete.CostValues).Amount);
+        Assert.Empty(concrete.CostValues); // Parent costs come from the children, not the unbilled local amount.
+        Assert.Equal(20, concrete.TotalCost);
         var rebar = Assert.Single(concrete.SubCostItems);
         Assert.Equal(("C1.1", 10.0, 2.0), (rebar.CostCode, rebar.UnitRate!.Value, rebar.Quantity!.Value));
     }
@@ -234,6 +235,51 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(5.0, item["Quantity only"].Quantity);
         Assert.Equal(["Labour", "Material"], item["Components and quantity"].CostValues.Select(v => v.Category));
         Assert.Equal(expected, Ifc4Totals(Open(text).ToStepString()));
+    }
+
+    [Fact]
+    public void Save_WritesOneRollupInsteadOfBilledValuesOnAParent()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        var parent = model.AddCostSchedule("Budget", "EUR").AddCostItem("Parent", unitRate: 15, quantity: 3);
+        parent.AddCostValue(91, "EUR");
+        var intermediate = parent.AddSubItem("Intermediate");
+        intermediate.AddSubItem("Child", unitRate: 10, quantity: 5);
+        Assert.Equal(50, parent.TotalCost);
+        AssertRollups(model.ToStepString(), "Parent", "Intermediate");
+        Assert.Equal(50, Open(model.ToStepString()).CostSchedules[0].GetTotalCost());
+    }
+
+    [Fact]
+    public void OpenAndSave_KeepsTheIfc4WildcardRollup()
+    {
+        var model = Open(File("""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+            #24=IFCCOSTITEM('0000000000000000000024',$,'Child',$,$,$,$,(#25),$);
+            #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(50.),$,$,$,'Labour',$,$,$);
+            #26=IFCRELNESTS('0000000000000000000026',$,$,$,#21,(#24));
+            """));
+        Assert.Empty(model.CostImportWarnings);
+        Assert.Equal(50, model.CostSchedules[0].GetTotalCost());
+        string saved = model.ToStepString();
+        AssertRollups(saved, "Parent");
+        Assert.Equal(50, Open(saved).CostSchedules[0].GetTotalCost());
+        model.CostSchedules[0].RootCostItems[0].SubCostItems.Clear();
+        AssertRollups(model.ToStepString(), "Parent");
+    }
+
+    private static void AssertRollups(string text, params string[] names)
+    {
+        var step = ReadStep(text);
+        foreach (string name in names)
+        {
+            var item = Assert.Single(step.OfType("IFCCOSTITEM"), e => e.GetString(2) == name);
+            Assert.Empty(item.GetRefList(8));
+            var value = step.Find(Assert.Single(item.GetRefList(7)))!;
+            Assert.Equal("*", value.GetString(6));
+            Assert.Null(value.GetRaw(2));
+        }
     }
 
     [Fact]

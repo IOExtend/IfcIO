@@ -27,6 +27,12 @@ public sealed partial class IfcModel
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
+            if (value.GetString(6) == "*" && value.GetRaw(2) is null && value.GetRaw(3) is null &&
+                value.GetRaw(8) is null && value.GetRaw(9) is null)
+            {
+                item.HasIfc4WildcardRollup = true;
+                continue;
+            }
             if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
             {
                 double? rate = rawQuantity.HasValue ? amount : null;

@@ -1269,8 +1269,9 @@ public sealed partial class IfcModel
                 // other values; otherwise the values are totals, as the model's, and the quantity and rate are defined
                 // on the item.
                 bool ifc4 = Schema == IfcSchema.Ifc4;
+                bool aggregate = ifc4 && item.SubCostItems.Count > 0;
                 string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
-                bool rateTimesQuantity = item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
+                bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
                 string costValueType = ifc4 ? "IFCCOSTVALUE" : "IFCAPPLIEDVALUE";
                 string Money(double amount, string? currency) =>
                     !ifc4 ? $"IFCMONETARYMEASURE({StepWriter.Real(amount)})"
@@ -1278,11 +1279,16 @@ public sealed partial class IfcModel
                         ? $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)})"
                         : StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)}),{StepWriter.Ref(MonetaryUnit(currency))}"));
                 var appliedValIds = new List<int>();
-                foreach (var cv in item.CostValues)
+                if (ifc4 && (aggregate || item.HasIfc4WildcardRollup))
+                    appliedValIds.Add(w.Add("IFCCOSTVALUE", "$,$,$,$,$,$,'*',$,$,$"));
+                if (!aggregate)
                 {
-                    string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
-                    appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},$,$,$,{category},$,$,$"));
+                    foreach (var cv in item.CostValues)
+                    {
+                        string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
+                        appliedValIds.Add(w.Add(costValueType,
+                            $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},$,$,$,{category},$,$,$"));
+                    }
                 }
                 if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity))
                 {

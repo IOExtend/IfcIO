@@ -80,6 +80,9 @@ public sealed class IfcCostItem
     /// <summary>Discrete applied values and cost components (Labor, Material, etc.).</summary>
     public List<IfcCostValue> CostValues { get; } = [];
 
+    // A wildcard roll-up has no amount, even when the item temporarily has no children.
+    internal bool HasIfc4WildcardRollup { get; set; }
+
     /// <summary>Hierarchical sub-cost items subordinate to this cost node.</summary>
     public List<IfcCostItem> SubCostItems { get; } = [];
 

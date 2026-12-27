@@ -44,7 +44,7 @@ public sealed class IfcPropertySingleValue
     internal string? ImportedStepValue { get; set; }
     internal string? ImportedValue { get; set; }
     internal IfcSchema ImportedSchema { get; set; }
-    internal double? ImportedUnitFactor { get; set; }
+    internal PropertyDecimal? ImportedUnitFactor { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };

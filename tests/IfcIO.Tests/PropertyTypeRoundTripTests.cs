@@ -14,8 +14,8 @@ public class PropertyTypeRoundTripTests
     {
         var model = IfcModel.Create("Types", schema);
         model.LengthUnit = lengthUnit;
-        var wall = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
-        wall.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
         string step = model.ToStepString().Replace("IFCTEXT('placeholder')", nominal, StringComparison.Ordinal);
         Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
         using var reader = new StringReader(edit?.Invoke(step) ?? step);
@@ -33,6 +33,9 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCPOSITIVEINTEGER(+3)")]
     [InlineData("IFCBINARY(\"0F\")")]
     [InlineData("IFCDATE('2026-01-01')")]
+    [InlineData("IFCDATE('2026-01-01Z')")]
+    [InlineData("IFCDATE('2026-01-01+05:00')")]
+    [InlineData("IFCDATE('12026-01-01-14:00')")]
     [InlineData("IFCLENGTHMEASURE(3.5)")]
     [InlineData("IFCPOSITIVELENGTHMEASURE(1.E-3)")]
     [InlineData("IFCCOUNTMEASURE(12)")]
@@ -41,6 +44,10 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCDATE('2024-02-29')")]
     [InlineData("IFCDATETIME('2026-01-01T10:00:00.5+02:00')")]
     [InlineData("IFCTIME('23:59:59Z')")]
+    [InlineData("IFCTIME('24:00:00')")]
+    [InlineData("IFCTIME('24:00:00.000Z')")]
+    [InlineData("IFCDATETIME('2026-01-01T24:00:00')")]
+    [InlineData("IFCTIME('13:20:00+14:00')")]
     [InlineData("IFCDURATION('P1DT2H')")]
     [InlineData("IFCBINARY(\"31\")")]
     [InlineData("IFCBINARY(\"17\")")]
@@ -95,13 +102,23 @@ public class PropertyTypeRoundTripTests
     [InlineData(IfcSchema.Ifc4, "IFCUNKNOWNVALUE(1)")]
     [InlineData(IfcSchema.Ifc4, "IFCDATE('2026-02-31')")]
     [InlineData(IfcSchema.Ifc4, "IFCDATE('2026-1-01')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATE('02026-01-01')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATETIME('02026-01-01T10:00:00')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATETIME('2026-01-01ZT10:00:00')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATE('2026-01-01+14:01')")]
     [InlineData(IfcSchema.Ifc4, "IFCDURATION('tomorrow')")]
     [InlineData(IfcSchema.Ifc4, "IFCTIME('25:00:00')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTIME('24:00:01')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTIME('24:00:00.00000000000000000000000000001')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTIME('13:20:00+14:01')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTIME('13:20:00-14:01')")]
     [InlineData(IfcSchema.Ifc4, "IFCDATETIME('2026-01-01 10:00:00')")]
     [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"3F\")")]
     [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"18\")")]
     [InlineData(IfcSchema.Ifc4, "IFCNORMALISEDRATIOMEASURE(1.00000000000000001)")]
     [InlineData(IfcSchema.Ifc2x3, "IFCNORMALISEDRATIOMEASURE(1.00000000000000001)")]
+    [InlineData(IfcSchema.Ifc4, "IFCNORMALISEDRATIOMEASURE(1.00000000000000000000000000001)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCNORMALISEDRATIOMEASURE(1.00000000000000000000000000001)")]
     [InlineData(IfcSchema.Ifc4, "IFCNORMALISEDRATIOMEASURE(1.1)")]
     public void Save_WritesMalformedOrUnsupportedTypedValuesAsText(IfcSchema schema, string nominal)
     {
@@ -123,6 +140,19 @@ public class PropertyTypeRoundTripTests
         var step = StepReader.Read(reader);
         var property = Assert.Single(step.OfType("IFCPROPERTYSINGLEVALUE"));
         Assert.Equal("IFCCOMPLEXNUMBER((1.,2.))", property.GetRaw(2));
+    }
+
+    [Theory]
+    [InlineData("0.99999999999999999")]
+    [InlineData("10.E-1")]
+    public void Save_KeepsRatiosAtOrJustBelowOne(string value)
+    {
+        string nominal = $"IFCNORMALISEDRATIOMEASURE({value})";
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        {
+            using var reader = new StringReader(Opened(nominal, schema).ToStepString());
+            Assert.Equal(nominal, Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2));
+        }
     }
 
     [Fact]
@@ -331,5 +361,87 @@ public class PropertyTypeRoundTripTests
                 "#9996=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9999=IFCCONVERSIONBASEDUNIT(#9996,.LENGTHUNIT.,'large',#9998);\n")
             .Replace($",IFCLENGTHMEASURE({magnitude}),$);", $",IFCLENGTHMEASURE({magnitude}),#9999);", StringComparison.Ordinal));
         Assert.Equal(1000, ReadLengthInMetres(source.ToStepString()), 9);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "1.E+16", "3.E-308 1.E-16 1.E+308")]
+    [InlineData(IfcSchema.Ifc4, "1.E+16", "3.E-308 1.E-16 1.E+308")]
+    [InlineData(IfcSchema.Ifc2x3, "3.E-324", "1.E+308")]
+    [InlineData(IfcSchema.Ifc4, "3.E-324", "1.E+308")]
+    [InlineData(IfcSchema.Ifc4, "3.E-325", "1.E+308")]
+    [InlineData(IfcSchema.Ifc4, "1.E-311", "1.E+308 1.E+308")]
+    public void Save_ConvertsFromDecimalTokensBeforeRoundingToBinary(IfcSchema schema, string magnitude, string factors)
+    {
+        string[] conversion = factors.Split(' ');
+        string nominal = $"IFCLENGTHMEASURE({magnitude})";
+        var source = Opened(nominal, schema, edit: step => AddLengthOverride(step, nominal,
+            conversion.Select(factor => $"IFCLENGTHMEASURE({factor})")));
+
+        // These source tokens have integer significands. Multiply those and sum the exponents separately.
+        int significand = 1, exponent = 0;
+        foreach (string token in conversion.Prepend(magnitude))
+        {
+            string[] parts = token.Split(".E", StringSplitOptions.None);
+            significand *= int.Parse(parts[0], CultureInfo.InvariantCulture);
+            exponent += int.Parse(parts[1], CultureInfo.InvariantCulture);
+        }
+        double expectedMetres = double.Parse(FormattableString.Invariant($"{significand}E{exponent}"), CultureInfo.InvariantCulture);
+        string saved = source.ToStepString();
+        Assert.InRange(ReadLengthInMetres(saved) / expectedMetres, 1 - 1e-15, 1 + 1e-15);
+        using var reader = new StringReader(saved);
+        Assert.InRange(ReadLengthInMetres(IfcModel.Open(reader).ToStepString()) / expectedMetres, 1 - 1e-15, 1 + 1e-15);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBOOLEAN(2.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCBOOLEAN(2.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCLENGTHMEASURE(2)")]
+    [InlineData(IfcSchema.Ifc4, "IFCLENGTHMEASURE(2.,3.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCAREAMEASURE(2.)")]
+    [InlineData(IfcSchema.Ifc4, "2.")]
+    public void Save_DoesNotKeepTheMeasureWithAnInvalidConversionFactor(IfcSchema schema, string factor)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        var source = Opened(nominal, schema, edit: step => AddLengthOverride(step, nominal, [factor]));
+        using var reader = new StringReader(source.ToStepString());
+        Assert.Equal("IFCTEXT('3.5')", Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2));
+        var control = Opened(nominal, schema, edit: step => AddLengthOverride(step, nominal, ["IFCLENGTHMEASURE(2.)"]));
+        Assert.Equal(7, ReadLengthInMetres(control.ToStepString()), 12);
+    }
+
+    private static string AddLengthOverride(string step, string nominal, IEnumerable<string> factors)
+    {
+        var units = new System.Text.StringBuilder("#9000=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9001=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n");
+        int unitId = 9001;
+        foreach (string factor in factors)
+        {
+            units.AppendLine(FormattableString.Invariant($"#{unitId + 1}=IFCMEASUREWITHUNIT({factor},#{unitId});"));
+            units.AppendLine(FormattableString.Invariant($"#{unitId + 2}=IFCCONVERSIONBASEDUNIT(#9000,.LENGTHUNIT.,'scaled',#{unitId + 1});"));
+            unitId += 2;
+        }
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), units.ToString())
+            .Replace($",{nominal},$);", FormattableString.Invariant($",{nominal},#{unitId});"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_DoesNotShortenAConvertedSubnormalToADifferentDecimalMagnitude()
+    {
+        const string nominal = "IFCLENGTHMEASURE(4.9406564584124654E-327)";
+        var source = Opened(nominal, edit: step => AddLengthOverride(step, nominal, ["IFCLENGTHMEASURE(1.)"]));
+        using var reader = new StringReader(source.ToStepString());
+        var property = Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE"));
+        Assert.Equal("IFCLENGTHMEASURE(4.9406564584124654E-324)", property.GetRaw(2));
+        Assert.Null(property.GetRaw(3));
+    }
+
+    [Theory]
+    [InlineData("3.E-327", "1.")]
+    [InlineData("1.E+308", "2.")]
+    public void Save_WritesTextWhenTheConvertedMagnitudeCannotBeRepresented(string value, string factor)
+    {
+        string nominal = $"IFCLENGTHMEASURE({value})";
+        var source = Opened(nominal, edit: step => AddLengthOverride(step, nominal, [$"IFCLENGTHMEASURE({factor})"]));
+        using var reader = new StringReader(source.ToStepString());
+        Assert.Equal($"IFCTEXT('{value}')", Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2));
     }
 }

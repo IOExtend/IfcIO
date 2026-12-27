@@ -175,6 +175,26 @@ public sealed class MepPortTests
         using var reopened = new StringReader(saved);
         var loaded = Assert.Single(Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct").Ports);
         Assert.Equal(position, loaded.Position);
+        Assert.Equal(IfcVector3.UnitZ, loaded.Direction);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, double.NaN, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc4, double.NaN, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc2x3, double.PositiveInfinity, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc4, double.PositiveInfinity, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc2x3, 1.0, double.NegativeInfinity, 0.0)]
+    [InlineData(IfcSchema.Ifc4, 1.0, 0.0, double.NegativeInfinity)]
+    public void Save_RejectsANonFinitePortDirection(IfcSchema schema, double x, double y, double z)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000);
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, direction: new IfcVector3(x, y, z));
+
+        using var writer = new StringWriter();
+        var error = Assert.Throws<InvalidDataException>(() => model.Save(writer));
+        Assert.Contains("Distribution port 'End' direction must be finite", error.Message);
+        Assert.Empty(writer.ToString());
     }
 
     // The reference direction changes at fixed distances from +X and -X. These axes are one binary64 step past such a

@@ -1439,11 +1439,15 @@ public sealed partial class IfcModel
             {
                 foreach (var port in elem.Ports)
                 {
+                    var direction = port.Direction;
+                    if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
+                        throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
                     // One unit axis, from the scale-safe normalization, serves both the written axis and the reference direction
                     // derived from it, so both fit the same frame. A zero direction gives no axis: the reader's default applies.
                     string axis = "$", refDirection = "$";
-                    if (NormalizeDirection(port.Direction) is { } unitAxis)
+                    if (NormalizeDirection(direction) is { } unitAxis)
                     {
                         axis = StepWriter.Ref(WriteDirection(w, unitAxis));
                         // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):

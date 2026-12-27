@@ -332,11 +332,12 @@ public static class StepReader
         return file;
     }
 
-    private static void ParseHeaderStatement(string statement, StepFile file)
+    private static void ParseHeaderStatement(ReadOnlySpan<char> statement, StepFile file)
     {
+        statement = StepWriter.TrimSeparators(statement);
         int open = statement.IndexOf('(');
-        if (open <= 0 || !statement.EndsWith(')')) return;
-        var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1]);
+        if (open <= 0 || statement[^1] != ')') return;
+        var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1].ToString());
         string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index], file.Revision) : null;
         IEnumerable<string> Strings(int index)
         {
@@ -352,7 +353,7 @@ public static class StepReader
             return names.Length == 0 ? null : string.Join(", ", names);
         }
 
-        switch (statement[..open].TrimEnd().ToUpperInvariant())
+        switch (StepWriter.TrimSeparators(statement[..open]).ToString().ToUpperInvariant())
         {
             case "FILE_SCHEMA":
                 if (file.HasSchemaDeclaration)

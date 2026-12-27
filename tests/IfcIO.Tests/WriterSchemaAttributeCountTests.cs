@@ -419,6 +419,29 @@ public class WriterSchemaAttributeCountTests
         Assert.Collection(reopened.AllElements, wall => Assert.Equal(expected, wall.Name), wall => Assert.Equal(expected, wall.Name));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, @"\N\FILE_DESCRIPTION", ")")]
+    [InlineData(IfcSchema.Ifc2x3, @"FILE_DESCRIPTION\N\", ")")]
+    [InlineData(IfcSchema.Ifc2x3, "FILE_DESCRIPTION", @")\F\")]
+    [InlineData(IfcSchema.Ifc4, @"\N\FILE_DESCRIPTION", ")")]
+    [InlineData(IfcSchema.Ifc4, @"FILE_DESCRIPTION\N\", ")")]
+    [InlineData(IfcSchema.Ifc4, "FILE_DESCRIPTION", @")\F\")]
+    public void SaveAndOpen_AcceptsPrintSeparatorsAroundFileDescription(IfcSchema schema, string keyword, string end)
+    {
+        var model = IfcModel.Create("Walls", schema);
+        model.AddStorey("Storey", 0).AddWall("Shifted");
+        string source = model.ToStepString()
+            .Replace("FILE_DESCRIPTION(", keyword + "(", StringComparison.Ordinal)
+            .Replace("'2;1');", "'2;1'" + end + ";", StringComparison.Ordinal)
+            .Replace("'Shifted'", @"'A\PH\\S\/B'", StringComparison.Ordinal);
+
+        using var header = new StringReader(source);
+        Assert.Equal("2;1", StepReader.Read(header).ImplementationLevel);
+        using var reader = new StringReader(source);
+        using var saved = new StringReader(IfcModel.Open(reader).ToStepString());
+        Assert.Equal("A\u203EB", Assert.Single(IfcModel.Open(saved).AllElements).Name);
+    }
+
     // IfcLabel is STRING(255), counted in characters rather than in escape sequences or UTF-16 units
     [Theory]
     [InlineData("a", 255, true)]

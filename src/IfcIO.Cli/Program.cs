@@ -1418,7 +1418,7 @@ Examples:
 
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine($"5D Cost Schedules & Budgets: {model.CostSchedules.Count} schedule(s)");
-        Console.WriteLine($"Grand Total Cost: {model.CalculateTotalCost():N2}");
+        Console.WriteLine($"Grand Total Cost: {FormatCost(model.CalculateTotalCost(out var grandCurrency), grandCurrency)}");
         Console.ResetColor();
 
         foreach (var cs in model.CostSchedules)
@@ -1426,14 +1426,15 @@ Examples:
             Console.WriteLine();
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine($"  Schedule: {cs.Name} ({cs.ScheduleType}) - Currency: {cs.Currency}");
-            Console.WriteLine($"  Total Cost: {cs.GetTotalCost():N2} {cs.Currency}");
+            Console.WriteLine($"  Total Cost: {FormatCost(cs.GetTotalCost(out var scheduleCurrency), scheduleCurrency)}");
             Console.ResetColor();
 
             foreach (var item in cs.AllCostItems)
             {
-                string rateStr = item.UnitRate.HasValue ? $"Rate: {item.UnitRate.Value:N2}/{item.UnitBasis ?? "unit"}" : "";
+                string rateStr = item.UnitRate.HasValue ? $"Rate: {item.UnitRate.Value:N2} {item.UnitRateCurrency ?? cs.Currency}/{item.UnitBasis ?? "unit"}" : "";
                 string qtyStr = item.Quantity.HasValue ? $"Qty: {item.Quantity.Value:N2}" : "";
-                Console.WriteLine($"    - [{item.CostCode ?? "CBS"}] {item.Name,-28} Cost: {item.TotalCost,12:N2} {cs.Currency} | {rateStr} {qtyStr} | Elements: {item.AssignedElements.Count}");
+                string total = FormatCost(item.GetTotalCost(cs.Currency, out var itemCurrency), itemCurrency);
+                Console.WriteLine($"    - [{item.CostCode ?? "CBS"}] {item.Name,-28} Cost: {total} | {rateStr} {qtyStr} | Elements: {item.AssignedElements.Count}");
             }
         }
 
@@ -1446,7 +1447,9 @@ Examples:
             {
                 foreach (var item in cs.AllCostItems)
                 {
-                    writer.WriteLine($"{EscapeCsv(cs.Name)};{EscapeCsv(item.CostCode)};{EscapeCsv(item.Name)};{item.UnitRate?.ToString(CultureInfo.InvariantCulture)};{item.Quantity?.ToString(CultureInfo.InvariantCulture)};{EscapeCsv(item.UnitBasis)};{item.TotalCost.ToString(CultureInfo.InvariantCulture)};{EscapeCsv(cs.Currency)};{item.AssignedElements.Count}");
+                    double total = item.GetTotalCost(cs.Currency, out var currency);
+                    string totalField = double.IsFinite(total) ? total.ToString(CultureInfo.InvariantCulture) : "";
+                    writer.WriteLine($"{EscapeCsv(cs.Name)};{EscapeCsv(item.CostCode)};{EscapeCsv(item.Name)};{item.UnitRate?.ToString(CultureInfo.InvariantCulture)};{item.Quantity?.ToString(CultureInfo.InvariantCulture)};{EscapeCsv(item.UnitBasis)};{totalField};{EscapeCsv(currency)};{item.AssignedElements.Count}");
                 }
             }
             Console.WriteLine($"Cost schedule exported to CSV: '{exportCsvPath}'");
@@ -1454,6 +1457,9 @@ Examples:
 
         return 0;
     }
+
+    private static string FormatCost(double total, string? currency) => !double.IsFinite(total) ? "unavailable"
+        : currency is null ? $"{total:N2}" : $"{total:N2} {currency}";
 
     // Same quoting rule as IfcCsvBridge, which 'export-csv' uses.
     private static string EscapeCsv(string? value)

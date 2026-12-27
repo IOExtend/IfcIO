@@ -18,7 +18,12 @@ public enum IfcTaskType
     Renovation,
     Safety,
     UserDefined,
-    NotDefined
+    NotDefined,
+    Attendance,
+    Dismantle,
+    Disposal,
+    Logistic,
+    Removal
 }
 
 /// <summary>
@@ -61,6 +66,7 @@ public sealed class IfcTaskTime
     public string? Name { get; set; }
     public TimeSpan? Duration { get; set; }
     public string? ScheduleDuration { get; set; }
+    internal string? Ifc4DurationType { get; set; }
     public DateTime? EarlyStartDate { get; set; }
     public DateTime? EarlyFinishDate { get; set; }
     public DateTime? LateStartDate { get; set; }
@@ -283,6 +289,8 @@ public sealed class IfcTask
 /// </summary>
 public sealed class IfcWorkSchedule
 {
+    internal string? Ifc4PredefinedType { get; set; }
+    internal string? Ifc4ObjectType { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }

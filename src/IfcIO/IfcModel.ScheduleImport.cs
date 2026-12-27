@@ -46,6 +46,13 @@ public sealed partial class IfcModel
                         // IFC2X3 gives the total float as a time measure
                         : Ifc2x3Time(entity, entity.GetReal(10)),
             };
+            if (Schema != IfcSchema.Ifc2x3 && entity.Arguments.Count == 14)
+            {
+                string? type = entity.GetRaw(13)?.ToUpperInvariant();
+                if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")
+                    schedule.Ifc4PredefinedType = type;
+                schedule.Ifc4ObjectType = entity.GetString(4);
+            }
             if (ReadScheduleDate(step, entity, 6) is { } created) schedule.CreationDate = created;
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
@@ -234,6 +241,13 @@ public sealed partial class IfcModel
         {
             Name = entity.GetString(0),
             ScheduleDuration = entity.GetString(4),
+            Ifc4DurationType = entity.GetRaw(3)?.ToUpperInvariant() switch
+            {
+                ".WORKTIME." => ".WORKTIME.",
+                ".ELAPSEDTIME." => ".ELAPSEDTIME.",
+                ".NOTDEFINED." => ".NOTDEFINED.",
+                _ => null,
+            },
             EarlyStartDate = earlyStart,
             EarlyFinishDate = earlyFinish,
             LateStartDate = ReadScheduleDate(entity, 9),
@@ -376,9 +390,10 @@ public sealed partial class IfcModel
         var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate, StepEntity? Basis, string? Kind)>();
         foreach (var value in values)
         {
-            if (!TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
+            if (!TryReadAppliedValue(step, value, currency, 0, out double amount, out string? valueCurrency, out string? problem) ||
+                valueCurrency is null)
             {
-                NotImported(value, problem);
+                NotImported(value, problem ?? "its value is not monetary");
                 continue;
             }
             var basis = step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } measure ? measure : null;
@@ -415,7 +430,7 @@ public sealed partial class IfcModel
             // Set when the rate is known per unit of the item's quantity, so that the item's unit rate times its
             // quantity gives the same total
             bool perQuantityUnit = false;
-            (string Label, double Quantity)? keptBasis = null;
+            (string Label, double Quantity, bool ContextCount)? keptBasis = null;
             if (basis is not null && group is not null)
             {
                 // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
@@ -471,7 +486,8 @@ public sealed partial class IfcModel
             else
             {
                 item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
-                if (keptBasis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
+                if (keptBasis is { } kept)
+                    (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
             }
         }
 

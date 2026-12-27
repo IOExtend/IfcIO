@@ -181,6 +181,45 @@ public class CliExtendedTests
     }
 
     [Fact]
+    public void Cli_Cost_ReportsTheBilledCurrencyOrLeavesTheMixedTotalBlank()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var schedule = model.AddCostSchedule("Estimate", "EUR");
+        var mixed = schedule.AddCostItem("Mixed");
+        mixed.AddCostValue(10, "EUR");
+        mixed.AddCostValue(20, "USD");
+        schedule.AddCostItem("Dollar only").AddCostValue(20, "USD");
+        model.AddCostSchedule("Dollar exposure", "EUR").AddCostItem("US supplier").AddCostValue(40, "USD");
+        string path = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        string csv = Path.ChangeExtension(path, ".csv");
+        var original = Console.Out;
+        var originalCulture = CultureInfo.CurrentCulture;
+        using var output = new StringWriter();
+        try
+        {
+            model.Save(path);
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            Console.SetOut(output);
+            Assert.Equal(0, Program.Main(["cost", path, "--export-csv", csv]));
+            Assert.Contains("Grand Total Cost: unavailable", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("  Total Cost: unavailable", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("  Total Cost: 40.00 USD", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Cost: 20.00 USD", output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("30.00 EUR", output.ToString(), StringComparison.Ordinal);
+            var rows = ReadCsv(csv);
+            Assert.Equal(("Mixed", "", ""), (rows[1][2], rows[1][6], rows[1][7]));
+            Assert.Equal(("Dollar only", "20", "USD"), (rows[2][2], rows[2][6], rows[2][7]));
+        }
+        finally
+        {
+            Console.SetOut(original);
+            CultureInfo.CurrentCulture = originalCulture;
+            File.Delete(path);
+            File.Delete(csv);
+        }
+    }
+
+    [Fact]
     public void Cli_Cost_PrintsWhatTheReaderReportsToStandardError()
     {
         string ifcPath = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");

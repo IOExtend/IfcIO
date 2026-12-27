@@ -64,6 +64,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Keep a successfully evaluated empty Boolean operand empty when clipped again by a polygonal bounded half-space, preserving a disjoint solid in a subsequent union.
+
 - Aggregate each saved space under its storey with `IFCRELAGGREGATES` instead of listing it in the storey's `IFCRELCONTAINEDINSPATIALSTRUCTURE`. A space is a spatial structure element, which that relation may not contain (its WR31), and which must decompose a storey or another spatial element; IfcOpenShell's validator, with the schema rules on, rejected every saved model with a space. IfcIO already read aggregated spaces, so a reopened model keeps each space on its storey.
 - `BcfArchive.Open` and `BcfZipExporter.Read` refuse an archive whose `bcf.version` names a BCF version other than 2.0 or 2.1 with `NotSupportedException` instead of reading it as 2.1. A BCF 3.0 archive keeps its comments under the topic, so they were dropped without a word. An archive without `bcf.version`, or with one that declares no version (no unqualified `Version` root element, or a member that cannot be read or decoded), is read as before (#33). A member that goes past 65,536 bytes is read as before unless it has already declared an unsupported version by then, which is still refused. BCF 2.0 archives are read as far as they match 2.1.
 - Write characters outside the Basic Multilingual Plane, such as emoji and musical symbols, in STEP strings as `\X4\` code points instead of as UTF-16 surrogate pairs inside `\X2\`, which holds 16-bit characters. IfcOpenShell dropped such characters from files that IfcIO wrote; IfcIO reads both forms. An isolated surrogate is not an ISO 10646 character and is now written as U+FFFD.

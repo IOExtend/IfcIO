@@ -1481,6 +1481,9 @@ public sealed partial class IfcModel
                         // IFC2X3 would price the item's quantity by a kept basis of its kind, which the model does not
                         if (cv.Ifc4BasisQuantity is double basisQuantity && (ifc4 || cv.IsCatalogueRate || item.Quantity is null || pricedAsRead))
                         {
+                            if (!ifc4 && cv.IsCatalogueRate && item.Quantity.HasValue &&
+                                (cv.Ifc4ContextCountBasis ? "IFCQUANTITYCOUNT" : QuantityKindOfLabel(cv.UnitBasis)) == QuantityType())
+                                throw new InvalidOperationException($"Cost item '{item.Name}' has an informational rate that would price its quantity in IFC2X3. Remove the matching quantity or the informational rate before saving.");
                             if (cv.Ifc4ContextCountBasis && cv.UnitBasis is { Length: > 0 } name)
                                 basis = ContextBasis(basisQuantity, ContextCountUnit(name));
                             else basis = Basis(cv.UnitBasis, basisQuantity);

@@ -1577,4 +1577,35 @@ public class Ifc2x3ScheduleAndCostWriterTests
             Assert.Contains("Set a unit basis", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message);
         }
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("m")]
+    [InlineData("m2")]
+    public void Save_RefusesToTurnAnInformationalCatalogueRateIntoACharge(string? quantityUnit)
+    {
+        var model = Open(File(CostSchedule.Replace(".ESTIMATE.", ".SCHEDULEOFRATES.", StringComparison.Ordinal) + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Catalogue',$,IFCMONETARYMEASURE(100.),#31,$,$,'Catalogue',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        if (quantityUnit is not null) (item.Quantity, item.UnitBasis) = (5, quantityUnit);
+        Assert.Equal(0, item.TotalCost);
+
+        if (quantityUnit == "m")
+        {
+            Assert.Contains("informational rate", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message);
+            return;
+        }
+
+        string saved = model.ToStepString();
+        var step = Step(saved);
+        var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(value.GetRef(3))!.GetRaw(0));
+        Assert.Equal(0, Assert.Single(Open(saved).CostSchedules).GetTotalCost());
+    }
 }

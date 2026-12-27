@@ -162,6 +162,8 @@ item lists a quantity. When the item's saved quantity prices an imported rate, t
 basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
 by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
 IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
+Saving refuses an informational catalogue rate alongside a quantity of the same kind: writing them together
+as a native cost value would turn the rate into a charge.
 Applicability dates and conditions are kept on IFC2x3 saves
 but are not evaluated in totals; `CostImportWarnings` reports this.
 

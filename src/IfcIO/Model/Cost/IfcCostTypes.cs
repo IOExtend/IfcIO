@@ -122,12 +122,9 @@ public sealed class IfcCostItem
             }
 
             // An IFC4 item bills its own values, and adds its sub-items only through a roll-up
-            double rolledUp = SubCostItems.Count == 0 ? 0.0 : Ifc4RollupCategory switch
-            {
-                null => 0.0,
-                "*" => SubCostItems.Sum(item => item.TotalCost),
-                var category => SubCostItems.Sum(item => item.CategoryTotal(category)),
-            };
+            double rolledUp = SubCostItems.Count == 0 || Ifc4RollupCategory is not { } rollup ? 0.0
+                : rollup == "*" ? SubCostItems.Sum(item => item.TotalCost)
+                : SubCostItems.Sum(item => item.CategoryTotal(rollup));
             return rolledUp + OwnCost;
         }
     }

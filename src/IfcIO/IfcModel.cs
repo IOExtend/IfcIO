@@ -3408,6 +3408,13 @@ public sealed partial class IfcModel
         inWorldFrame = false;
         var step = ctx.Step;
 
+        // Tapered revolutions keep local vertices until all ordinary placements are composed.
+        if (IsTaperedRevolution(itemEnt))
+        {
+            inWorldFrame = true;
+            return ParseTaperedRevolution(ctx, itemEnt, meshName, placementPath, composePlacement: true);
+        }
+
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
         var mesh = ParseMeshEntity(ctx, itemEnt, meshName, placementPath, ref incomplete);
         if (mesh is not null) return mesh;

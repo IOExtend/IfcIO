@@ -252,7 +252,18 @@ public sealed class IfcQuantitySet
 public sealed class IfcBuildingStorey
 {
     public required string Name { get; set; }
-    public double Elevation { get; set; }
+    public double Elevation
+    {
+        get => _elevation;
+        set
+        {
+            _elevation = value;
+            ElevationOmitted = false;
+        }
+    }
+    private double _elevation;
+    // The imported storey recorded no Elevation: the property reads 0, which is not a measured height.
+    internal bool ElevationOmitted { get; set; }
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcSpace> Spaces { get; } = [];

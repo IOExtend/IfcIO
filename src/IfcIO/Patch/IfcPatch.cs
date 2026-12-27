@@ -217,6 +217,7 @@ public static class IfcPatch
             {
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
+                ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
             foreach (var elem in matchedElements)
@@ -241,7 +242,8 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved. A Boolean
     /// result, or a revolution whose axis contact changes on conversion, is converted as its triangulated mesh.
-    /// Mesh consumers keep the converted source mesh, or a 64-segment tessellation for authored curved bodies.
+    /// Curved extrusions and revolutions are tessellated with 64 segments for mesh consumers.
+    /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -287,27 +289,82 @@ public static class IfcPatch
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
 
+        double metresPerMergedUnit = merged.LengthUnit.MetresPerUnit();
+        double tolerance = 0.05 / metresPerMergedUnit;
+
+        // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
+        var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
+
         foreach (var model in modelList)
         {
             // Lengths of this model in the merged model's unit
-            double scale = model.LengthUnit.MetresPerUnit() / merged.LengthUnit.MetresPerUnit();
-            if (model.LengthUnit == merged.LengthUnit) scale = 1;
-            foreach (var storey in model.Storeys)
+            double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            // The merged storey found for each storey of this input, and the input's storey name that has taken
+            // each one: no other name of the same input joins it by elevation.
+            var targets = new IfcBuildingStorey?[model.Storeys.Count];
+            var taken = new Dictionary<IfcBuildingStorey, string>(ReferenceEqualityComparer.Instance);
+
+            bool Free(IfcBuildingStorey target, string name) =>
+                !taken.TryGetValue(target, out var other) || other.Equals(name, StringComparison.OrdinalIgnoreCase);
+
+            void Assign(int index, IfcBuildingStorey target)
             {
-                double elevation = storey.Elevation * scale;
-                // Find matching storey by name or elevation within 50mm tolerance
-                var targetStorey = merged.Storeys.FirstOrDefault(s =>
-                    s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - elevation) < 0.05);
+                targets[index] = target;
+                taken[target] = model.Storeys[index].Name;
+                storeyNames[target].Add(model.Storeys[index].Name);
+            }
+
+            // A merged storey of the same name always matches, whatever its elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (merged.Storeys.Find(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
+                    Assign(i, named);
+            }
+
+            // Then a name that an earlier input gave to a storey matched by elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (targets[i] is null &&
+                    merged.Storeys.Find(s => Free(s, name) && storeyNames[s].Contains(name)) is { } known)
+                    Assign(i, known);
+            }
+
+            // Then recorded elevations within 50 mm, nearest first, compared in the merged model's unit.
+            var nearby =
+                from i in Enumerable.Range(0, targets.Length)
+                let storey = model.Storeys[i]
+                where targets[i] is null && !storey.ElevationOmitted
+                from target in merged.Storeys
+                where !target.ElevationOmitted
+                let distance = Math.Abs(target.Elevation - storey.Elevation * scale)
+                where distance < tolerance
+                orderby distance
+                select (Index: i, Target: target);
+            foreach (var (i, target) in nearby)
+            {
+                if (targets[i] is null && Free(target, model.Storeys[i].Name))
+                    Assign(i, target);
+            }
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var storey = model.Storeys[i];
+                // A namesake earlier in this input may just have created the storey.
+                var targetStorey = targets[i] ??
+                    merged.Storeys.Find(s => s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
 
                 if (targetStorey is null)
                 {
                     targetStorey = new IfcBuildingStorey
                     {
                         Name = storey.Name,
-                        Elevation = elevation,
+                        Elevation = storey.Elevation * scale,
+                        ElevationOmitted = storey.ElevationOmitted,
                     };
                     merged.RegisterStorey(targetStorey);
+                    storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
                 foreach (var elem in storey.Elements)
@@ -410,25 +467,22 @@ public static class IfcPatch
     // square and cubic metres whatever the length unit
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
     {
+        if (source.HasUnwritableBooleanBody && source.BooleanResult is null)
+            throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
+
+        // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
+        var revolution = source.RevolvedSolid;
+        var writableRevolution = revolution is not null && IfcModel.CanWriteRevolution(revolution) ? revolution : null;
+        var body = source.Solid?.ToMesh(64)
+            ?? writableRevolution?.ToMesh(64, 64)
+            ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
+            ?? source.Mesh ?? revolution?.ToMesh(64, 64);
         var clone = CloneElement(source, newId, globalIds, replacements);
-        // An opened file gives an element both its parametric body and its mesh: convert both
-        clone.Mesh = source.Mesh is null ? null : ScaledMesh(source.Mesh, newId, scale);
-        clone.Solid = source.Solid is null ? null : IfcGeometryScaling.Scale(source.Solid, scale);
-        clone.RevolvedSolid = source.RevolvedSolid is null ? null : IfcGeometryScaling.Scale(source.RevolvedSolid, scale);
+        clone.Mesh = body is null ? null : ScaledMesh(body, newId, scale);
+        clone.Solid = source.Solid is { } extrusion ? IfcGeometryScaling.Scale(extrusion, scale) : null;
+        clone.RevolvedSolid = source.Solid is null && writableRevolution is not null
+            ? IfcGeometryScaling.Scale(writableRevolution, scale) : null;
         clone.BooleanResult = null;
-        bool lost = source.BooleanResult is not null || (source.Solid is not null && clone.Solid is null) ||
-            (source.RevolvedSolid is not null && clone.RevolvedSolid is null);
-        // Keep the old mesh resolution for authored sweeps even when the analytic body is retained for STEP.
-        if (clone.Mesh is null &&
-            (source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64)) is { } body)
-        {
-            clone.Mesh = ScaledMesh(body, newId, scale);
-            if (lost)
-            {
-                clone.Solid = null;
-                clone.RevolvedSolid = null;
-            }
-        }
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;
         return clone;
@@ -436,6 +490,21 @@ public static class IfcPatch
 
     private static IfcMesh ScaledMesh(IfcMesh mesh, int id, double scale) =>
         IfcMesh.Create(id, mesh.Name, mesh.Vertices.Select(v => v * scale).ToList(), new List<int>(mesh.Indices));
+
+    private static IfcMesh GetBooleanMeshForConversion(IfcElement source, IfcBooleanResult boolean)
+    {
+        InvalidDataException CannotConvert() =>
+            new($"Element '{source.Name}' has a Boolean body that cannot be converted because the operation could not be evaluated.");
+
+        if (boolean.EvaluatedOnImport == false || !boolean.HasRequiredOperands())
+            throw CannotConvert();
+        if (boolean.EvaluatedOnImport == true && source.Mesh is { } evaluated)
+            return evaluated;
+
+        bool unevaluated = false;
+        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true);
+        return unevaluated ? throw CannotConvert() : mesh;
+    }
 
     /// <summary>
     /// Migrates an IFC model to a target schema (e.g. upgrades IFC2X3 to IFC4),
@@ -480,8 +549,8 @@ public static class IfcPatch
             }
         }
 
-        // Also scale storey elevations
-        foreach (var s in model.Storeys)
+        // Also scale storey elevations; an omitted one stays omitted
+        foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
         {
             s.Elevation *= scaleFactor;
         }

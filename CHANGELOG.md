@@ -76,10 +76,11 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.
 
-- `IfcPatch.Merge` and `IfcModel.Merge` convert the elements of a model in another length unit to the merged model's: their geometry, their storeys' elevations and their length quantities. They copied those lengths unchanged, so a metre model merged into a millimetre one came out 1000 times smaller. A converted element's parametric body is kept as its mesh, triangulated with 64 segments around a full turn.
-- `IfcPatch.Merge` keeps the extrusions and revolutions of a model in another length unit parametric, with their profiles, depths and positions scaled. A Boolean result, or a revolution whose axis contact cannot survive conversion, is still converted as its mesh. Mesh consumers keep the converted source mesh, or a 64-segment tessellation for authored curved bodies. IFC2x3 and IFC4 write sweep parameters at round-trip precision and explicitly close arbitrary profile polylines.
+- `IfcPatch.Merge` and `IfcModel.Merge` convert the elements of a model in another length unit to the merged model's: their geometry, their storeys' elevations and their length quantities. Converted sweeps are triangulated from their retained parameters, with 64 segments around a full turn, rather than from their display meshes. When a Boolean cannot be evaluated, the merge reports the affected element instead of exporting the uncut operand.
+- `IfcPatch.Merge` keeps converted extrusions and revolutions parametric for STEP export. A Boolean result, or a revolution whose axis contact cannot survive conversion, is written as a mesh instead. IFC2x3 and IFC4 write sweep parameters at round-trip precision and explicitly close arbitrary profile polylines.
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
 
+- `IfcPatch.Merge` and `IfcModel.Merge` reconcile differently named storeys whose recorded elevations are less than 50 mm apart after conversion to the merged model's length unit. A storey with the same name still matches whatever its elevation. One input model never has two of its storey names brought together by elevation, and a name matched that way also finds the storey for later inputs. A storey without a recorded elevation is matched by name only, and is saved without one instead of as 0.
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.
@@ -122,6 +123,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
   `IfcClashType` value is rejected.
 
+- Write a distribution port's placement relative to its element's placement, as `IfcPort` requires, with a unit axis from any finite nonzero direction and a reference direction beside it. It was placed relative to an `IfcAxis2Placement3D`, which `PlacementRelTo` does not accept, and had an axis without a reference direction, which `IfcAxis2Placement3D` does not allow; ifcopenshell rejected both. A zero direction uses the default axes; saving a port with a non-finite direction throws `InvalidDataException`.
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
 - `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or

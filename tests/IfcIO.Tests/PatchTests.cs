@@ -342,6 +342,108 @@ public class PatchTests
         Assert.Equal(unit != IfcLengthUnit.Millimetre, copy.Mesh is not null);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 3.02, true)]
+    [InlineData(IfcSchema.Ifc2x3, 3.06, false)]
+    [InlineData(IfcSchema.Ifc4, 3.02, true)]
+    [InlineData(IfcSchema.Ifc4, 3.06, false)]
+    public void Merge_ReconcilesConvertedStoreysWithin50Millimetres(IfcSchema schema, double elevation, bool matches)
+    {
+        var first = IfcModel.Create("Millimetres", schema);
+        first.Storeys.Clear();
+        first.AddStorey("Level 2", 3000).Elements.Add(new IfcElement { Id = 1, Name = "Anchor", IfcType = "IfcWall" });
+        var second = IfcModel.Create("Metres", schema);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.Storeys.Clear();
+        var floor = second.AddStorey("Floor 2", elevation);
+        second.AddExtrudedRectangle("Box", 1, 2, 3, storey: floor);
+
+        var reopened = Reopen(IfcPatch.Merge([Reopen(first), Reopen(second)]));
+        Assert.Equal(matches ? 1 : 2, reopened.Storeys.Count);
+        Assert.Equal(2, reopened.AllElements.Count());
+        var target = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Box"));
+        Assert.Equal(matches ? "Level 2" : "Floor 2", target.Name);
+        Assert.Equal(matches ? 3000 : elevation * 1000, target.Elevation, 6);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.0005)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 0.0005)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    public void Merge_DoesNotExportAnUncutBooleanOperand(IfcSchema schema, double slotWidth)
+    {
+        var first = IfcModel.Create("Millimetres", schema);
+        var second = IfcModel.Create("Metres", schema);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.Storeys[0].Elements.Add(new IfcElement
+        {
+            Id = 1,
+            Name = "Slotted box",
+            IfcType = "IfcBuildingElementProxy",
+            BooleanResult = new IfcBooleanResult
+            {
+                FirstSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(10_000, 2), 2),
+                SecondSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(slotWidth, 4), 4)
+                {
+                    Position = new IfcVector3(0, 0, -1),
+                },
+            },
+        });
+        second = Reopen(second);
+        var box = Assert.Single(second.AllElements);
+        Assert.NotNull(box.BooleanResult);
+        Assert.NotNull(box.Mesh);
+
+        if (slotWidth < 1)
+        {
+            Assert.Contains("not evaluated", Assert.Single(second.BooleanImportWarnings), StringComparison.Ordinal);
+            var failure = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([first, second]));
+            Assert.Contains("Slotted box", failure.Message, StringComparison.Ordinal);
+            Assert.Contains("Boolean", failure.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(second.BooleanImportWarnings);
+            var merged = Reopen(IfcPatch.Merge([first, second]));
+            var mesh = Assert.Single(merged.AllElements).GetEffectiveMesh()!;
+            Assert.Equal((10_000 - slotWidth) * 4, Math.Abs(SignedVolume(mesh)) / 1e9, 6);
+            Assert.Equal(-500, mesh.Vertices.Where(v => v.X < 0).Max(v => v.X), 6);
+            Assert.Equal(500, mesh.Vertices.Where(v => v.X > 0).Min(v => v.X), 6);
+        }
+    }
+
+    // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_KeepsTheVolumeOfAConvertedCylinder(IfcSchema schema, bool editDepth)
+    {
+        var first = IfcModel.Create("Millimetres", schema);
+        var second = IfcModel.Create("Metres", schema);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.AddExtrudedCircle("Cylinder", 0.5, 2);
+        second = Reopen(second);
+        var cylinder = Assert.Single(second.AllElements);
+        Assert.NotNull(cylinder.Mesh);
+        Assert.NotNull(cylinder.Solid);
+        if (editDepth) cylinder.Solid.Depth = 3;
+
+        var merged = IfcPatch.Merge([first, second]);
+        var mesh = Assert.Single(merged.AllElements, e => e.Name == "Cylinder").GetEffectiveMesh()!;
+        double depth = cylinder.Solid.Depth * 1000;
+        Assert.Equal(depth, mesh.BoundingBox.Max.Z - mesh.BoundingBox.Min.Z, 6);
+        double exact = Math.PI * 500 * 500 * depth;
+        Assert.InRange(Math.Abs(SignedVolume(mesh)) / exact, 0.998, 1.0);
+
+        var reopened = Assert.Single(Reopen(merged).AllElements);
+        Assert.Equal(depth, reopened.Solid!.Depth);
+        Assert.Equal(depth, reopened.Mesh!.BoundingBox.Max.Z - reopened.Mesh.BoundingBox.Min.Z, 6);
+        Assert.InRange(Math.Abs(SignedVolume(reopened.Solid.ToMesh(64))) / exact, 0.998, 1.0);
+    }
+
     // Extrusions and revolutions are converted as parametric bodies and stay so when the merged model is saved
     [Fact]
     public void Merge_KeepsTheParametricBodiesOfAConvertedModel()
@@ -359,20 +461,19 @@ public class PatchTests
         var opened = IfcModel.Open(new StringReader(second.ToStepString()));
         Assert.All(opened.AllElements, e => Assert.NotNull(e.Mesh));
         foreach (var source in new[] { second, opened })
-            AssertMergedParametric(IfcPatch.Merge([first, source]), source == opened);
+            AssertMergedParametric(IfcPatch.Merge([first, source]));
     }
 
-    private static void AssertMergedParametric(IfcModel merged, bool withMeshes)
+    private static void AssertMergedParametric(IfcModel merged)
     {
         var cylinder = Assert.Single(merged.AllElements, e => e.Name == "Cylinder");
         var circle = Assert.IsType<IfcCircleProfileDef>(cylinder.Solid!.Profile);
         Assert.Equal((500, 2000), (circle.Radius, cylinder.Solid.Depth), new ToleranceComparer(1e-9));
         Assert.Equal(new IfcVector3(4000, 5000, 6000), cylinder.Solid.Position);
-        // Authored cylinders had no source mesh; merge used 64 segments to retain volume.
-        // An opened cylinder instead keeps its existing (16-segment) mesh, converted to millimetres.
+        // Both new and reopened cylinders retain the 64-segment volume in the merged mesh.
         double exactVolume = Math.PI * 500 * 500 * 2000;
         double volume = GeometryItemFile.SignedVolume(cylinder.GetEffectiveMesh()!);
-        Assert.InRange(volume / exactVolume, withMeshes ? 0.974 : 0.998, withMeshes ? 0.975 : 1.0);
+        Assert.InRange(volume / exactVolume, 0.998, 1.0);
         var ring = Assert.Single(merged.AllElements, e => e.Name == "Ring").RevolvedSolid!;
         Assert.Equal(Math.PI, ring.Angle);
         Assert.Equal(new IfcVector3(1000, 0, 0), ((IfcRectangleProfileDef)ring.Profile).Position);
@@ -385,8 +486,7 @@ public class PatchTests
         {
             var copy = Assert.Single(merged.AllElements, e => e.Name == name);
             var body = copy.Solid?.ToMesh() ?? copy.RevolvedSolid!.ToMesh();
-            // An opened element's mesh uses the same resolution as the reopened parametric body.
-            if (withMeshes) AssertSameBounds(body, copy.GetEffectiveMesh()!, name);
+            AssertSameBounds(copy.Solid?.ToMesh(64) ?? copy.RevolvedSolid!.ToMesh(64, 64), copy.GetEffectiveMesh()!, name);
             var element = Assert.Single(reopened.AllElements, e => e.Name == name);
             Assert.True(element.Solid is not null || element.RevolvedSolid is not null, name);
             AssertSameBounds(body, element.Solid?.ToMesh() ?? element.RevolvedSolid!.ToMesh(), name);
@@ -551,5 +651,208 @@ public class PatchTests
         public bool Equals((double, double) x, (double, double) y) =>
             Math.Abs(x.Item1 - y.Item1) <= tolerance && Math.Abs(x.Item2 - y.Item2) <= tolerance;
         public int GetHashCode((double, double) obj) => 0;
+    }
+
+    private static double SignedVolume(IfcMesh mesh)
+    {
+        double volume = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var (a, b, c) = (mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]);
+            volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
+        }
+        return volume;
+    }
+
+    // Storeys of other names are one storey when their elevations are within 50 mm, in the model's length unit
+    [Theory]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3020, true)]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3060, false)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.02, true)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.06, false)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.1, true)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.2, false)]
+    public void Merge_ReconcilesStoreysWithin50MillimetresInTheModelUnit(IfcLengthUnit unit, double first, double second, bool reconciled)
+    {
+        IfcModel Model(string name, string storey, double elevation)
+        {
+            var model = IfcModel.Create(name, IfcSchema.Ifc4);
+            model.LengthUnit = unit;
+            model.Storeys.Clear();
+            model.AddStorey(storey, elevation).Elements.Add(new IfcElement { Id = 1, Name = name, IfcType = "IfcWall" });
+            return model;
+        }
+
+        var merged = IfcPatch.Merge([Model("Architecture", "Level 2", first), Model("Structure", "Floor 2", second)]);
+        Assert.Equal(reconciled ? 1 : 2, merged.Storeys.Count);
+        Assert.Equal(2, merged.AllElements.Count());
+    }
+
+    [Fact]
+    public void Merge_PlacesAnIncomingStoreyOnItsNameMatchNotTheFirstElevationMatch()
+    {
+        var architecture = IfcModel.Create("Architecture", IfcSchema.Ifc4);
+        architecture.LengthUnit = IfcLengthUnit.Millimetre;
+        architecture.Storeys.Clear();
+        architecture.AddStorey("Service Deck", 3000.0);
+        architecture.AddStorey("Level 2", 3080.0);
+
+        var structure = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        structure.LengthUnit = IfcLengthUnit.Millimetre;
+        structure.Storeys.Clear();
+        structure.AddStorey("LEVEL 2", 3020.0).Elements.Add(new IfcElement { Id = 1, Name = "Beam", IfcType = "IfcBeam" });
+
+        var merged = IfcPatch.Merge([architecture, structure]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var beamStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Beam"));
+        Assert.Equal("Level 2", beamStorey.Name);
+    }
+
+    [Fact]
+    public void Merge_DoesNotMatchDistantStoreysAcrossLengthUnits()
+    {
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
+        millimetres.Storeys.Clear();
+        millimetres.AddStorey("Ground", 20.0).Elements.Add(new IfcElement { Id = 1, Name = "Slab", IfcType = "IfcSlab" });
+
+        var metres = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        metres.Storeys.Clear();
+        metres.AddStorey("Upper", 3.0).Elements.Add(new IfcElement { Id = 1, Name = "Column", IfcType = "IfcColumn" });
+
+        var merged = IfcPatch.Merge([millimetres, metres]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var columnStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Column"));
+        Assert.Equal("Upper", columnStorey.Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_DoesNotMatchByElevationAStoreyItsInputAlreadyMatchedByName(bool deckFirst)
+    {
+        var structure = deckFirst
+            ? Storeyed("S", ("Equipment Deck", 3020), ("LEVEL 2", 3000))
+            : Storeyed("S", ("LEVEL 2", 3000), ("Equipment Deck", 3020));
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), structure]);
+
+        Assert.Equal(["Equipment Deck: S/Equipment Deck", "Level 2: A/Level 2, S/LEVEL 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsNearbyStoreysOfTheFirstInputApart()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000), ("Equipment Deck", 3020)), Storeyed("S", ("Roof", 9000))]);
+
+        Assert.Equal(["Equipment Deck: A/Equipment Deck", "Level 2: A/Level 2", "Roof: S/Roof"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_MatchesByElevationTheNearestStoreyOfAnInput()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), Storeyed("S", ("Mezzanine", 3040), ("Floor 2", 3001))]);
+
+        Assert.Equal(["Level 2: A/Level 2, S/Floor 2", "Mezzanine: S/Mezzanine"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_FindsAStoreyByANameAnEarlierInputMatchedByElevation()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Shelf", 3000), ("EQUIPMENT DECK", 3080))]);
+
+        Assert.Equal(["Level 2: A/Level 2, B/Equipment Deck, C/EQUIPMENT DECK", "Shelf: C/Shelf"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsAnInputsNameMatchApartFromItsStoreyWithARememberedName()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Equipment Deck", 3020), ("Level 2", 3000))]);
+
+        Assert.Equal(["Equipment Deck: C/Equipment Deck", "Level 2: A/Level 2, B/Equipment Deck, C/Level 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_DoesNotCarryAStoreyAlongWithANamesakeMatchedByElevation()
+    {
+        // Two buildings of one file name their storeys alike
+        var buildings = Storeyed("S", ("Level 1", 0), ("Annex", 5000));
+        buildings.Storeys[1].Name = "Level 1";
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Ground", 0)), buildings]);
+
+        Assert.Equal(["Ground: A/Ground, S/Level 1", "Level 1: S/Annex"], Contents(merged));
+    }
+
+    [Theory]
+    [InlineData("$", "Upper", 2)]   // no recorded elevation
+    [InlineData("0.", "Upper", 1)]  // a recorded zero
+    [InlineData("$", "GROUND", 1)]  // the name still matches
+    public void Merge_DoesNotReadAnOmittedElevationAsZero(string elevation, string name, int storeys)
+    {
+        var incoming = OpenWithElevation(elevation, name);
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([ground, incoming])).Length);
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([incoming, ground])).Length);
+    }
+
+    [Fact]
+    public void Merge_KeepsAnElevationOmittedThroughScaleExtractAndSave()
+    {
+        var incoming = OpenWithElevation("$", "Upper");
+        IfcPatch.ScaleModel(incoming, 2);
+        var copy = OpenStep(IfcPatch.Extract(incoming, _ => true).ToStepString());
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(2, Contents(IfcPatch.Merge([ground, copy])).Length);
+
+        copy.Storeys[0].Elevation = 0;
+        Assert.Single(Contents(IfcPatch.Merge([ground, copy])));
+    }
+
+    // A millimetre model with one wall in each storey, named after the model and the storey
+    private static IfcModel Storeyed(string name, params (string Storey, double Elevation)[] storeys)
+    {
+        var model = IfcModel.Create(name, IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        model.Storeys.Clear();
+        foreach (var (storey, elevation) in storeys)
+        {
+            var wall = new IfcElement { Id = model.Storeys.Count + 1, Name = $"{name}/{storey}", IfcType = "IfcWall" };
+            model.AddStorey(storey, elevation).Elements.Add(wall);
+        }
+
+        return model;
+    }
+
+    // The walls of each storey after saving and reopening
+    private static string[] Contents(IfcModel model) =>
+        [.. OpenStep(model.ToStepString()).Storeys
+            .Select(s => $"{s.Name}: {string.Join(", ", s.Elements.Select(e => e.Name).Order(StringComparer.Ordinal))}")
+            .Order(StringComparer.Ordinal)];
+
+    private static IfcModel OpenWithElevation(string elevation, string storey)
+    {
+        var step = Storeyed("S", (storey, 3000)).ToStepString();
+        Assert.Contains(".ELEMENT.,3000.);", step);
+        return OpenStep(step.Replace(".ELEMENT.,3000.);", $".ELEMENT.,{elevation});"));
+    }
+
+    private static IfcModel OpenStep(string step)
+    {
+        using var reader = new StringReader(step);
+        return IfcModel.Open(reader);
     }
 }

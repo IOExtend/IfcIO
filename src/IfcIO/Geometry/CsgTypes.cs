@@ -96,6 +96,8 @@ public sealed class IfcBooleanResult
     // operands separately so that export and later public mutations remain supported.
     internal IfcMesh? FirstEvaluationMesh { get; set; }
     internal IfcMesh? SecondEvaluationMesh { get; set; }
+    // Null for an authored tree; false when the imported mesh is only a fallback.
+    internal bool? EvaluatedOnImport { get; set; }
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 

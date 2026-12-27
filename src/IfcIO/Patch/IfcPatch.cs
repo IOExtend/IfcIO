@@ -217,6 +217,7 @@ public static class IfcPatch
             {
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
+                ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
             foreach (var elem in matchedElements)
@@ -287,27 +288,82 @@ public static class IfcPatch
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
 
+        double metresPerMergedUnit = merged.LengthUnit.MetresPerUnit();
+        double tolerance = 0.05 / metresPerMergedUnit;
+
+        // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
+        var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
+
         foreach (var model in modelList)
         {
             // Lengths of this model in the merged model's unit
-            double scale = model.LengthUnit.MetresPerUnit() / merged.LengthUnit.MetresPerUnit();
-            if (model.LengthUnit == merged.LengthUnit) scale = 1;
-            foreach (var storey in model.Storeys)
+            double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            // The merged storey found for each storey of this input, and the input's storey name that has taken
+            // each one: no other name of the same input joins it by elevation.
+            var targets = new IfcBuildingStorey?[model.Storeys.Count];
+            var taken = new Dictionary<IfcBuildingStorey, string>(ReferenceEqualityComparer.Instance);
+
+            bool Free(IfcBuildingStorey target, string name) =>
+                !taken.TryGetValue(target, out var other) || other.Equals(name, StringComparison.OrdinalIgnoreCase);
+
+            void Assign(int index, IfcBuildingStorey target)
             {
-                double elevation = storey.Elevation * scale;
-                // Find matching storey by name or elevation within 50mm tolerance
-                var targetStorey = merged.Storeys.FirstOrDefault(s =>
-                    s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - elevation) < 0.05);
+                targets[index] = target;
+                taken[target] = model.Storeys[index].Name;
+                storeyNames[target].Add(model.Storeys[index].Name);
+            }
+
+            // A merged storey of the same name always matches, whatever its elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (merged.Storeys.Find(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
+                    Assign(i, named);
+            }
+
+            // Then a name that an earlier input gave to a storey matched by elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (targets[i] is null &&
+                    merged.Storeys.Find(s => Free(s, name) && storeyNames[s].Contains(name)) is { } known)
+                    Assign(i, known);
+            }
+
+            // Then recorded elevations within 50 mm, nearest first, compared in the merged model's unit.
+            var nearby =
+                from i in Enumerable.Range(0, targets.Length)
+                let storey = model.Storeys[i]
+                where targets[i] is null && !storey.ElevationOmitted
+                from target in merged.Storeys
+                where !target.ElevationOmitted
+                let distance = Math.Abs(target.Elevation - storey.Elevation * scale)
+                where distance < tolerance
+                orderby distance
+                select (Index: i, Target: target);
+            foreach (var (i, target) in nearby)
+            {
+                if (targets[i] is null && Free(target, model.Storeys[i].Name))
+                    Assign(i, target);
+            }
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var storey = model.Storeys[i];
+                // A namesake earlier in this input may just have created the storey.
+                var targetStorey = targets[i] ??
+                    merged.Storeys.Find(s => s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
 
                 if (targetStorey is null)
                 {
                     targetStorey = new IfcBuildingStorey
                     {
                         Name = storey.Name,
-                        Elevation = elevation,
+                        Elevation = storey.Elevation * scale,
+                        ElevationOmitted = storey.ElevationOmitted,
                     };
                     merged.RegisterStorey(targetStorey);
+                    storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
                 foreach (var elem in storey.Elements)
@@ -490,8 +546,8 @@ public static class IfcPatch
             }
         }
 
-        // Also scale storey elevations
-        foreach (var s in model.Storeys)
+        // Also scale storey elevations; an omitted one stays omitted
+        foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
         {
             s.Elevation *= scaleFactor;
         }

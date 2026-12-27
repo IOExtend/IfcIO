@@ -340,6 +340,30 @@ public class PatchTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 3.02, true)]
+    [InlineData(IfcSchema.Ifc2x3, 3.06, false)]
+    [InlineData(IfcSchema.Ifc4, 3.02, true)]
+    [InlineData(IfcSchema.Ifc4, 3.06, false)]
+    public void Merge_ReconcilesConvertedStoreysWithin50Millimetres(IfcSchema schema, double elevation, bool matches)
+    {
+        var first = IfcModel.Create("Millimetres", schema);
+        first.Storeys.Clear();
+        first.AddStorey("Level 2", 3000).Elements.Add(new IfcElement { Id = 1, Name = "Anchor", IfcType = "IfcWall" });
+        var second = IfcModel.Create("Metres", schema);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.Storeys.Clear();
+        var floor = second.AddStorey("Floor 2", elevation);
+        second.AddExtrudedRectangle("Box", 1, 2, 3, storey: floor);
+
+        var reopened = Reopen(IfcPatch.Merge([Reopen(first), Reopen(second)]));
+        Assert.Equal(matches ? 1 : 2, reopened.Storeys.Count);
+        Assert.Equal(2, reopened.AllElements.Count());
+        var target = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Box"));
+        Assert.Equal(matches ? "Level 2" : "Floor 2", target.Name);
+        Assert.Equal(matches ? 3000 : elevation * 1000, target.Elevation, 6);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, 0.0005)]
     [InlineData(IfcSchema.Ifc2x3, 1)]
     [InlineData(IfcSchema.Ifc4, 0.0005)]
@@ -420,5 +444,197 @@ public class PatchTests
             volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
         }
         return volume;
+    }
+
+    // Storeys of other names are one storey when their elevations are within 50 mm, in the model's length unit
+    [Theory]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3020, true)]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3060, false)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.02, true)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.06, false)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.1, true)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.2, false)]
+    public void Merge_ReconcilesStoreysWithin50MillimetresInTheModelUnit(IfcLengthUnit unit, double first, double second, bool reconciled)
+    {
+        IfcModel Model(string name, string storey, double elevation)
+        {
+            var model = IfcModel.Create(name, IfcSchema.Ifc4);
+            model.LengthUnit = unit;
+            model.Storeys.Clear();
+            model.AddStorey(storey, elevation).Elements.Add(new IfcElement { Id = 1, Name = name, IfcType = "IfcWall" });
+            return model;
+        }
+
+        var merged = IfcPatch.Merge([Model("Architecture", "Level 2", first), Model("Structure", "Floor 2", second)]);
+        Assert.Equal(reconciled ? 1 : 2, merged.Storeys.Count);
+        Assert.Equal(2, merged.AllElements.Count());
+    }
+
+    [Fact]
+    public void Merge_PlacesAnIncomingStoreyOnItsNameMatchNotTheFirstElevationMatch()
+    {
+        var architecture = IfcModel.Create("Architecture", IfcSchema.Ifc4);
+        architecture.LengthUnit = IfcLengthUnit.Millimetre;
+        architecture.Storeys.Clear();
+        architecture.AddStorey("Service Deck", 3000.0);
+        architecture.AddStorey("Level 2", 3080.0);
+
+        var structure = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        structure.LengthUnit = IfcLengthUnit.Millimetre;
+        structure.Storeys.Clear();
+        structure.AddStorey("LEVEL 2", 3020.0).Elements.Add(new IfcElement { Id = 1, Name = "Beam", IfcType = "IfcBeam" });
+
+        var merged = IfcPatch.Merge([architecture, structure]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var beamStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Beam"));
+        Assert.Equal("Level 2", beamStorey.Name);
+    }
+
+    [Fact]
+    public void Merge_DoesNotMatchDistantStoreysAcrossLengthUnits()
+    {
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
+        millimetres.Storeys.Clear();
+        millimetres.AddStorey("Ground", 20.0).Elements.Add(new IfcElement { Id = 1, Name = "Slab", IfcType = "IfcSlab" });
+
+        var metres = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        metres.Storeys.Clear();
+        metres.AddStorey("Upper", 3.0).Elements.Add(new IfcElement { Id = 1, Name = "Column", IfcType = "IfcColumn" });
+
+        var merged = IfcPatch.Merge([millimetres, metres]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var columnStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Column"));
+        Assert.Equal("Upper", columnStorey.Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_DoesNotMatchByElevationAStoreyItsInputAlreadyMatchedByName(bool deckFirst)
+    {
+        var structure = deckFirst
+            ? Storeyed("S", ("Equipment Deck", 3020), ("LEVEL 2", 3000))
+            : Storeyed("S", ("LEVEL 2", 3000), ("Equipment Deck", 3020));
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), structure]);
+
+        Assert.Equal(["Equipment Deck: S/Equipment Deck", "Level 2: A/Level 2, S/LEVEL 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsNearbyStoreysOfTheFirstInputApart()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000), ("Equipment Deck", 3020)), Storeyed("S", ("Roof", 9000))]);
+
+        Assert.Equal(["Equipment Deck: A/Equipment Deck", "Level 2: A/Level 2", "Roof: S/Roof"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_MatchesByElevationTheNearestStoreyOfAnInput()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), Storeyed("S", ("Mezzanine", 3040), ("Floor 2", 3001))]);
+
+        Assert.Equal(["Level 2: A/Level 2, S/Floor 2", "Mezzanine: S/Mezzanine"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_FindsAStoreyByANameAnEarlierInputMatchedByElevation()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Shelf", 3000), ("EQUIPMENT DECK", 3080))]);
+
+        Assert.Equal(["Level 2: A/Level 2, B/Equipment Deck, C/EQUIPMENT DECK", "Shelf: C/Shelf"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsAnInputsNameMatchApartFromItsStoreyWithARememberedName()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Equipment Deck", 3020), ("Level 2", 3000))]);
+
+        Assert.Equal(["Equipment Deck: C/Equipment Deck", "Level 2: A/Level 2, B/Equipment Deck, C/Level 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_DoesNotCarryAStoreyAlongWithANamesakeMatchedByElevation()
+    {
+        // Two buildings of one file name their storeys alike
+        var buildings = Storeyed("S", ("Level 1", 0), ("Annex", 5000));
+        buildings.Storeys[1].Name = "Level 1";
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Ground", 0)), buildings]);
+
+        Assert.Equal(["Ground: A/Ground, S/Level 1", "Level 1: S/Annex"], Contents(merged));
+    }
+
+    [Theory]
+    [InlineData("$", "Upper", 2)]   // no recorded elevation
+    [InlineData("0.", "Upper", 1)]  // a recorded zero
+    [InlineData("$", "GROUND", 1)]  // the name still matches
+    public void Merge_DoesNotReadAnOmittedElevationAsZero(string elevation, string name, int storeys)
+    {
+        var incoming = OpenWithElevation(elevation, name);
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([ground, incoming])).Length);
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([incoming, ground])).Length);
+    }
+
+    [Fact]
+    public void Merge_KeepsAnElevationOmittedThroughScaleExtractAndSave()
+    {
+        var incoming = OpenWithElevation("$", "Upper");
+        IfcPatch.ScaleModel(incoming, 2);
+        var copy = OpenStep(IfcPatch.Extract(incoming, _ => true).ToStepString());
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(2, Contents(IfcPatch.Merge([ground, copy])).Length);
+
+        copy.Storeys[0].Elevation = 0;
+        Assert.Single(Contents(IfcPatch.Merge([ground, copy])));
+    }
+
+    // A millimetre model with one wall in each storey, named after the model and the storey
+    private static IfcModel Storeyed(string name, params (string Storey, double Elevation)[] storeys)
+    {
+        var model = IfcModel.Create(name, IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        model.Storeys.Clear();
+        foreach (var (storey, elevation) in storeys)
+        {
+            var wall = new IfcElement { Id = model.Storeys.Count + 1, Name = $"{name}/{storey}", IfcType = "IfcWall" };
+            model.AddStorey(storey, elevation).Elements.Add(wall);
+        }
+
+        return model;
+    }
+
+    // The walls of each storey after saving and reopening
+    private static string[] Contents(IfcModel model) =>
+        [.. OpenStep(model.ToStepString()).Storeys
+            .Select(s => $"{s.Name}: {string.Join(", ", s.Elements.Select(e => e.Name).Order(StringComparer.Ordinal))}")
+            .Order(StringComparer.Ordinal)];
+
+    private static IfcModel OpenWithElevation(string elevation, string storey)
+    {
+        var step = Storeyed("S", (storey, 3000)).ToStepString();
+        Assert.Contains(".ELEMENT.,3000.);", step);
+        return OpenStep(step.Replace(".ELEMENT.,3000.);", $".ELEMENT.,{elevation});"));
+    }
+
+    private static IfcModel OpenStep(string step)
+    {
+        using var reader = new StringReader(step);
+        return IfcModel.Open(reader);
     }
 }

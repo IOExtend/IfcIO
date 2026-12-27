@@ -2597,14 +2597,58 @@ public sealed partial class IfcModel
     private static bool IsStepLabel(string? raw)
     {
         if (raw is not ['\'', ..]) return false;
-        var state = new StepStringState();
-        for (int i = 0; i < raw.Length; i++)
+        int i = 1;
+        while (true)
         {
-            state.Read(raw[i]);
-            // Only an apostrophe may follow one that closes the literal: together they are a doubled apostrophe
-            if (!state.InString && i + 1 < raw.Length && raw[i + 1] != '\'') return false;
+            if (i >= raw.Length) return false;
+            char c = raw[i];
+            if (c == '\'')
+            {
+                // A doubled apostrophe stands for one; a single one closes the literal
+                if (i + 1 < raw.Length && raw[i + 1] == '\'') { i += 2; continue; }
+                break;
+            }
+            if (c == '\\')
+            {
+                // Every backslash starts a complete directive, so a malformed one is not a label
+                int length = StepDirectiveLength(raw, i);
+                if (length == 0) return false;
+                i += length;
+                continue;
+            }
+            i++;
         }
-        return !state.InString && StepEntity.DecodeString(raw)!.EnumerateRunes().Count() <= 255;
+        // After the literal only print control directives may follow, which separate tokens like spaces
+        for (int j = i + 1; j < raw.Length; j += 3)
+            if (string.CompareOrdinal(raw, j, @"\N\", 0, 3) != 0 && string.CompareOrdinal(raw, j, @"\F\", 0, 3) != 0) return false;
+        return StepEntity.DecodeString(raw.AsSpan(0, i + 1))!.EnumerateRunes().Count() <= 255;
+    }
+
+    // The length of a STEP string directive that starts at a backslash, or 0 when it is not complete: \\, \S\c,
+    // \Pc\, \X\hh, \X2\ and \X4\ with whole groups of hexadecimal digits up to \X0\, and \N\ or \F\
+    private static int StepDirectiveLength(string raw, int start)
+    {
+        bool At(int index, string text) => string.CompareOrdinal(raw, start + index, text, 0, text.Length) == 0;
+        bool Hex(int index, int count)
+        {
+            if (start + index + count > raw.Length) return false;
+            for (int k = 0; k < count; k++)
+                if (!char.IsAsciiHexDigit(raw[start + index + k])) return false;
+            return true;
+        }
+        if (At(1, "\\")) return 2;
+        if (At(1, "N\\") || At(1, "F\\")) return 3;
+        if (At(1, "S\\") && start + 3 < raw.Length && raw[start + 3] is >= ' ' and <= '~') return 4;
+        if (At(1, "P") && start + 3 < raw.Length && raw[start + 2] is >= 'A' and <= 'I' && raw[start + 3] == '\\') return 4;
+        if (At(1, "X\\") && Hex(3, 2)) return 5;
+        foreach (var (prefix, digits) in new[] { ("X2\\", 4), ("X4\\", 8) })
+        {
+            if (!At(1, prefix)) continue;
+            int index = 4;
+            while (Hex(index, digits)) index += digits;
+            return index > 4 && At(index, "\\X0\\") ? index + 4 : 0;
+        }
+        return 0;
     }
 
     private static bool IsIfc4x3Identifier(string? identifier) =>

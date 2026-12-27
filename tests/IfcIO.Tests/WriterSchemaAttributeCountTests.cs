@@ -335,6 +335,12 @@ public class WriterSchemaAttributeCountTests
     [InlineData("#24", null)]
     [InlineData("42", null)]
     [InlineData("'Lab' 'Office'", null)]
+    [InlineData(@"'Lab'\N\", "'Lab'")] // a print control directive after the literal separates tokens
+    [InlineData(@"'\X2\00E9\X0\'", @"'\X\E9'")]
+    [InlineData(@"'\X2\00ZZ\X0\'", null)] // not hexadecimal digits
+    [InlineData(@"'\X2\00E\X0\'", null)] // not a whole group of four
+    [InlineData(@"'\X\G1'", null)]
+    [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
     public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
     {
         string saved = SaveUserDefinedSpace(objectType);

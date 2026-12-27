@@ -428,7 +428,8 @@ public sealed partial class IfcModel
     private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
     {
         var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
-        var bounds = parts.Select(p => Bounds(p.Indices)).ToArray();
+        var bounds = parts.Select(p => Bounds(p.Indices, i => placed.Vertices[i])).ToArray();
+        var idealBounds = new Dictionary<int, IfcBoundingBox>();
         var order = Enumerable.Range(0, parts.Count).OrderBy(i => bounds[i].Min.X).ToArray();
         var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
         // Limit both the broad phase and the narrow phase. Disjoint boxes
@@ -445,13 +446,17 @@ public sealed partial class IfcModel
                 if (Disjoint(bounds[a], bounds[b])) continue;
                 var first = Tree(a);
                 var second = Tree(b);
-                var result = Check(first.Faces, first.Root, second.Faces, second.Root);
+                // Strictly disjoint ideal bounds establish separation even when
+                // the gap is smaller than the triangle SAT roundoff margin.
+                // Only use this proof for pairs whose placed bounds overlap.
+                bool originallyDisjoint = Disjoint(IdealBounds(a), IdealBounds(b));
+                var result = Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
                 if (result != BooleanSeparation.Preserved) return result;
             }
         }
         return BooleanSeparation.Preserved;
 
-        BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g)
+        BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g, bool originallyDisjoint)
         {
             if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
             if (Disjoint(f.Bounds, g.Bounds)) return BooleanSeparation.Preserved;
@@ -459,13 +464,13 @@ public sealed partial class IfcModel
             // leaf pair just once. A balanced tree bounds recursion depth.
             if (f.Left is not null && (g.Left is null || f.Count >= g.Count))
             {
-                var result = Check(first, f.Left, second, g);
-                return result == BooleanSeparation.Preserved ? Check(first, f.Right!, second, g) : result;
+                var result = Check(first, f.Left, second, g, originallyDisjoint);
+                return result == BooleanSeparation.Preserved ? Check(first, f.Right!, second, g, originallyDisjoint) : result;
             }
             if (g.Left is not null)
             {
-                var result = Check(first, f, second, g.Left);
-                return result == BooleanSeparation.Preserved ? Check(first, f, second, g.Right!) : result;
+                var result = Check(first, f, second, g.Left, originallyDisjoint);
+                return result == BooleanSeparation.Preserved ? Check(first, f, second, g.Right!, originallyDisjoint) : result;
             }
             for (int i = f.Start; i < f.Start + f.Count; i++)
                 for (int j = g.Start; j < g.Start + g.Count; j++)
@@ -476,6 +481,7 @@ public sealed partial class IfcModel
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
                     if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
+                    if (originallyDisjoint) return BooleanSeparation.Lost;
                     // Retriangulation only changes connectivity inside a
                     // component. Compare the same vertex sets before placing.
                     var localOrigin = local.Vertices[a.A];
@@ -485,12 +491,19 @@ public sealed partial class IfcModel
             return BooleanSeparation.Preserved;
         }
 
-        IfcBoundingBox Bounds(IReadOnlyList<int> indices)
+        IfcBoundingBox IdealBounds(int part)
+        {
+            if (!idealBounds.TryGetValue(part, out var box))
+                idealBounds[part] = box = Bounds(parts[part].Indices, i => placement.ApplyVector(local.Vertices[i]));
+            return box;
+        }
+
+        static IfcBoundingBox Bounds(IReadOnlyList<int> indices, Func<int, IfcVector3> point)
         {
             var result = IfcBoundingBox.Empty;
             foreach (int index in indices)
             {
-                var p = placed.Vertices[index];
+                var p = point(index);
                 result = result.IsEmpty ? new(p, p) : EncloseBoth(result, new(p, p));
             }
             return result;

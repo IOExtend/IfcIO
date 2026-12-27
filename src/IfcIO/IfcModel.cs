@@ -2657,13 +2657,15 @@ public sealed partial class IfcModel
         return 0;
     }
 
-    private int WriteProfileDef(StepWriter w, IfcProfileDef profile)
+    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
+        // Retained Boolean operands must not change dimensions when written.
+        string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
-            double offsetTolerance = exactOffset ? 0 : 1e-9;
+            double offsetTolerance = exactOffset || preservePrecision ? 0 : 1e-9;
             bool hasOffset = Math.Abs(position.X) > offsetTolerance || Math.Abs(position.Y) > offsetTolerance;
             bool hasRotation = rotationRadians != 0.0;
             if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
@@ -2674,14 +2676,14 @@ public sealed partial class IfcModel
                 : "$";
             return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
 
-            string FormatOffset(double value) => exactOffset ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
+            string FormatOffset(double value) => exactOffset ? StepWriter.RealRoundTrip(value) : Real(value);
         }
 
         // Omitting a zero radius represents a sharp corner where IFC2x3 requires a positive measure.
         string Fillet(double? radius, bool roundTrip = false)
         {
             if (radius is not double value || ifc2x3 && value == 0) return "$";
-            string formatted = roundTrip ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
+            string formatted = roundTrip ? StepWriter.RealRoundTrip(value) : Real(value);
             return value > 0 && formatted == "0."
                 ? value.ToString("0.0##############E+0", CultureInfo.InvariantCulture)
                 : formatted;
@@ -2689,7 +2691,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcRectangleProfileDef rect)
         {
-            return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{StepWriter.Real(rect.XDim)},{StepWriter.Real(rect.YDim)}");
+            return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{Real(rect.XDim)},{Real(rect.YDim)}");
         }
         if (profile is IfcRectangleHollowProfileDef hollow)
         {
@@ -2718,7 +2720,7 @@ public sealed partial class IfcModel
         }
         if (profile is IfcCircleProfileDef circ)
         {
-            return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{StepWriter.Real(circ.Radius)}");
+            return w.Add("IFCCIRCLEPROFILEDEF", $".AREA.,{StepWriter.Str(circ.ProfileName)},{Placement(circ.Position)},{Real(circ.Radius)}");
         }
         if (profile is IfcEllipseProfileDef ellipse)
         {
@@ -2812,7 +2814,7 @@ public sealed partial class IfcModel
             // FlangeEdgeRadius and FlangeSlope are present only in IFC4.
             string flange = ifc2x3 ? "" : ",$,$";
             return w.Add("IFCISHAPEPROFILEDEF",
-                $".AREA.,{StepWriter.Str(ishape.ProfileName)},{Placement(ishape.Position)},{StepWriter.Real(ishape.OverallWidth)},{StepWriter.Real(ishape.OverallDepth)},{StepWriter.Real(ishape.WebThickness)},{StepWriter.Real(ishape.FlangeThickness)},{Fillet(filletRadius)}{flange}");
+                $".AREA.,{StepWriter.Str(ishape.ProfileName)},{Placement(ishape.Position)},{Real(ishape.OverallWidth)},{Real(ishape.OverallDepth)},{Real(ishape.WebThickness)},{Real(ishape.FlangeThickness)},{Fillet(filletRadius)}{flange}");
         }
         if (profile is IfcLShapeProfileDef lshape)
         {
@@ -2890,9 +2892,9 @@ public sealed partial class IfcModel
     {
         int firstId = 0;
         if (csg.FirstSolid is not null)
-            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid);
+            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid, preservePrecision: true);
         else if (csg.FirstRevolved is { } revolution && CanWriteRevolution(revolution))
-            firstId = WriteRevolvedAreaSolid(w, revolution);
+            firstId = WriteRevolvedAreaSolid(w, revolution, preservePrecision: true);
         else if ((csg.FirstMesh ?? csg.FirstRevolved?.ToMesh()) is { } firstMesh)
             firstId = WriteBooleanMesh(w, firstMesh, useTessellation);
         else if (csg.FirstBoolean is { } firstBoolean)
@@ -2913,11 +2915,11 @@ public sealed partial class IfcModel
         }
         else if (csg.SecondSolid is not null)
         {
-            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid);
+            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid, preservePrecision: true);
         }
         else if (csg.SecondRevolved is { } secondRevolved && CanWriteRevolution(secondRevolved))
         {
-            secondId = WriteRevolvedAreaSolid(w, secondRevolved);
+            secondId = WriteRevolvedAreaSolid(w, secondRevolved, preservePrecision: true);
         }
         else if ((csg.SecondMesh ?? csg.SecondRevolved?.ToMesh()) is { } secondMesh)
         {
@@ -2942,17 +2944,17 @@ public sealed partial class IfcModel
         return w.Add(entityType, $"{op},{StepWriter.Ref(firstId)},{StepWriter.Ref(secondId)}");
     }
 
-    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid)
+    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid, bool preservePrecision = false)
     {
-        int profileId = WriteProfileDef(w, solid.Profile);
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
         var frame = solid.GetProfileFrame();
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
             StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
         string axis = "$", refDirection = "$";
         if (frame.Z != IfcVector3.UnitZ)
         {
-            axis = StepWriter.Ref(WriteDirection(w, frame.Z));
-            refDirection = StepWriter.Ref(WriteDirection(w, frame.X));
+            axis = StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision));
+            refDirection = StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision));
         }
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},{axis},{refDirection}");
         int dirId = WriteDirection(w, IfcVector3.UnitZ);
@@ -2960,8 +2962,11 @@ public sealed partial class IfcModel
         return w.Add("IFCEXTRUDEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(dirId)},{StepWriter.RealRoundTrip(solid.Depth)}");
     }
 
-    private static int WriteDirection(StepWriter w, IfcVector3 direction) =>
-        w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealExact(direction.X), StepWriter.RealExact(direction.Y), StepWriter.RealExact(direction.Z)));
+    private static int WriteDirection(StepWriter w, IfcVector3 direction, bool preservePrecision = false)
+    {
+        string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.RealExact(value);
+        return w.Add("IFCDIRECTION", StepWriter.List(Real(direction.X), Real(direction.Y), Real(direction.Z)));
+    }
 
     private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
@@ -2971,18 +2976,19 @@ public sealed partial class IfcModel
         && (result.FirstSolid is not null || result.FirstRevolved is { } revolution && CanWriteRevolution(revolution)
             || result.FirstBoolean is { } firstBoolean && CanWriteClipping(firstBoolean));
 
-    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
+    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid, bool preservePrecision = false)
     {
         if (solid.Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
-        int profileId = WriteProfileDef(w, solid.Profile);
-        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(solid.Position.X), StepWriter.Real(solid.Position.Y), StepWriter.Real(solid.Position.Z)));
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
+        string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
+        int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(Real(solid.Position.X), Real(solid.Position.Y), Real(solid.Position.Z)));
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},$,$");
 
         // The authored axis is absolute; IFC expresses it relative to Position.
         var axisLocation = solid.Axis.Location - solid.Position;
-        int axisLocPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(axisLocation.X), StepWriter.Real(axisLocation.Y), StepWriter.Real(axisLocation.Z)));
+        int axisLocPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(Real(axisLocation.X), Real(axisLocation.Y), Real(axisLocation.Z)));
         var directionRatios = solid.Axis.DirectionRatios;
         int axisDirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealRoundTrip(directionRatios.X),
             StepWriter.RealRoundTrip(directionRatios.Y), StepWriter.RealRoundTrip(directionRatios.Z)));
@@ -2993,7 +2999,7 @@ public sealed partial class IfcModel
             ? (fullTurn ? 360.0 : solid.Angle * (180.0 / Math.PI))
             : (fullTurn ? Math.Tau : solid.Angle);
         // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
-        string angleText = fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
+        string angleText = preservePrecision || fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
             ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
         if (angle > 0 && angleText == "0.")
             angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);

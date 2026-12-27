@@ -256,7 +256,7 @@ public sealed partial class IfcModel
     }
 
     // Prepare the quantity side once, even when the item has multiple cost values with different bases.
-    private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids)
+    private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids, IfcSchema schema = IfcSchema.Ifc4)
     {
         if (step.Find(ids[0]) is not { } first) return default;
         var (type, label) = first.Type switch
@@ -296,12 +296,12 @@ public sealed partial class IfcModel
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
         // Keep the original decimal quantities and their units if rounding the terms loses meaningful bits.
-        var source = needsSource && canonical.HasValue ? ReadSourceCostQuantities(step, ids, defaultUnit, type, raw) : null;
+        var source = needsSource && canonical.HasValue ? ReadSourceCostQuantities(step, ids, defaultUnit, type, raw, schema) : null;
         return new CostQuantityUnits(type, label, needsSource ? null : canonical, common, raw, hasUnit, source);
     }
 
     private static SourceCostQuantities? ReadSourceCostQuantities(StepFile step, List<int> ids, StepEntity? defaultUnit,
-        string type, double rawTotal)
+        string type, double rawTotal, IfcSchema schema)
     {
         if (!double.IsFinite(rawTotal)) return null;
         var rows = new SourceCostQuantity[ids.Count];
@@ -314,7 +314,7 @@ public sealed partial class IfcModel
             if (unit is null || q.GetRaw(3) is not { } literal || ReadCostDecimal(literal) is not { } exact) return null;
             if (!units.TryGetValue(unit.Id, out var source))
             {
-                if (ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } factor) return null;
+                if (ReadPropertyUnitFactor(step, unit, type, schema) is not { } factor) return null;
                 units.Add(unit.Id, source = (CaptureCostUnit(step, unit, type), factor));
             }
             if (sum.Add(exact.Multiply(source.Factor)) is not { } next) return null;
@@ -336,23 +336,28 @@ public sealed partial class IfcModel
             CaptureCostUnit(step, step.Find(measure.GetRef(1))!, type));
     }
 
-    private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed)
+    private sealed class SourceCostUnitWriter(StepWriter writer)
     {
-        var units = new Dictionary<SourceCostUnit, int>();
-        int WriteUnit(SourceCostUnit unit)
+        private readonly Dictionary<SourceCostUnit, int> _units = new();
+
+        public int Write(SourceCostUnit unit)
         {
-            if (units.TryGetValue(unit, out int id)) return id;
+            if (_units.TryGetValue(unit, out int id)) return id;
             if (unit.BaseUnit is { } baseUnit)
             {
                 int dim = writer.Add("IFCDIMENSIONALEXPONENTS", unit.Dimensions!);
-                int conversion = writer.Add("IFCMEASUREWITHUNIT", $"{unit.Measure},{StepWriter.Ref(WriteUnit(baseUnit))}");
+                int conversion = writer.Add("IFCMEASUREWITHUNIT", $"{unit.Measure},{StepWriter.Ref(Write(baseUnit))}");
                 id = writer.Add(unit.Type, $"{StepWriter.Ref(dim)},{unit.Arguments},{StepWriter.Ref(conversion)}");
             }
             else id = writer.Add(unit.Type, unit.Arguments);
-            units.Add(unit, id);
+            _units.Add(unit, id);
             return id;
         }
+    }
 
+    private static void WriteSourceCostQuantities(StepWriter writer, SourceCostUnitWriter units, SourceCostQuantities source,
+        List<int> ids, bool listed, bool ifc4)
+    {
         var names = new HashSet<string>(StringComparer.Ordinal);
         int suffix = 0;
         foreach (var row in source.Rows)
@@ -361,8 +366,9 @@ public sealed partial class IfcModel
             // IfcElementQuantity requires distinct quantity names, while IfcCostItem does not.
             if (!listed)
                 while (!names.Add(name)) name = string.Create(CultureInfo.InvariantCulture, $"Quantity {++suffix}");
+            string formula = ifc4 ? $",{StepWriter.Str(row.Formula)}" : "";
             ids.Add(writer.Add(row.Kind,
-                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteUnit(row.Unit))},{row.Amount},{StepWriter.Str(row.Formula)}"));
+                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(units.Write(row.Unit))},{row.Amount}{formula}"));
         }
     }
 

@@ -421,7 +421,7 @@ public sealed partial class IfcModel
     /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
     /// is, with a warning.</summary>
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
-        List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings,
+        List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings, IfcSchema schema,
         List<(int ItemId, Model.Cost.IfcCostValue Value)>? bareAmounts = null)
     {
         // Without a project currency, an amount given without a unit is in its item's schedule currency, which is known
@@ -502,7 +502,7 @@ public sealed partial class IfcModel
             {
                 // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
                 if (!units.TryGetValue(group.Key, out var groupUnits))
-                    units.Add(group.Key, groupUnits = ReadCostQuantityUnits(step, assignment, group.Select(q => q.Id).ToList()));
+                    units.Add(group.Key, groupUnits = ReadCostQuantityUnits(step, assignment, group.Select(q => q.Id).ToList(), schema));
                 if (!TryExtendCostRate(step, value, amount, groupUnits, out total, out double? perUnit, out string? problem))
                 {
                     NotImported(value, problem);
@@ -576,9 +576,17 @@ public sealed partial class IfcModel
                 if (group is null && keptBasis is { } kept)
                     (cost.UnitBasis, cost.Ifc4BasisQuantity, cost.Ifc4ContextCountBasis) = kept;
                 // Only the selected quantity group is emitted. A value for a different group must stay extended.
-                else if (group == used && basis is not null)
+                else if (group is not null && group == used && basis is not null)
                 {
-                    if ((keptBasis ?? CostBasis(step, basis)) is { } billed)
+                    if (schema == IfcSchema.Ifc2x3 && units[group.Key] is { Source: not null, Type: { } unitType, CanonicalLabel: { } label } &&
+                        kind == group.Key && basis.GetRaw(0) is { } measure && step.Find(basis.GetRef(1)) is { } unit &&
+                        ReadPropertyUnitFactor(step, unit, unitType, schema) is not null)
+                    {
+                        cost.UnitBasis = label;
+                        cost.Ifc2x3ExactBilledBasis = (label, measure, CaptureCostUnit(step, unit, unitType), amount, total);
+                    }
+                    else if ((schema != IfcSchema.Ifc2x3 || units[group.Key].Source is null) &&
+                        (keptBasis ?? CostBasis(step, basis)) is { } billed)
                     {
                         cost.UnitBasis = billed.Label;
                         cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total, physicalMeasure);
@@ -604,9 +612,11 @@ public sealed partial class IfcModel
         // An unpriced physical quantity keeps its kind and magnitude regardless of its description.
         if (used is not null && !quantityUsedForUnitRate && (!legacyQuantityLayout || item.UnitRate is null && item.UnitBasis is null))
         {
-            var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
+            var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList(), schema);
             if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)
                 (item.Quantity, item.UnitBasis) = (canonical, label);
+            else if (schema == IfcSchema.Ifc2x3 && usedUnits.Source is { } original)
+                item.Ifc2x3SourceQuantities = original;
             else if (used.Key == "IFCQUANTITYCOUNT" && step.Find(usedUnits.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
                 unit.GetString(2) is { Length: > 0 } name)
                 item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
@@ -727,6 +737,7 @@ public sealed partial class IfcModel
         "m2" or "sqm" => "IFCQUANTITYAREA",
         "m3" or "cum" => "IFCQUANTITYVOLUME",
         "kg" => "IFCQUANTITYWEIGHT",
+        "s" => "IFCQUANTITYTIME",
         _ => null,
     };
 

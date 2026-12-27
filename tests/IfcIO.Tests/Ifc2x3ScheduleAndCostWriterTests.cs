@@ -1528,4 +1528,53 @@ public class Ifc2x3ScheduleAndCostWriterTests
             Assert.Equal(5d, quantity.GetReal(3));
         }
     }
+
+    [Theory]
+    [InlineData("1.E-310", "1.", 0.01, true)]
+    [InlineData("1.E-304", "1.", 1e4, false)]
+    [InlineData("2.E-325", "4.E-325", 5e307, true)]
+    public void SaveAndOpen_KeepExactTinyLengthQuantitiesAndTheirPrices(string length, string denominator, double total, bool exact)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Quote',$,IFCMONETARYMEASURE(1.E+308),#31,$,$,'Quote',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({denominator}),#3);
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            #34=IFCQUANTITYLENGTH('Length',$,{(denominator == "1." ? "#3" : "$")},{length});
+            #35=IFCELEMENTQUANTITY('0000000000000000000035',$,'Quantity',$,$,(#34));
+            #36=IFCRELDEFINESBYPROPERTIES('0000000000000000000036',$,$,$,(#21),#35);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Empty(model.CostImportWarnings);
+            Assert.InRange(Assert.Single(model.CostSchedules).GetTotalCost() / total, 1 - 1e-12, 1 + 1e-12);
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type.StartsWith("IFCQUANTITY", StringComparison.Ordinal));
+            Assert.Equal("IFCQUANTITYLENGTH", quantity.Type);
+            Assert.Equal(4, quantity.Arguments.Count);
+            var unit = Assert.IsType<StepEntity>(step.Find(quantity.GetRef(2)));
+            Assert.Equal((".LENGTHUNIT.", exact ? ".MILLI." : null, ".METRE."), (unit.GetRaw(1), unit.GetRaw(2), unit.GetRaw(3)));
+            if (exact)
+            {
+                Assert.Equal(length, quantity.GetRaw(3));
+                var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+                var basis = Assert.IsType<StepEntity>(step.Find(value.GetRef(3)));
+                Assert.Equal($"IFCLENGTHMEASURE({denominator})", basis.GetRaw(0));
+                Assert.Equal(unit.Arguments, step.Find(basis.GetRef(1))!.Arguments);
+            }
+            model = Open(saved);
+        }
+        Assert.Empty(model.CostImportWarnings);
+        Assert.InRange(Assert.Single(model.CostSchedules).GetTotalCost() / total, 1 - 1e-12, 1 + 1e-12);
+        if (exact)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            item.CostValues.Clear();
+            item.UnitRate = 1e308;
+            Assert.Contains("Set a unit basis", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message);
+        }
+    }
 }

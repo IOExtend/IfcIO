@@ -161,6 +161,7 @@ In IFC2x3 a native cost value without a unit basis is a flat amount, even if its
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
 basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
 by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
+IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
 Applicability dates and conditions are kept on IFC2x3 saves
 but are not evaluated in totals; `CostImportWarnings` reports this.
 

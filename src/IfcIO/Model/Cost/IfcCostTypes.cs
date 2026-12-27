@@ -54,6 +54,7 @@ public sealed class IfcCostValue
     internal string? Ifc4FixedUntilDate { get; set; }
     internal string? Ifc4Condition { get; set; }
     internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended, string? PhysicalMeasure)? Ifc2x3BilledBasis { get; set; }
+    internal (string Label, string Measure, IfcModel.SourceCostUnit Unit, double Amount, double Extended)? Ifc2x3ExactBilledBasis { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3ApplicableDate { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3FixedUntilDate { get; set; }
     internal string? Ifc2x3Condition { get; set; }
@@ -126,6 +127,7 @@ public sealed class IfcCostItem
     internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
+    internal IfcModel.SourceCostQuantities? Ifc2x3SourceQuantities { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
     internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }
     // The quantity and unit an imported IFC2X3 value was extended for; its original amount and basis are written back

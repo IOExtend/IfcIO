@@ -1420,6 +1420,14 @@ public sealed partial class IfcModel
                 string? contextLabel = (contextRate is { PhysicalMeasure: null } countRate ? countRate.Unit : null) ??
                     (!ifc4 && item.Ifc2x3QuantityContextUnit == item.UnitBasis ? item.Ifc2x3QuantityContextUnit : null);
                 int? contextCountUnit = contextLabel is not null ? ContextCountUnit(contextLabel) : null;
+                bool pricedAsRead = item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis);
+                var sourceQuantities = item.UnitBasis is null && item.Quantity.HasValue
+                    ? (ifc4 ? item.Ifc4SourceQuantities : item.Ifc2x3SourceQuantities) : null;
+                SourceCostUnitWriter? sourceCostUnits = null;
+                if (sourceQuantities is not null && item.Quantity != sourceQuantities.RawTotal)
+                    throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
+                string QuantityType() => sourceQuantities?.Rows[0].Kind ?? physicalContext?.QuantityType ??
+                    (contextCountUnit.HasValue ? "IFCQUANTITYCOUNT" : QuantityKindOfLabel(item.UnitBasis) ?? "IFCQUANTITYCOUNT");
                 // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
                 // keeps its own values and its roll-up, if it has one
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
@@ -1466,7 +1474,6 @@ public sealed partial class IfcModel
                         appliedValIds.Add(w.Add("IFCCOSTVALUE", $"{StepWriter.Str(name)},{StepWriter.Str(description)},$,$,{StepWriter.Str(applicableDate)},{StepWriter.Str(fixedUntilDate)},{StepWriter.Str(category)},{StepWriter.Str(condition)},$,$"));
                 if (!aggregate)
                 {
-                    bool pricedAsRead = item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis);
                     foreach (var cv in item.CostValues)
                     {
                         string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
@@ -1483,7 +1490,14 @@ public sealed partial class IfcModel
                         if (item.Ifc4SourceQuantities is not null && directRollupQuantity.HasValue &&
                             (!double.IsFinite(amount) || amount == 0 && cv.Amount != 0))
                             throw new InvalidOperationException($"Cost item '{item.Name}' has a local amount that cannot be written per original summary quantity.");
-                        if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label &&
+                        if (!ifc4 && sourceQuantities is not null && pricedAsRead && cv.Ifc2x3ExactBilledBasis is { } exact &&
+                            cv.Amount == exact.Extended && cv.UnitBasis == exact.Label)
+                        {
+                            amount = exact.Amount;
+                            int unit = (sourceCostUnits ??= new(w)).Write(exact.Unit);
+                            basis = StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"{exact.Measure},{StepWriter.Ref(unit)}"));
+                        }
+                        else if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label &&
                             pricedAsRead &&
                             (source.PhysicalMeasure is null || physicalContextUnit.HasValue && item.Quantity.HasValue))
                         {
@@ -1504,6 +1518,8 @@ public sealed partial class IfcModel
                 bool rateAsValue = ifc4 ? rateTimesQuantity || catalogueRate : ifc2x3RateValue;
                 if (item.UnitRate.HasValue && rateAsValue)
                 {
+                    if (!ifc4 && sourceQuantities is not null)
+                        throw new InvalidOperationException($"Cost item '{item.Name}' has a new rate for original quantities with no common writable scale. Set a unit basis with the quantity before saving.");
                     double amount = item.UnitRate.Value;
                     if (directRollupQuantity is double direct && direct != 0) amount *= item.Quantity!.Value / direct;
                     string basis;
@@ -1529,25 +1545,16 @@ public sealed partial class IfcModel
                 // when there is no price; otherwise attach them as informational quantities.
                 bool unpriced = ifc4 && !aggregate && item.Ifc4Rollups.Count == 0 && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
                 bool listQuantities = !ifc4 || rateTimesQuantity || unpriced || directRollupQuantity.HasValue;
-                if (ifc4 && item.Ifc4SourceQuantities is { } sourceQuantities && item.UnitBasis is null && item.Quantity.HasValue)
+                if (sourceQuantities is not null)
                 {
-                    if (item.Quantity != sourceQuantities.RawTotal)
-                        throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
-                    WriteSourceCostQuantities(w, sourceQuantities, listQuantities ? qtyValIds : (definedQuantityIds = []), listQuantities);
+                    WriteSourceCostQuantities(w, sourceCostUnits ??= new(w), sourceQuantities,
+                        listQuantities ? qtyValIds : (definedQuantityIds = []), ifc4 && listQuantities, ifc4);
                 }
                 else if (item.Quantity.HasValue)
                 {
                     if (ifc4 && item.Ifc4UnsupportedQuantityUnits)
                         throw new InvalidOperationException($"Cost item '{item.Name}' has quantity units that cannot be written to IFC4.");
-                    string qtyType = physicalContext?.QuantityType ?? (contextCountUnit.HasValue ? "IFCQUANTITYCOUNT" : item.UnitBasis?.Trim().ToLowerInvariant() switch
-                    {
-                        "m2" or "sqm" => "IFCQUANTITYAREA",
-                        "m3" or "cum" => "IFCQUANTITYVOLUME",
-                        "m" or "lm" => "IFCQUANTITYLENGTH",
-                        "kg" => "IFCQUANTITYWEIGHT",
-                        "s" => "IFCQUANTITYTIME",
-                        _ => "IFCQUANTITYCOUNT"
-                    });
+                    string qtyType = QuantityType();
                     string unit;
                     if (ifc4 && item.Ifc4QuantityContextUnit is { } contextUnit)
                     {
@@ -2803,7 +2810,7 @@ public sealed partial class IfcModel
         }
 
         foreach (var (itemId, pending) in pendingCosts)
-            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), pending.LegacyRates, projectCurrency, costWarnings,
+            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), pending.LegacyRates, projectCurrency, costWarnings, model.Schema,
                 noProjectCurrency ? legacyAmounts : null);
 
         MarkCatalogueRates(model.CostSchedules);

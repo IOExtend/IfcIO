@@ -275,7 +275,7 @@ public sealed class StepWriter
                     {
                         int length = end + 8;
                         int checkpoint = sb.Length;
-                        if (!AppendExtended(suffix.Slice(4, end), suffix[2] == '2' ? 4 : 8, sb))
+                        if (!AppendExtended(suffix.Slice(4, end), suffix[2] == '2' ? 4 : 8, sb, requireValidEscapes))
                         {
                             if (requireValidEscapes) return null;
                             sb.Length = checkpoint;
@@ -304,17 +304,21 @@ public sealed class StepWriter
         return sb.ToString();
     }
 
-    private static bool AppendExtended(ReadOnlySpan<char> hex, int digits, StringBuilder output)
+    private static bool AppendExtended(ReadOnlySpan<char> hex, int digits, StringBuilder output, bool requireScalars = false)
     {
         if (hex.IsEmpty || hex.Length % digits != 0) return false;
         Span<char> scalar = stackalloc char[2];
+        bool highPending = false;
         for (int i = 0; i < hex.Length; i += digits)
         {
             if (!int.TryParse(hex.Slice(i, digits), NumberStyles.AllowHexSpecifier,
                 CultureInfo.InvariantCulture, out int value)) return false;
             if (digits == 4)
             {
-                // Some STEP writers, IfcIO up to 0.13 among them, use X2 for UTF-16 surrogate pairs.
+                // Some STEP writers, IfcIO up to 0.13 among them, use X2 for UTF-16 surrogate pairs. A typed literal is
+                // kept only when every surrogate is part of such a pair.
+                if (requireScalars && highPending != char.IsLowSurrogate((char)value)) return false;
+                highPending = char.IsHighSurrogate((char)value);
                 output.Append((char)value);
             }
             else if (Rune.TryCreate(value, out Rune rune))
@@ -324,6 +328,22 @@ public sealed class StepWriter
             }
             else return false;
         }
-        return true;
+        return !(requireScalars && highPending);
+    }
+
+    // A raw STEP attribute without the spaces and print control directives (\N\, \F\) that separate it from its
+    // neighbours: they are token separators outside a string literal
+    internal static ReadOnlySpan<char> TrimSeparators(ReadOnlySpan<char> raw)
+    {
+        while (true)
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.StartsWith("\\N\\", StringComparison.Ordinal) || trimmed.StartsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[3..];
+            else if (trimmed.EndsWith("\\N\\", StringComparison.Ordinal) || trimmed.EndsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[..^3];
+            if (trimmed.Length == raw.Length) return raw;
+            raw = trimmed;
+        }
     }
 }

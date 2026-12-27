@@ -1814,6 +1814,10 @@ public sealed partial class IfcModel
         // 5. Parse Property Sets and Quantity Sets
         var projectPropertyUnits = PropertyUnitTypes
             .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, projectAssignment, type, schema));
+        // A degree is read as exactly one degree, as for geometry, so a rounded factor in the file does not change an
+        // angle's number when it is written with the factor IfcIO writes
+        var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians));
+        if (isDegree && projectPropertyUnits[".PLANEANGLEUNIT."] is not null) projectPropertyUnits[".PLANEANGLEUNIT."] = writtenDegree;
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1827,10 +1831,11 @@ public sealed partial class IfcModel
                 if (pValEnt is not null && pValEnt.Type.Equals("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase))
                 {
                     string propName = pValEnt.GetString(0) ?? "Property";
-                    string? rawVal = pValEnt.GetRaw(2);
+                    // StepReader has already replaced comments with separators; print control directives around the
+                    // value and its literal separate tokens too
+                    string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
-                    // StepReader has already replaced comments with separators.
-                    string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].TrimEnd().ToUpperInvariant() : null;
+                    string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
                     string value = ExtractNominalValue(rawVal);
                     PropertyDecimal? unitFactor = null;
                     bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
@@ -1840,6 +1845,9 @@ public sealed partial class IfcModel
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(pValEnt.GetRef(3)), unitType, schema)
                             : projectPropertyUnits[unitType];
+                        if (hasExplicitUnit && isDegree && unitFactor is not null && unitType == ".PLANEANGLEUNIT." &&
+                            angleUnit is not null && pValEnt.GetRef(3) == angleUnit.Id)
+                            unitFactor = writtenDegree;
                         canKeepUnit = unitFactor.HasValue;
                     }
                     pset.Properties.Add(new IfcPropertySingleValue
@@ -4590,7 +4598,7 @@ public sealed partial class IfcModel
         int p2 = rawVal.LastIndexOf(')');
         if (p1 >= 0 && p2 > p1)
         {
-            string inner = rawVal[(p1 + 1)..p2].Trim();
+            string inner = StepWriter.TrimSeparators(rawVal.AsSpan(p1 + 1, p2 - p1 - 1)).ToString();
             if (inner.StartsWith('\'') && inner.EndsWith('\'') && inner.Length >= 2)
             {
                 return StepWriter.Unescape(inner[1..^1]) ?? inner[1..^1];

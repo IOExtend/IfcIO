@@ -1296,6 +1296,13 @@ public sealed partial class IfcModel
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
         int? costKilogramId = null;
         int? costSecondId = null;
+        int ContextCountUnit(string name)
+        {
+            int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", "0,0,0,0,0,0,0");
+            return w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},.USERDEFINED.,{StepWriter.Str(name)}");
+        }
+        string ContextCountBasis(double denominator, int unit) =>
+            StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCCOUNTMEASURE({StepWriter.RealRoundTrip(denominator)}),{StepWriter.Ref(unit)}"));
         // A cost item in several schedules is written once, with its nesting, and assigned to each
         var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
         var nestedCostItems = new HashSet<Model.Cost.IfcCostItem>();
@@ -1335,6 +1342,8 @@ public sealed partial class IfcModel
                 // other values; otherwise the values are totals, as the model's, and the quantity and rate are defined
                 // on the item.
                 bool ifc4 = Schema == IfcSchema.Ifc4;
+                var contextRate = ifc4 || item.Ifc2x3ContextRate?.Unit != item.UnitBasis ? null : item.Ifc2x3ContextRate;
+                int? contextCountUnit = contextRate is { } named ? ContextCountUnit(named.Unit) : null;
                 // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
                 // keeps its own values and its roll-up, if it has one
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
@@ -1383,11 +1392,7 @@ public sealed partial class IfcModel
                         if (cv.Ifc4BasisQuantity is double basisQuantity)
                         {
                             if (cv.Ifc4ContextCountBasis && cv.UnitBasis is { Length: > 0 } name)
-                            {
-                                int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", "0,0,0,0,0,0,0");
-                                int contextUnit = w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},.USERDEFINED.,{StepWriter.Str(name)}");
-                                basis = StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCCOUNTMEASURE({StepWriter.RealRoundTrip(basisQuantity)}),{StepWriter.Ref(contextUnit)}"));
-                            }
+                                basis = ContextCountBasis(basisQuantity, ContextCountUnit(name));
                             else basis = Basis(cv.UnitBasis, basisQuantity);
                         }
                         // These model values are already extended; a listed summary quantity extends them on readback.
@@ -1404,8 +1409,15 @@ public sealed partial class IfcModel
                 {
                     double amount = item.UnitRate.Value;
                     if (directRollupQuantity is double direct && direct != 0) amount *= item.Quantity!.Value / direct;
+                    string basis;
+                    if (contextRate is { } source && contextCountUnit is int countUnit)
+                    {
+                        amount = amount == source.NormalizedRate ? source.Amount : amount * source.Denominator;
+                        basis = ContextCountBasis(source.Denominator, countUnit);
+                    }
+                    else basis = catalogueRate || !ifc4 ? Basis(item.UnitBasis, 1) : "$";
                     appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(amount, rateCurrency)},{(catalogueRate || !ifc4 ? Basis(item.UnitBasis, 1) : "$")},$,$,'UnitRate'{costValueTail}"));
+                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(amount, rateCurrency)},{basis},$,$,'UnitRate'{costValueTail}"));
                 }
 
                 // Quantities (IFCQUANTITY*)
@@ -1413,7 +1425,7 @@ public sealed partial class IfcModel
                 int? definedQuantityId = null;
                 if (item.Quantity.HasValue)
                 {
-                    string qtyType = item.UnitBasis?.Trim().ToLowerInvariant() switch
+                    string qtyType = contextCountUnit.HasValue ? "IFCQUANTITYCOUNT" : item.UnitBasis?.Trim().ToLowerInvariant() switch
                     {
                         "m2" or "sqm" => "IFCQUANTITYAREA",
                         "m3" or "cum" => "IFCQUANTITYVOLUME",
@@ -1427,7 +1439,7 @@ public sealed partial class IfcModel
                         "IFCQUANTITYLENGTH" => StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)),
                         "IFCQUANTITYWEIGHT" => StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM.")),
                         "IFCQUANTITYTIME" => StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")),
-                        _ => "$",
+                        _ => contextCountUnit is int countUnit ? StepWriter.Ref(countUnit) : "$",
                     };
                     if (directRollupQuantity.HasValue && item.Ifc4DirectRollupQuantity is { Raw: not 0 } source && source.Raw != source.Canonical)
                     {

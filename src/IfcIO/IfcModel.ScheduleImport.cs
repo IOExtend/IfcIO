@@ -459,6 +459,12 @@ public sealed partial class IfcModel
                     perQuantityUnit = true;
                     if (singleRate && IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
+                else if (group == used && CostBasis(step, basis) is { ContextCount: true } context)
+                {
+                    keptBasis = context;
+                    rate = amount / context.Quantity;
+                    perQuantityUnit = true;
+                }
                 else if (group == used && groupUnits.RawTotal is > 0 and var raw && total / raw is var perRawUnit && double.IsFinite(perRawUnit))
                 {
                     // A basis in a unit of the quantity's own, such as a context-dependent one, prices each of those units
@@ -492,13 +498,17 @@ public sealed partial class IfcModel
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = valueCurrency;
-                if (keptBasis is { } rateBasis) item.UnitBasis = rateBasis.Label;
+                if (keptBasis is { } rateBasis)
+                {
+                    item.UnitBasis = rateBasis.Label;
+                    if (rateBasis.ContextCount) item.Ifc2x3ContextRate = (rateBasis.Label, rateBasis.Quantity, amount, rate);
+                }
                 else if (basis is null && value.GetString(1) is { Length: > 0 } label) item.UnitBasis = label;
             }
             else
             {
                 item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
-                if (keptBasis is { } kept)
+                if (group is null && keptBasis is { } kept)
                     (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
             }
         }

@@ -833,25 +833,44 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(".T.", Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").Arguments[8]);
     }
 
-    // A rate per two pallets prices five pallets at 250, so the item's unit rate is 50 a pallet
-    [Fact]
-    public void SaveAndOpen_PriceARateInAContextDependentUnitPerUnitOfTheQuantity()
+    [Theory]
+    [InlineData(true, "UnitRate")]
+    [InlineData(false, "UnitRate")]
+    [InlineData(false, "Catalogue")]
+    public void SaveAndOpen_KeepTheContextDependentBasisOfARate(bool hasQuantity, string name)
     {
-        var model = Open(File(CostSchedule + """
+        var model = Open(File(CostSchedule + $"""
             #2=IFCUNITASSIGNMENT((#5));
             #4=IFCCONTEXTDEPENDENTUNIT(#6,.USERDEFINED.,'pallet');
             #5=IFCMONETARYUNIT(.EUR.);
             #6=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
-            #30=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#31,$,$,'UnitRate',$);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
             #31=IFCMEASUREWITHUNIT(IFCCOUNTMEASURE(2.),#4);
             #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            """ + (hasQuantity ? """
             #36=IFCQUANTITYCOUNT('Pallets',$,#4,5.);
             #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
             #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
-            """));
+            """ : "")));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
-        Assert.Equal((50.0, 5.0, 250.0), (item.UnitRate!.Value, item.Quantity!.Value, item.TotalCost));
-        Assert.Equal(250, Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems).TotalCost);
+        if (hasQuantity) Assert.Equal((50.0, 5.0, 250.0), (item.UnitRate!.Value, item.Quantity!.Value, item.TotalCost));
+        string saved = model.ToStepString();
+        Assert.Equal(item.TotalCost, Assert.Single(Assert.Single(Open(saved).CostSchedules).RootCostItems).TotalCost);
+        foreach (string version in new[] { saved, Open(saved).ToStepString() })
+        {
+            var step = Step(version);
+            var rate = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal("IFCMONETARYMEASURE(100.)", rate.GetRaw(2));
+            var basis = Assert.IsType<StepEntity>(step.Find(rate.GetRef(3)));
+            Assert.Equal("IFCCOUNTMEASURE(2.)", basis.GetRaw(0));
+            var unit = Assert.IsType<StepEntity>(step.Find(basis.GetRef(1)));
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", ".USERDEFINED.", "pallet"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            if (hasQuantity)
+            {
+                var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+                Assert.Equal((unit.Id, 5d), (quantity.GetRef(2)!.Value, quantity.GetReal(3)!.Value));
+            }
+        }
     }
 
     // IFC2X3 declares weight and time quantities and their measures, so these rates keep their kind and basis

@@ -834,6 +834,7 @@ public sealed partial class IfcModel
         // written once every element has an entity
         var storeyElements = new HashSet<IfcElement>(Storeys.SelectMany(s => s.Elements), ReferenceEqualityComparer.Instance);
         var listedFillings = new List<(int OpeningId, IfcElement Filling)>();
+        var elementPlacementMap = new Dictionary<IfcElement, int>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -880,6 +881,7 @@ public sealed partial class IfcModel
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
+                elementPlacementMap[element] = prodPlacementId;
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
@@ -918,6 +920,7 @@ public sealed partial class IfcModel
                             elementEntityMap[filling] = fillElemId;
                             // A filling that only its opening holds has its property and quantity sets written here
                             WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
+                            elementPlacementMap[filling] = fillPlacementId;
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -962,6 +965,7 @@ public sealed partial class IfcModel
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
+                elementPlacementMap[space] = spacePlacementId;
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
             }
@@ -1450,14 +1454,31 @@ public sealed partial class IfcModel
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         foreach (var elem in AllElements)
         {
-            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId))
+            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
+                && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
                 foreach (var port in elem.Ports)
                 {
+                    var direction = port.Direction;
+                    if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
+                        throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
-                    int dirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(port.Direction.X), StepWriter.Real(port.Direction.Y), StepWriter.Real(port.Direction.Z)));
-                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{StepWriter.Ref(dirId)},$");
-                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(worldPlacement3dId)},{StepWriter.Ref(pl3dId)}");
+                    // One unit axis, from the scale-safe normalization, serves both the written axis and the reference direction
+                    // derived from it, so both fit the same frame. A zero direction gives no axis: the reader's default applies.
+                    string axis = "$", refDirection = "$";
+                    if (NormalizeDirection(direction) is { } unitAxis)
+                    {
+                        axis = StepWriter.Ref(WriteDirection(w, unitAxis));
+                        // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
+                        // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
+                        var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, null)));
+                    }
+                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
+                    // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
+                    // port frame keeps the world coordinates written above.
+                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(hostPlacementId)},{StepWriter.Ref(pl3dId)}");
 
                     string flowDir = port.FlowDirection switch
                     {
@@ -3055,6 +3076,10 @@ public sealed partial class IfcModel
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.RealExact(value);
         return w.Add("IFCDIRECTION", StepWriter.List(Real(direction.X), Real(direction.Y), Real(direction.Z)));
     }
+
+    // The value a reader gets back for a component written by WriteDirection.
+    private static double AsWritten(double component) =>
+        double.Parse(StepWriter.RealExact(component), CultureInfo.InvariantCulture);
 
     private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;

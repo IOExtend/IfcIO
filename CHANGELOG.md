@@ -122,6 +122,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
   `IfcClashType` value is rejected.
 
+- Write a distribution port's placement relative to its element's placement, as `IfcPort` requires, with a unit axis from any finite nonzero direction and a reference direction beside it. It was placed relative to an `IfcAxis2Placement3D`, which `PlacementRelTo` does not accept, and had an axis without a reference direction, which `IfcAxis2Placement3D` does not allow; ifcopenshell rejected both. A zero direction uses the default axes; saving a port with a non-finite direction throws `InvalidDataException`.
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
 - `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or

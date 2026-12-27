@@ -76,7 +76,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
 
-- `IfcPatch.Merge` and `IfcModel.Merge` reconcile storeys of other names whose elevations are within 50 mm in the merged model's length unit, as documented. The tolerance was 0.05 of that unit, so in a millimetre model only elevations less than 0.05 mm apart were one storey.
+- `IfcPatch.Merge` and `IfcModel.Merge` reconcile storeys of other names whose elevations are within 50 mm, when both elevations are in the same length unit. The tolerance was 0.05 of that unit, so in a millimetre model only elevations less than 0.05 mm apart were one storey. A storey with the same name still matches whatever its elevation.
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.

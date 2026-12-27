@@ -269,14 +269,21 @@ public static class IfcPatch
 
         int nextId = 1;
 
+        // Length unit in which each merged storey's elevation was recorded. Elevations are kept as read,
+        // so they are only comparable with elevations of the same unit.
+        var storeyUnits = new Dictionary<IfcBuildingStorey, IfcLengthUnit>(ReferenceEqualityComparer.Instance);
+
         foreach (var model in modelList)
         {
             foreach (var storey in model.Storeys)
             {
-                // Find matching storey by name or elevation within 50mm tolerance, in the merged model's length unit
+                // A storey with the same name always matches, whatever its elevation. Otherwise, a storey matches
+                // by elevation within 50mm, but only when both elevations are in the same length unit.
                 var targetStorey = merged.Storeys.FirstOrDefault(s =>
-                    s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - storey.Elevation) < 0.05 / merged.LengthUnit.MetresPerUnit());
+                    s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase))
+                    ?? merged.Storeys.FirstOrDefault(s =>
+                        storeyUnits[s] == model.LengthUnit &&
+                        Math.Abs(s.Elevation - storey.Elevation) < 0.05 / model.LengthUnit.MetresPerUnit());
 
                 if (targetStorey is null)
                 {
@@ -286,6 +293,7 @@ public static class IfcPatch
                         Elevation = storey.Elevation,
                     };
                     merged.RegisterStorey(targetStorey);
+                    storeyUnits[targetStorey] = model.LengthUnit;
                 }
 
                 foreach (var elem in storey.Elements)

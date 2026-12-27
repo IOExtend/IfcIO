@@ -223,4 +223,47 @@ public class PatchTests
         Assert.Equal(reconciled ? 1 : 2, merged.Storeys.Count);
         Assert.Equal(2, merged.AllElements.Count());
     }
+
+    [Fact]
+    public void Merge_PlacesAnIncomingStoreyOnItsNameMatchNotTheFirstElevationMatch()
+    {
+        var architecture = IfcModel.Create("Architecture", IfcSchema.Ifc4);
+        architecture.LengthUnit = IfcLengthUnit.Millimetre;
+        architecture.Storeys.Clear();
+        architecture.AddStorey("Service Deck", 3000.0);
+        architecture.AddStorey("Level 2", 3080.0);
+
+        var structure = IfcModel.Create("Structure", IfcSchema.Ifc4);
+        structure.LengthUnit = IfcLengthUnit.Millimetre;
+        structure.Storeys.Clear();
+        structure.AddStorey("LEVEL 2", 3020.0).Elements.Add(new IfcElement { Id = 1, Name = "Beam", IfcType = "IfcBeam" });
+
+        var merged = IfcPatch.Merge([architecture, structure]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var beamStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Beam"));
+        Assert.Equal("Level 2", beamStorey.Name);
+    }
+
+    [Fact]
+    public void Merge_DoesNotMatchStoreysByElevationAcrossLengthUnits()
+    {
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
+        millimetres.Storeys.Clear();
+        millimetres.AddStorey("Ground", 20.0).Elements.Add(new IfcElement { Id = 1, Name = "Slab", IfcType = "IfcSlab" });
+
+        var metres = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        metres.Storeys.Clear();
+        metres.AddStorey("Upper", 3.0).Elements.Add(new IfcElement { Id = 1, Name = "Column", IfcType = "IfcColumn" });
+
+        var merged = IfcPatch.Merge([millimetres, metres]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+
+        Assert.Equal(2, reopened.Storeys.Count);
+        var columnStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Column"));
+        Assert.Equal("Upper", columnStorey.Name);
+    }
 }

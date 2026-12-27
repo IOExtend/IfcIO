@@ -352,14 +352,19 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\X2\F7F5\X0\'", "\uF7F5")] // a private-use character encoded directly
     [InlineData(@"'\PC\\S\%'", null)] // ISO 8859-3 leaves byte A5 unassigned
     [InlineData(@"'\PH\\S\!'", null)] // ISO 8859-8 leaves byte A1 unassigned
-    [InlineData(@"'A\PH\\S\}B'", "A\u200EB")] // byte FD is the left-to-right mark in ISO 8859-8:1999
-    [InlineData(@"'\PH\\S\/'", "\u00AF")] // and byte AF the macron
+    [InlineData(@"'A\PH\\S\}B'", null)] // byte FD was unassigned in the older Hebrew table
+    [InlineData(@"'\PH\\S\/'", "\u203E")]
+    [InlineData(@"'\PG\\S\$'", null)]
+    [InlineData(@"'\PG\\S\$'", null, "3;1")]
+    [InlineData(@"'A\PH\\S\}B'", "A\u200EB", "4;1")]
+    [InlineData(@"'\PH\\S\/'", "\u00AF", "4;1")]
+    [InlineData(@"'\PG\\S\$'", "\u20AC", "4;1")]
     [InlineData("'La\tb'", "Lab")] // a raw tab is ignored like a line break
     [InlineData(@"'La\X\09b'", "La\tb")] // an encoded one belongs to the label
     [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
-    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
+    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label, string implementationLevel = "2;1")
     {
-        string saved = SaveUserDefinedSpace(objectType);
+        string saved = SaveUserDefinedSpace(objectType, implementationLevel);
         using var reader = new StringReader(saved);
         var space = Assert.Single(StepReader.Read(reader).Entities.Values, e => e.Type == "IFCSPACE");
         if (label is not null)
@@ -373,6 +378,28 @@ public class WriterSchemaAttributeCountTests
         }
     }
 
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "2;1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc2x3, "4;1", "\\X\\AF", "A\u00AFB")]
+    [InlineData(IfcSchema.Ifc4, "2;1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc4, "4;1", "\\X\\AF", "A\u00AFB")]
+    public void SaveAndOpen_DecodesWallNamesUsingTheDeclaredStepEdition(IfcSchema schema, string level, string unicode, string expected)
+    {
+        var model = IfcModel.Create("Walls", schema);
+        var storey = model.AddStorey("Storey", 0);
+        storey.AddWall("Shifted");
+        storey.AddWall("Explicit");
+        string source = model.ToStepString()
+            .Replace("'),'2;1');", $"'),'{level}');", StringComparison.Ordinal)
+            .Replace("'Shifted'", @"'A\PH\\S\/B'", StringComparison.Ordinal)
+            .Replace("'Explicit'", $"'A{unicode}B'", StringComparison.Ordinal);
+        using var reader = new StringReader(source);
+        var opened = IfcModel.Open(reader);
+        using var saved = new StringReader(opened.ToStepString());
+        var reopened = IfcModel.Open(saved);
+        Assert.Collection(reopened.AllElements, wall => Assert.Equal(expected, wall.Name), wall => Assert.Equal(expected, wall.Name));
+    }
 
     // IfcLabel is STRING(255), counted in characters rather than in escape sequences or UTF-16 units
     [Theory]
@@ -390,11 +417,11 @@ public class WriterSchemaAttributeCountTests
     }
 
     // Saves a new IFC4 space, makes it user-defined with the given ObjectType argument, opens it and saves it again
-    private static string SaveUserDefinedSpace(string objectType)
+    private static string SaveUserDefinedSpace(string objectType, string implementationLevel = "2;1")
     {
         var model = IfcModel.Create("Spaces", IfcSchema.Ifc4);
         model.AddSpace("Lab");
-        string text = model.ToStepString();
+        string text = model.ToStepString().Replace("'),'2;1');", $"'),'{implementationLevel}');", StringComparison.Ordinal);
         int start = text.IndexOf("=IFCSPACE(", StringComparison.Ordinal);
         string line = text[start..text.IndexOf('\n', start)];
         var args = line.Split(',');

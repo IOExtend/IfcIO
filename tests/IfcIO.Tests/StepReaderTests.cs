@@ -108,6 +108,18 @@ public class StepReaderTests
         Assert.Equal(expected, StepWriter.Unescape(source));
     }
 
+    [Theory]
+    [InlineData("2;1", "\u203E")]
+    [InlineData("4;1", "\u00AF")]
+    public void Read_UsesTheDeclaredStepEditionInHeaderStrings(string level, string expected)
+    {
+        using var reader = new StringReader($@"HEADER; FILE_DESCRIPTION(('\PH\\S\/'),'{level}');
+            FILE_NAME('\PH\\S\/', '', (), (), '', '', ''); ENDSEC;");
+        var file = StepReader.Read(reader);
+        Assert.Equal(expected, file.Description);
+        Assert.Equal(expected, file.FileName);
+    }
+
     [Fact]
     public void Read_IgnoresRawControlCharactersAsLineBreaks()
     {

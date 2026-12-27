@@ -1843,7 +1843,7 @@ public sealed partial class IfcModel
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
                     // StepReader has already replaced comments with separators.
                     string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].TrimEnd().ToUpperInvariant() : null;
-                    string value = ExtractNominalValue(rawVal);
+                    string value = ExtractNominalValue(rawVal, pValEnt.UsesLegacyIso8859);
                     PropertyDecimal? unitFactor = null;
                     bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
                     bool canKeepUnit = !hasExplicitUnit;
@@ -1860,7 +1860,7 @@ public sealed partial class IfcModel
                         Value = value,
                         ImportedNominalType = nominalType,
                         ImportedStepValue = canKeepUnit && nominalType is not null
-                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema) : null,
+                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema, pValEnt.UsesLegacyIso8859) : null,
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
@@ -2024,8 +2024,8 @@ public sealed partial class IfcModel
                     // an ObjectType that is a valid IfcLabel (empty included)
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4)) is not null)
-                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4)) : null) : null,
+                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4), entity.UsesLegacyIso8859) is not null)
+                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4), entity.UsesLegacyIso8859) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,
@@ -2654,7 +2654,7 @@ public sealed partial class IfcModel
     // The decoded text of a raw attribute that is one STEP string literal, with only token separators (spaces and the
     // print control directives \N\ and \F\) around it, every directive inside complete and every character it
     // encodes a Unicode scalar value, and at most 255 characters as IfcLabel allows; otherwise null
-    private static string? DecodeStepLabel(string? raw)
+    private static string? DecodeStepLabel(string? raw, bool legacyIso8859)
     {
         if (raw is null) return null;
         int start = SkipStepSeparators(raw, 0);
@@ -2678,14 +2678,14 @@ public sealed partial class IfcModel
                 if (length == 0) return null;
                 if (raw[i + 1] == 'P') page = raw[i + 2];
                 // \S\c stands for byte c + 128 of the part the last \Pc\ selected, part 1 until then
-                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128)) is null) return null;
+                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128), legacyIso8859) is null) return null;
                 i += length;
                 continue;
             }
             i++;
         }
         if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
-        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start))!;
+        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start), legacyIso8859)!;
         return label.EnumerateRunes().Count() <= 255 ? label : null;
     }
 
@@ -4730,7 +4730,7 @@ public sealed partial class IfcModel
         return result;
     }
 
-    private static string ExtractNominalValue(string? rawVal)
+    private static string ExtractNominalValue(string? rawVal, bool legacyIso8859 = false)
     {
         if (string.IsNullOrWhiteSpace(rawVal) || rawVal == "$" || rawVal == "*") return string.Empty;
 
@@ -4741,12 +4741,12 @@ public sealed partial class IfcModel
             string inner = rawVal[(p1 + 1)..p2].Trim();
             if (inner.StartsWith('\'') && inner.EndsWith('\'') && inner.Length >= 2)
             {
-                return StepWriter.Unescape(inner[1..^1]) ?? inner[1..^1];
+                return StepWriter.Unescape(inner.AsSpan(1, inner.Length - 2), requireValidEscapes: false, legacyIso8859) ?? inner[1..^1];
             }
-            return StepWriter.Unescape(inner) ?? inner;
+            return StepWriter.Unescape(inner, requireValidEscapes: false, legacyIso8859) ?? inner;
         }
 
-        return StepWriter.Unescape(rawVal) ?? rawVal;
+        return StepWriter.Unescape(rawVal, requireValidEscapes: false, legacyIso8859) ?? rawVal;
     }
 
     // Preserve metadata-only imports for the original set of supported occurrences.

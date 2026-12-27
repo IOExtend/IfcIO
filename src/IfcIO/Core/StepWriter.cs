@@ -187,11 +187,11 @@ public sealed class StepWriter
     /// </summary>
     public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false);
 
-    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content) =>
-        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true) is not null;
+    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content, bool legacyIso8859) =>
+        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true, legacyIso8859) is not null;
 
     // The reader tolerates malformed escapes for inspection; preserving a typed literal verbatim does not.
-    private static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes)
+    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, bool legacyIso8859 = false)
     {
         if (escaped.IsEmpty) return string.Empty;
 
@@ -234,7 +234,7 @@ public sealed class StepWriter
                 else if (suffix.StartsWith("\\S\\", StringComparison.Ordinal) && suffix.Length >= 4
                     && suffix[3] is >= ' ' and <= '~')
                 {
-                    if (Iso8859Character(page, (byte)(suffix[3] + 128)) is char shifted) sb.Append(shifted);
+                    if (Iso8859Character(page, (byte)(suffix[3] + 128), legacyIso8859) is char shifted) sb.Append(shifted);
                     else if (requireValidEscapes) return null;
                     else sb.Append(suffix[..4]);
                     i += 3;
@@ -293,21 +293,23 @@ public sealed class StepWriter
     private static readonly Encoding[] Iso8859CodePages =
         [Encoding.Latin1, .. Enumerable.Range(28592, 8).Select(static id => CodePagesEncodingProvider.Instance.GetEncoding(id)!)];
 
-    // The character of byte 0xA0 to 0xFE in the current edition of the ISO 8859 part that the page letter selects, or
-    // null when the part leaves the byte unassigned. The runtime's code pages follow earlier editions of parts 7 and 8
-    // and give unassigned bytes private-use characters.
-    internal static char? Iso8859Character(char page, byte value)
+    // The runtime's code pages follow the earlier editions of ISO 8859 parts 7 and 8, and give
+    // unassigned bytes private-use characters. Only apply the newer mappings for current STEP editions.
+    internal static char? Iso8859Character(char page, byte value, bool legacyIso8859)
     {
-        switch (page, value)
+        if (!legacyIso8859)
         {
-            case ('G', 0xA1): return '\u2018';
-            case ('G', 0xA2): return '\u2019';
-            case ('G', 0xA4): return '\u20AC';
-            case ('G', 0xA5): return '\u20AF';
-            case ('G', 0xAA): return '\u037A';
-            case ('H', 0xAF): return '\u00AF';
-            case ('H', 0xFD): return '\u200E';
-            case ('H', 0xFE): return '\u200F';
+            switch (page, value)
+            {
+                case ('G', 0xA1): return '\u2018';
+                case ('G', 0xA2): return '\u2019';
+                case ('G', 0xA4): return '\u20AC';
+                case ('G', 0xA5): return '\u20AF';
+                case ('G', 0xAA): return '\u037A';
+                case ('H', 0xAF): return '\u00AF';
+                case ('H', 0xFD): return '\u200E';
+                case ('H', 0xFE): return '\u200F';
+            }
         }
         Span<char> decoded = stackalloc char[1];
         Iso8859CodePages[page - 'A'].GetChars([value], decoded);

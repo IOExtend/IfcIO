@@ -12,7 +12,7 @@ public sealed partial class IfcModel
 
     // Only keep supported members of IfcValue. Each parser consumes its entire literal, so neither extra
     // wrapper arguments nor nested references can be written back by this path.
-    private static string? ReadImportedPropertyLiteral(ReadOnlySpan<char> tail, string type, string value, IfcSchema schema)
+    private static string? ReadImportedPropertyLiteral(ReadOnlySpan<char> tail, string type, string value, IfcSchema schema, bool legacyIso8859)
     {
         if (tail.IsEmpty || tail[^1] != ')') return null;
         var literal = tail[..^1].Trim();
@@ -21,10 +21,10 @@ public sealed partial class IfcModel
             or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";
         bool valid = type switch
         {
-            "IFCLABEL" or "IFCIDENTIFIER" => IsPropertyString(literal)
+            "IFCLABEL" or "IFCIDENTIFIER" => IsPropertyString(literal, legacyIso8859)
                 && (!ifc4 || value.Length <= 255 || value.EnumerateRunes().Count() <= 255),
-            "IFCTEXT" or "IFCDESCRIPTIVEMEASURE" => IsPropertyString(literal),
-            "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME" => ifc4 && IsPropertyString(literal) && IsIfc4Temporal(type, value),
+            "IFCTEXT" or "IFCDESCRIPTIVEMEASURE" => IsPropertyString(literal, legacyIso8859),
+            "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME" => ifc4 && IsPropertyString(literal, legacyIso8859) && IsIfc4Temporal(type, value),
             "IFCBINARY" => ifc4 && IsPropertyBinary(literal),
             "IFCBOOLEAN" => literal is ".T." or ".F.",
             "IFCLOGICAL" => literal is ".T." or ".F." or ".U.",
@@ -127,7 +127,7 @@ public sealed partial class IfcModel
         return hour <= 14 && minute <= 59 && (hour != 14 || minute == 0);
     }
 
-    private static bool IsPropertyString(ReadOnlySpan<char> literal)
+    private static bool IsPropertyString(ReadOnlySpan<char> literal, bool legacyIso8859)
     {
         if (literal.IsEmpty || literal[0] != '\'') return false;
         var state = new StepStringState();
@@ -136,7 +136,7 @@ public sealed partial class IfcModel
         {
             state.Read(literal[i]);
             if (state.InString) continue;
-            if (i == literal.Length - 1) return StepWriter.HasValidStringEscapes(literal[1..^1]);
+            if (i == literal.Length - 1) return StepWriter.HasValidStringEscapes(literal[1..^1], legacyIso8859);
             // A quote closes the literal unless immediately doubled. The reader's state handles \S\ operands.
             if (literal[i + 1] != '\'') return false;
             state.Read(literal[++i]);

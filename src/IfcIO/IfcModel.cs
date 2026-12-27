@@ -1099,7 +1099,6 @@ public sealed partial class IfcModel
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},$")
                 : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{wsStartStr},{wsFinStr}");
 
-            var scheduleTaskIds = new List<int>();
             foreach (var task in ws.AllTasks)
             {
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
@@ -1112,7 +1111,11 @@ public sealed partial class IfcModel
                     Model.Sequence.IfcTaskType.UserDefined => StepWriter.Str("USERDEFINED"),
                     _ => "$",
                 };
-                bool isMilestone = task.Time?.IsMilestone == true;
+                string? explicitDuration = task.Time?.ScheduleDuration;
+                TimeSpan? fixedDuration = Schema != IfcSchema.Ifc4 ? task.Time?.Duration
+                    : explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
+                    : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
+                bool isMilestone = fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;
@@ -1126,8 +1129,8 @@ public sealed partial class IfcModel
 
                     if (Schema == IfcSchema.Ifc4)
                     {
-                        string duration = task.Time.ScheduleDuration is { } scheduled ? StepWriter.Str(scheduled)
-                            : task.Time.Duration is { } span ? StepWriter.Str(System.Xml.XmlConvert.ToString(span)) : "$";
+                        string duration = explicitDuration is not null ? StepWriter.Str(explicitDuration)
+                            : fixedDuration is { } span ? StepWriter.Str(System.Xml.XmlConvert.ToString(span)) : "$";
                         timeId = w.Add("IFCTASKTIME",
                             $"{StepWriter.Str(task.Time.Name)},$,$,$,{duration},{pStart},{pFin},{ScheduleDate(task.Time.EarlyStartDate)},{ScheduleDate(task.Time.EarlyFinishDate)},{ScheduleDate(task.Time.LateStartDate)},{ScheduleDate(task.Time.LateFinishDate)},$,$,$,$,$,{aStart},{aFin},$,{compStr}");
                     }
@@ -1145,7 +1148,6 @@ public sealed partial class IfcModel
                     : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},$,{StepWriter.Str(task.Identification)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
                 taskEntityMap[task] = taskId;
-                scheduleTaskIds.Add(taskId);
 
                 // Assign elements via IFCRELASSIGNSTOPROCESS
                 var assignedElemIds = new List<int>();
@@ -1163,8 +1165,13 @@ public sealed partial class IfcModel
                 }
             }
 
+            var scheduleTaskIds = (Schema == IfcSchema.Ifc4 ? ws.RootTasks : ws.AllTasks)
+                .Select(task => taskEntityMap[task]).Distinct().ToList();
             if (scheduleTaskIds.Count > 0)
             {
+                if (Schema == IfcSchema.Ifc4)
+                    w.Add("IFCRELDECLARES",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))}");
                 w.Add("IFCRELASSIGNSTOCONTROL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))},$,{StepWriter.Ref(wsId)}");
             }
@@ -2330,11 +2337,14 @@ public sealed partial class IfcModel
                 .Where(t => t.ToString().Equals(objectType, StringComparison.OrdinalIgnoreCase))
                 .Select(t => (Model.Cost.IfcCostScheduleType?)t).FirstOrDefault();
             string? csCurrency = ProjectCurrency(step, assignment) ?? (namedType is null ? objectType : null);
+            bool legacy = csEnt.Arguments.Count >= 13;
             var cs = new Model.Cost.IfcCostSchedule(csName, string.IsNullOrWhiteSpace(csCurrency) ? "USD" : csCurrency)
             {
                 GlobalId = csGuid,
-                Description = csDesc
+                Description = csDesc,
+                Status = csEnt.GetString(legacy ? 8 : 7),
             };
+            if (ReadScheduleDate(csEnt, legacy ? 10 : 9) is { } updateDate) cs.UpdateDate = updateDate;
 
             string? typeRaw = csEnt.GetRaw(12) ?? csEnt.GetRaw(6);
             if (!string.IsNullOrWhiteSpace(typeRaw))

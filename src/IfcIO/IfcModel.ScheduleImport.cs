@@ -22,6 +22,7 @@ public sealed partial class IfcModel
                 FinishTime = ReadScheduleDate(entity, startIndex + 1),
                 TotalFloat = entity.Arguments.Count == 12 || entity.GetString(10) is not { } totalFloat ? null : IfcLagTime.ReadFixedDuration(totalFloat),
             };
+            if (ReadScheduleDate(entity, 6) is { } creationDate) schedule.CreationDate = creationDate;
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
         }

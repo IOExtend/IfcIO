@@ -357,6 +357,61 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal((unspecified, DateTimeKind.Unspecified), (tasks["Unspecified"].Time!.PlannedStartDate!.Value, tasks["Unspecified"].Time!.PlannedStartDate!.Value.Kind));
     }
 
+    private static StepFile ReadStep(string text)
+    {
+        using var reader = new StringReader(text);
+        return StepReader.Read(reader);
+    }
+
+    [Fact]
+    public void Save_DeclaresOnlyRootTasksOnTheProject()
+    {
+        var step = ReadStep(Model().ToStepString());
+        var tasks = step.OfType("IFCTASK").ToDictionary(t => t.GetString(2)!, t => t.Id);
+        var schedule = Assert.Single(step.OfType("IFCWORKSCHEDULE"));
+        var assignment = Assert.Single(step.OfType("IFCRELASSIGNSTOCONTROL"), r => r.GetRef(6) == schedule.Id);
+        Assert.Equal([tasks["Build"], tasks["Cure"]], assignment.GetRefList(4));
+        var declaration = Assert.Single(step.OfType("IFCRELDECLARES"), r => r.GetRefList(5).Contains(tasks["Build"]));
+        Assert.Equal(Assert.Single(step.OfType("IFCPROJECT")).Id, declaration.GetRef(4));
+        Assert.Equal(assignment.GetRefList(4), declaration.GetRefList(5));
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"), r => r.GetRef(4) == tasks["Build"]);
+        Assert.Equal([tasks["Pour"]], nesting.GetRefList(5));
+    }
+
+    [Fact]
+    public void SaveOpenSave_KeepsScheduleMetadata()
+    {
+        var model = Model();
+        var date = new DateTime(2021, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        model.WorkSchedules[0].CreationDate = date;
+        model.CostSchedules[0].Status = "APPROVED";
+        model.CostSchedules[0].UpdateDate = date;
+        var reopened = Open(model.ToStepString());
+        Assert.Equal(date, Assert.Single(reopened.WorkSchedules).CreationDate);
+        Assert.Equal(("APPROVED", date), (reopened.CostSchedules[0].Status, reopened.CostSchedules[0].UpdateDate));
+        var second = ReadStep(reopened.ToStepString());
+        Assert.Equal("'2021-02-03T04:05:06Z'", Assert.Single(second.OfType("IFCWORKSCHEDULE")).GetRaw(6));
+        var cost = Assert.Single(second.OfType("IFCCOSTSCHEDULE"));
+        Assert.Equal(("'APPROVED'", "'2021-02-03T04:05:06Z'"), (cost.GetRaw(7), cost.GetRaw(9)));
+    }
+
+    [Fact]
+    public void Save_UsesNormalizedTaskEndpointsUnlessTheDurationIsExplicit()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        var schedule = model.AddWorkSchedule("Works");
+        var utc = new DateTime(2026, 1, 1, 7, 0, 0, DateTimeKind.Utc);
+        schedule.AddTask("Elapsed", start: utc.ToLocalTime(), finish: utc.AddHours(3));
+        schedule.AddTask("Milestone", start: utc.ToLocalTime(), finish: utc);
+        schedule.AddTask("Explicit", start: utc, finish: utc).Time!.ScheduleDuration = "PT2H";
+        var step = ReadStep(model.ToStepString());
+        var durations = step.OfType("IFCTASK").ToDictionary(t => t.GetString(2)!,
+            t => (step.Find(t.GetRef(11))!.GetString(4), t.GetBool(9)));
+        Assert.Equal(("PT3H", (bool?)false), durations["Elapsed"]);
+        Assert.Equal(("PT0S", (bool?)true), durations["Milestone"]);
+        Assert.Equal(("PT2H", (bool?)false), durations["Explicit"]);
+    }
+
     [Fact]
     public void SaveOpenSave_KeepsTheTotalFloat()
     {

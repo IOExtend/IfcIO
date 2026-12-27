@@ -280,10 +280,6 @@ public sealed partial class IfcModel
         return total;
     }
 
-    private static bool IsUnitRateValue(StepEntity value) =>
-        string.Equals(value.GetString(0), "UnitRate", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(value.GetString(6), "UnitRate", StringComparison.OrdinalIgnoreCase);
-
     /// <summary>Amount of an applied value: an inline measure, a measure with a monetary unit, or components combined
     /// by an arithmetic operator. The cost item applies the unit basis to its quantities separately.</summary>
     private static bool TryReadAppliedValue(StepFile step, StepEntity value, string defaultCurrency, int depth,

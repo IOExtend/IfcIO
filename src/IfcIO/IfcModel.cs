@@ -1313,10 +1313,14 @@ public sealed partial class IfcModel
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
         int? costKilogramId = null;
         int? costSecondId = null;
+        var contextCountUnits = new Dictionary<string, int>(StringComparer.Ordinal);
         int ContextCountUnit(string name)
         {
+            if (contextCountUnits.TryGetValue(name, out int unit)) return unit;
             int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", "0,0,0,0,0,0,0");
-            return w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},.USERDEFINED.,{StepWriter.Str(name)}");
+            unit = w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},.USERDEFINED.,{StepWriter.Str(name)}");
+            contextCountUnits.Add(name, unit);
+            return unit;
         }
         string ContextCountBasis(double denominator, int unit) =>
             StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCCOUNTMEASURE({StepWriter.RealRoundTrip(denominator)}),{StepWriter.Ref(unit)}"));
@@ -1363,7 +1367,8 @@ public sealed partial class IfcModel
                 // on the item.
                 bool ifc4 = Schema == IfcSchema.Ifc4;
                 var contextRate = ifc4 || item.Ifc2x3ContextRate?.Unit != item.UnitBasis ? null : item.Ifc2x3ContextRate;
-                int? contextCountUnit = contextRate is { } named ? ContextCountUnit(named.Unit) : null;
+                string? contextLabel = contextRate?.Unit ?? (!ifc4 && item.Ifc2x3QuantityContextUnit == item.UnitBasis ? item.Ifc2x3QuantityContextUnit : null);
+                int? contextCountUnit = contextLabel is not null ? ContextCountUnit(contextLabel) : null;
                 // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
                 // keeps its own values and its roll-up, if it has one
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
@@ -1422,6 +1427,11 @@ public sealed partial class IfcModel
                         }
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
+                        if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label)
+                        {
+                            amount = source.Amount;
+                            basis = source.ContextCount ? ContextCountBasis(source.Quantity, ContextCountUnit(source.Label)) : Basis(source.Label, source.Quantity);
+                        }
                         appliedValIds.Add(w.Add(costValueType,
                             $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category}{costValueTail}"));
                     }
@@ -1441,6 +1451,9 @@ public sealed partial class IfcModel
                         basis = ContextCountBasis(source.Denominator, countUnit);
                     }
                     else basis = catalogueRate || !ifc4 ? Basis(item.UnitBasis, 1) : "$";
+                    // A native IFC2X3 value needs an explicit basis even for a rate per count.
+                    if (!ifc4 && basis == "$")
+                        basis = ContextCountBasis(1, contextCountUnit ??= ContextCountUnit(string.IsNullOrWhiteSpace(item.UnitBasis) ? "count" : item.UnitBasis));
                     appliedValIds.Add(w.Add(costValueType,
                         $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(amount, rateCurrency)},{basis},$,$,'UnitRate'{costValueTail}"));
                 }

@@ -52,6 +52,7 @@ public sealed class IfcCostValue
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
+    internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended)? Ifc2x3BilledBasis { get; set; }
 
     public IfcCostValue() { }
 
@@ -114,6 +115,7 @@ public sealed class IfcCostItem
     internal List<(string? Name, string? Description, string Category)> Ifc4Rollups { get; } = [];
     internal string? Ifc4QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
+    internal string? Ifc2x3QuantityContextUnit { get; set; }
     // A named count rate still has its original denominator and amount when exposed per count as UnitRate.
     internal (string Unit, double Denominator, double Amount, double NormalizedRate)? Ifc2x3ContextRate { get; set; }
     // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.

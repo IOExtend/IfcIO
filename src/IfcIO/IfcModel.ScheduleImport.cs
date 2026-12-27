@@ -390,8 +390,8 @@ public sealed partial class IfcModel
         value is { Type: "IFCAPPLIEDVALUE", Arguments.Count: 10 } && IsIfcIOUnitRate(value) && value.GetRaw(3) is null;
 
     /// <summary>Reads the values and quantities of an IFC2X3 cost item, or of one from an earlier IfcIO export, once
-    /// every relation that gives them is known. A value named <c>UnitRate</c>, as IfcIO writes it, is the item's rate;
-    /// another value with a unit basis is a rate too, priced for the item's quantity; any other value is a total.
+    /// every relation that gives them is known. A value with a unit basis is priced for the item's quantity;
+    /// without a basis only the identified legacy IfcIO encoding represents a rate.
     /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
     /// is, with a warning.</summary>
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
@@ -424,9 +424,12 @@ public sealed partial class IfcModel
                 continue;
             }
             var basis = step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } measure ? measure : null;
-            // A value without a basis is a rate by its name only when it is the item's only value; among others it is
-            // an amount like them
-            bool isRate = basis is not null || IsUnitRateValue(value) && values.Count == 1;
+            if (basis is null && value.GetRaw(3) is not null)
+            {
+                NotImported(value, "its unit basis is not an IfcMeasureWithUnit");
+                continue;
+            }
+            bool isRate = basis is not null || legacyRates.Contains(value.Id);
             string? kind = !isRate ? null : basis is not null ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
             read.Add((value, amount, valueCurrency, isRate, basis, kind));
         }
@@ -450,12 +453,13 @@ public sealed partial class IfcModel
             if (legacyQuantityLayout && description is not null) item.UnitBasis = description;
         }
 
-        // The item's unit rate is a value named so only when it prices the whole line; among other values it is one of them
+        // Preserve a distinct value when the item's single UnitRate cannot carry its attributes.
         bool singleRate = read.Count == 1;
         bool quantityUsedForUnitRate = false;
         var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
+            bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value);
             var group = isRate ? GroupOf(kind) : null;
             double rate = amount;
             double total = amount;
@@ -477,7 +481,7 @@ public sealed partial class IfcModel
                 {
                     rate = converted;
                     perQuantityUnit = true;
-                    if (singleRate && IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
+                    if (itemRate && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
                 else if (group == used && CostBasis(step, basis) is { ContextCount: true } context)
                 {
@@ -514,7 +518,7 @@ public sealed partial class IfcModel
             }
 
             // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
-            if (singleRate && IsUnitRateValue(value) && (basis is null || keptBasis is not null || perQuantityUnit))
+            if (itemRate && (basis is null || keptBasis is not null || perQuantityUnit))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = Bare(value) ? null : valueCurrency;
@@ -529,9 +533,16 @@ public sealed partial class IfcModel
             else
             {
                 item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
-                if (Bare(value)) bareAmounts!.Add((itemId, item.CostValues[^1]));
+                var cost = item.CostValues[^1];
+                if (Bare(value)) bareAmounts!.Add((itemId, cost));
                 if (group is null && keptBasis is { } kept)
-                    (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
+                    (cost.UnitBasis, cost.Ifc4BasisQuantity, cost.Ifc4ContextCountBasis) = kept;
+                // Only the selected quantity group is emitted. A value for a different group must stay extended.
+                else if (group == used && basis is not null && CostBasis(step, basis) is { } billed)
+                {
+                    cost.UnitBasis = billed.Label;
+                    cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total);
+                }
             }
         }
 
@@ -541,6 +552,9 @@ public sealed partial class IfcModel
             var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
             if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)
                 (item.Quantity, item.UnitBasis) = (canonical, label);
+            else if (used.Key == "IFCQUANTITYCOUNT" && step.Find(usedUnits.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
+                unit.GetString(2) is { Length: > 0 } name)
+                item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
         }
     }
 

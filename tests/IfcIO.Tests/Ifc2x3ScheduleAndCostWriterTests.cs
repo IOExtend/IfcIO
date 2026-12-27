@@ -928,6 +928,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
 
     [Theory]
     [InlineData(true, "UnitRate")]
+    [InlineData(true, "Quoted")]
     [InlineData(false, "UnitRate")]
     [InlineData(false, "Catalogue")]
     public void SaveAndOpen_KeepTheContextDependentBasisOfARate(bool hasQuantity, string name)
@@ -946,13 +947,19 @@ public class Ifc2x3ScheduleAndCostWriterTests
             #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
             """ : "")));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
-        if (hasQuantity) Assert.Equal((50.0, 5.0, 250.0), (item.UnitRate!.Value, item.Quantity!.Value, item.TotalCost));
+        if (hasQuantity)
+        {
+            Assert.Equal((5.0, 250.0), (item.Quantity!.Value, item.TotalCost));
+            if (name == "UnitRate") Assert.Equal(50.0, item.UnitRate);
+            else Assert.Equal(250.0, Assert.Single(item.CostValues).Amount);
+        }
         string saved = model.ToStepString();
         Assert.Equal(item.TotalCost, Assert.Single(Assert.Single(Open(saved).CostSchedules).RootCostItems).TotalCost);
         foreach (string version in new[] { saved, Open(saved).ToStepString() })
         {
             var step = Step(version);
             var rate = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal(name, rate.GetString(0));
             Assert.Equal("IFCMONETARYMEASURE(100.)", rate.GetRaw(2));
             var basis = Assert.IsType<StepEntity>(step.Find(rate.GetRef(3)));
             Assert.Equal("IFCCOUNTMEASURE(2.)", basis.GetRaw(0));
@@ -964,6 +971,33 @@ public class Ifc2x3ScheduleAndCostWriterTests
                 Assert.Equal((unit.Id, 5d), (quantity.GetRef(2)!.Value, quantity.GetReal(3)!.Value));
             }
         }
+    }
+
+    [Theory]
+    [InlineData("Fee", "Fee")]
+    [InlineData("UnitRate", "Fee")]
+    [InlineData("UnitRate", "UnitRate")]
+    public void SaveAndOpen_AFlatFeeDoesNotPriceTheLengthRegardlessOfItsName(string name, string costType)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(40.),$,$,$,'{costType}',$);
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            #34=IFCQUANTITYLENGTH('Length',$,#3,5.);
+            #35=IFCELEMENTQUANTITY('0000000000000000000035',$,'Quantity',$,$,(#34));
+            #36=IFCRELDEFINESBYPROPERTIES('0000000000000000000036',$,$,$,(#21),#35);
+            """));
+        foreach (var version in new[] { model, Open(model.ToStepString()) })
+        {
+            var schedule = Assert.Single(version.CostSchedules);
+            var item = Assert.Single(schedule.RootCostItems);
+            Assert.Equal((40d, "EUR"), (schedule.GetTotalCost(), schedule.Currency));
+            Assert.Null(item.UnitRate);
+            Assert.Equal((5d, "m"), (item.Quantity, item.UnitBasis));
+        }
+        Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCQUANTITYLENGTH");
     }
 
     [Theory]
@@ -996,6 +1030,22 @@ public class Ifc2x3ScheduleAndCostWriterTests
         }
         var reopened = Assert.Single(Open(saved).CostSchedules);
         Assert.Equal((currency, 250d), (reopened.Currency, reopened.GetTotalCost()));
+    }
+
+    [Fact]
+    public void SaveAndOpen_WriteAnExplicitBasisForANewRatePerCount()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc2x3);
+        model.AddCostSchedule("Costs", "EUR").AddCostItem("Delivery", unitRate: 10, quantity: 3);
+        string text = model.ToStepString();
+        var step = Step(text);
+        var cost = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        var basis = Assert.IsType<StepEntity>(step.Find(cost.GetRef(3)));
+        var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+        Assert.Equal("IFCCOUNTMEASURE(1.)", basis.GetRaw(0));
+        Assert.Equal(basis.GetRef(1), quantity.GetRef(2));
+        var item = Assert.Single(Assert.Single(Open(text).CostSchedules).RootCostItems);
+        Assert.Equal((10d, 3d, 30d), (item.UnitRate, item.Quantity, item.TotalCost));
     }
 
     [Theory]

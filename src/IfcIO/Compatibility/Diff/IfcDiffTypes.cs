@@ -298,17 +298,7 @@ public sealed class IfcDiffReport
 
     private static BcfViewpoint CreateFramingViewpoint(IfcVector3 target, string? globalId)
     {
-        var offset = new IfcVector3(6.0, -6.0, 4.0);
-        var eye = target + offset;
-        var dir = (target - eye).Normalized();
-
-        var vp = new BcfViewpoint
-        {
-            CameraPosition = eye,
-            CameraDirection = dir,
-            CameraUpVector = new IfcVector3(0, 0, 1),
-            FieldOfView = 60.0,
-        };
+        var vp = BcfZipExporter.CreateReportViewpoint(target, new IfcVector3(6.0, -6.0, 4.0));
         if (BcfZipExporter.IsBcfComponentId(globalId))
         {
             vp.SelectedElementGuids.Add(globalId);

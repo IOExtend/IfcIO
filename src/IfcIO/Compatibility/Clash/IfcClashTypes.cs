@@ -252,18 +252,7 @@ public sealed class IfcClashReport
                 CreationAuthor = "IfcClashDetector",
             };
 
-            var target = group.ClashPoint;
-            var offset = new IfcVector3(5.0, -5.0, 3.5);
-            var eye = target + offset;
-            var dir = (target - eye).Normalized();
-
-            var vp = new BcfViewpoint
-            {
-                CameraPosition = eye,
-                CameraDirection = dir,
-                CameraUpVector = new IfcVector3(0, 0, 1),
-                FieldOfView = 60.0,
-            };
+            var vp = BcfZipExporter.CreateReportViewpoint(group.ClashPoint, new IfcVector3(5.0, -5.0, 3.5));
 
             foreach (var c in group.Clashes)
             {
@@ -293,18 +282,7 @@ public sealed class IfcClashReport
                 CreationAuthor = "IfcClashDetector",
             };
 
-            var target = clash.ClashPoint;
-            var offset = new IfcVector3(5.0, -5.0, 3.5);
-            var eye = target + offset;
-            var dir = (target - eye).Normalized();
-
-            var vp = new BcfViewpoint
-            {
-                CameraPosition = eye,
-                CameraDirection = dir,
-                CameraUpVector = new IfcVector3(0, 0, 1),
-                FieldOfView = 60.0,
-            };
+            var vp = BcfZipExporter.CreateReportViewpoint(clash.ClashPoint, new IfcVector3(5.0, -5.0, 3.5));
 
             if (BcfZipExporter.IsBcfComponentId(clash.ElementA.GlobalId))
             {

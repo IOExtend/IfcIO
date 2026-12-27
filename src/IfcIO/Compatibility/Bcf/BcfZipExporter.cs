@@ -85,8 +85,26 @@ public static class BcfZipExporter
 
     private static void ValidateCameraVector(IfcVector3 vector, string field, Guid viewpointGuid)
     {
-        if (!double.IsFinite(vector.X) || !double.IsFinite(vector.Y) || !double.IsFinite(vector.Z))
+        if (!IsFinite(vector))
             throw new InvalidDataException($"BCF 2.1 viewpoint {viewpointGuid:D}: {field} must contain finite coordinates.");
+    }
+
+    private static bool IsFinite(IfcVector3 vector) =>
+        double.IsFinite(vector.X) && double.IsFinite(vector.Y) && double.IsFinite(vector.Z);
+
+    internal static BcfViewpoint CreateReportViewpoint(IfcVector3 target, IfcVector3 offset)
+    {
+        var viewpoint = new BcfViewpoint();
+        var eye = target + offset;
+        // An unframeable result still has a viewpoint for its component selection.
+        if (!IsFinite(eye)) return viewpoint;
+        var direction = (target - eye).Normalized();
+        if (!IsFinite(direction) || direction == IfcVector3.Zero) return viewpoint;
+        viewpoint.CameraPosition = eye;
+        viewpoint.CameraDirection = direction;
+        viewpoint.CameraUpVector = IfcVector3.UnitZ;
+        viewpoint.FieldOfView = 60;
+        return viewpoint;
     }
 
     // An IfcGuid as BCF 2.1 writes a component's IfcGuid: 22 characters of the IFC base-64 alphabet

@@ -193,6 +193,45 @@ public sealed class ClashGrouperTests
         }
     }
 
+    [Theory]
+    [InlineData(1e4, true)]
+    [InlineData(1e308, false)]
+    public void SaveBcf_PreservesSelectionsWhenGroupFramingOverflows(double x, bool hasCamera)
+    {
+        var report = CreateSampleReport(out _);
+        var sample = report.Clashes[0];
+        report.Clashes.Clear();
+        report.Clashes.Add(sample);
+        var group = new IfcClashGroup("Distant");
+        for (int i = 0; i < 2; i++)
+            group.AddClash(new IfcClashResult
+            {
+                ElementA = sample.ElementA,
+                ElementB = sample.ElementB,
+                ClashPoint = new IfcVector3(x, i, 0),
+            });
+        report.Groups.Add(group);
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            report.SaveBcf(path);
+            var topics = BcfZipExporter.Open(path);
+            Assert.Equal(2, topics.Count);
+            var distant = Assert.Single(Assert.Single(topics, t => t.Title.StartsWith("[Group]", StringComparison.Ordinal)).Viewpoints);
+            Assert.Equal(hasCamera, distant.CameraPosition.HasValue);
+            if (hasCamera) Assert.Equal(x + 5, distant.CameraPosition!.Value.X);
+            string?[] selection = [sample.ElementA.GlobalId, sample.ElementB.GlobalId];
+            Assert.Equal(selection.Concat(selection), distant.SelectedElementGuids);
+            var ordinary = Assert.Single(Assert.Single(topics, t => t.Title.StartsWith("[Clash]", StringComparison.Ordinal)).Viewpoints);
+            Assert.NotNull(ordinary.CameraPosition);
+            Assert.Equal(selection, ordinary.SelectedElementGuids);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void SaveBcf_WithGroups_ProducesValidArchive()
     {

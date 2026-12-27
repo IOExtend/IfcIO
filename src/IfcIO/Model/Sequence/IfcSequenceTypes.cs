@@ -82,11 +82,16 @@ public sealed class IfcTaskTime
     {
         PlannedStartDate = plannedStart;
         PlannedFinishDate = plannedFinish;
-        if (plannedStart.HasValue && plannedFinish.HasValue && plannedFinish.Value >= plannedStart.Value)
-        {
-            Duration = plannedFinish.Value - plannedStart.Value;
-        }
+        Duration = DurationBetween(plannedStart, plannedFinish);
         Completion = completion;
+    }
+
+    internal static TimeSpan? DurationBetween(DateTime? plannedStart, DateTime? plannedFinish)
+    {
+        if (plannedStart is not { } start || plannedFinish is not { } finish) return null;
+        if (start.Kind == DateTimeKind.Local) start = start.ToUniversalTime();
+        if (finish.Kind == DateTimeKind.Local) finish = finish.ToUniversalTime();
+        return finish >= start ? finish - start : null;
     }
 }
 

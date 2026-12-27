@@ -1117,7 +1117,6 @@ public sealed partial class IfcModel
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},$")
                 : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,'',{dates.Ref(ws.CreationDate)},$,$,$,{Seconds(ws.TotalFloat)},{dates.Ref(ws.StartTime ?? earliestStart ?? ws.CreationDate)},{dates.Ref(ws.FinishTime)},$,$");
 
-            var scheduleTaskIds = new List<int>();
             foreach (var task in ws.AllTasks)
             {
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
@@ -1130,7 +1129,11 @@ public sealed partial class IfcModel
                     Model.Sequence.IfcTaskType.UserDefined => StepWriter.Str("USERDEFINED"),
                     _ => "$",
                 };
-                bool isMilestone = task.Time?.IsMilestone == true;
+                string? explicitDuration = task.Time?.ScheduleDuration;
+                TimeSpan? fixedDuration = Schema != IfcSchema.Ifc4 ? task.Time?.Duration
+                    : explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
+                    : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
+                bool isMilestone = fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;
@@ -1145,8 +1148,8 @@ public sealed partial class IfcModel
 
                     if (Schema == IfcSchema.Ifc4)
                     {
-                        string duration = task.Time.ScheduleDuration is { } scheduled ? StepWriter.Str(scheduled)
-                            : task.Time.Duration is { } span ? StepWriter.Str(System.Xml.XmlConvert.ToString(span)) : "$";
+                        string duration = explicitDuration is not null ? StepWriter.Str(explicitDuration)
+                            : fixedDuration is { } span ? StepWriter.Str(System.Xml.XmlConvert.ToString(span)) : "$";
                         timeId = w.Add("IFCTASKTIME",
                             $"{StepWriter.Str(task.Time.Name)},$,$,$,{duration},{pStart},{pFin},{ScheduleDate(task.Time.EarlyStartDate)},{ScheduleDate(task.Time.EarlyFinishDate)},{ScheduleDate(task.Time.LateStartDate)},{ScheduleDate(task.Time.LateFinishDate)},$,$,$,$,$,{aStart},{aFin},$,{compStr}");
                     }
@@ -1173,8 +1176,6 @@ public sealed partial class IfcModel
                 if (Schema == IfcSchema.Ifc2x3)
                     w.Add("IFCRELASSIGNSTASKS",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(taskId)}),$,{StepWriter.Ref(wsId)},{timeRef}");
-                else
-                    scheduleTaskIds.Add(taskId);
 
                 // Assign elements via IFCRELASSIGNSTOPROCESS
                 var assignedElemIds = new List<int>();
@@ -1192,8 +1193,12 @@ public sealed partial class IfcModel
                 }
             }
 
-            if (scheduleTaskIds.Count > 0)
+            // IFC4 declares the root tasks in the project and assigns them to the schedule
+            var scheduleTaskIds = ws.RootTasks.Select(task => taskEntityMap[task]).Distinct().ToList();
+            if (Schema == IfcSchema.Ifc4 && scheduleTaskIds.Count > 0)
             {
+                w.Add("IFCRELDECLARES",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))}");
                 w.Add("IFCRELASSIGNSTOCONTROL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))},$,{StepWriter.Ref(wsId)}");
             }
@@ -1265,14 +1270,25 @@ public sealed partial class IfcModel
 
         // 5D Cost Schedules & Cost Items (IFCCOSTSCHEDULE, IFCCOSTITEM, IFCCOSTVALUE, IFCRELASSIGNSTOCONTROL, IFCRELNESTS)
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
+        int? costKilogramId = null;
+        int? costSecondId = null;
         foreach (var cs in CostSchedules)
         {
             string csGuid = cs.GlobalId ?? IfcGuid.NewGuid();
             string csTypeEnum = $".{cs.ScheduleType.ToString().ToUpperInvariant()}.";
             int csId = (Schema == IfcSchema.Ifc4)
-                ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs.ScheduleType)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
-                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc2x3CostScheduleObjectType(cs, IsMonetaryUnit(cs.Currency))},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
+                ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
+                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc2x3CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
+            // IFC4 has a project monetary unit, but no currency attribute on the schedule itself.
+            if (Schema == IfcSchema.Ifc4 && !string.IsNullOrWhiteSpace(cs.Currency) && !cs.Currency.Equals(projectCurrency, StringComparison.Ordinal))
+            {
+                int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(cs.Currency)}),$");
+                int set = w.Add("IFCPROPERTYSET",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(CostSchedulePropertySetName)},$,({StepWriter.Ref(property)})");
+                w.Add("IFCRELDEFINESBYPROPERTIES",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(csId)}),{StepWriter.Ref(set)}");
+            }
             var csItemIds = new List<int>();
             var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
 
@@ -1286,7 +1302,9 @@ public sealed partial class IfcModel
                 // other values; otherwise the values are totals, as the model's, and the quantity and rate are defined
                 // on the item.
                 bool ifc4 = Schema == IfcSchema.Ifc4;
-                bool rateTimesQuantity = item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
+                bool aggregate = ifc4 && item.SubCostItems.Count > 0;
+                string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
+                bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
                 const string costValueType = "IFCCOSTVALUE";
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
                 string Money(double amount, string? currency) =>
@@ -1302,16 +1320,21 @@ public sealed partial class IfcModel
                     _ => "$",
                 };
                 var appliedValIds = new List<int>();
-                foreach (var cv in item.CostValues)
+                if (ifc4 && (aggregate || item.HasIfc4WildcardRollup))
+                    appliedValIds.Add(w.Add("IFCCOSTVALUE", "$,$,$,$,$,$,'*',$,$,$"));
+                if (!aggregate)
                 {
-                    string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
-                    appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},$,$,$,{category}{costValueTail}"));
+                    foreach (var cv in item.CostValues)
+                    {
+                        string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
+                        appliedValIds.Add(w.Add(costValueType,
+                            $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},$,$,$,{category}{costValueTail}"));
+                    }
                 }
                 if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity))
                 {
                     appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, cs.Currency)},{RateBasis(item.UnitBasis)},$,$,'UnitRate'{costValueTail}"));
+                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, rateCurrency)},{RateBasis(item.UnitBasis)},$,$,'UnitRate'{costValueTail}"));
                 }
 
                 // Quantities (IFCQUANTITY*)
@@ -1324,12 +1347,20 @@ public sealed partial class IfcModel
                         "m2" or "sqm" => "IFCQUANTITYAREA",
                         "m3" or "cum" => "IFCQUANTITYVOLUME",
                         "m" or "lm" => "IFCQUANTITYLENGTH",
+                        "kg" when ifc4 => "IFCQUANTITYWEIGHT",
+                        "s" when ifc4 => "IFCQUANTITYTIME",
                         _ => "IFCQUANTITYCOUNT"
                     };
-                    string unit = qtyType == "IFCQUANTITYLENGTH"
-                        ? StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)) : "$";
+                    string unit = qtyType switch
+                    {
+                        "IFCQUANTITYLENGTH" => StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)),
+                        "IFCQUANTITYWEIGHT" => StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM.")),
+                        "IFCQUANTITYTIME" => StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")),
+                        _ => "$",
+                    };
                     string formula = ifc4 ? ",$" : "";
-                    int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(item.UnitBasis)},{unit},{StepWriter.Real(item.Quantity.Value)}{formula}");
+                    string quantity = ifc4 ? StepWriter.RealRoundTrip(item.Quantity.Value) : StepWriter.Real(item.Quantity.Value);
+                    int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(item.UnitBasis)},{unit},{quantity}{formula}");
                     if (!ifc4 || rateTimesQuantity) qtyValIds.Add(qId);
                     else definedQuantityId = qId;
                 }
@@ -1355,7 +1386,7 @@ public sealed partial class IfcModel
                 {
                     var rateProps = new List<int>
                     {
-                        w.Add("IFCPROPERTYSINGLEVALUE", $"'UnitRate',$,IFCMONETARYMEASURE({StepWriter.RealRoundTrip(item.UnitRate.Value)}),{(string.IsNullOrWhiteSpace(cs.Currency) ? "$" : StepWriter.Ref(MonetaryUnit(cs.Currency)))}"),
+                        w.Add("IFCPROPERTYSINGLEVALUE", $"'UnitRate',$,IFCMONETARYMEASURE({StepWriter.RealRoundTrip(item.UnitRate.Value)}),{(string.IsNullOrWhiteSpace(rateCurrency) ? "$" : StepWriter.Ref(MonetaryUnit(rateCurrency)))}"),
                     };
                     if (item.UnitBasis is not null) rateProps.Add(w.Add("IFCPROPERTYSINGLEVALUE", $"'UnitBasis',$,IFCLABEL({StepWriter.Str(item.UnitBasis)}),$"));
                     int psetId = w.Add("IFCPROPERTYSET",
@@ -2324,7 +2355,7 @@ public sealed partial class IfcModel
 
             if (model.Schema == IfcSchema.Ifc4 && ciEnt.Arguments.Count == 9)
             {
-                ReadIfc4CostItemValues(step, ciEnt, ci, projectCurrency, costWarnings);
+                ReadIfc4CostItemValues(step, ciEnt, ci, assignment, projectCurrency, costWarnings);
                 costItemMap[ciEnt.Id] = ci;
                 continue;
             }
@@ -2344,8 +2375,9 @@ public sealed partial class IfcModel
 
             costItemMap[ciEnt.Id] = ci;
         }
-        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostItemProperties(step, costItemMap, costWarnings);
+        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostItemProperties(step, costItemMap, projectCurrency, costWarnings);
 
+        var costScheduleMap = new Dictionary<int, Model.Cost.IfcCostSchedule>();
         foreach (var csEnt in step.IndexedOfType("IFCCOSTSCHEDULE"))
         {
             string csGuid = csEnt.GetString(0) ?? IfcGuid.NewGuid();
@@ -2353,32 +2385,36 @@ public sealed partial class IfcModel
             string? csDesc = csEnt.GetString(3);
             // ObjectType names a user-defined schedule type; earlier IfcIO exports wrote the currency there
             string? objectType = csEnt.GetString(4);
-            var namedType = Enum.GetValues<Model.Cost.IfcCostScheduleType>()
-                .Where(t => t.ToString().Equals(objectType, StringComparison.OrdinalIgnoreCase))
-                .Select(t => (Model.Cost.IfcCostScheduleType?)t).FirstOrDefault();
-            string? csCurrency = ProjectCurrency(step, assignment) ?? (namedType is null ? objectType : null);
-            var cs = new Model.Cost.IfcCostSchedule(csName, string.IsNullOrWhiteSpace(csCurrency) ? "USD" : csCurrency)
+            // IFC2X3 has 13 attributes, and gives a schedule that is not of a user-defined type its currency there
+            bool thirteen = csEnt.Arguments.Count >= 13;
+            bool legacy = thirteen && model.Schema != IfcSchema.Ifc2x3;
+            bool userDefined = string.Equals(csEnt.GetRaw(thirteen ? 12 : 6)?.Trim(), ".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
+            bool currencyInObjectType = legacy || model.Schema == IfcSchema.Ifc2x3 && !userDefined;
+            string csCurrency = currencyInObjectType && !string.IsNullOrWhiteSpace(objectType) ? objectType : projectCurrency;
+            var cs = new Model.Cost.IfcCostSchedule(csName, csCurrency)
             {
                 GlobalId = csGuid,
-                Description = csDesc
+                Description = csDesc,
+                ObjectType = currencyInObjectType ? null : objectType,
+                Status = csEnt.GetString(thirteen ? 8 : 7),
             };
-            // IFC4 has Status and UpdateDate at 7 and 9; IFC2X3, and earlier IfcIO exports of IFC4, at 8 and 10
-            bool thirteen = csEnt.Arguments.Count == 13;
-            cs.Status = csEnt.GetString(thirteen ? 8 : 7);
-            if (ReadScheduleDate(step, csEnt, thirteen ? 10 : 9) is { } updated) cs.UpdateDate = updated;
+            if (ReadScheduleDate(step, csEnt, thirteen ? 10 : 9) is { } updateDate) cs.UpdateDate = updateDate;
 
-            string? typeRaw = csEnt.GetRaw(12) ?? csEnt.GetRaw(6);
+            string? typeRaw = csEnt.GetRaw(thirteen ? 12 : 6);
             if (!string.IsNullOrWhiteSpace(typeRaw))
             {
                 string cleanType = typeRaw.Trim('.').Replace("_", "");
                 if (Enum.TryParse<Model.Cost.IfcCostScheduleType>(cleanType, true, out var parsedType) && Enum.IsDefined(parsedType))
                 {
-                    cs.ScheduleType = parsedType == Model.Cost.IfcCostScheduleType.UserDefined && namedType is { } named ? named : parsedType;
+                    cs.ScheduleType = parsedType == Model.Cost.IfcCostScheduleType.UserDefined && !legacy
+                        ? LegacyNamedCostScheduleType(objectType) ?? parsedType : parsedType;
                 }
             }
 
             model.CostSchedules.Add(cs);
+            if (!legacy) costScheduleMap.Add(csEnt.Id, cs);
         }
+        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostScheduleCurrencies(step, costScheduleMap);
 
         // Connect sub-items via IFCRELNESTS, or IFCRELNESTING as earlier IfcIO exports wrote it. The breakdown is a tree:
         // an item nested a second time, or under one of its own sub-items, keeps its first place.
@@ -2464,7 +2500,7 @@ public sealed partial class IfcModel
         }
 
         foreach (var (itemId, pending) in pendingCosts)
-            ReadCostItemValues(step, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), projectCurrency, costWarnings);
+            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), projectCurrency, costWarnings);
 
         // 10. Parse Materials & Composite Systems (IFCMATERIAL, IFCMATERIALLAYER, IFCMATERIALLAYERSET, IFCMATERIALLAYERSETUSAGE)
         var materialMap = new Dictionary<int, IfcMaterial>();
@@ -4022,7 +4058,7 @@ public sealed partial class IfcModel
     private static double? PositiveUnitFactor(StepFile step, StepEntity? unit, string unitType) =>
         ParseUnitFactor(step, unit, unitType, 0) is double value && double.IsFinite(value) && value > 0 ? value : null;
 
-    /// <summary>Factor of a named unit relative to its SI base unit.</summary>
+    /// <summary>Factor of a named unit relative to metres, square/cubic metres, kilograms, seconds or radians.</summary>
     private static double? ParseUnitFactor(StepFile step, StepEntity? unit, string unitType, int depth)
     {
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
@@ -4030,14 +4066,18 @@ public sealed partial class IfcModel
 
         if (unit.Type.Equals("IFCSIUNIT", StringComparison.OrdinalIgnoreCase))
         {
-            string baseUnit = unitType switch
+            string? baseUnit = unitType switch
             {
                 ".LENGTHUNIT." => ".METRE.",
+                ".AREAUNIT." => ".SQUARE_METRE.",
+                ".VOLUMEUNIT." => ".CUBIC_METRE.",
+                ".MASSUNIT." => ".GRAM.",
                 ".TIMEUNIT." => ".SECOND.",
-                _ => ".RADIAN.",
+                ".PLANEANGLEUNIT." => ".RADIAN.",
+                _ => null,
             };
-            if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-            return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
+            if (baseUnit is null || !string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
+            double? prefix = unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
             {
                 null => 1.0,
                 "EXA" => 1e18,
@@ -4057,6 +4097,13 @@ public sealed partial class IfcModel
                 "FEMTO" => 1e-15,
                 "ATTO" => 1e-18,
                 _ => null,
+            };
+            return unitType switch
+            {
+                ".AREAUNIT." => prefix * prefix,
+                ".VOLUMEUNIT." => prefix * prefix * prefix,
+                ".MASSUNIT." => prefix * 0.001,
+                _ => prefix,
             };
         }
 

@@ -15,7 +15,10 @@ public enum IfcCostScheduleType
     Valuation,
     Pricing,
     UserDefined,
-    NotDefined
+    NotDefined,
+    ScheduleOfRates,
+    PricedBillOfQuantities,
+    UnpricedBillOfQuantities,
 }
 
 /// <summary>
@@ -65,6 +68,9 @@ public sealed class IfcCostItem
     /// <summary>Unit rate per quantity unit (e.g. $150 per m3 of concrete).</summary>
     public double? UnitRate { get; set; }
 
+    /// <summary>Explicit currency of the unit rate, or null to use the owning schedule's currency.</summary>
+    public string? UnitRateCurrency { get; set; }
+
     /// <summary>Total quantified volume, area, length, or count.</summary>
     public double? Quantity { get; set; }
 
@@ -73,6 +79,9 @@ public sealed class IfcCostItem
 
     /// <summary>Discrete applied values and cost components (Labor, Material, etc.).</summary>
     public List<IfcCostValue> CostValues { get; } = [];
+
+    // A wildcard roll-up has no amount, even when the item temporarily has no children.
+    internal bool HasIfc4WildcardRollup { get; set; }
 
     /// <summary>Hierarchical sub-cost items subordinate to this cost node.</summary>
     public List<IfcCostItem> SubCostItems { get; } = [];
@@ -165,6 +174,8 @@ public sealed class IfcCostSchedule
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public IfcCostScheduleType ScheduleType { get; set; } = IfcCostScheduleType.CostPlan;
+    /// <summary>IFC4 object type label, which also names a user-defined schedule classification.</summary>
+    public string? ObjectType { get; set; }
     public string? Status { get; set; }
     public string Currency { get; set; } = "USD";
     public DateTime UpdateDate { get; set; } = DateTime.UtcNow;

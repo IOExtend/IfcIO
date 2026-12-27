@@ -417,4 +417,39 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Contains(model.SaveWarnings, w => w.Contains("without a duration", StringComparison.Ordinal));
         Assert.Equal(TimeSpan.FromHours(2), Assert.Single(Open(text).WorkSchedules[0].RootTasks[0].Successors).TimeLag);
     }
+
+    [Fact]
+    public void SaveOpenSave_KeepTheCurrencyAndTypeNameOfEachSchedule()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc2x3);
+        model.AddCostSchedule("Europe", "EUR", IfcCostScheduleType.Estimate).AddCostItem("Concrete").AddCostValue(40, "EUR");
+        model.AddCostSchedule("America", "USD", IfcCostScheduleType.Budget).AddCostItem("Labour").AddCostValue(30, "USD");
+        model.AddCostSchedule("Review", "EUR", IfcCostScheduleType.UserDefined).ObjectType = "Tender review";
+
+        var reopened = Open(Open(model.ToStepString()).ToStepString());
+        Assert.Equal(["EUR", "USD", "EUR"], reopened.CostSchedules.Select(c => c.Currency));
+        Assert.Equal(["Labour"], reopened.CostSchedules[1].RootCostItems.Select(i => i.Name));
+        Assert.Equal((IfcCostScheduleType.UserDefined, "Tender review"), (reopened.CostSchedules[2].ScheduleType, reopened.CostSchedules[2].ObjectType));
+    }
+
+    [Fact]
+    public void Open_PricesAUnitRateByTheQuantityInTheUnitOfItsBasis()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('UnitRate','m',IFCMONETARYMEASURE(100.),#31,$,$,'UnitRate',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.),#4);
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            #34=IFCQUANTITYLENGTH('Length',$,$,5000.);
+            #35=IFCELEMENTQUANTITY('0000000000000000000035',$,'Quantity',$,$,(#34));
+            #36=IFCRELDEFINESBYPROPERTIES('0000000000000000000036',$,$,$,(#21),#35);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal((100.0, 5.0, "m"), (item.UnitRate!.Value, item.Quantity!.Value, item.UnitBasis));
+        Assert.Equal(500, item.TotalCost, 9);
+        Assert.Empty(model.CostImportWarnings);
+    }
 }

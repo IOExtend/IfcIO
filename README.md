@@ -135,6 +135,14 @@ model.Save("Building_4D_5D.ifc");
 
 See the [public API](docs/public-api.md) for the supported surface and [getting started guide](docs/getting-started.md) for detailed workflows.
 
+IFC4 cost items with children are written as wildcard roll-ups. The parent's own amounts are not billed or
+written as cost values; its informational quantity and unit rate can still be read back. Leaf rates with a
+unit basis use the explicit quantity unit, or the project unit when no override is given. The importer
+reports costs it cannot convert and sums or differences of incompatible currencies in `CostImportWarnings`.
+It does not perform currency exchange. IFC4 has no schedule currency field: IfcIO uses the project monetary
+unit by default and stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Explicit unit-rate
+currencies are preserved independently of the schedule default.
+
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 
 ## Documentation

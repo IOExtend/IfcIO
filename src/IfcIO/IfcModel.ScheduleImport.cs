@@ -299,8 +299,22 @@ public sealed partial class IfcModel
         date.HasValue ? StepWriter.Str(Ifc4DateTime(date.Value)) : "$";
 
     // A user-defined schedule names its type in ObjectType, as IFC4 requires
-    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostScheduleType type) =>
-        Ifc4CostScheduleType(type) == ".USERDEFINED." ? StepWriter.Str(type.ToString().ToUpperInvariant()) : "$";
+    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule)
+    {
+        string? label = LegacyNamedCostScheduleType(schedule.ScheduleType.ToString()) is not null
+            ? schedule.ScheduleType.ToString().ToUpperInvariant() : schedule.ObjectType;
+        if (string.IsNullOrWhiteSpace(label) && Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED.")
+            label = "USERDEFINED";
+        return StepWriter.Str(label);
+    }
+
+    private static Model.Cost.IfcCostScheduleType? LegacyNamedCostScheduleType(string? objectType) => objectType?.ToUpperInvariant() switch
+    {
+        "ACTUAL" => Model.Cost.IfcCostScheduleType.Actual,
+        "VALUATION" => Model.Cost.IfcCostScheduleType.Valuation,
+        "PRICING" => Model.Cost.IfcCostScheduleType.Pricing,
+        _ => null,
+    };
 
     // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
     private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch
@@ -309,6 +323,9 @@ public sealed partial class IfcModel
         Model.Cost.IfcCostScheduleType.CostPlan => ".COSTPLAN.",
         Model.Cost.IfcCostScheduleType.Estimate => ".ESTIMATE.",
         Model.Cost.IfcCostScheduleType.Tender => ".TENDER.",
+        Model.Cost.IfcCostScheduleType.ScheduleOfRates => ".SCHEDULEOFRATES.",
+        Model.Cost.IfcCostScheduleType.PricedBillOfQuantities => ".PRICEDBILLOFQUANTITIES.",
+        Model.Cost.IfcCostScheduleType.UnpricedBillOfQuantities => ".UNPRICEDBILLOFQUANTITIES.",
         Model.Cost.IfcCostScheduleType.NotDefined => ".NOTDEFINED.",
         _ => ".USERDEFINED.",
     };
@@ -318,7 +335,7 @@ public sealed partial class IfcModel
     /// another value with a unit basis is a rate too, priced for the item's quantity; any other value is a total.
     /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
     /// is, with a warning.</summary>
-    private static void ReadCostItemValues(StepFile step, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
+    private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
         List<StepEntity> quantities, string currency, List<string> warnings)
     {
         var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate)>();
@@ -357,16 +374,36 @@ public sealed partial class IfcModel
             if (used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d)) is { } label) item.UnitBasis = label;
         }
 
+        CostQuantityUnits? quantityUnits = null;
         foreach (var (value, amount, valueCurrency, isRate) in read)
         {
+            // A basis measure prices the quantity converted to the basis's unit, as in IFC4
+            double rate = amount;
+            double? total = isRate && item.Quantity is double quantity ? amount * quantity : null;
+            if (used is not null && step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" })
+            {
+                quantityUnits ??= ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
+                if (!TryExtendCostRate(step, value, amount, quantityUnits.Value, out double extended, out double? perUnit, out string? problem))
+                {
+                    warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
+                    continue;
+                }
+                total = extended;
+                if (perUnit is double converted && quantityUnits.Value.CanonicalTotal is double canonical)
+                {
+                    rate = converted;
+                    if (IsUnitRateValue(value)) (item.Quantity, item.UnitBasis) = (canonical, quantityUnits.Value.CanonicalLabel);
+                }
+            }
             if (IsUnitRateValue(value))
             {
-                item.UnitRate = amount;
-                if (value.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+                item.UnitRate = rate;
+                item.UnitRateCurrency = valueCurrency;
+                if (value.GetRef(3) is null && value.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
             }
             else
             {
-                item.AddCostValue(isRate && item.Quantity is double quantity ? amount * quantity : amount, valueCurrency, value.GetString(6), value.GetString(0));
+                item.AddCostValue(total ?? amount, valueCurrency, value.GetString(6), value.GetString(0));
             }
         }
     }
@@ -400,11 +437,10 @@ public sealed partial class IfcModel
         "SCR", "SEK", "SGD", "SKP", "THB", "TRL", "TTD", "TWD", "USD", "VEB", "VND", "XEU", "ZAR", "ZWD", "NOK",
     };
 
-    // ObjectType names a user-defined IFC2X3 schedule type; a currency that IfcCurrencyEnum lacks, which the file then
-    // has no monetary unit for, is kept there as earlier IfcIO versions wrote it
-    private static string Ifc2x3CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule, bool currencyIsUnit) =>
-        Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED." ? StepWriter.Str(schedule.ScheduleType.ToString().ToUpperInvariant())
-        : currencyIsUnit || string.IsNullOrWhiteSpace(schedule.Currency) ? "$" : StepWriter.Str(schedule.Currency);
+    // IFC2X3 has no other place for a schedule's currency than ObjectType, which a user-defined type takes for its name
+    private static string Ifc2x3CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule) =>
+        Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED." ? Ifc4CostScheduleObjectType(schedule)
+        : string.IsNullOrWhiteSpace(schedule.Currency) ? "$" : StepWriter.Str(schedule.Currency);
 
     // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
     // in work time, or one whose length cannot be told, has none, and the reason says why.

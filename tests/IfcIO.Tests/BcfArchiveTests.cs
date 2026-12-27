@@ -401,6 +401,8 @@ public class BcfArchiveTests
     [InlineData("<Version VersionId=\" 2.1 \" DetailedVersion=\"2.1\" />")]
     [InlineData("<Version />")]
     [InlineData("<Metadata VersionId=\"3.0\" />")]
+    [InlineData("<m:Version xmlns:m=\"urn:archive-metadata\" VersionId=\"3.0\" />")]
+    [InlineData("<Version xmlns=\"urn:archive-metadata\" VersionId=\"3.0\" />")]
     [InlineData("not xml")]
     [InlineData(null)]
     public void Open_ReadsVersion2AndArchivesThatNameNoVersion(string? versionXml)

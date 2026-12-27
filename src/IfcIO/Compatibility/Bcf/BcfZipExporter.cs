@@ -235,7 +235,7 @@ public static class BcfZipExporter
         {
             using var s = entry.Open();
             var root = XDocument.Load(s).Root;
-            if (root?.Name.LocalName != "Version") return;
+            if (root is null || root.Name != "Version") return; // the BCF element is in no namespace
             versionId = (string?)root.Attribute("VersionId");
         }
         catch (Exception ex) when (ex is XmlException or InvalidDataException)

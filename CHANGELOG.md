@@ -62,7 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
-- `BcfArchive.Open` and `BcfZipExporter.Read` refuse an archive whose `bcf.version` names a BCF version other than 2.0 or 2.1 with `NotSupportedException` instead of reading it as 2.1. A BCF 3.0 archive keeps its comments under the topic, so they were dropped without a word. An archive without `bcf.version`, or with one that declares no version (no `Version` element, or a member that cannot be read or decoded), is read as before (#33). BCF 2.0 archives are read as far as they match 2.1.
+- `BcfArchive.Open` and `BcfZipExporter.Read` refuse an archive whose `bcf.version` names a BCF version other than 2.0 or 2.1 with `NotSupportedException` instead of reading it as 2.1. A BCF 3.0 archive keeps its comments under the topic, so they were dropped without a word. An archive without `bcf.version`, or with one that declares no version (no unqualified `Version` root element, or a member that cannot be read or decoded), is read as before (#33). BCF 2.0 archives are read as far as they match 2.1.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
 - Keep whitespace-only text in BCF topic and comment fields under an `xml:space="preserve"` on the element or an ancestor, as the reader did before it loaded markup with whitespace preserved; ordinary whitespace-only text is still left out.

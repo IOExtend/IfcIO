@@ -149,7 +149,8 @@ currency cannot be written as a monetary unit.
 
 In IFC2x3 a native cost value without a unit basis is a flat amount, even if its name is `UnitRate` and the
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
-basis rather than substituting the calculated total.
+basis rather than substituting the calculated total. Applicability dates and conditions are kept on IFC2x3 saves
+but are not evaluated in totals; `CostImportWarnings` reports this.
 
 IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.

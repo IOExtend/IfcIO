@@ -459,7 +459,9 @@ public sealed partial class IfcModel
         var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
-            bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value);
+            bool nativeCostValue = value is { Type: "IFCCOSTVALUE", Arguments.Count: 8 };
+            bool qualified = nativeCostValue && (value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null);
+            bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value) && !qualified;
             var group = isRate ? GroupOf(kind) : null;
             double rate = amount;
             double total = amount;
@@ -543,6 +545,18 @@ public sealed partial class IfcModel
                     cost.UnitBasis = billed.Label;
                     cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total);
                 }
+                if (qualified)
+                {
+                    cost.Ifc2x3ApplicableDate = ReadIfc2x3CostDate(step, value.GetRef(4));
+                    cost.Ifc2x3FixedUntilDate = ReadIfc2x3CostDate(step, value.GetRef(5));
+                    cost.Ifc2x3Condition = value.GetString(7);
+                    warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"IFCCOSTITEM #{itemId}: the current totals do not evaluate the applicability dates or condition of cost value #{value.Id}."));
+                    if (value.GetRaw(4) is not null && cost.Ifc2x3ApplicableDate is null ||
+                        value.GetRaw(5) is not null && cost.Ifc2x3FixedUntilDate is null)
+                        warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"IFCCOSTITEM #{itemId}: a date of cost value #{value.Id} could not be retained."));
+                }
             }
         }
 
@@ -556,6 +570,41 @@ public sealed partial class IfcModel
                 unit.GetString(2) is { Length: > 0 } name)
                 item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
         }
+    }
+
+    private static Model.Cost.Ifc2x3CostDate? ReadIfc2x3CostDate(StepFile step, int? id)
+    {
+        static Model.Cost.Ifc2x3CostDate? Calendar(StepEntity? date) =>
+            date is { Type: "IFCCALENDARDATE", Arguments.Count: 3 } && Enumerable.Range(0, 3).All(i => date.GetInt(i).HasValue)
+                ? new(date.Type, date.Arguments.ToArray()) : null;
+
+        Model.Cost.Ifc2x3CostDate? LocalTime(StepEntity? time)
+        {
+            if (time is not { Type: "IFCLOCALTIME", Arguments.Count: 5 } || time.GetInt(0) is null ||
+                time.GetRaw(1) is not null && time.GetInt(1) is null || time.GetRaw(2) is not null && time.GetReal(2) is null ||
+                time.GetRaw(4) is not null && time.GetInt(4) is null)
+                return null;
+            Model.Cost.Ifc2x3CostDate? zone = null;
+            if (time.GetRaw(3) is not null)
+            {
+                if (step.Find(time.GetRef(3)) is not { Type: "IFCCOORDINATEDUNIVERSALTIMEOFFSET", Arguments.Count: 3 } offset ||
+                    offset.GetInt(0) is null || offset.GetRaw(1) is not null && offset.GetInt(1) is null ||
+                    offset.GetRaw(2)?.ToUpperInvariant() is not (".AHEAD." or ".BEHIND."))
+                    return null;
+                zone = new(offset.Type, offset.Arguments.ToArray());
+            }
+            return new(time.Type, time.Arguments.ToArray(), TimeOrZone: zone);
+        }
+
+        var entity = step.Find(id);
+        return entity?.Type switch
+        {
+            "IFCCALENDARDATE" => Calendar(entity),
+            "IFCLOCALTIME" => LocalTime(entity),
+            "IFCDATEANDTIME" when Calendar(step.Find(entity.GetRef(0))) is { } day &&
+                LocalTime(step.Find(entity.GetRef(1))) is { } time => new(entity.Type, [], day, time),
+            _ => null,
+        };
     }
 
     // Two IFC2X3 schedule time controls give the same time when all but their GlobalId are the same
@@ -632,6 +681,18 @@ public sealed partial class IfcModel
         private int _utc;
 
         public string Ref(DateTime? date) => date.HasValue ? StepWriter.Ref(Add(date.Value)) : "$";
+
+        public string CostDateRef(Model.Cost.Ifc2x3CostDate? date)
+        {
+            if (date is null) return "$";
+            string args = date.Type switch
+            {
+                "IFCDATEANDTIME" => $"{CostDateRef(date.Date)},{CostDateRef(date.TimeOrZone)}",
+                "IFCLOCALTIME" => $"{date.Arguments[0]},{date.Arguments[1]},{date.Arguments[2]},{CostDateRef(date.TimeOrZone)},{date.Arguments[4]}",
+                _ => string.Join(',', date.Arguments),
+            };
+            return StepWriter.Ref(writer.Add(date.Type, args));
+        }
 
         private int Add(DateTime date)
         {

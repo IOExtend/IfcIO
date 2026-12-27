@@ -53,6 +53,9 @@ public sealed class IfcCostValue
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
     internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended)? Ifc2x3BilledBasis { get; set; }
+    internal Ifc2x3CostDate? Ifc2x3ApplicableDate { get; set; }
+    internal Ifc2x3CostDate? Ifc2x3FixedUntilDate { get; set; }
+    internal string? Ifc2x3Condition { get; set; }
 
     public IfcCostValue() { }
 
@@ -64,6 +67,9 @@ public sealed class IfcCostValue
         Name = name;
     }
 }
+
+// An IFC2X3 date select, including its original precision and time-zone attributes.
+internal sealed record Ifc2x3CostDate(string Type, string[] Arguments, Ifc2x3CostDate? Date = null, Ifc2x3CostDate? TimeOrZone = null);
 
 /// <summary>
 /// An individual cost line item or cost breakdown structure node within a cost schedule.

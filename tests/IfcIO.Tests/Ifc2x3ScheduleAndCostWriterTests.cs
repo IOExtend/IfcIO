@@ -1048,6 +1048,37 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal((10d, 3d, 30d), (item.UnitRate, item.Quantity, item.TotalCost));
     }
 
+    [Fact]
+    public void SaveAndOpen_KeepTheDatesAndConditionOfAnIfc2x3Charge()
+    {
+        var model = Open(File(CostSchedule + """
+            #7=IFCCALENDARDATE(2,4,2050);
+            #8=IFCCALENDARDATE(3,4,2050);
+            #9=IFCCOORDINATEDUNIVERSALTIMEOFFSET(5,30,.AHEAD.);
+            #10=IFCLOCALTIME(10,30,0.125,#9,$);
+            #11=IFCDATEANDTIME(#8,#10);
+            #30=IFCCOSTVALUE('Shutdown fee',$,IFCMONETARYMEASURE(40.),$,#7,#11,'Fee','During shutdown');
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            """));
+        foreach (var version in new[] { model, Open(model.ToStepString()) })
+        {
+            Assert.Equal(40d, Assert.Single(version.CostSchedules).GetTotalCost());
+            Assert.Contains(version.CostImportWarnings, warning => warning.Contains("applicability", StringComparison.Ordinal));
+            var step = Step(version.ToStepString());
+            var cost = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal("During shutdown", cost.GetString(7));
+            var applicable = Assert.IsType<StepEntity>(step.Find(cost.GetRef(4)));
+            Assert.Equal("IFCCALENDARDATE", applicable.Type);
+            Assert.Equal(["2", "4", "2050"], applicable.Arguments);
+            var fixedUntil = Assert.IsType<StepEntity>(step.Find(cost.GetRef(5)));
+            Assert.Equal("IFCDATEANDTIME", fixedUntil.Type);
+            Assert.Equal(["3", "4", "2050"], step.Find(fixedUntil.GetRef(0))!.Arguments);
+            var time = Assert.IsType<StepEntity>(step.Find(fixedUntil.GetRef(1)));
+            Assert.Equal((10, 30, 0.125), (time.GetInt(0), time.GetInt(1), time.GetReal(2)));
+            Assert.Equal(["5", "30", ".AHEAD."], step.Find(time.GetRef(3))!.Arguments);
+        }
+    }
+
     [Theory]
     [InlineData(".T.")]
     [InlineData(".F.")]

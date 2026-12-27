@@ -1432,8 +1432,11 @@ public sealed partial class IfcModel
                             amount = source.Amount;
                             basis = source.ContextCount ? ContextCountBasis(source.Quantity, ContextCountUnit(source.Label)) : Basis(source.Label, source.Quantity);
                         }
+                        string applicable = ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : dates.CostDateRef(cv.Ifc2x3ApplicableDate);
+                        string fixedUntil = ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : dates.CostDateRef(cv.Ifc2x3FixedUntilDate);
+                        string tail = ifc4 ? costValueTail : $",{StepWriter.Str(cv.Ifc2x3Condition)}";
                         appliedValIds.Add(w.Add(costValueType,
-                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category}{costValueTail}"));
+                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{applicable},{fixedUntil},{category}{tail}"));
                     }
                 }
                 // IFC2X3 bills every associated value, so it gives the rate as one only where the model bills it, or

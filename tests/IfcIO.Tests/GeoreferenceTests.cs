@@ -147,7 +147,9 @@ public class GeoreferenceTests
         var file = Read(step);
         var crs = file.OfType("IFCPROJECTEDCRS").Single();
         // A plan context with its own conversion, listed first in the file
-        step = step.Replace("DATA;\n", $"DATA;\n#9001=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Plan',2,1.E-05,$,$);\n#9002=IFCMAPCONVERSION(#9001,#{crs.Id},1.,2.,3.,$,$,$);\n", StringComparison.Ordinal);
+        // The writer ends lines with Environment.NewLine
+        int data = step.IndexOf("DATA;", StringComparison.Ordinal) + "DATA;".Length;
+        step = step.Insert(data, $"\n#9001=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Plan',2,1.E-05,$,$);\n#9002=IFCMAPCONVERSION(#9001,#{crs.Id},1.,2.,3.,$,$,$);");
         Assert.Contains("#9002=IFCMAPCONVERSION", step, StringComparison.Ordinal);
         Assert.Equal(458000.125, Open(step).MapConversion!.Eastings);
     }

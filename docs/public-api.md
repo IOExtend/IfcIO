@@ -135,7 +135,7 @@ outer and inner walls are connected to the corresponding scaled edges. Circular 
 
 `IfcRevolvedAreaSolidTapered` (IFC4 and later) supports partial positive turns with rectangular AREA
 profiles that share the same orientation and remain strictly on one side of a coplanar rotation axis.
-The matching corners are interpolated in cylindrical coordinates over 24 angular intervals, capped,
+The matching corners are interpolated in cylindrical coordinates over 24 angular intervals (refined up to 6144 if needed to certify non-crossing sections and keep volume within 1%), capped,
 and placed in the model; the writable IFC4 round trip saves the mesh, not the original parametric solid.
 Other profile types, axis-touching profiles and full turns are diagnosed rather than approximated.
 

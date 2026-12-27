@@ -224,6 +224,32 @@ public class PropertyTypeRoundTripTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_UsesOnlyAnExplicitMeasureUnitWhenTheProjectDefaultIsAmbiguous(IfcSchema schema, bool metreFirst)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        string AddSecondProjectLengthUnit(string step)
+        {
+            using var reader = new StringReader(step);
+            var assignment = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT"));
+            string units = assignment.RawArgs;
+            string ambiguous = metreFirst ? "(#9999," + units[1..] : units[..^1] + ",#9999)";
+            return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), "#9999=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n")
+                .Replace($"IFCUNITASSIGNMENT({units})", $"IFCUNITASSIGNMENT({ambiguous})", StringComparison.Ordinal);
+        }
+
+        var implicitSource = Opened(nominal, schema, edit: AddSecondProjectLengthUnit);
+        Assert.Contains(",$,IFCTEXT('3.5'),$);", implicitSource.ToStepString(), StringComparison.Ordinal);
+
+        var explicitSource = Opened(nominal, schema, edit: step => AddSecondProjectLengthUnit(step)
+            .Replace($",{nominal},$);", $",{nominal},#9999);", StringComparison.Ordinal));
+        Assert.Equal(3.5, ReadLengthInMetres(explicitSource.ToStepString()), 12);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_KeepsPhysicalLengthFromACentimetreProject(IfcSchema schema)

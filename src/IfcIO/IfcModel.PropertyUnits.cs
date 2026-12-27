@@ -33,6 +33,21 @@ public sealed partial class IfcModel
         };
     }
 
+    private static PropertyDecimal? ReadProjectPropertyUnitFactor(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
+    {
+        if (assignment is null) return null;
+        StepEntity? match = null;
+        foreach (int id in assignment.GetRefList(0))
+        {
+            if (step.Find(id) is not { } unit || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
+                continue;
+            // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
+            if (match is not null) return null;
+            match = unit;
+        }
+        return ReadPropertyUnitFactor(step, match, unitType, schema);
+    }
+
     private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema, int depth = 0)
     {
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)) return null;

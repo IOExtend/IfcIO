@@ -1813,7 +1813,7 @@ public sealed partial class IfcModel
 
         // 5. Parse Property Sets and Quantity Sets
         var projectPropertyUnits = PropertyUnitTypes
-            .ToDictionary(type => type, type => ReadPropertyUnitFactor(step, FindProjectUnit(step, projectAssignment, type), type, schema));
+            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, projectAssignment, type, schema));
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {

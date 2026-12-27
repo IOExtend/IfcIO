@@ -137,16 +137,21 @@ See the [public API](docs/public-api.md) for the supported surface and [getting 
 
 New IFC4 cost items with children are written as wildcard roll-ups; their local amounts are informational.
 Imported cost items preserve their individual roll-up categories, direct quantity multipliers, and billed
-local amounts. Rates use the explicit quantity unit, or the project unit when no override is given. Count-based
+local amounts. Roll-ups use the nested subtotal and warn if a cached amount disagrees. Rates use the explicit
+quantity unit, or the project unit when no override is given. Count-based
 catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
+Quantities in a shared named context-dependent unit retain that unit and their quantity kind; saving refuses
+quantities whose declared units can neither be converted nor preserved.
+Dates and conditions on applied values are retained when saving IFC4; reported totals do not evaluate those
+restrictions and the importer warns when they are present.
 IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
 schedule default. Neither IFC2x3 nor IFC4 has a schedule currency field: IfcIO uses the project monetary unit
 by default and stores schedule currency overrides in `IfcIO_CostSchedule.Currency`, leaving `ObjectType` for the
 schedule's label. Older IfcIO exports stored currency as text; IFC2x3 saves warn in `SaveWarnings` when that
 currency cannot be written as a monetary unit.
-An IFC2x3 save refuses a shared cost item's rate if it has no explicit `UnitRateCurrency` and the owning
+A save in either schema refuses a shared cost item's rate if it has no explicit `UnitRateCurrency` and the owning
 schedules have different default currencies. Set the rate currency explicitly if it should be the same in both.
 
 In IFC2x3 a native cost value without a unit basis is a flat amount, even if its name is `UnitRate` and the
@@ -156,7 +161,8 @@ by the quantity and its rate, and rates whose extended amount is finite even if 
 Applicability dates and conditions are kept on IFC2x3 saves
 but are not evaluated in totals; `CostImportWarnings` reports this.
 
-IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
+IFC4 task times retain their working or elapsed duration type. Saving rejects invalid explicit duration strings;
+a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
 On import, schedule time measures in an unconvertible project unit are omitted and reported in

@@ -14,7 +14,7 @@ public sealed partial class IfcModel
     /// <summary>Reads the cost values and quantities that an IFC4 cost item lists. With quantities, IFC4 defines
     /// the values as unit costs multiplied by the total quantity; without, as totals. The item gets the same total.</summary>
     private static void ReadIfc4CostItemValues(StepFile step, StepEntity entity, IfcCostItem item, StepEntity? assignment,
-        string currency, List<string> warnings)
+        string currency, List<CachedCostRollup> cachedRollups, List<string> warnings)
     {
         // IFC4 bills an item's own values, and its sub-items only through a roll-up value
         item.Ifc4BillsOwnValues = true;
@@ -23,6 +23,8 @@ public sealed partial class IfcModel
         var quantityUnits = !mixed && quantityIds.Count > 0 ? ReadCostQuantityUnits(step, assignment, quantityIds) : default;
         item.Quantity = quantityUnits.CanonicalTotal ?? rawQuantity;
         if (quantityUnits.CanonicalTotal.HasValue) item.UnitBasis = quantityUnits.CanonicalLabel;
+        else if (rawQuantity.HasValue && quantityUnits.HasUnit)
+            ReadUnconvertedCostQuantity(step, entity, item, quantityIds, quantityUnits, warnings);
         if (mixed)
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{entity.Id}: quantities of different kinds are summed for values without a unit basis."));
 
@@ -30,11 +32,14 @@ public sealed partial class IfcModel
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
-            // A value with a category and nothing else rolls up the sub-items: all of them for *, else that category
-            if (value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(2) is null && value.GetRaw(3) is null &&
+            // On a parent, a category rolls up the sub-items even if the exporter stored a cached amount.
+            if (item.SubCostItems.Count > 0 && value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(3) is null &&
                 value.GetRaw(8) is null && value.GetRaw(9) is null)
             {
-                item.Ifc4Rollups.Add((value.GetString(0), value.GetString(1), rollup));
+                item.Ifc4Rollups.Add((value.GetString(0), value.GetString(1), rollup, value.GetString(4), value.GetString(5), value.GetString(7)));
+                ReportCostValueQualifications(entity, value, warnings);
+                if (value.GetRaw(2) is not null)
+                    cachedRollups.Add(new(entity.Id, value, rollup));
                 continue;
             }
             if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string? valueCurrency, out string? problem) &&
@@ -67,10 +72,11 @@ public sealed partial class IfcModel
             item.Ifc4DirectRollupQuantity = (direct, normalized);
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
-        // A value limited to dates stays a value, which keeps them
-        static bool Dated(StepEntity value) => value.GetRaw(4) is not null || value.GetRaw(5) is not null;
+        // Qualified values stay values so their restrictions can be written back.
+        static bool Qualified(StepEntity value) =>
+            value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null;
         if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity) &&
-            !Dated(values[0].Entity))
+            !Qualified(values[0].Entity))
         {
             item.UnitRate = unitRate;
             item.Ifc4RateBilled = true;
@@ -79,7 +85,7 @@ public sealed partial class IfcModel
             return;
         }
         // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
-        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Dated(values[0].Entity) &&
+        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Qualified(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
@@ -92,12 +98,39 @@ public sealed partial class IfcModel
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
             if (basis is { } kept)
                 (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
-            // The model has no dates for a value, so the total counts it whenever it applies; the dates are kept for saving
-            (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate) = (value.GetString(4), value.GetString(5));
-            if (Dated(value))
-                warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} applies only between dates, which the total does not take into account; the dates are kept for saving."));
+            (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate, item.CostValues[^1].Ifc4Condition) =
+                (value.GetString(4), value.GetString(5), value.GetString(7));
+            ReportCostValueQualifications(entity, value, warnings);
         }
+    }
+
+    private readonly record struct CachedCostRollup(int ItemId, StepEntity Value, string Category);
+
+    private static void ReportCachedCostRollups(StepFile step, Dictionary<int, IfcCostItem> items,
+        List<CachedCostRollup> cached, string currency, List<string> warnings)
+    {
+        var subtotals = new Dictionary<(IfcCostItem, string), Dictionary<string, double>>();
+        foreach (var entry in cached)
+        {
+            // AppliedValue is the subtotal before the parent's own quantity multiplier.
+            var amounts = items[entry.ItemId].SubCostItems.SelectMany(child => child.BilledAmounts(currency, subtotals, entry.Category));
+            double subtotal = IfcCostItem.Summarize(amounts, currency, out string? subtotalCurrency);
+            if (TryReadAppliedValue(step, entry.Value, currency, 0, out double amount, out string? cachedCurrency, out _) &&
+                subtotal == amount && string.Equals(cachedCurrency, subtotalCurrency, StringComparison.OrdinalIgnoreCase))
+                continue;
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entry.ItemId}: cached amount on cost value #{entry.Value.Id} disagrees with the nested subtotal and was ignored."));
+        }
+    }
+
+    private static void ReportCostValueQualifications(StepEntity entity, StepEntity value, List<string> warnings)
+    {
+        if (value.GetRaw(4) is not null || value.GetRaw(5) is not null)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} applies only between dates, which the total does not take into account; the dates are kept for saving."));
+        if (value.GetRaw(7) is not null)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} has a condition whose applicability the total does not evaluate; the condition is kept for saving."));
     }
 
     // IfcIO writes a unit rate with both its name and its category UnitRate; another program's value of that name is
@@ -190,7 +223,24 @@ public sealed partial class IfcModel
     }
 
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
-        int? CommonUnit, double RawTotal);
+        int? CommonUnit, double RawTotal, bool HasUnit);
+
+    private static void ReadUnconvertedCostQuantity(StepFile step, StepEntity entity, IfcCostItem item, List<int> ids,
+        CostQuantityUnits units, List<string> warnings)
+    {
+        if (step.Find(units.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
+            string.Equals(unit.GetRaw(1), units.Type, StringComparison.OrdinalIgnoreCase) &&
+            unit.GetString(2) is { } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions &&
+            Enumerable.Range(0, 7).All(i => dimensions.GetInt(i).HasValue))
+        {
+            item.Ifc4QuantityContextUnit = (step.Find(ids[0])!.Type, units.Type!, name, string.Join(",", dimensions.Arguments));
+            item.UnitBasis = name;
+            return;
+        }
+        item.Ifc4UnsupportedQuantityUnits = true;
+        warnings.Add(string.Create(CultureInfo.InvariantCulture,
+            $"{entity.Type} #{entity.Id}: the quantity units for cost item '{item.Name}' cannot be converted or written to IFC4."));
+    }
 
     // Prepare the quantity side once, even when the item has multiple cost values with different bases.
     private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids)
@@ -212,18 +262,20 @@ public sealed partial class IfcModel
         double raw = 0;
         double? canonical = 0;
         int? common = first.GetRef(2) ?? defaultUnit?.Id;
+        bool hasUnit = common.HasValue;
         foreach (int id in ids)
         {
             if (step.Find(id) is not { } q || q.Type != first.Type || q.GetReal(3) is not double amount || !double.IsFinite(amount))
                 return default;
             int? explicitUnit = q.GetRef(2);
+            hasUnit |= explicitUnit.HasValue;
             if (common != (explicitUnit ?? defaultUnit?.Id)) common = null;
             raw += amount;
             double? factor = explicitUnit is int unitId ? PositiveUnitFactor(step, step.Find(unitId), type) : defaultFactor;
             canonical += amount * factor;
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
-        return new CostQuantityUnits(type, label, canonical, common, raw);
+        return new CostQuantityUnits(type, label, canonical, common, raw, hasUnit);
     }
 
     private static bool TryExtendCostRate(StepFile step, StepEntity value, double amount, CostQuantityUnits quantities,
@@ -242,19 +294,25 @@ public sealed partial class IfcModel
         if (quantities.CanonicalTotal is double converted && PositiveUnitFactor(step, unit, type) is double factor)
         {
             double divisor = basisAmount * factor;
-            if (divisor <= 0 || !double.IsFinite(divisor)) return Fail(out problem, "its converted unit basis is out of range");
             double perUnit = amount / divisor;
-            if (double.IsNormal(perUnit) || amount == 0)
+            if (double.IsNormal(divisor) && (double.IsNormal(perUnit) || amount == 0))
             {
-                rate = perUnit;
                 total = perUnit * converted;
+                if (double.IsFinite(total))
+                {
+                    rate = perUnit;
+                    return true;
+                }
             }
-            else if (converted != 0)
+            // Extend the original price before rounding a per-unit projection. Keep the significands near
+            // one so neither the price per unit nor the converted basis needs to fit in a double by itself.
+            if (amount != 0 && converted != 0)
             {
-                // Apply the quantity before rounding the result to a double. A material total can survive
-                // even if the normalized rate alone would overflow or underflow.
-                int a = Math.ILogB(amount), q = Math.ILogB(converted), d = Math.ILogB(divisor);
-                total = Math.ScaleB(Math.ScaleB(amount, -a) * Math.ScaleB(converted, -q) / Math.ScaleB(divisor, -d), a + q - d);
+                int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(converted);
+                int basisPower = Math.ILogB(basisAmount), factorPower = Math.ILogB(factor);
+                double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(converted, -quantityPower);
+                double denominator = Math.ScaleB(basisAmount, -basisPower) * Math.ScaleB(factor, -factorPower);
+                total = Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
             }
             return true;
         }
@@ -428,6 +486,7 @@ public sealed partial class IfcModel
                     {
                         var units = ReadCostQuantityUnits(step, assignment, ids);
                         if (units.CanonicalTotal is double canonical) (item.Quantity, item.UnitBasis) = (canonical, units.CanonicalLabel);
+                        else if (item.Quantity.HasValue && units.HasUnit) ReadUnconvertedCostQuantity(step, definition, item, ids, units, warnings);
                         // IfcIO's informational quantities previously kept their model unit label in Description.
                         else if (step.Find(ids[0])?.GetString(0) == "Quantity") item.UnitBasis = item.Ifc4QuantityDescription;
                     }

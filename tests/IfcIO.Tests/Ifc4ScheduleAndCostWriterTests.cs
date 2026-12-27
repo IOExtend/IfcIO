@@ -416,7 +416,7 @@ public class Ifc4ScheduleAndCostWriterTests
             """));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
         Assert.Empty(item.CostValues);
-        Assert.Contains("unit", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        Assert.Contains(model.CostImportWarnings, warning => warning.Contains("quantity units cannot be converted to the cost unit basis", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -720,7 +720,7 @@ public class Ifc4ScheduleAndCostWriterTests
             #24=IFCCOSTITEM('0000000000000000000024',$,'Summary',$,$,$,$,(#25,#26,#27),(#28));
             #25=IFCCOSTVALUE($,$,$,$,$,$,'Material',$,$,$);
             #26=IFCCOSTVALUE($,$,$,$,$,$,'Labour',$,$,$);
-            #27=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(5.),$,$,$,'Material',$,$,$);
+            #27=IFCCOSTVALUE('Local fee',$,IFCMONETARYMEASURE(5.),$,$,$,$,$,$,$);
             #28={quantity};
             #29=IFCCOSTITEM('0000000000000000000029',$,'Leaf',$,$,$,$,(#30,#31),$);
             #30=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(30.),$,$,$,'Material',$,$,$);
@@ -733,7 +733,7 @@ public class Ifc4ScheduleAndCostWriterTests
         {
             Assert.Empty(current.CostImportWarnings);
             var root = Assert.Single(Assert.Single(current.CostSchedules).RootCostItems);
-            Assert.Equal(70, root.TotalCost);
+            Assert.Equal(60, root.TotalCost);
             var summaryItem = Assert.Single(root.SubCostItems);
             Assert.Equal(210, summaryItem.TotalCost);
             Assert.Equal(canonical, summaryItem.Quantity);
@@ -1085,6 +1085,71 @@ public class Ifc4ScheduleAndCostWriterTests
         return StepReader.Read(reader);
     }
 
+    [Theory]
+    [InlineData("tomorrow")]
+    [InlineData("P1DT")]
+    [InlineData("PT")]
+    [InlineData(" PT2H ")]
+    public void Save_RejectsInvalidIfcTaskDuration(string duration)
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        model.AddWorkSchedule("Works").AddTask("Build").Time = new IfcTaskTime { ScheduleDuration = duration };
+        Assert.Contains("Build", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("PT0.00000001S", false)]
+    [InlineData("PT0S", true)]
+    [InlineData("-P0Y0M0DT0H0M0.000000000S", true)]
+    [InlineData("P1000000000000000000000Y", false)]
+    public void SaveOpenSave_DeterminesMilestoneFromTheExactDuration(string duration, bool milestone)
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        model.AddWorkSchedule("Works").AddTask("Build").Time = new IfcTaskTime { ScheduleDuration = duration };
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string text = model.ToStepString();
+            var step = Step(text);
+            Assert.Equal(milestone, Assert.Single(step.OfType("IFCTASK")).GetBool(9));
+            Assert.Equal(duration, Assert.Single(step.OfType("IFCTASKTIME")).GetString(4));
+            model = Open(text);
+            Assert.Equal(milestone, Assert.Single(Assert.Single(model.WorkSchedules).RootTasks).Time!.IsMilestone);
+        }
+    }
+
+    [Theory]
+    [InlineData("'Owner must elect it'", "Owner must elect it")]
+    [InlineData("$", null)]
+    public void SaveOpenSave_KeepsAConditionOnAnAppliedRate(string token, string? condition)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Option',$,$,$,$,(#23),(#24));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(60.),$,$,$,'UnitRate',{token},$,$);
+            #24=IFCQUANTITYCOUNT('Count',$,$,2.,$);
+            """));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal(120, item.TotalCost);
+            if (condition is null)
+            {
+                Assert.Empty(model.CostImportWarnings);
+                Assert.Equal(60, item.UnitRate);
+            }
+            else
+            {
+                Assert.Contains("condition", Assert.Single(model.CostImportWarnings), StringComparison.OrdinalIgnoreCase);
+                Assert.Null(item.UnitRate);
+                Assert.Equal(120, Assert.Single(item.CostValues).Amount);
+            }
+            string saved = model.ToStepString();
+            Assert.Equal(condition, Assert.Single(Step(saved).OfType("IFCCOSTVALUE")).GetString(7));
+            model = Open(saved);
+        }
+    }
+
     [Fact]
     public void SaveAndOpen_BillAParentsOwnValuesBesideItsRollUp()
     {
@@ -1100,6 +1165,36 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(70, Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).TotalCost);
         var reopened = Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems);
         Assert.Equal((70.0, "Fee"), (reopened.TotalCost, Assert.Single(reopened.CostValues).Name));
+    }
+
+    [Theory]
+    [InlineData("*", 80, 70, true)]
+    [InlineData("Material", 50, 50, false)]
+    [InlineData("Material", 80, 50, true)]
+    public void Open_RecalculatesCachedRollupsFromTheNestedItems(string category, int cached, int subtotal, bool stale)
+    {
+        var model = Open(File(FormattableString.Invariant($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23),(#27));
+            #23=IFCCOSTVALUE($,$,IFCMONETARYMEASURE({cached}.),$,$,$,'{category}',$,$,$);
+            #24=IFCCOSTITEM('0000000000000000000024',$,'Child',$,$,$,$,(#25,#28),$);
+            #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(50.),$,$,$,'Material',$,$,$);
+            #26=IFCRELNESTS('0000000000000000000026',$,$,$,#21,(#24));
+            #27=IFCQUANTITYCOUNT('Count',$,$,2.,$);
+            #28=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(20.),$,$,$,'Labour',$,$,$);
+            """)));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal(subtotal * 2, item.TotalCost);
+        Assert.Empty(item.CostValues);
+        Assert.Equal(70, Assert.Single(item.SubCostItems).TotalCost);
+        if (stale)
+            Assert.Contains("cached", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(model.CostImportWarnings);
+        var reopened = Open(model.ToStepString());
+        Assert.Equal(subtotal * 2, Assert.Single(reopened.CostSchedules).GetTotalCost());
+        Assert.Empty(reopened.CostImportWarnings);
     }
 
     [Fact]
@@ -1172,6 +1267,30 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("1.E+308", "0.25", "0.5", 5e307, null)]
+    [InlineData("100.", "0.25", "0.5", 50.0, 200.0)]
+    [InlineData("1.E-308", "1.E+308", "1.E+308", 1e-308, null)]
+    public void SaveAndOpen_ExtendThePriceEvenWhenItsUnitRateCannotBeProjected(
+        string price, string quantity, string basis, double expected, double? rate)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),(#25));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE({price}),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({basis}),#3);
+            #25=IFCQUANTITYLENGTH('Length',$,#3,{quantity},$);
+            """));
+        foreach (var current in new[] { model, Open(model.ToStepString()) })
+        {
+            var item = Assert.Single(Assert.Single(current.CostSchedules).RootCostItems);
+            Assert.Equal(expected, item.TotalCost);
+            Assert.Equal(rate, item.UnitRate);
+            Assert.Empty(current.CostImportWarnings);
+        }
+    }
+
+    [Theory]
     [InlineData("IFCMASSMEASURE(2.)", "*,.MASSUNIT.,.KILO.,.GRAM.", "kg")]
     [InlineData("IFCTIMEMEASURE(3600.)", "*,.TIMEUNIT.,$,.SECOND.", "s")]
     public void SaveAndOpen_KeepABasisOfMassOrTime(string measure, string unit, string label)
@@ -1217,6 +1336,46 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal("Measured along centreline", quantity.GetString(1));
     }
 
+    [Theory]
+    [InlineData("LENGTH", "LENGTHUNIT", "1,0,0,0,0,0,0")]
+    [InlineData("WEIGHT", "MASSUNIT", "0,1,0,0,0,0,0")]
+    public void SaveOpenSave_KeepsAQuantityInANamedContextUnit(string kind, string unitType, string exponents)
+    {
+        var model = Open(File($"""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.{unitType}.,'Catalog unit');
+            #4=IFCDIMENSIONALEXPONENTS({exponents});
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Unpriced',$,$,$,$,$,(#25));
+            #25=IFCQUANTITY{kind}('Takeoff',$,#3,5.,$);
+            """).Replace(".ESTIMATE.", ".UNPRICEDBILLOFQUANTITIES.", StringComparison.Ordinal));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var step = Step(model.ToStepString());
+            var item = Assert.Single(step.OfType("IFCCOSTITEM"));
+            var quantity = step.Find(Assert.Single(item.GetRefList(8)))!;
+            Assert.Equal(($"IFCQUANTITY{kind}", 5.0), (quantity.Type, quantity.GetReal(3)!.Value));
+            var unit = step.Find(quantity.GetRef(2))!;
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", $".{unitType}.", "Catalog unit"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Equal(exponents.Split(','), step.Find(unit.GetRef(0))!.Arguments);
+            Assert.Empty(model.CostImportWarnings);
+            model = Open(model.ToStepString());
+        }
+    }
+
+    [Fact]
+    public void Save_ReportsAnUnrepresentableCombinationOfQuantityUnits()
+    {
+        var model = Open(File("""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'First catalogue');
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'Second catalogue');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Unpriced',$,$,$,$,$,(#25,#26));
+            #25=IFCQUANTITYLENGTH('Length',$,#3,5.,$);
+            #26=IFCQUANTITYLENGTH('Length',$,#5,2.,$);
+            """));
+        Assert.Contains("units", Assert.Single(model.CostImportWarnings), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Unpriced", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SaveOpenSave_WriteACostItemInTwoSchedulesOnce()
     {
@@ -1235,5 +1394,29 @@ public class Ifc4ScheduleAndCostWriterTests
             var reopened = Open(text);
             Assert.Same(reopened.CostSchedules[0].RootCostItems[0], reopened.CostSchedules[1].RootCostItems[0]);
         }
+    }
+
+    [Theory]
+    [InlineData("USD", "EUR")]
+    [InlineData("EUR", "USD")]
+    [InlineData("USD", "usd")]
+    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        var summary = model.AddCostSchedule("Estimate", first).AddCostItem("Summary");
+        var item = summary.AddSubItem("Shared", unitRate: 25, quantity: 4);
+        model.AddCostSchedule("Tender", second).RootCostItems.Add(item);
+
+        if (!first.Equals(second, StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains("Shared", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+            item.UnitRateCurrency = "GBP";
+        }
+
+        var reopened = Open(model.ToStepString());
+        var root = Assert.Single(reopened.CostSchedules[0].RootCostItems);
+        Assert.Same(Assert.Single(root.SubCostItems), Assert.Single(reopened.CostSchedules[1].RootCostItems));
+        foreach (var schedule in reopened.CostSchedules)
+            Assert.Equal((100.0, item.UnitRateCurrency ?? first), (schedule.GetTotalCost(out var currency), currency));
     }
 }

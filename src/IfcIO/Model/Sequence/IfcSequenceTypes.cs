@@ -65,6 +65,7 @@ public sealed class IfcTaskTime
 {
     public string? Name { get; set; }
     public TimeSpan? Duration { get; set; }
+    /// <summary>The original or explicit IFC duration lexeme. Saving IFC4 rejects invalid duration strings.</summary>
     public string? ScheduleDuration { get; set; }
     internal string? Ifc4DurationType { get; set; }
     internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
@@ -82,7 +83,8 @@ public sealed class IfcTaskTime
     public double? Completion { get; set; }
 
     /// <summary>True if this task represents a zero-duration project milestone.</summary>
-    public bool IsMilestone => Duration.HasValue && Duration.Value == TimeSpan.Zero;
+    public bool IsMilestone => ScheduleDuration is { } text ? IfcLagTime.IsValidDuration(text) && IfcLagTime.IsZeroDuration(text)
+        : Duration == TimeSpan.Zero;
 
     public IfcTaskTime() { }
 
@@ -148,6 +150,9 @@ public sealed class IfcLagTime
     // At least one component is required, and T must be followed by a time component.
     internal static bool IsValidDuration(string duration) =>
         duration.Length >= 3 && duration[^1] is not ('P' or 'T') && DurationPattern.IsMatch(duration);
+
+    // After validating the syntax, a duration is exactly zero iff every digit is zero, at any precision.
+    internal static bool IsZeroDuration(string duration) => !duration.AsSpan().ContainsAnyInRange('1', '9');
 
     internal TimeSpan? FixedElapsedTime => DurationType == IfcLagDurationType.ElapsedTime && Duration is { } duration
         ? ReadFixedDuration(duration) : null;

@@ -52,6 +52,7 @@ public sealed class IfcCostValue
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
+    internal string? Ifc4Condition { get; set; }
     internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended, string? PhysicalMeasure)? Ifc2x3BilledBasis { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3ApplicableDate { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3FixedUntilDate { get; set; }
@@ -117,8 +118,10 @@ public sealed class IfcCostItem
     public List<IfcCostValue> CostValues { get; } = [];
 
     // Each IFC4 roll-up is a separate value: * sums the sub-items, another category their values of that category.
-    internal List<(string? Name, string? Description, string Category)> Ifc4Rollups { get; } = [];
+    internal List<(string? Name, string? Description, string Category, string? ApplicableDate, string? FixedUntilDate, string? Condition)> Ifc4Rollups { get; } = [];
     internal string? Ifc4QuantityDescription { get; set; }
+    internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
+    internal bool Ifc4UnsupportedQuantityUnits { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
     internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }

@@ -94,6 +94,29 @@ public static class BcfZipExporter
         }
     }
 
+    private readonly record struct ViewpointMembers(BcfViewpoint Viewpoint, string ViewpointName,
+        string? SnapshotName, byte[]? SnapshotData);
+
+    private static void WriteTopicMarkup(XmlWriter xml, BcfTopic topic, string projectName, ViewpointMembers[] viewpoints)
+    {
+        WriteMarkupXml(xml, topic, projectName);
+        // Viewpoints follow the comments in Markup, outside Topic.
+        foreach (var members in viewpoints)
+        {
+            xml.WriteStartElement("Viewpoints");
+            xml.WriteAttributeString("Guid", members.Viewpoint.ViewpointGuid.ToString("D"));
+            xml.WriteElementString("Viewpoint", members.ViewpointName);
+            if (members.SnapshotName is { } name)
+            {
+                xml.WriteElementString("Snapshot", name);
+            }
+            xml.WriteEndElement();
+        }
+
+        xml.WriteEndElement(); // Markup
+        xml.WriteEndDocument();
+    }
+
     private static void WriteArchive(Stream stream, List<BcfTopic> topicList, string? projectName)
     {
         projectName = string.IsNullOrWhiteSpace(projectName) ? "IfcIO Coordination" : projectName;
@@ -136,7 +159,7 @@ public static class BcfZipExporter
             using (var s = markupEntry.Open())
             using (var xml = XmlWriter.Create(s, XmlSettings))
             {
-                WriteMarkupXml(xml, topic, projectName, viewpoints);
+                WriteTopicMarkup(xml, topic, projectName, viewpoints);
             }
 
             // Write viewpoint files
@@ -271,50 +294,7 @@ public static class BcfZipExporter
         return result;
     }
 
-    private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints)
-    {
-        if (viewpoints.Count == 0) return;
-
-        var snapshots = new Dictionary<Guid, ZipArchiveEntry>();
-        foreach (var reference in markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (!Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) ||
-                reference.ChildValue("Snapshot") is not { Length: > 0 } name || name.AsSpan().IndexOfAny('/', '\\') >= 0)
-            {
-                continue;
-            }
-            if (archive.GetEntry($"{folder}/{name}") is { Length: > 0 } entry)
-                snapshots.TryAdd(guid, entry);
-        }
-
-        bool linked = false;
-        foreach (var viewpoint in viewpoints)
-        {
-            if (!snapshots.TryGetValue(viewpoint.ViewpointGuid, out var entry)) continue;
-            ReadSnapshot(viewpoint, entry);
-            linked = true;
-        }
-        if (linked) return;
-
-        // Older archives may not link their topic snapshot to a viewpoint in markup.
-        var fallback = archive.GetEntry($"{folder}/snapshot.png") ??
-                       archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-        if (fallback is not null) ReadSnapshot(viewpoints[0], fallback);
-    }
-
-    private static void ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)
-    {
-        using var stream = entry.Open();
-        using var bytes = new MemoryStream();
-        stream.CopyTo(bytes);
-        viewpoint.SnapshotData = bytes.ToArray();
-        viewpoint.SnapshotFileName = Path.GetFileName(entry.FullName);
-    }
-
-    private readonly record struct ViewpointMembers(BcfViewpoint Viewpoint, string ViewpointName,
-        string? SnapshotName, byte[]? SnapshotData);
-
-    private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName, ViewpointMembers[] viewpoints)
+    private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName)
     {
         xml.WriteStartDocument();
         // The BCF 2.1 schemas declare their elements in no namespace
@@ -364,21 +344,47 @@ public static class BcfZipExporter
             }
         }
 
-        // Viewpoints follow the comments in Markup, outside Topic
-        foreach (var members in viewpoints)
+        // Leave Markup open for the caller to append the viewpoint references.
+    }
+
+    private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints)
+    {
+        if (viewpoints.Count == 0) return;
+
+        var snapshots = new Dictionary<Guid, ZipArchiveEntry>();
+        foreach (var reference in markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase)))
         {
-            xml.WriteStartElement("Viewpoints");
-            xml.WriteAttributeString("Guid", members.Viewpoint.ViewpointGuid.ToString("D"));
-            xml.WriteElementString("Viewpoint", members.ViewpointName);
-            if (members.SnapshotName is { } name)
+            if (!Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) ||
+                reference.ChildValue("Snapshot") is not { Length: > 0 } name || name.AsSpan().IndexOfAny('/', '\\') >= 0)
             {
-                xml.WriteElementString("Snapshot", name);
+                continue;
             }
-            xml.WriteEndElement();
+            if (archive.GetEntry($"{folder}/{name}") is { Length: > 0 } entry)
+                snapshots.TryAdd(guid, entry);
         }
 
-        xml.WriteEndElement(); // Markup
-        xml.WriteEndDocument();
+        bool linked = false;
+        foreach (var viewpoint in viewpoints)
+        {
+            if (!snapshots.TryGetValue(viewpoint.ViewpointGuid, out var entry)) continue;
+            ReadSnapshot(viewpoint, entry);
+            linked = true;
+        }
+        if (linked) return;
+
+        // Older archives may not link their topic snapshot to a viewpoint in markup.
+        var fallback = archive.GetEntry($"{folder}/snapshot.png") ??
+                       archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+        if (fallback is not null) ReadSnapshot(viewpoints[0], fallback);
+    }
+
+    private static void ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)
+    {
+        using var stream = entry.Open();
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        viewpoint.SnapshotData = bytes.ToArray();
+        viewpoint.SnapshotFileName = Path.GetFileName(entry.FullName);
     }
 
     private static void WriteViewpointXml(XmlWriter xml, BcfViewpoint vp)

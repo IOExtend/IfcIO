@@ -830,6 +830,7 @@ public sealed partial class IfcModel
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
+        var elementPlacementMap = new Dictionary<IfcElement, int>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -852,7 +853,7 @@ public sealed partial class IfcModel
             var storey = Storeys[sIdx];
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
             var storeyElementIds = new List<int>(storey.Elements.Count);
@@ -876,6 +877,7 @@ public sealed partial class IfcModel
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
+                elementPlacementMap[element] = prodPlacementId;
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
@@ -908,6 +910,7 @@ public sealed partial class IfcModel
                             int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
+                            elementPlacementMap[filling] = fillPlacementId;
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -952,6 +955,7 @@ public sealed partial class IfcModel
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
+                elementPlacementMap[space] = spacePlacementId;
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
             }
@@ -1434,14 +1438,31 @@ public sealed partial class IfcModel
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         foreach (var elem in AllElements)
         {
-            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId))
+            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
+                && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
                 foreach (var port in elem.Ports)
                 {
+                    var direction = port.Direction;
+                    if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
+                        throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
-                    int dirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(port.Direction.X), StepWriter.Real(port.Direction.Y), StepWriter.Real(port.Direction.Z)));
-                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{StepWriter.Ref(dirId)},$");
-                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(worldPlacement3dId)},{StepWriter.Ref(pl3dId)}");
+                    // One unit axis, from the scale-safe normalization, serves both the written axis and the reference direction
+                    // derived from it, so both fit the same frame. A zero direction gives no axis: the reader's default applies.
+                    string axis = "$", refDirection = "$";
+                    if (NormalizeDirection(direction) is { } unitAxis)
+                    {
+                        axis = StepWriter.Ref(WriteDirection(w, unitAxis));
+                        // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
+                        // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
+                        var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, null)));
+                    }
+                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
+                    // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
+                    // port frame keeps the world coordinates written above.
+                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(hostPlacementId)},{StepWriter.Ref(pl3dId)}");
 
                     string flowDir = port.FlowDirection switch
                     {
@@ -1792,6 +1813,7 @@ public sealed partial class IfcModel
             {
                 Name = sEnt.GetString(2) ?? $"Level {sEnt.Id}",
                 Elevation = (sEnt.GetReal(9) ?? 0.0) * geometryScale,
+                ElevationOmitted = sEnt.GetReal(9) is null,
                 GlobalId = sEnt.GetString(0),
             };
             model.RegisterStorey(storey);
@@ -2732,7 +2754,7 @@ public sealed partial class IfcModel
     private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        // Retained Boolean operands must not change dimensions when written.
+        // Swept profiles, including Boolean operands, must not change dimensions when written.
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
@@ -2827,12 +2849,18 @@ public sealed partial class IfcModel
         }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
-            var ptIds = new List<int>(poly.CurvePoints.Count);
-            foreach (var pt in poly.CurvePoints)
+            var points = poly.CurvePoints;
+            int count = points.Count;
+            // The model can close the profile implicitly; IFC requires an explicit closing segment.
+            while (count > 1 && points[0].X == points[count - 1].X && points[0].Y == points[count - 1].Y) count--;
+            var ptIds = new List<int>(count + 1);
+            for (int i = 0; i < count; i++)
             {
+                var pt = points[i];
                 ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(
                     StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y))));
             }
+            if (ptIds.Count > 0) ptIds.Add(ptIds[0]);
             int polyLineId = w.Add("IFCPOLYLINE", StepWriter.List(ptIds.Select(StepWriter.Ref)));
             return w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,{StepWriter.Str(poly.ProfileName)},{StepWriter.Ref(polyLineId)}");
         }
@@ -2964,9 +2992,9 @@ public sealed partial class IfcModel
     {
         int firstId = 0;
         if (csg.FirstSolid is not null)
-            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid, preservePrecision: true);
+            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid);
         else if (csg.FirstRevolved is { } revolution && CanWriteRevolution(revolution))
-            firstId = WriteRevolvedAreaSolid(w, revolution, preservePrecision: true);
+            firstId = WriteRevolvedAreaSolid(w, revolution);
         else if ((csg.FirstMesh ?? csg.FirstRevolved?.ToMesh()) is { } firstMesh)
             firstId = WriteBooleanMesh(w, firstMesh, useTessellation);
         else if (csg.FirstBoolean is { } firstBoolean)
@@ -2987,11 +3015,11 @@ public sealed partial class IfcModel
         }
         else if (csg.SecondSolid is not null)
         {
-            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid, preservePrecision: true);
+            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid);
         }
         else if (csg.SecondRevolved is { } secondRevolved && CanWriteRevolution(secondRevolved))
         {
-            secondId = WriteRevolvedAreaSolid(w, secondRevolved, preservePrecision: true);
+            secondId = WriteRevolvedAreaSolid(w, secondRevolved);
         }
         else if ((csg.SecondMesh ?? csg.SecondRevolved?.ToMesh()) is { } secondMesh)
         {
@@ -3016,17 +3044,17 @@ public sealed partial class IfcModel
         return w.Add(entityType, $"{op},{StepWriter.Ref(firstId)},{StepWriter.Ref(secondId)}");
     }
 
-    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid, bool preservePrecision = false)
+    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid)
     {
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
         var frame = solid.GetProfileFrame();
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
             StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
         string axis = "$", refDirection = "$";
         if (frame.Z != IfcVector3.UnitZ)
         {
-            axis = StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision));
-            refDirection = StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision));
+            axis = StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision: true));
+            refDirection = StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision: true));
         }
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},{axis},{refDirection}");
         int dirId = WriteDirection(w, IfcVector3.UnitZ);
@@ -3040,7 +3068,11 @@ public sealed partial class IfcModel
         return w.Add("IFCDIRECTION", StepWriter.List(Real(direction.X), Real(direction.Y), Real(direction.Z)));
     }
 
-    private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
+    // The value a reader gets back for a component written by WriteDirection.
+    private static double AsWritten(double component) =>
+        double.Parse(StepWriter.RealExact(component), CultureInfo.InvariantCulture);
+
+    internal static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
 
     private static bool CanWriteClipping(IfcBooleanResult result) =>
@@ -3048,13 +3080,13 @@ public sealed partial class IfcModel
         && (result.FirstSolid is not null || result.FirstRevolved is { } revolution && CanWriteRevolution(revolution)
             || result.FirstBoolean is { } firstBoolean && CanWriteClipping(firstBoolean));
 
-    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid, bool preservePrecision = false)
+    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
         if (solid.Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
-        string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
+        static string Real(double value) => StepWriter.RealRoundTrip(value);
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(Real(solid.Position.X), Real(solid.Position.Y), Real(solid.Position.Z)));
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},$,$");
 
@@ -3070,12 +3102,7 @@ public sealed partial class IfcModel
         double angle = AngleUnit == IfcPlaneAngleUnit.Degree
             ? (fullTurn ? 360.0 : solid.Angle * (180.0 / Math.PI))
             : (fullTurn ? Math.Tau : solid.Angle);
-        // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
-        string angleText = preservePrecision || fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
-            ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
-        if (angle > 0 && angleText == "0.")
-            angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);
-        return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
+        return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{Real(angle)}");
     }
 
     // Most readers still materialise their meshes at each placement. A mirrored I-section instead
@@ -3560,6 +3587,7 @@ public sealed partial class IfcModel
                 unevaluated = true;
                 ctx.BooleanWarnings.Add(warning);
             });
+            boolRes.EvaluatedOnImport = !unevaluated && !incomplete && boolRes.HasRequiredOperands();
             // Only the evaluated local mesh can prove an end seam was removed.
             // A bounding-box separation is conservative, including the side faces
             // incident on the two original caps. Do not serialize an unsafe operand.

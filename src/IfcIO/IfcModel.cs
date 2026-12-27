@@ -1820,8 +1820,15 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
+        var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
         var projectPropertyUnits = PropertyUnitTypes
-            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, projectAssignment, type, schema));
+            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
+        // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
+        // change an unedited angle's number. Any other declared factor converts as written
+        var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
+        PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
+            isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
+        projectPropertyUnits[".PLANEANGLEUNIT."] = ReadAsDegree(projectPropertyUnits[".PLANEANGLEUNIT."]);
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1835,19 +1842,24 @@ public sealed partial class IfcModel
                 if (pValEnt is not null && pValEnt.Type.Equals("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase))
                 {
                     string propName = pValEnt.GetString(0) ?? "Property";
-                    string? rawVal = pValEnt.GetRaw(2);
+                    // StepReader has already replaced comments with separators; print control directives around the
+                    // value and its literal separate tokens too
+                    string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
-                    // StepReader has already replaced comments with separators.
-                    string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].TrimEnd().ToUpperInvariant() : null;
+                    string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
                     string value = ExtractNominalValue(rawVal);
                     PropertyDecimal? unitFactor = null;
-                    bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
+                    var unitToken = pValEnt.GetToken(3);
+                    bool hasExplicitUnit = !unitToken.SequenceEqual("$");
+                    int? unitId = StepEntity.ParseRef(unitToken);
                     bool canKeepUnit = !hasExplicitUnit;
                     if (PropertyUnitType(nominalType) is { } unitType)
                     {
                         unitFactor = hasExplicitUnit
-                            ? ReadPropertyUnitFactor(step, step.Find(pValEnt.GetRef(3)), unitType, schema)
+                            ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
                             : projectPropertyUnits[unitType];
+                        if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
+                            unitFactor = ReadAsDegree(unitFactor);
                         canKeepUnit = unitFactor.HasValue;
                     }
                     pset.Properties.Add(new IfcPropertySingleValue
@@ -4725,7 +4737,7 @@ public sealed partial class IfcModel
         int p2 = rawVal.LastIndexOf(')');
         if (p1 >= 0 && p2 > p1)
         {
-            string inner = rawVal[(p1 + 1)..p2].Trim();
+            string inner = StepWriter.TrimSeparators(rawVal.AsSpan(p1 + 1, p2 - p1 - 1)).ToString();
             if (inner.StartsWith('\'') && inner.EndsWith('\'') && inner.Length >= 2)
             {
                 return StepWriter.Unescape(inner[1..^1]) ?? inner[1..^1];

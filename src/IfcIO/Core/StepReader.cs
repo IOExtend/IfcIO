@@ -62,7 +62,7 @@ public sealed class StepEntity
 
     public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
 
-    private static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
+    internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;
 
     public List<int> GetRefList(int index)
@@ -107,6 +107,10 @@ public sealed class StepEntity
 
     internal bool IsNullParameter(int index) =>
         TryGetArgument(index, out var arg) && arg.Length == 1 && arg[0] == '$';
+
+    // The argument without the spaces and print control directives around it, '$' included; empty when there is none
+    internal ReadOnlySpan<char> GetToken(int index) =>
+        TryGetArgument(index, out var arg) ? StepWriter.TrimSeparators(arg) : default;
 
     public static List<string> ParseArguments(string args)
     {

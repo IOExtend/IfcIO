@@ -30,7 +30,7 @@ public class StepOutputEncodingTests
     public void Open_StillAcceptsLegacyUtf8ByteOrderMark()
     {
         byte[] preamble = Encoding.UTF8.GetPreamble();
-        using var input = new MemoryStream([..preamble, ..Encoding.UTF8.GetBytes(CreateModel().ToStepString())]);
+        using var input = new MemoryStream([.. preamble, .. Encoding.UTF8.GetBytes(CreateModel().ToStepString())]);
 
         var model = IfcModel.Open(input);
 

@@ -1584,8 +1584,8 @@ public sealed partial class IfcModel
                 {
                     int qId = q switch
                     {
-                         IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
-                             $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
+                        IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
+                            $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
                             $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",

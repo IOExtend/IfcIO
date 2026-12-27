@@ -115,6 +115,7 @@ public static class BcfZipExporter
         var result = new List<BcfTopic>();
 
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+        RejectUnsupportedVersion(archive);
 
         // Group entries by topic folder
         var topicFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -215,6 +216,34 @@ public static class BcfZipExporter
         }
 
         return result;
+    }
+
+    /// <summary>The <c>VersionId</c> values of <c>bcf.version</c> whose markup this reader reads.</summary>
+    private static readonly string[] SupportedVersions = ["2.0", "2.1"];
+
+    // BCF 3.0 keeps the comments under the topic and moves the project and extension data to files of their own, so
+    // reading it as 2.1 dropped them without a word. An archive without bcf.version, or with one that names no version,
+    // is read as 2.1 as before.
+    private static void RejectUnsupportedVersion(ZipArchive archive)
+    {
+        var entry = archive.GetEntry("bcf.version");
+        if (entry is null) return;
+
+        string? versionId;
+        try
+        {
+            using var s = entry.Open();
+            versionId = (string?)XDocument.Load(s).Root?.Attribute("VersionId");
+        }
+        catch (XmlException)
+        {
+            return;
+        }
+
+        versionId = versionId?.Trim();
+        if (string.IsNullOrEmpty(versionId) || SupportedVersions.Contains(versionId, StringComparer.Ordinal)) return;
+        string shown = versionId.Length > 16 ? versionId[..16] + "..." : versionId;
+        throw new NotSupportedException($"BCF version '{shown}' is not supported; IfcIO reads BCF 2.0 and 2.1 archives.");
     }
 
     private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName)

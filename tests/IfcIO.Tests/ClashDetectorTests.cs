@@ -84,12 +84,16 @@ public sealed class ClashDetectorTests
         var upper = model.AddStorey("Upper", 3);
         model.AddElement(new IfcElement
         {
-            Id = 1, Name = "Beam", IfcType = "IFCBEAM",
+            Id = 1,
+            Name = "Beam",
+            IfcType = "IFCBEAM",
             Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(6, 0.3), 0.5, new IfcVector3(0, 0, 3)),
         }, lower);
         model.AddElement(new IfcElement
         {
-            Id = 1, Name = "Column", IfcType = "IFCCOLUMN",
+            Id = 1,
+            Name = "Column",
+            IfcType = "IFCCOLUMN",
             Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.4, 0.4), 4, new IfcVector3(2, 0, 0)),
         }, upper);
 

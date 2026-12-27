@@ -336,4 +336,60 @@ public class BcfArchiveTests
         using var reader = new StreamReader(zip.Entries.Single(e => e.Name == "markup.bcf").Open());
         return reader.ReadToEnd();
     }
+
+    // A written archive with its bcf.version replaced, or removed when version is null
+    private static MemoryStream ArchiveWithVersion(string? versionXml)
+    {
+        var archive = new BcfArchive("Project");
+        archive.AddTopic("Duct clash").AddComment("Move the duct.", "Lead");
+        var written = new MemoryStream();
+        archive.Save(written);
+
+        var result = new MemoryStream();
+        using (var source = new System.IO.Compression.ZipArchive(new MemoryStream(written.ToArray()), System.IO.Compression.ZipArchiveMode.Read))
+        using (var target = new System.IO.Compression.ZipArchive(result, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in source.Entries)
+            {
+                if (entry.FullName == "bcf.version") continue;
+                var copy = target.CreateEntry(entry.FullName);
+                using var from = entry.Open();
+                using var to = copy.Open();
+                from.CopyTo(to);
+            }
+
+            if (versionXml is not null)
+            {
+                using var w = new StreamWriter(target.CreateEntry("bcf.version").Open(), new UTF8Encoding(false));
+                w.Write(versionXml);
+            }
+        }
+
+        result.Position = 0;
+        return result;
+    }
+
+    [Theory]
+    [InlineData("3.0")]
+    [InlineData("1.0")]
+    public void Open_RejectsAnArchiveOfAnotherBcfVersion(string version)
+    {
+        using var stream = ArchiveWithVersion($"<?xml version=\"1.0\"?><Version VersionId=\"{version}\" />");
+        var error = Assert.Throws<NotSupportedException>(() => BcfArchive.Open(stream));
+        Assert.Contains($"'{version}'", error.Message);
+    }
+
+    [Theory]
+    [InlineData("<Version VersionId=\"2.0\" />")]
+    [InlineData("<Version VersionId=\" 2.1 \" DetailedVersion=\"2.1\" />")]
+    [InlineData("<Version />")]
+    [InlineData("not xml")]
+    [InlineData(null)]
+    public void Open_ReadsVersion2AndArchivesThatNameNoVersion(string? versionXml)
+    {
+        using var stream = ArchiveWithVersion(versionXml);
+        var topic = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal("Duct clash", topic.Title);
+        Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
 }

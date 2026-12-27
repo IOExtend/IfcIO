@@ -634,7 +634,7 @@ public sealed class IfcExtrudedAreaSolid
             area += IfcVector3.Cross(points[i] - origin, points[i + 1] - origin).Z;
 
         if (area < 0)
-            return [points[0], ..points.Skip(1).Take(count - 1).Reverse()];
+            return [points[0], .. points.Skip(1).Take(count - 1).Reverse()];
         return count == points.Count ? points : points.Take(count).ToArray();
     }
 

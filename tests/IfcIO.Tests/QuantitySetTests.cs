@@ -101,13 +101,34 @@ public class QuantitySetTests
         model.AddExtrudedRectangle("Box", side, 2 * side, 3 * side);
         model.CalculateAllBaseQuantities();
 
-        // The writer gives quantities to six decimal places
-        foreach (var (version, digits) in new[] { (model, 9), (Reopen(model), 6) })
+        foreach (var version in new[] { model, Reopen(model) })
         {
             var qto = Assert.Single(Assert.Single(version.AllElements, e => e.Name == "Box").QuantitySets);
-            Assert.Equal(volume, qto.GetVolume("GrossVolume")!.Value, digits);
-            Assert.Equal(area, qto.GetArea("TotalSurfaceArea")!.Value, digits);
-            Assert.Equal(3 * side, qto.Quantities.OfType<IfcQuantityLength>().Single(q => q.Name == "Height").LengthValue, digits);
+            Assert.Equal(volume, qto.GetVolume("GrossVolume")!.Value, 12);
+            Assert.Equal(area, qto.GetArea("TotalSurfaceArea")!.Value, 12);
+            Assert.Equal(3 * side, qto.Quantities.OfType<IfcQuantityLength>().Single(q => q.Name == "Height").LengthValue, 6);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 5, 1.5e-4, 1.25e-7)]
+    [InlineData(IfcSchema.Ifc4, 5, 1.5e-4, 1.25e-7)]
+    [InlineData(IfcSchema.Ifc2x3, 0.25, 3.75e-7, 1.56e-11)]
+    [InlineData(IfcSchema.Ifc4, 0.25, 3.75e-7, 1.56e-11)]
+    public void CalculatedSmallQuantities_StepRoundTripPreservesPositiveMagnitudes(
+        IfcSchema schema, double side, double area, double volume)
+    {
+        var model = IfcModel.Create("Small quantities", schema);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        model.AddExtrudedRectangle("Cube", side, side, side);
+        model.CalculateAllBaseQuantities();
+
+        // The calculator rounds in project units before conversion. STEP must preserve its result.
+        foreach (var version in new[] { model, Reopen(model) })
+        {
+            var qto = Assert.Single(Assert.Single(version.AllElements).QuantitySets);
+            Assert.InRange(qto.GetArea("TotalSurfaceArea")!.Value, area * (1 - 1e-12), area * (1 + 1e-12));
+            Assert.InRange(qto.GetVolume("GrossVolume")!.Value, volume * (1 - 1e-12), volume * (1 + 1e-12));
         }
     }
 

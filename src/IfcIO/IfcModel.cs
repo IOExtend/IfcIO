@@ -3535,19 +3535,30 @@ public sealed partial class IfcModel
                 if (separation == BooleanSeparation.BudgetExceeded)
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result exceeded the component separation check budget after placement");
             }
+            // An unevaluated operation leaves an operand that is not the solid the IFC describes,
+            // including an open intermediate that a parent Boolean cannot combine. Report the item.
+            if (evaluationPath.HasRebasedTaper && unevaluated)
+                return RejectGeometryItem(ctx, itemEnt, "the tapered Boolean has an operand that could not be evaluated as a closed solid");
             // Re-evaluating a saved tessellated taper against a half-space
             // can change BSP triangulation or move its plane. Preserve the
             // successfully evaluated closed result rather than a different tree.
-            bool closedBoolean = placedBoolean.TriangleCount > 0 && localSolid &&
-                IfcMeshTopology.GetParts(placedBoolean.Vertices.Count, placedBoolean.Indices).All(part => part.Closed);
+            // Every shell must be a closed exterior. Edge pairing alone also accepts an
+            // inward-facing shell, which is a void and not a standalone solid.
+            bool closedBoolean = placedBoolean.TriangleCount > 0 && localSolid && HasOnlyClosedOutwardParts(placedBoolean);
             bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand;
             if (unsafeTaperOperand && (unevaluated || incomplete || !boolRes.HasRequiredOperands() ||
                 (placedBoolean.TriangleCount > 0 && !closedBoolean)))
                 return RejectGeometryItem(ctx, itemEnt, "the tapered Boolean has an unsafe export operand and no closed evaluated result");
             // A half-space clip alone does not make the export unsafe. Write the evaluated
             // mesh when it is a closed solid; otherwise keep the Boolean tree as for other operands.
-            bool halfSpaceMeshExport = !unsafeTaperOperand && evaluationPath.HasRebasedTaper &&
-                HasBooleanHalfSpace(boolRes) && closedBoolean && !unevaluated && !incomplete && boolRes.HasRequiredOperands();
+            bool halfSpaceClip = !unsafeTaperOperand && evaluationPath.HasRebasedTaper && HasBooleanHalfSpace(boolRes);
+            bool evaluatedClip = halfSpaceClip && !unevaluated && !incomplete && boolRes.HasRequiredOperands();
+            // A polygonal bounded half-space cannot be written in the Boolean tree, so its
+            // evaluated mesh is the export. A verified empty result has no geometry to write.
+            bool boundedClip = halfSpaceClip && HasBoundedBooleanHalfSpace(boolRes);
+            if (boundedClip && !(evaluatedClip && (closedBoolean || placedBoolean.TriangleCount == 0)))
+                return RejectGeometryItem(ctx, itemEnt, "the tapered Boolean with a polygonal bounded half-space has no closed or empty evaluated result");
+            bool halfSpaceMeshExport = evaluatedClip && (boundedClip || closedBoolean);
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree
@@ -4189,6 +4200,31 @@ public sealed partial class IfcModel
             string description = entity is not null ? $"{entity.Type} #{entity.Id}" : id.HasValue ? $"missing entity #{id}" : "missing reference";
             ctx.BooleanWarnings.Add($"Boolean #{itemEnt.Id}: skipped {operand} operand ({description}).");
         }
+    }
+
+    private static bool HasBoundedBooleanHalfSpace(IfcBooleanResult result) =>
+        result.SecondBoundedHalfSpace is not null ||
+        result.FirstBoolean is { } first && HasBoundedBooleanHalfSpace(first) ||
+        result.SecondBoolean is { } second && HasBoundedBooleanHalfSpace(second);
+
+    /// <summary>True when every edge-connected shell is closed and oriented outward (positive signed volume).</summary>
+    private static bool HasOnlyClosedOutwardParts(IfcMesh mesh)
+    {
+        foreach (var part in IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices))
+        {
+            if (!part.Closed || part.Indices.Count < 3) return false;
+            var origin = mesh.Vertices[part.Indices[0]];
+            double volume = 0;
+            for (int i = 0; i + 2 < part.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[part.Indices[i]] - origin;
+                var b = mesh.Vertices[part.Indices[i + 1]] - origin;
+                var c = mesh.Vertices[part.Indices[i + 2]] - origin;
+                volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c));
+            }
+            if (volume <= 0) return false;
+        }
+        return true;
     }
 
     private static bool HasBooleanHalfSpace(IfcBooleanResult result) =>

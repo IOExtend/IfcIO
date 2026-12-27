@@ -1328,4 +1328,113 @@ public sealed class TaperedRevolutionTests
         Assert.NotNull(reopened);
         Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
     }
+
+    private static int BoundedHalfSpace(StepBody body, IfcVector3 point, IfcVector3 normal, bool agreement)
+    {
+        int placement = body.Axis(point, normal);
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20), p3 = body.Point(20, 20), p4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p1}))");
+        return body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},{(agreement ? ".T." : ".F.")},#{placement},#{boundary})");
+    }
+
+    private static int Cube(StepBody body, double x, double y, double baseZ, double size)
+    {
+        int profile = Rectangle(body, x, size, size, y: y);
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, baseZ)},$,$)");
+        return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{position},#{body.Direction(0, 0, 1)},{StepBody.Real(size)})");
+    }
+
+    private static string SaveText(IfcModel model)
+    {
+        using var output = new StringWriter();
+        model.Save(output);
+        return output.ToString();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_BoundedHalfSpaceCutOfTaperIsNotWrittenAsOpenShell(bool agreement)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int cut = BoundedHalfSpace(body, new IfcVector3(3, 0, -3), new IfcVector3(0, 1, -1), agreement);
+        int difference = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{cut})");
+        var model = Open("IFC4", body, "CSG", difference);
+        // The bounded clip evaluates to an open shell, which cannot be exported as a closed solid and
+        // cannot be written as a polygonal bounded half-space. The item is reported, and saving succeeds.
+        Assert.Null(Mesh(model));
+        Assert.Contains("polygonal bounded half-space", Assert.Single(model.SkippedRepresentationItems, item => item.ItemId == difference).Reason);
+        Assert.NotNull(IfcModel.Open(new StringReader(SaveText(model))));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_BoundedHalfSpaceRemovingWholeTaperIsWritableAfterSaving(bool agreement)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int cut = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), new IfcVector3(0, 1, 0), agreement);
+        int difference = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{cut})");
+        var model = Open("IFC4", body, "CSG", difference);
+        // The plane removes the side away from the taper for agreement=true (196 triangles remain) and the whole taper otherwise.
+        Assert.Equal(agreement ? 196 : 0, Mesh(model)?.TriangleCount ?? 0);
+        string saved = SaveText(model);
+        Assert.NotNull(IfcModel.Open(new StringReader(saved)));
+    }
+
+    [Fact]
+    public void Open_EnclosedVoidInClosedTaperIsNotWrittenAsStandaloneSolid()
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int cube = Cube(body, 0.5, 0, -4, 0.5);
+        int void_ = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{cube})");
+        var control = Open("IFC4", body, "CSG", void_);
+        double expected = SignedVolume(Mesh(control)!);
+
+        var body2 = new StepBody();
+        int taper2 = Taper(body2);
+        int cube2 = Cube(body2, 0.5, 0, -4, 0.5);
+        int voided = body2.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper2},#{cube2})");
+        int plane = body2.Add($"IFCPLANE(#{body2.Axis(new IfcVector3(0, -2, 0), IfcVector3.UnitY)})");
+        int halfSpace = body2.Add($"IFCHALFSPACESOLID(#{plane},.T.)");
+        int cut = body2.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{voided},#{halfSpace})");
+        var model = Open("IFC4", body2, "CSG", cut);
+        var mesh = Mesh(model)!;
+        Assert.Equal(expected, SignedVolume(mesh), 9);
+        // The cavity shell is inward-facing, so the Boolean tree is written instead of a mesh of shells.
+        string saved = SaveText(model);
+        Assert.Contains("IFCBOOLEAN", saved, StringComparison.Ordinal);
+        var reopened = Mesh(IfcModel.Open(new StringReader(saved)))!;
+        Assert.Equal(expected, SignedVolume(reopened), 9);
+    }
+
+    [Fact]
+    public void Open_IntersectionWithEnclosedCubeDoesNotUseOpenIntermediate()
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int cut = Plane(body, new IfcVector3(3, 0, -3), new IfcVector3(0, 1, -1));
+        int child = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{cut})");
+        int cube = Cube(body, 0.5, 0, -4, 0.25);
+        int parent = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{child},#{cube})");
+        var model = Open("IFC4", body, "CSG", parent);
+        var mesh = Mesh(model);
+        if (mesh is null)
+        {
+            Assert.Contains(model.SkippedRepresentationItems, item => item.ItemId == parent);
+            return;
+        }
+        Assert.Equal(0.015625, Math.Abs(SignedVolume(mesh)), 1e-6);
+    }
+
+    private static int Plane(StepBody body, IfcVector3 point, IfcVector3 normal)
+    {
+        int placement = body.Axis(point, normal);
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        return body.Add($"IFCHALFSPACESOLID(#{plane},.T.)");
+    }
 }

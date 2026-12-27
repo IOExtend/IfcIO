@@ -109,6 +109,20 @@ public class StepReaderTests
     }
 
     [Fact]
+    public void Read_IgnoresRawControlCharactersAsLineBreaks()
+    {
+        var file = StepReader.Read(new StringReader(
+            "DATA;\t#1\t=\tIF\fCA('a\tb\u0001c\u007Fd\\X\\09e',.EXTER\tNAL.,'\\S\\\t'',#\t2);\u001A\0 ENDSEC;"));
+
+        var entity = file.Find(1)!;
+        Assert.Equal("IFCA", entity.Type);
+        Assert.Equal("abcd\te", entity.GetString(0));
+        Assert.Equal(".EXTERNAL.", entity.GetRaw(1));
+        Assert.Equal("\u00A7", entity.GetString(2));
+        Assert.Equal(2, entity.GetRef(3));
+    }
+
+    [Fact]
     public void Read_ResetsTheCodePageForEachString()
     {
         var file = StepReader.Read(new StringReader(

@@ -257,6 +257,9 @@ public static class StepReader
         {
             foreach (char c in line)
             {
+                // Neither are tabs and the other control characters: ignored like line breaks, even within a token
+                // or a string. A string holds one only as a directive such as \X\09.
+                if (c is < ' ' or '\u007F') continue;
                 if (inComment)
                 {
                     if (commentStar && c == '/')

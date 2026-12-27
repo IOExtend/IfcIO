@@ -354,6 +354,8 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\PH\\S\!'", null)] // ISO 8859-8 leaves byte A1 unassigned
     [InlineData(@"'A\PH\\S\}B'", "A\u200EB")] // byte FD is the left-to-right mark in ISO 8859-8:1999
     [InlineData(@"'\PH\\S\/'", "\u00AF")] // and byte AF the macron
+    [InlineData("'La\tb'", "Lab")] // a raw tab is ignored like a line break
+    [InlineData(@"'La\X\09b'", "La\tb")] // an encoded one belongs to the label
     [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
     public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
     {
@@ -415,6 +417,17 @@ public class WriterSchemaAttributeCountTests
         var reopened = OpenSpace(schema, composition, classification);
         Assert.Equal(value, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
         Assert.Contains($",.ELEMENT.,{saved},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // A raw control character inside a token is ignored, so the token reads whole
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_ReadSpaceEnumerationsSplitByARawTab(IfcSchema schema)
+    {
+        var reopened = OpenSpace(schema, ".ELE\tMENT.", ".EXTER\tNAL.");
+        Assert.Equal(IfcInternalOrExternal.External, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        Assert.Contains(",.ELEMENT.,.EXTERNAL.,", reopened.ToStepString(), StringComparison.Ordinal);
     }
 
     // A directive inside a token does not join its parts

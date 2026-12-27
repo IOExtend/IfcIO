@@ -186,7 +186,8 @@ public sealed class IfcCostSchedule
     {
         get
         {
-            var stack = new Stack<IfcCostItem>(RootCostItems);
+            // Pushed last first, so the root items come out in their own order, as their sub-items do
+            var stack = new Stack<IfcCostItem>(Enumerable.Reverse(RootCostItems));
             while (stack.Count > 0)
             {
                 var current = stack.Pop();

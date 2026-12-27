@@ -302,7 +302,8 @@ public sealed class IfcWorkSchedule
     {
         get
         {
-            var stack = new Stack<IfcTask>(RootTasks);
+            // Pushed last first, so the root tasks come out in their own order, as subtasks do
+            var stack = new Stack<IfcTask>(Enumerable.Reverse(RootTasks));
             while (stack.Count > 0)
             {
                 var current = stack.Pop();

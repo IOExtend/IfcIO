@@ -47,6 +47,10 @@ public sealed partial class IfcModel
                 string? kind = entity.GetRaw(statusIndex + 5)?.Trim('.').Replace("_", "");
                 if (Enum.TryParse(kind, ignoreCase: true, out IfcTaskType taskType) && Enum.IsDefined(taskType))
                     task.TaskType = taskType;
+                // A user-defined type named in ObjectType, as IfcIO writes a safety task
+                if (task.TaskType == IfcTaskType.UserDefined && entity.GetString(4) is { } objectType &&
+                    Array.Find(Enum.GetNames<IfcTaskType>(), name => name.Equals(objectType, StringComparison.OrdinalIgnoreCase)) is { } named)
+                    task.TaskType = Enum.Parse<IfcTaskType>(named);
             }
             tasks.Add(entity.Id, task);
         }
@@ -185,4 +189,22 @@ public sealed partial class IfcModel
             return null;
         return date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
     }
+
+    private static bool IsAppliedValue(StepEntity entity) =>
+        entity.Type.Equals("IFCAPPLIEDVALUE", StringComparison.OrdinalIgnoreCase) ||
+        entity.Type.Equals("IFCCOSTVALUE", StringComparison.OrdinalIgnoreCase);
+
+    private static string ScheduleDate(DateTime? date) =>
+        date.HasValue ? StepWriter.Str(date.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)) : "$";
+
+    // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
+    private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch
+    {
+        Model.Cost.IfcCostScheduleType.Budget => ".BUDGET.",
+        Model.Cost.IfcCostScheduleType.CostPlan => ".COSTPLAN.",
+        Model.Cost.IfcCostScheduleType.Estimate => ".ESTIMATE.",
+        Model.Cost.IfcCostScheduleType.Tender => ".TENDER.",
+        Model.Cost.IfcCostScheduleType.NotDefined => ".NOTDEFINED.",
+        _ => ".USERDEFINED.",
+    };
 }

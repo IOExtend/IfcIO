@@ -1130,9 +1130,15 @@ public sealed partial class IfcModel
             DateTime? earliestStart = ws.AllTasks.Select(t => t.Time?.PlannedStartDate).Where(d => d.HasValue).MinBy(d => Instant(d!.Value));
             string ifc4Start = ScheduleDate(ws.StartTime ?? earliestStart ?? ws.CreationDate);
             string totalFloat = ws.TotalFloat is { } wsFloat ? StepWriter.Str(System.Xml.XmlConvert.ToString(wsFloat)) : "$";
+            string? controlType = ws.Ifc2x3ControlType;
+            if (Schema == IfcSchema.Ifc2x3 && controlType == ".USERDEFINED." && string.IsNullOrWhiteSpace(ws.Ifc2x3UserDefinedControlType))
+            {
+                saveWarnings.Add($"The user-defined work control type of schedule '{ws.Name}' is omitted because it has no UserDefinedControlType label.");
+                controlType = null;
+            }
             int wsId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},{StepWriter.Str(ws.Ifc4ObjectType)},$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},{ws.Ifc4PredefinedType ?? "$"}")
-                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,'',{dates.Ref(ws.CreationDate)},$,$,$,{Seconds(ws.TotalFloat)},{dates.Ref(ws.StartTime ?? earliestStart ?? ws.CreationDate)},{dates.Ref(ws.FinishTime)},$,$");
+                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{dates.Ref(ws.CreationDate)},$,$,$,{Seconds(ws.TotalFloat)},{dates.Ref(ws.StartTime ?? earliestStart ?? ws.CreationDate)},{dates.Ref(ws.FinishTime)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
 
             foreach (var task in ws.AllTasks)
             {

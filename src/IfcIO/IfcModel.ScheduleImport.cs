@@ -46,7 +46,15 @@ public sealed partial class IfcModel
                         // IFC2X3 gives the total float as a time measure
                         : Ifc2x3Time(entity, entity.GetReal(10)),
             };
-            if (Schema != IfcSchema.Ifc2x3 && entity.Arguments.Count == 14)
+            if (Schema == IfcSchema.Ifc2x3 && entity.Arguments.Count == 15)
+            {
+                schedule.Ifc2x3Identifier = entity.GetString(5);
+                string? type = entity.GetRaw(13)?.Trim().ToUpperInvariant();
+                if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")
+                    schedule.Ifc2x3ControlType = type;
+                schedule.Ifc2x3UserDefinedControlType = entity.GetString(14);
+            }
+            else if (Schema != IfcSchema.Ifc2x3 && entity.Arguments.Count == 14)
             {
                 string? type = entity.GetRaw(13)?.ToUpperInvariant();
                 if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")

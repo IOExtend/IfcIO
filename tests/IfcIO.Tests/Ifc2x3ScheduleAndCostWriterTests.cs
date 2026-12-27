@@ -903,6 +903,26 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData(".USERDEFINED.", "'Recovery'", ".USERDEFINED.")]
+    [InlineData(".PLANNED.", "$", ".PLANNED.")]
+    [InlineData(".USERDEFINED.", "$", "$")]
+    public void SaveAndOpen_KeepTheIfc2x3WorkScheduleIdentifierAndControlType(string type, string label, string expectedType)
+    {
+        var model = Open(File($"""
+            #7=IFCCALENDARDATE(2,4,2026);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'SCH-37',#7,$,$,$,$,#7,$,{type},{label});
+            """));
+        string text = model.ToStepString();
+        if (expectedType == "$") Assert.Contains("UserDefinedControlType", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+        else Assert.Empty(model.SaveWarnings);
+        foreach (string version in new[] { text, Open(text).ToStepString() })
+        {
+            var schedule = Assert.Single(Step(version).Entities.Values, e => e.Type == "IFCWORKSCHEDULE");
+            Assert.Equal(("SCH-37", expectedType, label), (schedule.GetString(5), schedule.Arguments[13], schedule.Arguments[14]));
+        }
+    }
+
+    [Theory]
     [InlineData(true, "UnitRate")]
     [InlineData(false, "UnitRate")]
     [InlineData(false, "Catalogue")]

@@ -289,6 +289,9 @@ public sealed class IfcTask
 /// </summary>
 public sealed class IfcWorkSchedule
 {
+    internal string? Ifc2x3Identifier { get; set; }
+    internal string? Ifc2x3ControlType { get; set; }
+    internal string? Ifc2x3UserDefinedControlType { get; set; }
     internal string? Ifc4PredefinedType { get; set; }
     internal string? Ifc4ObjectType { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();

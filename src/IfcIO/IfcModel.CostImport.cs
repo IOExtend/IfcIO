@@ -14,7 +14,7 @@ public sealed partial class IfcModel
     /// <summary>Reads the cost values and quantities that an IFC4 cost item lists. With quantities, IFC4 defines
     /// the values as unit costs multiplied by the total quantity; without, as totals. The item gets the same total.</summary>
     private static void ReadIfc4CostItemValues(StepFile step, StepEntity entity, IfcCostItem item, StepEntity? assignment,
-        string currency, List<string> warnings)
+        string currency, List<CachedCostRollup> cachedRollups, List<string> warnings)
     {
         // IFC4 bills an item's own values, and its sub-items only through a roll-up value
         item.Ifc4BillsOwnValues = true;
@@ -30,11 +30,14 @@ public sealed partial class IfcModel
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
-            // A value with a category and nothing else rolls up the sub-items: all of them for *, else that category
-            if (value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(2) is null && value.GetRaw(3) is null &&
+            // On a parent, a category rolls up the sub-items even if the exporter stored a cached amount.
+            if (item.SubCostItems.Count > 0 && value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(3) is null &&
                 value.GetRaw(8) is null && value.GetRaw(9) is null)
             {
-                item.Ifc4Rollups.Add((value.GetString(0), value.GetString(1), rollup));
+                item.Ifc4Rollups.Add((value.GetString(0), value.GetString(1), rollup, value.GetString(4), value.GetString(5), value.GetString(7)));
+                ReportCostValueQualifications(entity, value, warnings);
+                if (value.GetRaw(2) is not null)
+                    cachedRollups.Add(new(entity.Id, value, rollup));
                 continue;
             }
             if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string? valueCurrency, out string? problem) &&
@@ -96,6 +99,25 @@ public sealed partial class IfcModel
             (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate, item.CostValues[^1].Ifc4Condition) =
                 (value.GetString(4), value.GetString(5), value.GetString(7));
             ReportCostValueQualifications(entity, value, warnings);
+        }
+    }
+
+    private readonly record struct CachedCostRollup(int ItemId, StepEntity Value, string Category);
+
+    private static void ReportCachedCostRollups(StepFile step, Dictionary<int, IfcCostItem> items,
+        List<CachedCostRollup> cached, string currency, List<string> warnings)
+    {
+        var subtotals = new Dictionary<(IfcCostItem, string), Dictionary<string, double>>();
+        foreach (var entry in cached)
+        {
+            // AppliedValue is the subtotal before the parent's own quantity multiplier.
+            var amounts = items[entry.ItemId].SubCostItems.SelectMany(child => child.BilledAmounts(currency, subtotals, entry.Category));
+            double subtotal = IfcCostItem.Summarize(amounts, currency, out string? subtotalCurrency);
+            if (TryReadAppliedValue(step, entry.Value, currency, 0, out double amount, out string? cachedCurrency, out _) &&
+                subtotal == amount && string.Equals(cachedCurrency, subtotalCurrency, StringComparison.OrdinalIgnoreCase))
+                continue;
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{entry.ItemId}: cached amount on cost value #{entry.Value.Id} disagrees with the nested subtotal and was ignored."));
         }
     }
 

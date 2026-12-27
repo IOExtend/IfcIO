@@ -1343,8 +1343,8 @@ public sealed partial class IfcModel
                 };
                 if (aggregate) appliedValIds.Add(w.Add("IFCCOSTVALUE", "$,$,$,$,$,$,'*',$,$,$"));
                 if (ifc4)
-                    foreach (var (name, description, category) in item.Ifc4Rollups)
-                        appliedValIds.Add(w.Add("IFCCOSTVALUE", $"{StepWriter.Str(name)},{StepWriter.Str(description)},$,$,$,$,{StepWriter.Str(category)},$,$,$"));
+                    foreach (var (name, description, category, applicableDate, fixedUntilDate, condition) in item.Ifc4Rollups)
+                        appliedValIds.Add(w.Add("IFCCOSTVALUE", $"{StepWriter.Str(name)},{StepWriter.Str(description)},$,$,{StepWriter.Str(applicableDate)},{StepWriter.Str(fixedUntilDate)},{StepWriter.Str(category)},{StepWriter.Str(condition)},$,$"));
                 if (!aggregate)
                 {
                     foreach (var cv in item.CostValues)
@@ -2431,6 +2431,8 @@ public sealed partial class IfcModel
 
         // 9c. Parse 5D Cost Schedules & Cost Items (IFCCOSTSCHEDULE, IFCCOSTITEM, IFCAPPLIEDVALUE, IFCRELASSIGNSTOCONTROL, IFCRELNESTING)
         var costItemMap = new Dictionary<int, Model.Cost.IfcCostItem>();
+        var ifc4CostEntities = new List<StepEntity>();
+        var cachedRollups = new List<CachedCostRollup>();
         // Earlier IfcIO exports gave amounts in their schedule's currency when the project named none; those amounts
         // take it once the schedules are read
         bool noProjectCurrency = ProjectCurrency(step, assignment) is null;
@@ -2452,7 +2454,7 @@ public sealed partial class IfcModel
 
             if (model.Schema == IfcSchema.Ifc4 && ciEnt.Arguments.Count == 9)
             {
-                ReadIfc4CostItemValues(step, ciEnt, ci, assignment, projectCurrency, costWarnings);
+                ifc4CostEntities.Add(ciEnt);
                 costItemMap[ciEnt.Id] = ci;
                 continue;
             }
@@ -2504,8 +2506,6 @@ public sealed partial class IfcModel
 
             costItemMap[ciEnt.Id] = ci;
         }
-        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostItemProperties(step, costItemMap, assignment, projectCurrency, costWarnings);
-
         var costScheduleMap = new Dictionary<int, Model.Cost.IfcCostSchedule>();
         foreach (var csEnt in step.IndexedOfType("IFCCOSTSCHEDULE"))
         {
@@ -2564,6 +2564,10 @@ public sealed partial class IfcModel
                 }
             }
         }
+
+        foreach (var entity in ifc4CostEntities)
+            ReadIfc4CostItemValues(step, entity, costItemMap[entity.Id], assignment, projectCurrency, cachedRollups, costWarnings);
+        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostItemProperties(step, costItemMap, assignment, projectCurrency, costWarnings);
 
         // Connect control assignments via IFCRELASSIGNSTOCONTROL
         foreach (var relCtrl in step.IndexedOfType("IFCRELASSIGNSTOCONTROL"))
@@ -2644,7 +2648,11 @@ public sealed partial class IfcModel
         }
 
         ResolveLegacyCostCurrencies(model.CostSchedules, costItemMap, legacyAmounts, costWarnings);
-        if (model.Schema == IfcSchema.Ifc4) ReportMixedCostCurrencies(model.CostSchedules, costItemMap, costWarnings);
+        if (model.Schema == IfcSchema.Ifc4)
+        {
+            ReportCachedCostRollups(step, costItemMap, cachedRollups, projectCurrency, costWarnings);
+            ReportMixedCostCurrencies(model.CostSchedules, costItemMap, costWarnings);
+        }
 
         // 10. Parse Materials & Composite Systems (IFCMATERIAL, IFCMATERIALLAYER, IFCMATERIALLAYERSET, IFCMATERIALLAYERSETUSAGE)
         var materialMap = new Dictionary<int, IfcMaterial>();

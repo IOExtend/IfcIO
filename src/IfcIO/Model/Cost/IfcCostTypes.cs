@@ -108,7 +108,7 @@ public sealed class IfcCostItem
     public List<IfcCostValue> CostValues { get; } = [];
 
     // Each IFC4 roll-up is a separate value: * sums the sub-items, another category their values of that category.
-    internal List<(string? Name, string? Description, string Category)> Ifc4Rollups { get; } = [];
+    internal List<(string? Name, string? Description, string Category, string? ApplicableDate, string? FixedUntilDate, string? Condition)> Ifc4Rollups { get; } = [];
     internal string? Ifc4QuantityDescription { get; set; }
     // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }

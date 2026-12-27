@@ -719,7 +719,7 @@ public class Ifc4ScheduleAndCostWriterTests
             #24=IFCCOSTITEM('0000000000000000000024',$,'Summary',$,$,$,$,(#25,#26,#27),(#28));
             #25=IFCCOSTVALUE($,$,$,$,$,$,'Material',$,$,$);
             #26=IFCCOSTVALUE($,$,$,$,$,$,'Labour',$,$,$);
-            #27=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(5.),$,$,$,'Material',$,$,$);
+            #27=IFCCOSTVALUE('Local fee',$,IFCMONETARYMEASURE(5.),$,$,$,$,$,$,$);
             #28={quantity};
             #29=IFCCOSTITEM('0000000000000000000029',$,'Leaf',$,$,$,$,(#30,#31),$);
             #30=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(30.),$,$,$,'Material',$,$,$);
@@ -732,7 +732,7 @@ public class Ifc4ScheduleAndCostWriterTests
         {
             Assert.Empty(current.CostImportWarnings);
             var root = Assert.Single(Assert.Single(current.CostSchedules).RootCostItems);
-            Assert.Equal(70, root.TotalCost);
+            Assert.Equal(60, root.TotalCost);
             var summaryItem = Assert.Single(root.SubCostItems);
             Assert.Equal(210, summaryItem.TotalCost);
             Assert.Equal(canonical, summaryItem.Quantity);
@@ -1132,6 +1132,36 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(70, Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).TotalCost);
         var reopened = Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems);
         Assert.Equal((70.0, "Fee"), (reopened.TotalCost, Assert.Single(reopened.CostValues).Name));
+    }
+
+    [Theory]
+    [InlineData("*", 80, 70, true)]
+    [InlineData("Material", 50, 50, false)]
+    [InlineData("Material", 80, 50, true)]
+    public void Open_RecalculatesCachedRollupsFromTheNestedItems(string category, int cached, int subtotal, bool stale)
+    {
+        var model = Open(File(FormattableString.Invariant($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23),(#27));
+            #23=IFCCOSTVALUE($,$,IFCMONETARYMEASURE({cached}.),$,$,$,'{category}',$,$,$);
+            #24=IFCCOSTITEM('0000000000000000000024',$,'Child',$,$,$,$,(#25,#28),$);
+            #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(50.),$,$,$,'Material',$,$,$);
+            #26=IFCRELNESTS('0000000000000000000026',$,$,$,#21,(#24));
+            #27=IFCQUANTITYCOUNT('Count',$,$,2.,$);
+            #28=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(20.),$,$,$,'Labour',$,$,$);
+            """)));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal(subtotal * 2, item.TotalCost);
+        Assert.Empty(item.CostValues);
+        Assert.Equal(70, Assert.Single(item.SubCostItems).TotalCost);
+        if (stale)
+            Assert.Contains("cached", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(model.CostImportWarnings);
+        var reopened = Open(model.ToStepString());
+        Assert.Equal(subtotal * 2, Assert.Single(reopened.CostSchedules).GetTotalCost());
+        Assert.Empty(reopened.CostImportWarnings);
     }
 
     [Fact]

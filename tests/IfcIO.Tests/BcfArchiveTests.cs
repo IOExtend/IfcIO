@@ -10,6 +10,8 @@ public class BcfArchiveTests
     [Fact]
     public void BcfArchive_RoundtripWithSnapshots_PreservesTopicsAndViewpoints()
     {
+        const string selectedId = "3$v9a8K2n1_abcDEF01234";
+        const string hiddenId = "1$a2b3c4d5_xyzUVW98765";
         var archive = new BcfArchive("MEP Coordination");
 
         var topic = archive.AddTopic("Pipe and Beam Interference", "Main chilled water pipe clashes with structural beam", "Clash", "Critical");
@@ -25,8 +27,8 @@ public class BcfArchiveTests
             FieldOfView = 60.0,
             SnapshotData = Encoding.UTF8.GetBytes("FAKE_PNG_BINARY_BYTES_FOR_TEST")
         };
-        vp.SelectedElementGuids.Add("3$v9a8K2n1_abcDEF0123");
-        vp.HiddenElementGuids.Add("1$a2b3c4d5_xyzUVW9876");
+        vp.SelectedElementGuids.Add(selectedId);
+        vp.HiddenElementGuids.Add(hiddenId);
         topic.Viewpoints.Add(vp);
 
         using var ms = new MemoryStream();
@@ -49,14 +51,14 @@ public class BcfArchiveTests
         Assert.NotNull(loadedVp.CameraPosition);
         Assert.Equal(10.0, loadedVp.CameraPosition.Value.X);
         Assert.Single(loadedVp.SelectedElementGuids);
-        Assert.Equal("3$v9a8K2n1_abcDEF0123", loadedVp.SelectedElementGuids[0]);
+        Assert.Equal(selectedId, loadedVp.SelectedElementGuids[0]);
         Assert.Single(loadedVp.HiddenElementGuids);
-        Assert.Equal("1$a2b3c4d5_xyzUVW9876", loadedVp.HiddenElementGuids[0]);
+        Assert.Equal(hiddenId, loadedVp.HiddenElementGuids[0]);
         Assert.NotNull(loadedVp.SnapshotData);
         Assert.Equal("FAKE_PNG_BINARY_BYTES_FOR_TEST", Encoding.UTF8.GetString(loadedVp.SnapshotData));
 
         // Test archive search helpers
-        var foundByElem = loaded.FindTopicsByElement("3$v9a8K2n1_abcDEF0123");
+        var foundByElem = loaded.FindTopicsByElement(selectedId);
         Assert.Single(foundByElem);
 
         var foundByStatus = loaded.FindTopicsByStatus("Open");

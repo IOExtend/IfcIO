@@ -22,10 +22,14 @@ public static class BcfZipExporter
     /// <summary>
     /// Writes a collection of BCF topics as a BCF 2.1 (.bcfzip) file to disk.
     /// </summary>
+    /// <exception cref="InvalidDataException">A viewpoint contains a camera or component ID that cannot be exported.</exception>
     public static void Save(string path, IEnumerable<BcfTopic> topics, string? projectName = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(topics);
+
+        var topicList = topics.ToList();
+        ValidateViewpoints(topicList);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -34,18 +38,64 @@ public static class BcfZipExporter
         }
 
         using var fs = File.Create(path);
-        Write(fs, topics, projectName);
+        WriteArchive(fs, topicList, projectName);
     }
 
     /// <summary>
     /// Writes a collection of BCF topics into a stream as a BCF 2.1 (.bcfzip) zip archive.
     /// </summary>
+    /// <exception cref="InvalidDataException">A viewpoint contains a camera or component ID that cannot be exported.</exception>
     public static void Write(Stream stream, IEnumerable<BcfTopic> topics, string? projectName = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(topics);
 
         var topicList = topics.ToList();
+        ValidateViewpoints(topicList);
+        WriteArchive(stream, topicList, projectName);
+    }
+
+    private static void ValidateViewpoints(List<BcfTopic> topics)
+    {
+        foreach (var topic in topics)
+        {
+            foreach (var vp in topic.Viewpoints)
+            {
+                if (vp.CameraPosition is { } position)
+                {
+                    if (vp.FieldOfView is { } angle && !(angle >= 45 && angle <= 60))
+                        throw new InvalidDataException($"BCF 2.1 viewpoint {vp.ViewpointGuid:D}: FieldOfView must be between 45 and 60 degrees inclusive.");
+                    ValidateCameraVector(position, "CameraViewPoint", vp.ViewpointGuid);
+                    if (vp.CameraDirection is { } direction)
+                        ValidateCameraVector(direction, "CameraDirection", vp.ViewpointGuid);
+                    if (vp.CameraUpVector is { } up)
+                        ValidateCameraVector(up, "CameraUpVector", vp.ViewpointGuid);
+                }
+
+                ValidateComponentIds(vp.SelectedElementGuids, "selection", vp.ViewpointGuid);
+                ValidateComponentIds(vp.DefaultVisibility ? vp.HiddenElementGuids : vp.VisibleElementGuids,
+                    "visibility exceptions", vp.ViewpointGuid);
+            }
+        }
+    }
+
+    private static void ValidateCameraVector(IfcVector3 vector, string field, Guid viewpointGuid)
+    {
+        if (!double.IsFinite(vector.X) || !double.IsFinite(vector.Y) || !double.IsFinite(vector.Z))
+            throw new InvalidDataException($"BCF 2.1 viewpoint {viewpointGuid:D}: {field} must contain finite coordinates.");
+    }
+
+    private static void ValidateComponentIds(List<string> ids, string field, Guid viewpointGuid)
+    {
+        foreach (var id in ids)
+        {
+            if (id is not { Length: 22 } || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '$')))
+                throw new InvalidDataException($"BCF 2.1 viewpoint {viewpointGuid:D}: each IfcGuid in {field} must be 22 characters from 0-9, A-Z, a-z, _ or $.");
+        }
+    }
+
+    private static void WriteArchive(Stream stream, List<BcfTopic> topicList, string? projectName)
+    {
         projectName = string.IsNullOrWhiteSpace(projectName) ? "IfcIO Coordination" : projectName;
 
         using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
@@ -396,7 +446,7 @@ public static class BcfZipExporter
             xml.WriteElementString("Z", up.Z.ToString("0.######", CultureInfo.InvariantCulture));
             xml.WriteEndElement();
 
-            xml.WriteElementString("FieldOfView", (vp.FieldOfView ?? 60.0).ToString("0.##", CultureInfo.InvariantCulture));
+            xml.WriteElementString("FieldOfView", XmlConvert.ToString(vp.FieldOfView ?? 60.0));
             xml.WriteEndElement(); // PerspectiveCamera
         }
 

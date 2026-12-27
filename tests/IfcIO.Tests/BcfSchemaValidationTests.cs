@@ -224,6 +224,88 @@ public class BcfSchemaValidationTests
         Assert.Equal(keepSecondReference ? topic.Viewpoints[1].SnapshotData : null, second.SnapshotData);
     }
 
+    [Theory]
+    [InlineData(75.0)]
+    [InlineData(44.999)]
+    [InlineData(60.001)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Save_RejectsUnrepresentableFieldOfViewBeforeTouchingOutput(double fieldOfView)
+    {
+        var topic = Topic(true, false, false, true, false);
+        topic.Viewpoints[1].FieldOfView = fieldOfView;
+        AssertRejectedBeforeWriting(topic, "FieldOfView");
+    }
+
+    [Fact]
+    public void Save_RejectsNonfiniteCameraCoordinatesBeforeTouchingOutput()
+    {
+        var topic = Topic(true, false, false, true, false);
+        topic.Viewpoints[1].CameraDirection = new IfcVector3(0, double.NegativeInfinity, 0);
+        AssertRejectedBeforeWriting(topic, "CameraDirection");
+    }
+
+    [Theory]
+    [InlineData("selection", "2O2Fr$t4X7Zf8NOew3FLO")]
+    [InlineData("hidden", "2O2Fr!t4X7Zf8NOew3FLOH")]
+    [InlineData("visible", "")]
+    public void Save_RejectsUnrepresentableComponentGuidBeforeTouchingOutput(string list, string id)
+    {
+        var topic = Topic(list != "visible", false, false, false, false);
+        var view = topic.Viewpoints[1];
+        var ids = list switch
+        {
+            "selection" => view.SelectedElementGuids,
+            "hidden" => view.HiddenElementGuids,
+            _ => view.VisibleElementGuids,
+        };
+        ids.Add(id);
+        AssertRejectedBeforeWriting(topic, "IfcGuid");
+    }
+
+    [Theory]
+    [InlineData(45)]
+    [InlineData(60)]
+    [InlineData(50.12345)]
+    public void Write_PreservesRepresentableFieldOfView(double fieldOfView)
+    {
+        var topic = Topic(true, true, true, true, false);
+        topic.Viewpoints[1].FieldOfView = fieldOfView;
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true))
+            Assert.Empty(Validate(zip));
+        stream.Position = 0;
+        var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal(fieldOfView, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid).FieldOfView);
+    }
+
+    private static void AssertRejectedBeforeWriting(BcfTopic invalid, string field)
+    {
+        BcfTopic[] topics = [new BcfTopic("Valid first topic"), invalid];
+        using var stream = new MemoryStream();
+        var streamError = Assert.Throws<InvalidDataException>(() => BcfZipExporter.Write(stream, topics));
+        Assert.Contains(field, streamError.Message);
+        Assert.Equal(0, stream.Length);
+
+        string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        byte[] sentinel = [1, 2, 3];
+        try
+        {
+            var fileError = Assert.Throws<InvalidDataException>(() => BcfZipExporter.Save(path, topics));
+            Assert.Contains(field, fileError.Message);
+            Assert.False(File.Exists(path));
+            File.WriteAllBytes(path, sentinel);
+            Assert.Throws<InvalidDataException>(() => BcfZipExporter.Save(path, topics));
+            Assert.Equal(sentinel, File.ReadAllBytes(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static void AssertSnapshotLinks(Stream stream, BcfTopic topic)
     {
         stream.Position = 0;

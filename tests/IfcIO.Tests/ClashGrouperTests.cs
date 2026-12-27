@@ -7,16 +7,18 @@ namespace IfcIO.Tests;
 
 public sealed class ClashGrouperTests
 {
+    private const string Pipe1Guid = "0SmpUN0000000000000001";
+
     private static IfcClashReport CreateSampleReport(out IfcModel model)
     {
         model = IfcModel.Create("Sample Model");
         var l1 = model.AddStorey("Level 1", 0.0);
         var l2 = model.AddStorey("Level 2", 4.0);
 
-        var pipe1 = new IfcElement { Id = 1, Name = "Pipe 100mm", IfcType = "IfcFlowSegment", GlobalId = "GUID_PIPE1" };
-        var beam1 = new IfcElement { Id = 2, Name = "Beam W12x26", IfcType = "IfcBeam", GlobalId = "GUID_BEAM1" };
-        var pipe2 = new IfcElement { Id = 3, Name = "Pipe 50mm", IfcType = "IfcFlowSegment", GlobalId = "GUID_PIPE2" };
-        var beam2 = new IfcElement { Id = 4, Name = "Beam W14x30", IfcType = "IfcBeam", GlobalId = "GUID_BEAM2" };
+        var pipe1 = new IfcElement { Id = 1, Name = "Pipe 100mm", IfcType = "IfcFlowSegment", GlobalId = Pipe1Guid };
+        var beam1 = new IfcElement { Id = 2, Name = "Beam W12x26", IfcType = "IfcBeam", GlobalId = "0SmpUN0000000000000002" };
+        var pipe2 = new IfcElement { Id = 3, Name = "Pipe 50mm", IfcType = "IfcFlowSegment", GlobalId = "0SmpUN0000000000000003" };
+        var beam2 = new IfcElement { Id = 4, Name = "Beam W14x30", IfcType = "IfcBeam", GlobalId = "0SmpUN0000000000000004" };
 
         l1.Elements.Add(pipe1);
         l1.Elements.Add(beam1);
@@ -106,7 +108,7 @@ public sealed class ClashGrouperTests
         Assert.Equal(2, report.Groups.Count);
         Assert.Empty(report.Clashes); // all bundled
 
-        var pipe1Group = report.Groups.FirstOrDefault(g => g.Name.Contains("GUID_PIPE1"));
+        var pipe1Group = report.Groups.FirstOrDefault(g => g.Name.Contains(Pipe1Guid));
         Assert.NotNull(pipe1Group);
         Assert.Equal(3, pipe1Group.Clashes.Count);
     }

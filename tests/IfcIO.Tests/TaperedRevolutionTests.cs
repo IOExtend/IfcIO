@@ -822,6 +822,101 @@ public sealed class TaperedRevolutionTests
         AssertBox(result, mesh.BoundingBox.Min, mesh.BoundingBox.Max, 1e-12);
     }
 
+    [Theory]
+    [InlineData(false, 0, 0.125, 0.0625, true)]
+    [InlineData(true, 0, 0.125, 0.0625, true)]
+    [InlineData(false, 562949953421328.0, 0.125, 0.0625, false)]
+    [InlineData(true, 562949953421328.0, 0.125, 0.0625, false)]
+    [InlineData(false, 562949953421328.0, 0.25, 0.125, true)]
+    [InlineData(true, 562949953421328.0, 0.25, 0.125, true)]
+    public void Open_TaperUnionDoesNotSerializeCollapsedOrdinaryRevolution(bool reverse, double shift, double width, double center, bool retainsTree)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        int profile = Rectangle(body, 4, 0.25, width);
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#5,#{body.Direction(0, 1, 0)})");
+        int revolution = body.Add($"IFCREVOLVEDAREASOLID(#{profile},#{body.Axis(new(-12, center, 0), IfcVector3.UnitZ)},#{axis},{StepBody.Real(Math.PI / 2)})");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(reverse ? revolution : taper)},#{(reverse ? taper : revolution)})");
+        var model = OpenPlaced("IFC4", body, "CSG", body.Axis(new(0, shift, 0), IfcVector3.UnitZ), union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        AssertClosed(mesh);
+        AssertNondegenerate(mesh);
+        double volume = RelativeVolume(mesh);
+        Assert.InRange(volume, width == 0.125 ? 19.0322 : 19.2284, width == 0.125 ? 19.0324 : 19.2287);
+        using var output = new StringWriter();
+        model.Save(output);
+        var saved = StepReader.Read(new StringReader(output.ToString()));
+        Assert.Equal(retainsTree, saved.OfType("IFCREVOLVEDAREASOLID").Any());
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(result);
+        AssertNondegenerate(result);
+        Assert.Equal(volume, RelativeVolume(result), 7);
+        AssertBox(result, mesh.BoundingBox.Min, mesh.BoundingBox.Max, 1e-8);
+        var axial = result.Vertices.Where(v => v.X < -6).Select(v => v.Y - shift).Distinct().Order().ToArray();
+        Assert.Equal(2, axial.Length);
+        Assert.Equal(width, axial[1] - axial[0]);
+    }
+
+    [Theory]
+    [InlineData(false, 0, 2e-15, true)]
+    [InlineData(true, 0, 2e-15, true)]
+    [InlineData(false, 128, 2e-15, false)]
+    [InlineData(true, 128, 2e-15, false)]
+    [InlineData(false, 128, 1e-12, true)]
+    [InlineData(true, 128, 1e-12, true)]
+    public void Open_TaperUnionRejectsLostObliqueGapBelowSatMargin(bool reverse, double shift, double gap, bool accepted)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(new(0, 0.375, 0), IfcVector3.UnitY)})");
+        int half = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        int clipped = body.Add($"IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{taper},#{half})");
+        var vertices = new List<IfcVector3>();
+        var faces = new List<string>();
+        int[][] boxFaces = [[1,3,2],[1,4,3],[5,6,7],[5,7,8],[1,2,6],[1,6,5],
+            [2,3,7],[2,7,6],[3,4,8],[3,8,7],[4,1,5],[4,5,8]];
+        void AddBox(double lower, double upper)
+        {
+            int offset = vertices.Count;
+            foreach (double z in new[] { lower, upper })
+                foreach (var (x, y) in new[] { (-4.25, -0.25), (-3.75, -0.25), (-3.75, 0.25), (-4.25, 0.25) })
+                    vertices.Add(new(x, y, z + y));
+            faces.AddRange(boxFaces.Select(f => $"({string.Join(",", f.Select(i => i + offset))})"));
+        }
+        AddBox(0.34375, 0.46875);
+        AddBox(0.46875 + gap, 0.59375 + gap);
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({string.Join(",", vertices.Select(p =>
+            $"({StepBody.Real(p.X)},{StepBody.Real(p.Y)},{StepBody.Real(p.Z)})"))}))");
+        int boxes = body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,({string.Join(",", faces)}),$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(reverse ? boxes : clipped)},#{(reverse ? clipped : boxes)})");
+        var model = OpenPlaced("IFC4", body, "CSG", body.Axis(new(0, 0, shift), IfcVector3.UnitZ), union);
+        if (!accepted)
+        {
+            Assert.Null(Mesh(model));
+            Assert.Contains("separation", Assert.Single(model.SkippedRepresentationItems).Reason);
+            return;
+        }
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(result);
+        AssertNondegenerate(result);
+        Assert.Equal(RelativeVolume(mesh), RelativeVolume(result), 8);
+        var corner = result.Vertices.Where(v => v.X == -4.25 && v.Y == -0.25).Select(v => v.Z).Distinct().Order().ToArray();
+        Assert.Equal(4, corner.Length);
+        Assert.True(corner[2] > corner[1]);
+    }
+
     private static double RelativeVolume(IfcMesh mesh)
     {
         var origin = mesh.Vertices[0];

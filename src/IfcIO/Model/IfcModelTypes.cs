@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO.Model;
 
@@ -32,10 +33,18 @@ public sealed class IfcPropertySingleValue
         {
             _type = value;
             ImportedNominalType = null;
+            ImportedStepValue = null;
         }
     }
     // Keep the STEP nominal type for comparisons without changing the existing export representation.
     internal string? ImportedNominalType { get; set; }
+
+    // The supported typed literal, decoded value and schema as read. A supported dimensional measure also
+    // keeps the source unit's factor to SI so a different project unit need not change its physical value.
+    internal string? ImportedStepValue { get; set; }
+    internal string? ImportedValue { get; set; }
+    internal IfcSchema ImportedSchema { get; set; }
+    internal PropertyDecimal? ImportedUnitFactor { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };

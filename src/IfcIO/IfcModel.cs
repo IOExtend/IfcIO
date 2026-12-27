@@ -1569,6 +1569,8 @@ public sealed partial class IfcModel
                     if (ifc4 && item.Ifc4UnsupportedQuantityUnits)
                         throw new InvalidOperationException($"Cost item '{item.Name}' has quantity units that cannot be written to IFC4.");
                     string qtyType = QuantityType();
+                    if (!ifc4 && qtyType == "IFCQUANTITYCOUNT" && !string.IsNullOrWhiteSpace(item.UnitBasis))
+                        contextCountUnit ??= ContextCountUnit(item.UnitBasis);
                     string unit;
                     if (ifc4 && item.Ifc4QuantityContextUnit is { } contextUnit)
                     {

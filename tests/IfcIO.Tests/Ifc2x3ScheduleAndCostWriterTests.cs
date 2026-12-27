@@ -367,6 +367,53 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal([(120.0, "EUR"), (30.0, "USD")], items["Labour"].CostValues.Select(v => (v.Amount, v.Currency)));
     }
 
+    [Theory]
+    [InlineData(null, false, 0)]
+    [InlineData(null, true, 40)]
+    [InlineData(8.0, false, 40)]
+    public void SaveAndOpen_KeepTheNamedCountUnitRegardlessOfPricing(double? rate, bool fee, double total)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc2x3);
+        var item = model.AddCostSchedule("Costs", "EUR").AddCostItem("Material", unitRate: rate, quantity: 5, unitBasis: "bags");
+        if (fee) item.AddCostValue(40, "EUR");
+        for (int i = 0; i < 2; i++)
+        {
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+            var unit = step.Find(quantity.GetRef(2));
+            Assert.NotNull(unit);
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", ".USERDEFINED.", "bags"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Null(quantity.GetRaw(1));
+            model = Open(text);
+            var reopened = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal((5.0, "bags", total), (reopened.Quantity, reopened.UnitBasis, reopened.TotalCost));
+            Assert.Empty(model.CostImportWarnings);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_DistinguishALegacyCountUnitLabelFromNativeProse(bool legacy)
+    {
+        var model = Open(File(CostSchedule + """
+            #23=IFCQUANTITYCOUNT('Quantity','bags',$,5.);
+            """ + (legacy ? """
+            #25=IFCRELASSIGNSTOCONTROL('0000000000000000000025',$,$,$,(#23),$,#21);
+            """ : """
+            #26=IFCELEMENTQUANTITY('0000000000000000000026',$,'Quantity',$,$,(#23));
+            #27=IFCRELDEFINESBYPROPERTIES('0000000000000000000027',$,$,$,(#21),#26);
+            """)).Replace("'Concrete',$,$)", legacy ? "'Concrete',$,$,'C1')" : "'Concrete',$,$)", StringComparison.Ordinal));
+        string? label = legacy ? "bags" : null;
+        Assert.Equal(label, Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).UnitBasis);
+        string saved = model.ToStepString();
+        var quantity = Assert.Single(Step(saved).Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+        Assert.Equal("bags", quantity.GetString(1));
+        Assert.Equal(legacy, quantity.GetRef(2).HasValue);
+        Assert.Equal(label, Assert.Single(Assert.Single(Open(saved).CostSchedules).RootCostItems).UnitBasis);
+    }
+
     [Fact]
     public void Open_ReadsTimeMeasuresInTheProjectTimeUnit()
     {

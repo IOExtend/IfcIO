@@ -4842,7 +4842,7 @@ public sealed partial class IfcModel
 
     private static string WrittenElementType(IfcElement element) =>
         !string.IsNullOrEmpty(element.IfcType)
-            ? element.IfcType
+            ? element.IfcType.ToUpperInvariant()
             : ClassifyElement(element.Name, element.Material?.Name);
 
     private int AddIfcProduct(
@@ -4871,8 +4871,7 @@ public sealed partial class IfcModel
             "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
-            "IFCPIPESEGMENT" => w.Add("IFCPIPESEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => w.Add("IFCDUCTSEGMENT", commonArgs),
+            "IFCPIPESEGMENT" or "IFCDUCTSEGMENT" => w.Add(ifcType, Schema == IfcSchema.Ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", Schema == IfcSchema.Ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4
                 ? $"{commonArgs},.NOTDEFINED."

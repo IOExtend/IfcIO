@@ -19,7 +19,12 @@ public sealed partial class IfcModel
         {
             if (value is not double v) return null;
             double seconds = v * secondsPerTimeUnit;
-            if (double.IsFinite(seconds) && Math.Abs(seconds) < TimeSpan.MaxValue.TotalSeconds) return TimeSpan.FromSeconds(seconds);
+            // To the tick, up to the longest time span, which its seconds written back give
+            if (double.IsFinite(seconds) && Math.Abs(seconds) <= TimeSpan.MaxValue.TotalSeconds)
+            {
+                double ticks = Math.Round(seconds * TimeSpan.TicksPerSecond);
+                return ticks >= long.MaxValue ? TimeSpan.MaxValue : ticks <= long.MinValue ? TimeSpan.MinValue : TimeSpan.FromTicks((long)ticks);
+            }
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"{owner.Type} #{owner.Id}: a time of {v} is out of range and not imported."));
             return null;
@@ -89,7 +94,8 @@ public sealed partial class IfcModel
         // IFC2X3 gives a task its time through the relation that assigns it to a schedule. The model holds one time a
         // task: with another time in a second schedule, the first is kept and the other reported.
         var timeOf = new Dictionary<int, int>();
-        foreach (var relation in step.IndexedOfType("IFCRELASSIGNSTASKS").OrderBy(r => r.Id))
+        foreach (var relation in step.IndexedOfType("IFCRELASSIGNSTASKS")
+            .Where(relation => relation.GetRef(6) is int scheduleId && schedules.ContainsKey(scheduleId)))
         {
             if (step.Find(relation.GetRef(7)) is not { Type: "IFCSCHEDULETIMECONTROL" } time) continue;
             foreach (int taskId in relation.GetRefList(4))
@@ -360,72 +366,94 @@ public sealed partial class IfcModel
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
         List<StepEntity> quantities, string currency, List<string> warnings)
     {
-        var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate)>();
+        void NotImported(StepEntity value, string? problem) =>
+            warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
+
+        // Each rate's kind of quantity, from its basis measure or its unit label
+        var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate, StepEntity? Basis, string? Kind)>();
         foreach (var value in values)
         {
             if (!TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
             {
-                warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
+                NotImported(value, problem);
                 continue;
             }
-            read.Add((value, amount, valueCurrency, IsUnitRateValue(value) || step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" }));
-        }
-
-        // The kind of quantity a rate is priced by, from its basis measure or its unit label
-        string? rateKind = null;
-        foreach (var (value, _, _, isRate) in read.Where(v => v.IsRate))
-        {
-            rateKind ??= step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } basis
-                ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
+            var basis = step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } measure ? measure : null;
+            bool isRate = IsUnitRateValue(value) || basis is not null;
+            string? kind = !isRate ? null : basis is not null ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
+            read.Add((value, amount, valueCurrency, isRate, basis, kind));
         }
 
         var kinds = quantities.Where(q => q.Type.StartsWith("IFCQUANTITY", StringComparison.OrdinalIgnoreCase) && q.GetReal(3) is double v && double.IsFinite(v))
             .GroupBy(q => q.Type.ToUpperInvariant()).ToList();
-        var used = kinds.Count switch
-        {
-            0 => null,
-            1 => kinds[0],
-            _ => kinds.FirstOrDefault(k => k.Key == rateKind),
-        };
-        if (kinds.Count > 1 && used is null)
+        IGrouping<string, StepEntity>? GroupOf(string? kind) => kinds.Count == 1 ? kinds[0] : kinds.FirstOrDefault(k => k.Key == kind);
+
+        // The item's quantity is that of its first rate's kind, or its only kind
+        var used = GroupOf(read.Where(v => v.IsRate).Select(v => v.Kind).FirstOrDefault(k => k is not null));
+        if (kinds.Count > 1 && (used is null || read.Any(v => v.IsRate && GroupOf(v.Kind) is null)))
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used."));
+                $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used where a rate does not name one."));
         if (used is not null)
         {
             item.Quantity = used.Sum(q => q.GetReal(3)!.Value);
             if (used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d)) is { } label) item.UnitBasis = label;
         }
 
-        CostQuantityUnits? quantityUnits = null;
-        foreach (var (value, amount, valueCurrency, isRate) in read)
+        var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
+        foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
-            // A basis measure prices the quantity converted to the basis's unit, as in IFC4
+            var group = isRate ? GroupOf(kind) : null;
             double rate = amount;
-            double? total = isRate && item.Quantity is double quantity ? amount * quantity : null;
-            if (used is not null && step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" })
+            double total = amount;
+            (string Label, double Quantity)? keptBasis = null;
+            if (basis is not null && group is not null)
             {
-                quantityUnits ??= ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
-                if (!TryExtendCostRate(step, value, amount, quantityUnits.Value, out double extended, out double? perUnit, out string? problem))
+                // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
+                if (!units.TryGetValue(group.Key, out var groupUnits))
+                    units.Add(group.Key, groupUnits = ReadCostQuantityUnits(step, assignment, group.Select(q => q.Id).ToList()));
+                if (!TryExtendCostRate(step, value, amount, groupUnits, out total, out double? perUnit, out string? problem))
                 {
-                    warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
+                    NotImported(value, problem);
                     continue;
                 }
-                total = extended;
-                if (perUnit is double converted && quantityUnits.Value.CanonicalTotal is double canonical)
+                if (perUnit is double converted && groupUnits.CanonicalTotal is double canonical)
                 {
                     rate = converted;
-                    if (IsUnitRateValue(value)) (item.Quantity, item.UnitBasis) = (canonical, quantityUnits.Value.CanonicalLabel);
+                    if (IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
             }
+            else if (basis is not null)
+            {
+                // Without a quantity of its kind, a rate keeps its basis and is not billed for a quantity
+                if (CostBasis(step, basis) is not { } noQuantityBasis)
+                {
+                    NotImported(value, "its unit basis cannot be kept without a quantity of its kind");
+                    continue;
+                }
+                keptBasis = noQuantityBasis;
+                rate = amount / noQuantityBasis.Quantity;
+            }
+            else if (group is not null)
+            {
+                total = amount * group.Sum(q => q.GetReal(3)!.Value);
+            }
+            if (!double.IsFinite(total) || !double.IsFinite(rate))
+            {
+                NotImported(value, "its amount for the quantity is out of range");
+                continue;
+            }
+
             if (IsUnitRateValue(value))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = valueCurrency;
-                if (value.GetRef(3) is null && value.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+                if (keptBasis is { } rateBasis) item.UnitBasis = rateBasis.Label;
+                else if (basis is null && value.GetString(1) is { Length: > 0 } label) item.UnitBasis = label;
             }
             else
             {
-                item.AddCostValue(total ?? amount, valueCurrency, value.GetString(6), value.GetString(0));
+                item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
+                if (keptBasis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
             }
         }
     }
@@ -491,7 +519,7 @@ public sealed partial class IfcModel
     }
 
     // An IFC2X3 time measure, in seconds
-    private static string Seconds(TimeSpan? span) => span.HasValue ? StepWriter.Real(span.Value.TotalSeconds) : "$";
+    private static string Seconds(TimeSpan? span) => span.HasValue ? StepWriter.RealRoundTrip(span.Value.TotalSeconds) : "$";
 
     // IFC2X3 dates as IFCDATEANDTIME entities in UTC, one per distinct date
     private sealed class Ifc2x3Dates(StepWriter writer)

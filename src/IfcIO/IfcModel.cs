@@ -1106,7 +1106,6 @@ public sealed partial class IfcModel
         // IFC2X3 dates are IFCDATEANDTIME entities, shared by equal dates
         var dates = new Ifc2x3Dates(w);
         var declaredTaskIds = new HashSet<int>();
-        var taskTimeRefs = new Dictionary<Model.Sequence.IfcTask, string>();
         var nestedTasks = new HashSet<Model.Sequence.IfcTask>();
         foreach (var ws in WorkSchedules)
         {
@@ -1125,10 +1124,11 @@ public sealed partial class IfcModel
             {
                 if (taskEntityMap.TryGetValue(task, out int writtenTaskId))
                 {
-                    // IFC2X3 assigns the task, with the time it was first written with, to this schedule too
+                    // IFC2X3 assigns the task to this schedule too, without a time: a time control belongs to one
+                    // assignment, and the model holds one time a task
                     if (Schema == IfcSchema.Ifc2x3)
                         w.Add("IFCRELASSIGNSTASKS",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTaskId)}),$,{StepWriter.Ref(wsId)},{taskTimeRefs[task]}");
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTaskId)}),$,{StepWriter.Ref(wsId)},$");
                     continue;
                 }
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
@@ -1184,7 +1184,6 @@ public sealed partial class IfcModel
                     : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(task.TaskType.ToString().ToUpperInvariant())},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
                 taskEntityMap[task] = taskId;
-                taskTimeRefs[task] = timeRef;
                 // IFC2X3 assigns each task, with its time if it has one, to the schedule in a relation of its own
                 if (Schema == IfcSchema.Ifc2x3)
                     w.Add("IFCRELASSIGNSTASKS",
@@ -1296,8 +1295,10 @@ public sealed partial class IfcModel
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
                 : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc2x3CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
-            // IFC4 has a project monetary unit, but no currency attribute on the schedule itself.
-            if (Schema == IfcSchema.Ifc4 && !string.IsNullOrWhiteSpace(cs.Currency) && !cs.Currency.Equals(projectCurrency, StringComparison.Ordinal))
+            // IFC4 has a project monetary unit, but no currency attribute on the schedule itself; IFC2X3 gives it in
+            // ObjectType, which a user-defined type takes for its name
+            bool currencyInObjectType = Schema == IfcSchema.Ifc2x3 && Ifc4CostScheduleType(cs.ScheduleType) != ".USERDEFINED.";
+            if (!currencyInObjectType && !string.IsNullOrWhiteSpace(cs.Currency) && !cs.Currency.Equals(projectCurrency, StringComparison.Ordinal))
             {
                 int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(cs.Currency)}),$");
                 int set = w.Add("IFCPROPERTYSET",
@@ -1327,10 +1328,16 @@ public sealed partial class IfcModel
                     item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum";
                 const string costValueType = "IFCCOSTVALUE";
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
-                string Money(double amount, string? currency) =>
-                    !IsMonetaryUnit(currency) || currency!.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase)
+                string Money(double amount, string? currency)
+                {
+                    if (!string.IsNullOrWhiteSpace(currency) && !IsMonetaryUnit(currency) &&
+                        !currency.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(projectCurrency))
+                        saveWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"An amount of {amount} {currency} of cost item '{item.Name}' is written without its currency, which IFC2X3 has no monetary unit for, so it reads back in {projectCurrency}."));
+                    return !IsMonetaryUnit(currency) || currency!.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase)
                         ? $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)})"
                         : StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)}),{StepWriter.Ref(MonetaryUnit(currency))}"));
+                }
                 // A rate's unit basis, one unit of its quantity, where the quantity is in a unit the file has
                 string RateBasis(string? basis) => basis?.Trim().ToLowerInvariant() switch
                 {
@@ -1355,7 +1362,7 @@ public sealed partial class IfcModel
                     foreach (var cv in item.CostValues)
                     {
                         string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
-                        string basis = ifc4 && cv.Ifc4BasisQuantity is double basisQuantity ? Basis(cv.UnitBasis, basisQuantity) : "$";
+                        string basis = cv.Ifc4BasisQuantity is double basisQuantity ? Basis(cv.UnitBasis, basisQuantity) : "$";
                         appliedValIds.Add(w.Add(costValueType,
                             $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},{basis},$,$,{category}{costValueTail}"));
                     }
@@ -1371,7 +1378,7 @@ public sealed partial class IfcModel
                 int? definedQuantityId = null;
                 if (item.Quantity.HasValue)
                 {
-                    string qtyType = item.UnitBasis?.ToLowerInvariant() switch
+                    string qtyType = item.UnitBasis?.Trim().ToLowerInvariant() switch
                     {
                         "m2" or "sqm" => "IFCQUANTITYAREA",
                         "m3" or "cum" => "IFCQUANTITYVOLUME",
@@ -2443,7 +2450,7 @@ public sealed partial class IfcModel
             model.CostSchedules.Add(cs);
             if (!legacy) costScheduleMap.Add(csEnt.Id, cs);
         }
-        if (model.Schema == IfcSchema.Ifc4) ReadIfc4CostScheduleCurrencies(step, costScheduleMap);
+        ReadIfc4CostScheduleCurrencies(step, costScheduleMap);
 
         // Connect sub-items via IFCRELNESTS, or IFCRELNESTING as earlier IfcIO exports wrote it. The breakdown is a tree:
         // an item nested a second time, or under one of its own sub-items, keeps its first place.

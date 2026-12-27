@@ -600,6 +600,115 @@ public sealed class TaperedRevolutionTests
         Assert.InRange(RelativeVolume(mesh), 15.822, 15.823);
     }
 
+    private static int ConstantHeightTaper(StepBody body)
+    {
+        int start = Rectangle(body, 4, 2, 2), end = Rectangle(body, 4, 1, 2);
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#5,#{body.Direction(0, 1, 0)})");
+        return body.Add($"IFCREVOLVEDAREASOLIDTAPERED(#{start},#6,#{axis},{StepBody.Real(Math.PI / 2)},#{end})");
+    }
+
+    [Theory]
+    [InlineData(false, 0, 0.125, 0.0625, true)]
+    [InlineData(true, 0, 0.125, 0.0625, true)]
+    [InlineData(false, 562949953421328.0, 0.125, 0.0625, false)]
+    [InlineData(true, 562949953421328.0, 0.125, 0.0625, false)]
+    [InlineData(false, 562949953421328.0, 0.25, 0.125, true)]
+    [InlineData(true, 562949953421328.0, 0.25, 0.125, true)]
+    public void Open_TaperCutDoesNotSerializeCollapsedExtrusion(bool reverse, double shift, double width, double center, bool retainsTree)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.25,{StepBody.Real(width)})");
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{body.Axis(new(3.875, center, -0.5), IfcVector3.UnitZ)},#{body.Direction(0, 0, 1)},0.25)");
+        int cut = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{(reverse ? box : taper)},#{(reverse ? taper : box)})");
+        var model = OpenPlaced("IFC4", body, "CSG", body.Axis(new(0, shift, 0), IfcVector3.UnitZ), cut);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(0.25 * width * 0.25, RelativeVolume(mesh), 8);
+        using var output = new StringWriter();
+        model.Save(output);
+        Assert.Equal(retainsTree, output.ToString().Contains("IFCBOOLEANRESULT(", StringComparison.Ordinal));
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(result);
+        AssertNondegenerate(result);
+        Assert.Equal(RelativeVolume(mesh), RelativeVolume(result), 8);
+    }
+
+    [Theory]
+    [InlineData(0, 0.375)]
+    [InlineData(140737488355344.0, 0.375)]
+    [InlineData(0, 0.3)]
+    [InlineData(562949953421328.0, 0.3)]
+    public void Open_TaperHalfSpaceCutPreservesPlaneAndDiagnosesDegenerateResult(double shift, double offset)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(new(0, offset, 0), IfcVector3.UnitY)})");
+        int half = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        int cut = body.Add($"IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{taper},#{half})");
+        var model = OpenPlaced("IFC4", body, "Clipping", body.Axis(new(0, shift, 0), IfcVector3.UnitZ), cut);
+        if (offset == 0.3 && shift != 0)
+        {
+            Assert.Null(Mesh(model));
+            Assert.NotEmpty(model.SkippedRepresentationItems);
+            return;
+        }
+        // The 0.3 plane may introduce collinear BSP slivers even at the datum.
+        // Any unsupported repair must be diagnosed, not silently accepted.
+        if (offset == 0.3 && Mesh(model) is null)
+        {
+            Assert.Contains("degenerate", Assert.Single(model.SkippedRepresentationItems).Reason);
+            return;
+        }
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        AssertNondegenerate(mesh);
+        using var output = new StringWriter();
+        model.Save(output);
+        Assert.DoesNotContain("IFCHALFSPACESOLID(", output.ToString());
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(result);
+        AssertNondegenerate(result);
+        Assert.Equal(RelativeVolume(mesh), RelativeVolume(result), 7);
+        Assert.InRange(RelativeVolume(result), offset == 0.375 ? 12.949 : 12.243, offset == 0.375 ? 12.951 : 12.245);
+    }
+
+    [Theory]
+    [InlineData(false, 0, 1.15625)]
+    [InlineData(true, 0, 1.15625)]
+    [InlineData(false, 562949953421328.0, 1.15625)]
+    [InlineData(true, 562949953421328.0, 1.15625)]
+    [InlineData(false, 562949953421328.0, 1.09375)]
+    [InlineData(true, 562949953421328.0, 1.09375)]
+    public void Open_TaperUnionAllowsRoundedAxisGapWhenShellsStillSeparated(bool reverse, double shift, double y)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        int profile = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.25,0.25)");
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{body.Axis(new(-4, y, -0.5), IfcVector3.UnitZ)},#{body.Direction(0, 0, 1)},0.25)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(reverse ? box : taper)},#{(reverse ? taper : box)})");
+        var model = OpenPlaced("IFC4", body, "CSG", body.Axis(new(0, shift, 0), IfcVector3.UnitZ), union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        AssertClosed(mesh);
+        AssertNondegenerate(mesh);
+        Assert.Equal(208, mesh.TriangleCount);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(result);
+        AssertNondegenerate(result);
+        Assert.Equal(RelativeVolume(mesh), RelativeVolume(result), 7);
+        Assert.InRange(RelativeVolume(result), 18.851, 18.853);
+    }
+
     private static double RelativeVolume(IfcMesh mesh)
     {
         var origin = mesh.Vertices[0];

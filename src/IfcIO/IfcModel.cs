@@ -1112,18 +1112,19 @@ public sealed partial class IfcModel
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
                 // IFC4 has no safety task type; it is written as user-defined, named in ObjectType
                 string tTypeStr = task.TaskType == Model.Sequence.IfcTaskType.Safety ? ".USERDEFINED." : $".{task.TaskType.ToString().ToUpperInvariant()}.";
-                // A user-defined task needs ObjectType, which the model has no other value for
+                // A user-defined task needs ObjectType: its imported label, or a name the model gives it
                 string taskObjectType = task.TaskType switch
                 {
                     Model.Sequence.IfcTaskType.Safety => StepWriter.Str("SAFETY"),
-                    Model.Sequence.IfcTaskType.UserDefined => StepWriter.Str("USERDEFINED"),
+                    Model.Sequence.IfcTaskType.UserDefined => StepWriter.Str(task.Ifc4ObjectType ?? "USERDEFINED"),
                     _ => "$",
                 };
                 string? explicitDuration = task.Time?.ScheduleDuration;
                 TimeSpan? fixedDuration = Schema != IfcSchema.Ifc4 ? task.Time?.Duration
                     : explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
                     : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
-                bool isMilestone = fixedDuration == TimeSpan.Zero;
+                // A task whose time gives no duration keeps the milestone flag it was read with
+                bool isMilestone = fixedDuration is null && task.Ifc4IsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;
@@ -1255,6 +1256,9 @@ public sealed partial class IfcModel
         int? costSecondId = null;
         // A cost item in several schedules is written once, with its nesting, and assigned to each
         var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
+        // An item in a schedule of rates is priced per unit of its basis in every schedule it is in
+        var catalogueItems = CostSchedules.Where(s => s.ScheduleType == Model.Cost.IfcCostScheduleType.ScheduleOfRates)
+            .SelectMany(s => s.AllCostItems).ToHashSet();
         var nestedCostItems = new HashSet<Model.Cost.IfcCostItem>();
         foreach (var cs in CostSchedules)
         {
@@ -1294,10 +1298,10 @@ public sealed partial class IfcModel
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
                 string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
                 bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue &&
-                    (!item.Ifc4BillsOwnValues || item.Ifc4RateBilled);
+                    item.UnitRateBilled;
                 double? directRollupQuantity = ifc4 ? item.DirectRollupQuantity : null;
                 // A schedule of rates prices its items per unit of their basis, with no quantity
-                bool catalogueRate = ifc4 && !aggregate && cs.ScheduleType == Model.Cost.IfcCostScheduleType.ScheduleOfRates &&
+                bool catalogueRate = ifc4 && !aggregate && catalogueItems.Contains(item) &&
                     item.CostValues.Count == 0 && item.UnitRate.HasValue && !item.Quantity.HasValue &&
                     item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum" or "kg" or "s";
                 string costValueType = ifc4 ? "IFCCOSTVALUE" : "IFCAPPLIEDVALUE";
@@ -1340,7 +1344,7 @@ public sealed partial class IfcModel
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
                         appliedValIds.Add(w.Add(costValueType,
-                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},$,$,{category},$,$,$"));
+                            $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},$,$,$"));
                     }
                 }
                 if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || catalogueRate))

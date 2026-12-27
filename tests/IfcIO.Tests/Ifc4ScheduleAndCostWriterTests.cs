@@ -929,6 +929,119 @@ public class Ifc4ScheduleAndCostWriterTests
         }
     }
 
+    // A rate set on an imported unpriced line bills it, as on a new item; one read from IfcIO's property set does not
+    [Fact]
+    public void SaveAndOpen_BillARateSetOnAnImportedUnpricedLine()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,$,(#24));
+            #24=IFCQUANTITYLENGTH('Length',$,$,5.,$);
+            """).Replace(".ESTIMATE.", ".UNPRICEDBILLOFQUANTITIES.", StringComparison.Ordinal));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal(0, item.TotalCost);
+        item.UnitRate = 100;
+        Assert.Equal(500, item.TotalCost);
+        Assert.Equal(500, Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems).TotalCost);
+    }
+
+    // An item in a schedule of rates keeps its rate and basis whichever schedule is written first
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SaveAndOpen_KeepTheRateOfAnItemSharedWithAScheduleOfRates(bool estimateFirst)
+    {
+        string first = estimateFirst ? ".ESTIMATE." : ".SCHEDULEOFRATES.", second = estimateFirst ? ".SCHEDULEOFRATES." : ".ESTIMATE.";
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(125.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #30=IFCCOSTSCHEDULE('0000000000000000000030',$,'First',$,$,$,{first},$,$,'2026-12-27T12:51:19');
+            #31=IFCRELASSIGNSTOCONTROL('0000000000000000000031',$,$,$,(#21),$,#30);
+            """).Replace("'CS',$,$,$,.ESTIMATE.", $"'CS',$,$,$,{second}", StringComparison.Ordinal));
+        // The schedules are read, and written, in the order of the file
+        Assert.Equal([estimateFirst ? IfcCostScheduleType.Estimate : IfcCostScheduleType.ScheduleOfRates,
+            estimateFirst ? IfcCostScheduleType.ScheduleOfRates : IfcCostScheduleType.Estimate], model.CostSchedules.Select(c => c.ScheduleType));
+        string text = model.ToStepString();
+        var step = Step(text);
+        var rate = Assert.Single(step.OfType("IFCCOSTVALUE"));
+        Assert.Equal("IFCLENGTHMEASURE(1.)", step.Find(rate.GetRef(3))!.GetRaw(0));
+        Assert.All(Open(text).CostSchedules, schedule =>
+            Assert.Equal((62.5, "m"), (Assert.Single(schedule.RootCostItems).UnitRate!.Value, schedule.RootCostItems[0].UnitBasis)));
+    }
+
+    // The model has no dates for a value, so values limited to dates are reported and their dates kept on saving
+    [Fact]
+    public void SaveAndOpen_ReportAndKeepCostValuesLimitedToDates()
+    {
+        var model = Open(File("""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Hire',$,$,$,$,(#23,#24),$);
+            #23=IFCCOSTVALUE('January',$,IFCMONETARYMEASURE(10.),$,'2026-01-01','2026-01-31','Hire',$,$,$);
+            #24=IFCCOSTVALUE('February',$,IFCMONETARYMEASURE(20.),$,'2026-02-01','2026-02-28','Hire',$,$,$);
+            """));
+        Assert.Equal(2, model.CostImportWarnings.Count(w => w.Contains("between dates", StringComparison.Ordinal)));
+        var values = Step(model.ToStepString()).OfType("IFCCOSTVALUE").OrderBy(v => v.GetString(0), StringComparer.Ordinal).ToList();
+        Assert.Equal([("2026-02-01", "2026-02-28"), ("2026-01-01", "2026-01-31")], values.Select(v => (v.GetString(4), v.GetString(5))));
+        Assert.Empty(Open(File("""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Hire',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('Any time',$,IFCMONETARYMEASURE(10.),$,$,$,'Hire',$,$,$);
+            """)).CostImportWarnings);
+    }
+
+    [Theory]
+    [InlineData("IFCCOUNTMEASURE(10.)")]
+    [InlineData("IFCCOUNTMEASURE (10.)")]
+    public void SaveOpenSave_KeepsAContextDependentCountBasisWhateverItsSpacing(string measure)
+    {
+        var model = Open(File($"""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.USERDEFINED.,'carton');
+            #4=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Rate',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(125.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT({measure},#3);
+            """).Replace(".ESTIMATE.", ".SCHEDULEOFRATES.", StringComparison.Ordinal));
+        Assert.Empty(model.CostImportWarnings);
+        var step = Step(model.ToStepString());
+        var value = Assert.Single(step.OfType("IFCCOSTVALUE"));
+        var basis = step.Find(value.GetRef(3))!;
+        Assert.Equal(("IFCCOUNTMEASURE(10.)", "carton"), (basis.GetRaw(0), step.Find(basis.GetRef(1))!.GetString(2)));
+    }
+
+    // A user-defined task keeps its ObjectType label; SAFETY is IfcIO's label for a safety task
+    [Theory]
+    [InlineData("'Installation'", ".USERDEFINED.", "Installation")]
+    [InlineData("'Commissioning gate'", ".USERDEFINED.", "Commissioning gate")]
+    [InlineData("'SAFETY'", ".USERDEFINED.", "SAFETY")]
+    public void SaveAndOpen_KeepAUserDefinedTaskLabel(string objectType, string type, string label)
+    {
+        var model = Open(File($"""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00',$,.PLANNED.);
+            #11=IFCTASK('0000000000000000000011',$,'Gate',$,{objectType},'A',$,$,$,.F.,$,$,.USERDEFINED.);
+            #12=IFCRELASSIGNSTOCONTROL('0000000000000000000012',$,$,$,(#11),$,#10);
+            """));
+        var task = Assert.Single(Assert.Single(model.WorkSchedules).RootTasks);
+        Assert.Equal(label == "SAFETY" ? IfcTaskType.Safety : IfcTaskType.UserDefined, task.TaskType);
+        var written = Assert.Single(Step(model.ToStepString()).OfType("IFCTASK"));
+        Assert.Equal((label, type), (written.GetString(4), written.GetRaw(12)));
+    }
+
+    // IsMilestone is required; a task without a time keeps the flag it was read with
+    [Theory]
+    [InlineData(".T.")]
+    [InlineData(".F.")]
+    public void SaveAndOpen_KeepTheMilestoneFlagOfATaskWithoutATime(string flag)
+    {
+        var model = Open(File($"""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00',$,.PLANNED.);
+            #11=IFCTASK('0000000000000000000011',$,'Gate',$,$,'A',$,$,$,{flag},$,$,.CONSTRUCTION.);
+            #12=IFCRELASSIGNSTOCONTROL('0000000000000000000012',$,$,$,(#11),$,#10);
+            """));
+        Assert.Equal(flag, Assert.Single(Step(model.ToStepString()).OfType("IFCTASK")).GetRaw(9));
+    }
+
     private static StepFile Step(string text)
     {
         using var reader = new StringReader(text);

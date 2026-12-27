@@ -45,6 +45,10 @@ public sealed class IfcCostValue
     internal double? Ifc4BasisQuantity { get; set; }
     internal bool Ifc4ContextCountBasis { get; set; }
 
+    // The dates an imported IFC4 value applies from and is fixed until, written back with it
+    internal string? Ifc4ApplicableDate { get; set; }
+    internal string? Ifc4FixedUntilDate { get; set; }
+
     public IfcCostValue() { }
 
     public IfcCostValue(double amount, string currency = "USD", string? category = null, string? name = null)
@@ -70,7 +74,25 @@ public sealed class IfcCostItem
     public string? CostCode { get; set; }
 
     /// <summary>Unit rate per quantity unit (e.g. $150 per m3 of concrete).</summary>
-    public double? UnitRate { get; set; }
+    public double? UnitRate
+    {
+        get => _unitRate;
+        set
+        {
+            _unitRate = value;
+            Ifc4RateInformational = false;
+        }
+    }
+
+    private double? _unitRate;
+
+    // Set when the unit rate was read from IfcIO's property set, where it does not bill the item; a rate the caller
+    // sets afterwards is billed like one of a new item
+    internal bool Ifc4RateInformational { get; set; }
+
+    // Whether the unit rate times the quantity is billed when the item has no cost values: always for an item built in
+    // the model, and for one read from IFC4 when the rate was billed there or set since
+    internal bool UnitRateBilled => !Ifc4BillsOwnValues || Ifc4RateBilled || !Ifc4RateInformational;
 
     /// <summary>Explicit currency of the unit rate, or null to use the owning schedule's currency.</summary>
     public string? UnitRateCurrency { get; set; }
@@ -163,8 +185,7 @@ public sealed class IfcCostItem
             foreach (var value in CostValues)
                 if (category == "*" || value.Category == category) Add(value.Amount, value.Currency);
         }
-        else if (category is "*" or "UnitRate" && UnitRate is double rate && Quantity is double quantity &&
-            (!Ifc4BillsOwnValues || Ifc4RateBilled))
+        else if (category is "*" or "UnitRate" && UnitRate is double rate && Quantity is double quantity && UnitRateBilled)
         {
             Add(rate * quantity, UnitRateCurrency ?? defaultCurrency);
         }

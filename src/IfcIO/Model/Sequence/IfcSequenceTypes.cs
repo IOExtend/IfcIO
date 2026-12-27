@@ -214,6 +214,10 @@ public sealed class IfcTask
     public IfcTaskType TaskType { get; set; } = IfcTaskType.Construction;
     public IfcTaskTime? Time { get; set; }
 
+    // The ObjectType label of a user-defined task read from IFC4, and its milestone flag, written back with it
+    internal string? Ifc4ObjectType { get; set; }
+    internal bool? Ifc4IsMilestone { get; set; }
+
     /// <summary>Hierarchical subtasks subordinate to this task.</summary>
     public List<IfcTask> SubTasks { get; } = [];
 

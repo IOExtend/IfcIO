@@ -179,4 +179,48 @@ public class CliExtendedTests
             if (File.Exists(bcfPath)) File.Delete(bcfPath);
         }
     }
+
+    [Fact]
+    public void Cli_Cost_PrintsWhatTheReaderReportsToStandardError()
+    {
+        string ifcPath = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        var original = Console.Error;
+        var error = new StringWriter();
+        try
+        {
+            File.WriteAllText(ifcPath, """
+                ISO-10303-21;
+                HEADER;
+                FILE_DESCRIPTION((''),'2;1');
+                FILE_NAME('','',(''),(''),'','','');
+                FILE_SCHEMA(('IFC4'));
+                ENDSEC;
+                DATA;
+                #1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#2);
+                #2=IFCUNITASSIGNMENT((#3));
+                #3=IFCMONETARYUNIT('EUR');
+                #4=IFCMONETARYUNIT('USD');
+                #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,$,$,.ESTIMATE.,$,$,$);
+                #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#23),$);
+                #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+                #24=IFCCOSTITEM('0000000000000000000024',$,'Europe',$,$,$,$,(#25),$);
+                #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(10.),$,$,$,$,$,$,$);
+                #26=IFCCOSTITEM('0000000000000000000026',$,'America',$,$,$,$,(#27),$);
+                #27=IFCCOSTVALUE($,$,#28,$,$,$,$,$,$,$);
+                #28=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(20.),#4);
+                #29=IFCRELNESTS('0000000000000000000029',$,$,$,#21,(#24,#26));
+                #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21),$,#20);
+                ENDSEC;
+                END-ISO-10303-21;
+                """);
+            Console.SetError(error);
+            Assert.Equal(0, Program.Main(["cost", ifcPath]));
+        }
+        finally
+        {
+            Console.SetError(original);
+            if (File.Exists(ifcPath)) File.Delete(ifcPath);
+        }
+        Assert.Contains("Warning: IFCCOSTITEM #21: its roll-up sums amounts in EUR, USD", error.ToString(), StringComparison.Ordinal);
+    }
 }

@@ -1287,6 +1287,9 @@ public sealed partial class IfcModel
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
         int? costKilogramId = null;
         int? costSecondId = null;
+        // A cost item in several schedules is written once, with its nesting, and assigned to each
+        var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
+        var nestedCostItems = new HashSet<Model.Cost.IfcCostItem>();
         foreach (var cs in CostSchedules)
         {
             string csGuid = cs.GlobalId ?? IfcGuid.NewGuid();
@@ -1307,10 +1310,14 @@ public sealed partial class IfcModel
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(csId)}),{StepWriter.Ref(set)}");
             }
             var csItemIds = new List<int>();
-            var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
 
             foreach (var item in cs.AllCostItems)
             {
+                if (itemEntityMap.TryGetValue(item, out int writtenItemId))
+                {
+                    if (cs.RootCostItems.Contains(item)) csItemIds.Add(writtenItemId);
+                    continue;
+                }
                 string ciGuid = item.GlobalId ?? IfcGuid.NewGuid();
 
                 // Cost values are IFCCOSTVALUE: IFC4 lists them on the item, IFC2X3 associates them with it. IFC2X3 has
@@ -1319,13 +1326,16 @@ public sealed partial class IfcModel
                 // other values; otherwise the values are totals, as the model's, and the quantity and rate are defined
                 // on the item.
                 bool ifc4 = Schema == IfcSchema.Ifc4;
-                bool aggregate = ifc4 && item.SubCostItems.Count > 0;
+                // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
+                // keeps its own values and its roll-up, if it has one
+                bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
                 string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
-                bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
+                bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue &&
+                    (item.SubCostItems.Count == 0 || item.Ifc4RateBilled);
                 // A schedule of rates prices its items per unit of their basis, with no quantity
                 bool catalogueRate = ifc4 && !aggregate && cs.ScheduleType == Model.Cost.IfcCostScheduleType.ScheduleOfRates &&
                     item.CostValues.Count == 0 && item.UnitRate.HasValue && !item.Quantity.HasValue &&
-                    item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum";
+                    item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum" or "kg" or "s";
                 const string costValueType = "IFCCOSTVALUE";
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
                 string Money(double amount, string? currency)
@@ -1338,14 +1348,6 @@ public sealed partial class IfcModel
                         ? $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)})"
                         : StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)}),{StepWriter.Ref(MonetaryUnit(currency))}"));
                 }
-                // A rate's unit basis, one unit of its quantity, where the quantity is in a unit the file has
-                string RateBasis(string? basis) => basis?.Trim().ToLowerInvariant() switch
-                {
-                    "m" or "lm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCLENGTHMEASURE(1.),{StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre))}")),
-                    "m2" or "sqm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCAREAMEASURE(1.),{StepWriter.Ref(areaUnitId)}")),
-                    "m3" or "cum" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCVOLUMEMEASURE(1.),{StepWriter.Ref(volumeUnitId)}")),
-                    _ => "$",
-                };
                 var appliedValIds = new List<int>();
                 // A basis of length, area or volume, in metres, square metres or cubic metres
                 string Basis(string? label, double quantity) => label?.Trim().ToLowerInvariant() switch
@@ -1353,6 +1355,8 @@ public sealed partial class IfcModel
                     "m" or "lm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCLENGTHMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre))}")),
                     "m2" or "sqm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCAREAMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(areaUnitId)}")),
                     "m3" or "cum" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCVOLUMEMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(volumeUnitId)}")),
+                    "kg" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCMASSMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM."))}")),
+                    "s" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCTIMEMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND."))}")),
                     _ => "$",
                 };
                 if (ifc4 && (aggregate || item.Ifc4RollupCategory is not null))
@@ -1369,8 +1373,11 @@ public sealed partial class IfcModel
                 }
                 if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || catalogueRate))
                 {
+                    // One unit of the rate's basis; IFC2X3 writes mass and time quantities as counts, so it gives
+                    // those rates no basis
+                    string rateBasis = !ifc4 && item.UnitBasis?.Trim().ToLowerInvariant() is "kg" or "s" ? "$" : Basis(item.UnitBasis, 1);
                     appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, rateCurrency)},{RateBasis(item.UnitBasis)},$,$,'UnitRate'{costValueTail}"));
+                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, rateCurrency)},{rateBasis},$,$,'UnitRate'{costValueTail}"));
                 }
 
                 // Quantities (IFCQUANTITY*)
@@ -1397,7 +1404,10 @@ public sealed partial class IfcModel
                     string formula = ifc4 ? ",$" : "";
                     string quantity = ifc4 ? StepWriter.RealRoundTrip(item.Quantity.Value) : StepWriter.Real(item.Quantity.Value);
                     int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(item.UnitBasis)},{unit},{quantity}{formula}");
-                    if (!ifc4 || rateTimesQuantity) qtyValIds.Add(qId);
+                    // IFC4 multiplies listed values by listed quantities, so an item lists its quantities with a rate
+                    // alone, or with no value at all, as an unpriced bill gives them
+                    bool unpriced = ifc4 && !aggregate && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
+                    if (!ifc4 || rateTimesQuantity || unpriced) qtyValIds.Add(qId);
                     else definedQuantityId = qId;
                 }
 
@@ -1470,7 +1480,7 @@ public sealed partial class IfcModel
             // Sub-cost items via IFCRELNESTS
             foreach (var item in cs.AllCostItems)
             {
-                if (item.SubCostItems.Count > 0 && itemEntityMap.TryGetValue(item, out int parentCiId))
+                if (item.SubCostItems.Count > 0 && nestedCostItems.Add(item) && itemEntityMap.TryGetValue(item, out int parentCiId))
                 {
                     var subCiIds = item.SubCostItems.Where(s => itemEntityMap.ContainsKey(s)).Select(s => itemEntityMap[s]).ToList();
                     if (subCiIds.Count > 0)
@@ -2544,11 +2554,7 @@ public sealed partial class IfcModel
         foreach (var (itemId, pending) in pendingCosts)
             ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), projectCurrency, costWarnings);
 
-        if (model.Schema == IfcSchema.Ifc4)
-        {
-            foreach (var schedule in model.CostSchedules)
-                ReportMixedRollupCurrencies(schedule, costItemMap, costWarnings);
-        }
+        if (model.Schema == IfcSchema.Ifc4) ReportMixedRollupCurrencies(model.CostSchedules, costItemMap, costWarnings);
 
         // 10. Parse Materials & Composite Systems (IFCMATERIAL, IFCMATERIALLAYER, IFCMATERIALLAYERSET, IFCMATERIALLAYERSETUSAGE)
         var materialMap = new Dictionary<int, IfcMaterial>();

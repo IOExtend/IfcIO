@@ -1407,6 +1407,9 @@ Examples:
         }
 
         var model = IfcModel.Open(inputPath);
+        // What the reader could not take as it is, such as a roll-up of several currencies, goes to standard error
+        foreach (string warning in model.CostImportWarnings)
+            Console.Error.WriteLine($"Warning: {warning}");
         if (model.CostSchedules.Count == 0)
         {
             Console.WriteLine($"Model '{Path.GetFileName(inputPath)}' contains no 5D cost schedules.");

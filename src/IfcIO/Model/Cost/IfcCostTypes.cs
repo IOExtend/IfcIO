@@ -52,7 +52,7 @@ public sealed class IfcCostValue
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
-    internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended)? Ifc2x3BilledBasis { get; set; }
+    internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended, string? PhysicalMeasure)? Ifc2x3BilledBasis { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3ApplicableDate { get; set; }
     internal Ifc2x3DateSelect? Ifc2x3FixedUntilDate { get; set; }
     internal string? Ifc2x3Condition { get; set; }
@@ -67,6 +67,8 @@ public sealed class IfcCostValue
         Name = name;
     }
 }
+
+internal sealed record Ifc2x3PhysicalContextUnit(string Name, string QuantityType, string UnitType, string Dimensions, string Measure);
 
 /// <summary>
 /// An individual cost line item or cost breakdown structure node within a cost schedule.
@@ -119,8 +121,9 @@ public sealed class IfcCostItem
     internal string? Ifc4QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
-    // A named count rate still has its original denominator and amount when exposed per count as UnitRate.
-    internal (string Unit, double Denominator, double Amount, double NormalizedRate)? Ifc2x3ContextRate { get; set; }
+    internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }
+    // A context-unit rate keeps its original denominator and amount when exposed per unit as UnitRate.
+    internal (string Unit, double Denominator, double Amount, double NormalizedRate, string? PhysicalMeasure)? Ifc2x3ContextRate { get; set; }
     // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }
 

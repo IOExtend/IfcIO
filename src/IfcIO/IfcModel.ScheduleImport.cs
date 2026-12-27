@@ -493,6 +493,7 @@ public sealed partial class IfcModel
             // quantity gives the same total
             bool perQuantityUnit = false;
             (string Label, double Quantity, bool ContextCount)? keptBasis = null;
+            string? physicalMeasure = null;
             if (basis is not null && group is not null)
             {
                 // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
@@ -515,11 +516,14 @@ public sealed partial class IfcModel
                     rate = amount / context.Quantity;
                     perQuantityUnit = true;
                 }
-                else if (group == used && groupUnits.CanonicalTotal is null && groupUnits.RawTotal is > 0 and var raw &&
-                    total / raw is var perRawUnit && double.IsFinite(perRawUnit))
+                else if (group == used && group.Key == kind &&
+                    ReadIfc2x3PhysicalContextUnit(step, group.Key, groupUnits, basis) is { } source)
                 {
-                    // A basis in a unit of the quantity's own, such as a context-dependent one, prices each of those units
-                    rate = perRawUnit;
+                    item.Ifc2x3PhysicalQuantityUnit = source.Unit;
+                    item.UnitBasis = source.Unit.Name;
+                    physicalMeasure = source.Unit.Measure;
+                    keptBasis = (source.Unit.Name, source.Denominator, false);
+                    rate = amount / source.Denominator;
                     perQuantityUnit = true;
                 }
             }
@@ -553,7 +557,8 @@ public sealed partial class IfcModel
                 if (keptBasis is { } rateBasis)
                 {
                     item.UnitBasis = rateBasis.Label;
-                    if (rateBasis.ContextCount) item.Ifc2x3ContextRate = (rateBasis.Label, rateBasis.Quantity, amount, rate);
+                    if (rateBasis.ContextCount || physicalMeasure is not null)
+                        item.Ifc2x3ContextRate = (rateBasis.Label, rateBasis.Quantity, amount, rate, physicalMeasure);
                 }
                 else if (basis is null && value.GetString(1) is { Length: > 0 } label) item.UnitBasis = label;
             }
@@ -565,10 +570,15 @@ public sealed partial class IfcModel
                 if (group is null && keptBasis is { } kept)
                     (cost.UnitBasis, cost.Ifc4BasisQuantity, cost.Ifc4ContextCountBasis) = kept;
                 // Only the selected quantity group is emitted. A value for a different group must stay extended.
-                else if (group == used && basis is not null && CostBasis(step, basis) is { } billed)
+                else if (group == used && basis is not null)
                 {
-                    cost.UnitBasis = billed.Label;
-                    cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total);
+                    if ((keptBasis ?? CostBasis(step, basis)) is { } billed)
+                    {
+                        cost.UnitBasis = billed.Label;
+                        cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total, physicalMeasure);
+                    }
+                    else warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"IFCCOSTITEM #{itemId}: the unit basis of cost value #{value.Id} cannot be saved; only its extended amount is retained."));
                 }
                 if (qualified)
                 {
@@ -595,6 +605,24 @@ public sealed partial class IfcModel
                 unit.GetString(2) is { Length: > 0 } name)
                 item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
         }
+    }
+
+    private static (Model.Cost.Ifc2x3PhysicalContextUnit Unit, double Denominator)? ReadIfc2x3PhysicalContextUnit(
+        StepFile step, string kind, CostQuantityUnits quantities, StepEntity basis)
+    {
+        if (quantities.CanonicalLabel is null || quantities.Type is not { } unitType || basis.GetRef(1) != quantities.CommonUnit ||
+            step.Find(quantities.CommonUnit) is not { Type: "IFCCONTEXTDEPENDENTUNIT" } unit || unit.GetString(2) is not { } name ||
+            step.Find(unit.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions ||
+            basis.GetRaw(0) is not { } token || token.IndexOf('(') is not (> 0 and var open) ||
+            !TryReadNumber(token, out double denominator) || denominator <= 0)
+            return null;
+        var exponents = new string[7];
+        for (int i = 0; i < exponents.Length; i++)
+        {
+            if (dimensions.GetInt(i) is not int exponent) return null;
+            exponents[i] = StepWriter.Number(exponent);
+        }
+        return (new(name, kind, unitType, string.Join(',', exponents), token[..open].Trim().ToUpperInvariant()), denominator);
     }
 
     private static Dictionary<int, Ifc2x3DateSelect>? ReadIfc2x3LocalDates(StepFile step, StepEntity owner, ReadOnlySpan<(int Source, int Target)> indices)

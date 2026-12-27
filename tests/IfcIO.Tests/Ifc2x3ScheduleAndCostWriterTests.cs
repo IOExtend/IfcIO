@@ -1110,6 +1110,57 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("UnitRate", true, "IFCLENGTHMEASURE")]
+    [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE")]
+    public void SaveAndOpen_KeepTheDimensionedContextBasisAndQuantity(string name, bool explicitUnit, string measure)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#4,#5));
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'panel-length');
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
+            #31=IFCMEASUREWITHUNIT({measure}(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYLENGTH('Length',$,{(explicitUnit ? "#4" : "$")},5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        string saved = model.ToStepString();
+        var reopened = Open(saved);
+        foreach (var version in new[] { model, reopened })
+        {
+            Assert.Empty(version.CostImportWarnings);
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Equal(250, item.TotalCost);
+            if (name == "UnitRate") Assert.Equal(50d, item.UnitRate);
+        }
+        foreach (string text in new[] { saved, reopened.ToStepString() })
+        {
+            var step = Step(text);
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH");
+            var unit = Assert.IsType<StepEntity>(step.Find(quantity.GetRef(2)));
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", ".LENGTHUNIT.", "panel-length"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Equal(["1", "0", "0", "0", "0", "0", "0"], step.Find(unit.GetRef(0))!.Arguments);
+            Assert.Equal(5d, quantity.GetReal(3));
+            var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal("IFCMONETARYMEASURE(100.)", value.GetRaw(2));
+            var basis = Assert.IsType<StepEntity>(step.Find(value.GetRef(3)));
+            Assert.Equal(($"{measure}(2.)", unit.Id), (basis.GetRaw(0), basis.GetRef(1)));
+        }
+
+        // Replacing the quoted value with a new per-panel rate does not change the quantity's unit.
+        if (name == "Quoted")
+        {
+            var item = Assert.Single(Assert.Single(reopened.CostSchedules).RootCostItems);
+            item.CostValues.Clear();
+            item.UnitRate = 30;
+            var edited = Assert.Single(Assert.Single(Open(reopened.ToStepString()).CostSchedules).RootCostItems);
+            Assert.Equal(150, edited.TotalCost);
+        }
+    }
+
+    [Theory]
     [InlineData("Fee", "Fee")]
     [InlineData("UnitRate", "Fee")]
     [InlineData("UnitRate", "UnitRate")]

@@ -3502,9 +3502,14 @@ public sealed partial class IfcModel
             if (evaluationPath.HasRebasedTaper && localSolid &&
                 !BooleanPlacementPreservesVolume(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result changed volume materially after placement");
-            if (evaluationPath.HasRebasedTaper && localSolid &&
-                !BooleanPlacementPreservesComponentSeparation(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
-                return RejectGeometryItem(ctx, itemEnt, "the Boolean result lost separation between components after placement");
+            if (evaluationPath.HasRebasedTaper && localSolid)
+            {
+                var separation = CheckBooleanComponentSeparation(booleanMesh, placedBoolean, referenceWinding, remaining.Origin);
+                if (separation == BooleanSeparation.Lost)
+                    return RejectGeometryItem(ctx, itemEnt, "the Boolean result lost separation between components after placement");
+                if (separation == BooleanSeparation.BudgetExceeded)
+                    return RejectGeometryItem(ctx, itemEnt, "the Boolean result exceeded the component separation check budget after placement");
+            }
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree

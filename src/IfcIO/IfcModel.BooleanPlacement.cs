@@ -379,11 +379,13 @@ public sealed partial class IfcModel
     // A closed mesh can keep its total volume while rounding two separate
     // shells onto each other. Preserve separating coordinate intervals of the
     // evaluated components, even when no original taper seam was lost.
-    private static bool BooleanPlacementPreservesComponentSeparation(IfcMesh local, IfcMesh placed,
+    private enum BooleanSeparation { Preserved, Lost, BudgetExceeded }
+
+    private static BooleanSeparation CheckBooleanComponentSeparation(IfcMesh local, IfcMesh placed,
         IReadOnlyList<int> referenceWinding, IfcTransform placement)
     {
         var parts = IfcMeshTopology.GetParts(local.Vertices.Count, referenceWinding);
-        if (parts.Count <= 1) return true;
+        if (parts.Count <= 1) return BooleanSeparation.Preserved;
 
         var bounds = new (IfcBoundingBox Expected, IfcBoundingBox Actual)[parts.Count];
         for (int i = 0; i < parts.Count; i++)
@@ -402,7 +404,7 @@ public sealed partial class IfcModel
         }
 
         if (!PreservesIntervals(p => p.X) || !PreservesIntervals(p => p.Y) || !PreservesIntervals(p => p.Z))
-            return false;
+            return BooleanSeparation.Lost;
 
         // An oblique separating plane need not separate any world-coordinate
         // interval. Test only potentially contacting cross-component faces.
@@ -411,8 +413,8 @@ public sealed partial class IfcModel
             placement.Origin, placed.Vertices[0]);
         if (placement.IsExactTranslation && Enumerable.Range(0, local.Vertices.Count).All(i =>
             IfcExtrudedAreaSolid.TranslationRoundoff(placement.ApplyVector(local.Vertices[i]),
-                placement.Origin, placed.Vertices[i]) == residual)) return true;
-        return BooleanPlacementPreservesFaceSeparation(local, placed, placement);
+                placement.Origin, placed.Vertices[i]) == residual)) return BooleanSeparation.Preserved;
+        return CheckBooleanFaceSeparation(local, placed, placement);
 
         bool PreservesIntervals(Func<IfcVector3, double> axis)
         {
@@ -439,41 +441,68 @@ public sealed partial class IfcModel
 
     private readonly record struct BooleanFace(int A, int B, int C, IfcBoundingBox Bounds);
 
-    private static bool BooleanPlacementPreservesFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
+    private sealed record BooleanFaceNode(IfcBoundingBox Bounds, int Start, int Count,
+        BooleanFaceNode? Left = null, BooleanFaceNode? Right = null);
+
+    private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
     {
         var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
         var bounds = parts.Select(p => Bounds(p.Indices)).ToArray();
         var order = Enumerable.Range(0, parts.Count).OrderBy(i => bounds[i].Min.X).ToArray();
-        var faces = new Dictionary<int, BooleanFace[]>();
-        // Bound the work of a conservative proof for very complex overlapping
-        // shells; do not silently return a potentially damaged Boolean.
-        int budget = 1_000_000;
+        var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
+        // Limit both the broad phase and the narrow phase. Disjoint boxes
+        // never consume the expensive triangle-contact budget.
+        int traversalBudget = 8_000_000;
+        int contactBudget = 1_000_000;
         for (int i = 0; i < order.Length; i++)
         {
             int a = order[i];
             for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[a].Max.X; j++)
             {
-                if (--budget < 0) return false;
+                if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
                 int b = order[j];
                 if (Disjoint(bounds[a], bounds[b])) continue;
-                var second = Faces(b);
-                foreach (var f in Faces(a))
-                    foreach (var g in second)
-                    {
-                        if (g.Bounds.Min.X > f.Bounds.Max.X) break;
-                        if (--budget < 0) return false;
-                        if (Disjoint(f.Bounds, g.Bounds)) continue;
-                        var origin = placed.Vertices[f.A];
-                        if (Separated(f, g, k => placed.Vertices[k] - origin)) continue;
-                        // Retriangulation only changes connectivity inside a
-                        // component. Compare the same vertex sets before placing.
-                        var localOrigin = local.Vertices[f.A];
-                        if (Separated(f, g, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
-                            return false;
-                    }
+                var first = Tree(a);
+                var second = Tree(b);
+                var result = Check(first.Faces, first.Root, second.Faces, second.Root);
+                if (result != BooleanSeparation.Preserved) return result;
             }
         }
-        return true;
+        return BooleanSeparation.Preserved;
+
+        BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g)
+        {
+            if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
+            if (Disjoint(f.Bounds, g.Bounds)) return BooleanSeparation.Preserved;
+            // Descend the larger node, visiting each potentially overlapping
+            // leaf pair just once. A balanced tree bounds recursion depth.
+            if (f.Left is not null && (g.Left is null || f.Count >= g.Count))
+            {
+                var result = Check(first, f.Left, second, g);
+                return result == BooleanSeparation.Preserved ? Check(first, f.Right!, second, g) : result;
+            }
+            if (g.Left is not null)
+            {
+                var result = Check(first, f, second, g.Left);
+                return result == BooleanSeparation.Preserved ? Check(first, f, second, g.Right!) : result;
+            }
+            for (int i = f.Start; i < f.Start + f.Count; i++)
+                for (int j = g.Start; j < g.Start + g.Count; j++)
+                {
+                    if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
+                    var a = first[i]; var b = second[j];
+                    if (Disjoint(a.Bounds, b.Bounds)) continue;
+                    if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                    var origin = placed.Vertices[a.A];
+                    if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
+                    // Retriangulation only changes connectivity inside a
+                    // component. Compare the same vertex sets before placing.
+                    var localOrigin = local.Vertices[a.A];
+                    if (Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
+                        return BooleanSeparation.Lost;
+                }
+            return BooleanSeparation.Preserved;
+        }
 
         IfcBoundingBox Bounds(IReadOnlyList<int> indices)
         {
@@ -486,9 +515,9 @@ public sealed partial class IfcModel
             return result;
         }
 
-        BooleanFace[] Faces(int part)
+        (BooleanFace[] Faces, BooleanFaceNode Root) Tree(int part)
         {
-            if (faces.TryGetValue(part, out var cached)) return cached;
+            if (trees.TryGetValue(part, out var cached)) return cached;
             var indices = parts[part].Indices;
             var result = new BooleanFace[indices.Count / 3];
             for (int i = 0; i < result.Length; i++)
@@ -498,8 +527,25 @@ public sealed partial class IfcModel
                     new(placed.Vertices[b], placed.Vertices[b]));
                 result[i] = new(a, b, c, EncloseBoth(box, new(placed.Vertices[c], placed.Vertices[c])));
             }
-            Array.Sort(result, (a, b) => a.Bounds.Min.X.CompareTo(b.Bounds.Min.X));
-            return faces[part] = result;
+            return trees[part] = (result, Build(result, 0, result.Length));
+        }
+
+        static BooleanFaceNode Build(BooleanFace[] faces, int start, int count)
+        {
+            var box = faces[start].Bounds;
+            for (int i = start + 1; i < start + count; i++) box = EncloseBoth(box, faces[i].Bounds);
+            if (count <= 8) return new(box, start, count);
+            var size = box.Max - box.Min;
+            int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+            double Center(BooleanFace face) => axis switch
+            {
+                0 => face.Bounds.Min.X / 2 + face.Bounds.Max.X / 2,
+                1 => face.Bounds.Min.Y / 2 + face.Bounds.Max.Y / 2,
+                _ => face.Bounds.Min.Z / 2 + face.Bounds.Max.Z / 2
+            };
+            Array.Sort(faces, start, count, Comparer<BooleanFace>.Create((a, b) => Center(a).CompareTo(Center(b))));
+            int half = count / 2;
+            return new(box, start, count, Build(faces, start, half), Build(faces, start + half, count - half));
         }
 
         static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>

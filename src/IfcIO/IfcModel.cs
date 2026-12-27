@@ -1964,10 +1964,10 @@ public sealed partial class IfcModel
                     SpaceNumber = spaceNum,
                     InteriorOrExteriorSpace = classification,
                     // Only a declared IfcSpaceTypeEnum value, or an omitted one, is kept; a user-defined type only with
-                    // an ObjectType that is a STEP string (empty included), so a reference or number is not a label
+                    // an ObjectType that is a valid IfcLabel (empty included)
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && IsStepString(entity.GetRaw(4)))
+                            || classificationToken == ".USERDEFINED." && IsStepLabel(entity.GetRaw(4)))
                         ? (classificationToken, classificationToken == ".USERDEFINED." ? entity.GetString(4) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
@@ -2593,9 +2593,19 @@ public sealed partial class IfcModel
         throw new NotSupportedException($"IFC schema '{step.Schema}' is not supported.");
     }
 
-    // A STEP string literal, quoted with apostrophes, so a reference such as #24 or a number is not read as a label
-    private static bool IsStepString(string? raw) =>
-        raw is { Length: >= 2 } && raw[0] == '\'' && raw[^1] == '\'';
+    // IfcLabel is STRING(255): one STEP string literal, so a reference, a number or two strings are not a label
+    private static bool IsStepLabel(string? raw)
+    {
+        if (raw is not ['\'', ..]) return false;
+        var state = new StepStringState();
+        for (int i = 0; i < raw.Length; i++)
+        {
+            state.Read(raw[i]);
+            // Only an apostrophe may follow one that closes the literal: together they are a doubled apostrophe
+            if (!state.InString && i + 1 < raw.Length && raw[i + 1] != '\'') return false;
+        }
+        return !state.InString && StepEntity.DecodeString(raw)!.EnumerateRunes().Count() <= 255;
+    }
 
     private static bool IsIfc4x3Identifier(string? identifier) =>
         identifier is not null && SchemaName(identifier)?.ToUpperInvariant() is "IFC4X3" or "IFC4X3_ADD1" or "IFC4X3_ADD2";

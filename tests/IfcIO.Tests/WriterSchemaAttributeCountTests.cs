@@ -325,13 +325,51 @@ public class WriterSchemaAttributeCountTests
         Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
     }
 
-    // A user-defined space type keeps an ObjectType that is a STEP string, empty or not; a reference or number is not a label
+    // A user-defined space type keeps an ObjectType that is one STEP string, empty or not; a reference, a number or
+    // two strings are not a label
     [Theory]
-    [InlineData("''", true)]
-    [InlineData("'#24'", true)]
-    [InlineData("#24", false)]
-    [InlineData("42", false)]
-    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, bool kept)
+    [InlineData("''", "''")]
+    [InlineData("'#24'", "'#24'")]
+    [InlineData("'Lab''s Office'", "'Lab''s Office'")]
+    [InlineData(@"'\S\' 4'", @"'\X\A7 4'")] // the apostrophe after \S\ does not end the string
+    [InlineData("#24", null)]
+    [InlineData("42", null)]
+    [InlineData("'Lab' 'Office'", null)]
+    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
+    {
+        string saved = SaveUserDefinedSpace(objectType);
+        if (label is not null)
+        {
+            Assert.Contains($",{label},", saved, StringComparison.Ordinal);
+            Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain(".USERDEFINED.", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("'#24'", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("'42'", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("Office", saved, StringComparison.Ordinal);
+        }
+    }
+
+    // IfcLabel is STRING(255), counted in characters rather than in escape sequences or UTF-16 units
+    [Theory]
+    [InlineData("a", 255, true)]
+    [InlineData("a", 256, false)]
+    [InlineData("'", 255, true)]
+    [InlineData("\U0001F600", 255, true)]
+    [InlineData("\U0001F600", 256, false)]
+    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithALabelOfUpTo255Characters(string character, int count, bool kept)
+    {
+        string objectType = StepWriter.Str(string.Concat(Enumerable.Repeat(character, count)));
+        string saved = SaveUserDefinedSpace(objectType);
+        Assert.Equal(kept, saved.Contains($",{objectType},", StringComparison.Ordinal));
+        Assert.Contains(kept ? ",.ELEMENT.,.USERDEFINED.," : ",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
+    }
+
+    // Saves a new IFC4 space, makes it user-defined with the given ObjectType argument, opens it and saves it again
+    private static string SaveUserDefinedSpace(string objectType)
     {
         var model = IfcModel.Create("Spaces", IfcSchema.Ifc4);
         model.AddSpace("Lab");
@@ -342,20 +380,7 @@ public class WriterSchemaAttributeCountTests
         args[4] = objectType;
         string edited = text.Replace(line, string.Join(',', args).Replace(",.ELEMENT.,.INTERNAL.,", ",.ELEMENT.,.USERDEFINED.,", StringComparison.Ordinal), StringComparison.Ordinal);
         using var reader = new StringReader(edited);
-        var reopened = IfcModel.Open(reader);
-        string saved = reopened.ToStepString();
-        if (kept)
-        {
-            Assert.Contains($",{objectType},", saved, StringComparison.Ordinal);
-            Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain(".USERDEFINED.", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("'#24'", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("'42'", saved, StringComparison.Ordinal);
-        }
+        return IfcModel.Open(reader).ToStepString();
     }
 
     [Fact]

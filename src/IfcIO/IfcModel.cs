@@ -1312,14 +1312,15 @@ public sealed partial class IfcModel
             string csTypeEnum = $".{cs.ScheduleType.ToString().ToUpperInvariant()}.";
             int csId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
-                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc2x3CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
+                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
-            // IFC4 has a project monetary unit, but no currency attribute on the schedule itself; IFC2X3 gives it in
-            // ObjectType, which a user-defined type takes for its name
-            bool currencyInObjectType = Schema == IfcSchema.Ifc2x3 && Ifc2x3CurrencyInObjectType(cs);
-            if (!currencyInObjectType && !string.IsNullOrWhiteSpace(cs.Currency) && !cs.Currency.Equals(projectCurrency, StringComparison.Ordinal))
+            // Neither schema has a schedule currency attribute. The explicit property also disambiguates IFC2X3
+            // object type labels that look like a known currency in the old IfcIO encoding.
+            string? scheduleCurrency = string.IsNullOrWhiteSpace(cs.Currency) ? projectCurrency : cs.Currency;
+            bool ambiguousLabel = Schema == IfcSchema.Ifc2x3 && Ifc4CostScheduleType(cs.ScheduleType) != ".USERDEFINED." && IsCurrencyLabel(cs.ObjectType);
+            if (ambiguousLabel || scheduleCurrency is not null && scheduleCurrency != projectCurrency)
             {
-                int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(cs.Currency)}),$");
+                int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(scheduleCurrency ?? "USD")}),$");
                 int set = w.Add("IFCPROPERTYSET",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(CostSchedulePropertySetName)},$,({StepWriter.Ref(property)})");
                 w.Add("IFCRELDEFINESBYPROPERTIES",
@@ -2489,21 +2490,24 @@ public sealed partial class IfcModel
         }
         ReadIfc4CostItemProperties(step, costItemMap, assignment, projectCurrency, costWarnings, readQuantities: model.Schema == IfcSchema.Ifc4);
 
-        var costScheduleMap = new Dictionary<int, Model.Cost.IfcCostSchedule>();
-        foreach (var csEnt in step.IndexedOfType("IFCCOSTSCHEDULE"))
+        var costScheduleEntities = step.IndexedOfType("IFCCOSTSCHEDULE");
+        var scheduleCurrencies = ReadCostScheduleCurrencies(step, costScheduleEntities.Select(e => e.Id).ToHashSet());
+        foreach (var csEnt in costScheduleEntities)
         {
             string csGuid = csEnt.GetString(0) ?? IfcGuid.NewGuid();
             string csName = csEnt.GetString(2) ?? "Cost Schedule";
             string? csDesc = csEnt.GetString(3);
             // ObjectType names a user-defined schedule type; earlier IfcIO exports wrote the currency there
             string? objectType = csEnt.GetString(4);
-            // IFC2X3 has 13 attributes, and gives a schedule that is not of a user-defined type its currency there
+            // IFC2X3 has 13 attributes, as did earlier IfcIO IFC4 exports.
             bool thirteen = csEnt.Arguments.Count >= 13;
             bool legacy = thirteen && model.Schema != IfcSchema.Ifc2x3;
             bool userDefined = string.Equals(csEnt.GetRaw(thirteen ? 12 : 6)?.Trim(), ".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
-            // Only a currency code is read so; another label is the schedule's object type
-            bool currencyInObjectType = (legacy || model.Schema == IfcSchema.Ifc2x3 && !userDefined) && IsCurrencyLabel(objectType);
-            string csCurrency = currencyInObjectType ? objectType!.Trim() : projectCurrency;
+            // Only a known currency in an older layout is interpreted this way, and an explicit property wins.
+            string? explicitCurrency = legacy ? null : scheduleCurrencies.GetValueOrDefault(csEnt.Id);
+            bool currencyInObjectType = explicitCurrency is null && IsCurrencyLabel(objectType) &&
+                (legacy || model.Schema == IfcSchema.Ifc2x3 && !userDefined && HasLegacyCostScheduleIdentifier(csEnt));
+            string csCurrency = explicitCurrency ?? (currencyInObjectType ? objectType!.Trim().ToUpperInvariant() : projectCurrency);
             var cs = new Model.Cost.IfcCostSchedule(csName, csCurrency)
             {
                 GlobalId = csGuid,
@@ -2525,9 +2529,7 @@ public sealed partial class IfcModel
             }
 
             model.CostSchedules.Add(cs);
-            if (!legacy) costScheduleMap.Add(csEnt.Id, cs);
         }
-        ReadIfc4CostScheduleCurrencies(step, costScheduleMap);
 
         // Connect sub-items via IFCRELNESTS, or IFCRELNESTING as earlier IfcIO exports wrote it. The breakdown is a tree:
         // an item nested a second time, or under one of its own sub-items, keeps its first place.

@@ -553,7 +553,7 @@ public sealed partial class IfcModel
         _ => null,
     };
 
-    private static readonly HashSet<string> Ifc2x3Currencies = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> Ifc2x3Currencies = new(StringComparer.OrdinalIgnoreCase)
     {
         "AED", "AES", "ATS", "AUD", "BBD", "BEG", "BGL", "BHD", "BMD", "BND", "BRL", "BSD", "BWP", "BZD", "CAD", "CBD", "CHF",
         "CLP", "CNY", "CYS", "CZK", "DDP", "DEM", "DKK", "EGL", "EST", "EUR", "FAK", "FIM", "FJD", "FKP", "FRF", "GBP", "GIP",
@@ -562,19 +562,11 @@ public sealed partial class IfcModel
         "SCR", "SEK", "SGD", "SKP", "THB", "TRL", "TTD", "TWD", "USD", "VEB", "VND", "XEU", "ZAR", "ZWD", "NOK",
     };
 
-    // IFC2X3 has no other place for a schedule's currency than ObjectType, which a user-defined type takes for its name
-    private static string Ifc2x3CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule) =>
-        !Ifc2x3CurrencyInObjectType(schedule) ? Ifc4CostScheduleObjectType(schedule)
-        : string.IsNullOrWhiteSpace(schedule.Currency) ? "$" : StepWriter.Str(schedule.Currency);
+    // The older exporter left the identifier unset or wrote the schedule's GlobalId into it.
+    private static bool HasLegacyCostScheduleIdentifier(StepEntity schedule) =>
+        schedule.GetString(11) is not { Length: > 0 } id || id == schedule.GetString(0);
 
-    // IFC2X3 gives a schedule's currency in ObjectType, as earlier IfcIO exports did, unless the schedule's type or its
-    // own object type takes it
-    private static bool Ifc2x3CurrencyInObjectType(Model.Cost.IfcCostSchedule schedule) =>
-        Ifc4CostScheduleType(schedule.ScheduleType) != ".USERDEFINED." && schedule.ObjectType is null;
-
-    // An ObjectType read as a schedule's currency: a three-letter code, as IfcIO writes it, and no other label
-    private static bool IsCurrencyLabel(string? label) =>
-        label?.Trim() is { Length: 3 } code && code.All(char.IsAsciiLetter);
+    private static bool IsCurrencyLabel(string? label) => label is not null && Ifc2x3Currencies.Contains(label.Trim());
 
     // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
     // in work time, or one whose length cannot be told, has none, and the reason says why.

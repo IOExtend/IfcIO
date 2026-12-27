@@ -142,8 +142,9 @@ catalogue rates can retain a named context-dependent basis, such as a rate per t
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
 IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
-schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and
-stores a different schedule currency in `IfcIO_CostSchedule.Currency`.
+schedule default. Neither IFC2x3 nor IFC4 has a schedule currency field: IfcIO uses the project monetary unit
+by default and stores schedule currency overrides in `IfcIO_CostSchedule.Currency`, leaving `ObjectType` for the
+schedule's label.
 
 IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.

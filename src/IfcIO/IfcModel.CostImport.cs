@@ -422,9 +422,10 @@ public sealed partial class IfcModel
         }
     }
 
-    private static void ReadIfc4CostScheduleCurrencies(StepFile step, Dictionary<int, IfcCostSchedule> schedules)
+    private static Dictionary<int, string> ReadCostScheduleCurrencies(StepFile step, HashSet<int> schedules)
     {
-        if (schedules.Count == 0) return;
+        var currencies = new Dictionary<int, string>();
+        if (schedules.Count == 0) return currencies;
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
             if (step.Find(relation.GetRef(5)) is not { Type: "IFCPROPERTYSET" } set || set.GetString(2) != CostSchedulePropertySetName)
@@ -435,9 +436,10 @@ public sealed partial class IfcModel
                 string currency = ExtractNominalValue(property.GetRaw(2));
                 if (string.IsNullOrWhiteSpace(currency)) continue;
                 foreach (int target in relation.GetRefList(4))
-                    if (schedules.TryGetValue(target, out var schedule)) schedule.Currency = currency;
+                    if (schedules.Contains(target)) currencies[target] = currency;
             }
         }
+        return currencies;
     }
 
     /// <summary>An IFC4 date and time: UTC with Z, a local time converted to UTC, and an unspecified time as it is,

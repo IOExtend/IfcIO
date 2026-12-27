@@ -814,19 +814,53 @@ public class Ifc2x3ScheduleAndCostWriterTests
         }
     }
 
-    [Fact]
-    public void SaveAndOpen_KeepAnObjectTypeThatIsNotACurrency()
+    [Theory]
+    [InlineData("Client estimate")]
+    [InlineData("BIM")]
+    [InlineData("CAD")]
+    public void SaveAndOpen_KeepAnObjectTypeOnAStandardSchedule(string label)
     {
-        var model = Open(File("""
+        var model = Open(File($"""
             #2=IFCUNITASSIGNMENT((#5));
             #5=IFCMONETARYUNIT(.EUR.);
-            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'Client estimate',$,$,$,$,$,$,'CS',.ESTIMATE.);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'{label}',$,$,$,$,$,$,'CS',.ESTIMATE.);
             """));
         var schedule = Assert.Single(model.CostSchedules);
-        Assert.Equal(("EUR", "Client estimate"), (schedule.Currency, schedule.ObjectType));
+        Assert.Equal(("EUR", label), (schedule.Currency, schedule.ObjectType));
+        var unchanged = Assert.Single(Open(model.ToStepString()).CostSchedules);
+        Assert.Equal(("EUR", label), (unchanged.Currency, unchanged.ObjectType));
         schedule.Currency = "GBP";
         var reopened = Assert.Single(Open(model.ToStepString()).CostSchedules);
-        Assert.Equal(("GBP", "Client estimate", IfcCostScheduleType.Estimate), (reopened.Currency, reopened.ObjectType, reopened.ScheduleType));
+        Assert.Equal(("GBP", label, IfcCostScheduleType.Estimate), (reopened.Currency, reopened.ObjectType, reopened.ScheduleType));
+    }
+
+    [Fact]
+    public void Save_UsesASchedulePropertyForAnIfc2x3CurrencyOverride()
+    {
+        var model = IfcModel.Create("P", IfcSchema.Ifc2x3);
+        model.AddCostSchedule("Base", "EUR");
+        model.AddCostSchedule("Alternate", "GBP");
+        string text = model.ToStepString();
+        var step = Step(text);
+        var alternate = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTSCHEDULE" && e.GetString(2) == "Alternate");
+        Assert.Null(alternate.GetString(4));
+        var set = Assert.Single(step.Entities.Values, e => e.Type == "IFCPROPERTYSET" && e.GetString(2) == "IfcIO_CostSchedule");
+        Assert.Contains(step.Entities.Values, e => e.Type == "IFCRELDEFINESBYPROPERTIES" && e.GetRef(5) == set.Id && e.GetRefList(4).Contains(alternate.Id));
+        Assert.Equal("IFCLABEL('GBP')", step.Find(Assert.Single(set.GetRefList(4)))!.GetRaw(2));
+        Assert.Equal(["EUR", "GBP"], Open(text).CostSchedules.Select(s => s.Currency));
+    }
+
+    [Theory]
+    [InlineData("$")]
+    [InlineData("'0000000000000000000020'")]
+    public void Open_ReadsAKnownCurrencyFromAnEarlierSchedule(string identifier)
+    {
+        var schedule = Assert.Single(Open(File($"""
+            #2=IFCUNITASSIGNMENT((#5));
+            #5=IFCMONETARYUNIT(.EUR.);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'GBP',$,$,$,$,$,$,{identifier},.ESTIMATE.);
+            """)).CostSchedules);
+        Assert.Equal(("GBP", null), (schedule.Currency, schedule.ObjectType));
     }
 
     [Fact]

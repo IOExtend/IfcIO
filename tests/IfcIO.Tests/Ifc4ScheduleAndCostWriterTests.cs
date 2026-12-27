@@ -877,6 +877,40 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal("$", step.Find(basis.GetRef(1))!.Arguments[2]);
     }
 
+    [Theory]
+    [InlineData(".ESTIMATE.")]
+    [InlineData(".SCHEDULEOFRATES.")]
+    public void SaveOpenSave_KeepsAStandardRateBeforeTheTakeoffIsKnown(string scheduleType)
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('UnitRate','Supply only',IFCMONETARYMEASURE(100.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            """).Replace(".ESTIMATE.", scheduleType, StringComparison.Ordinal));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal((50.0, "m", (double?)null, 0.0), (item.UnitRate!.Value, item.UnitBasis, item.Quantity, item.TotalCost));
+            Assert.Empty(model.CostImportWarnings);
+
+            string text = model.ToStepString();
+            var step = Step(text);
+            var saved = Assert.Single(step.OfType("IFCCOSTITEM"));
+            Assert.Empty(saved.GetRefList(8));
+            var price = step.Find(Assert.Single(saved.GetRefList(7)))!;
+            Assert.Equal(("UnitRate", "Supply only", "IFCMONETARYMEASURE(100.)", "UnitRate"),
+                (price.GetString(0), price.GetString(1), price.GetRaw(2), price.GetString(6)));
+            var basis = step.Find(price.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(2.)", basis.GetRaw(0));
+            Assert.Equal("*,.LENGTHUNIT.,$,.METRE.", step.Find(basis.GetRef(1))!.RawArgs);
+            Assert.DoesNotContain(step.OfType("IFCPROPERTYSET"), set => set.GetString(2) == "IfcIO_CostItem");
+            model = Open(text);
+        }
+    }
+
     [Fact]
     public void Open_ReportsALinePricedByAnotherCostItem()
     {
@@ -968,7 +1002,7 @@ public class Ifc4ScheduleAndCostWriterTests
         string text = model.ToStepString();
         var step = Step(text);
         var rate = Assert.Single(step.OfType("IFCCOSTVALUE"));
-        Assert.Equal("IFCLENGTHMEASURE(1.)", step.Find(rate.GetRef(3))!.GetRaw(0));
+        Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(rate.GetRef(3))!.GetRaw(0));
         Assert.All(Open(text).CostSchedules, schedule =>
             Assert.Equal((62.5, "m"), (Assert.Single(schedule.RootCostItems).UnitRate!.Value, schedule.RootCostItems[0].UnitBasis)));
     }

@@ -83,13 +83,14 @@ public sealed partial class IfcModel
             if (values[0].Entity.GetRef(3) is null && values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis ??= basis;
             return;
         }
-        // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
+        // Keep the per-unit projection, but also the native quote: estimates can carry a price before the takeoff.
         if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !HasCostValueQualifications(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
             item.UnitRateCurrency = values[0].Currency;
             item.UnitBasis = rateBasis.Label;
+            item.Ifc4StandaloneQuote = (values[0].Total, rateBasis.Quantity, perUnit, rateBasis.Label, values[0].Entity.GetString(1));
             return;
         }
         foreach (var (value, total, _, valueCurrency, basis) in values)

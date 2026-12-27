@@ -91,6 +91,9 @@ public sealed class IfcCostItem
     // sets afterwards is billed like one of a new item
     internal bool Ifc4RateInformational { get; set; }
 
+    // Native price behind the per-unit projection, when the item had no takeoff.
+    internal (double Amount, double BasisQuantity, double Rate, string Label, string? Description)? Ifc4StandaloneQuote { get; set; }
+
     // Whether the unit rate times the quantity is billed when the item has no cost values: always for an item built in
     // the model, and for one read from IFC4 when the rate was billed there or set since
     internal bool UnitRateBilled => !Ifc4BillsOwnValues || Ifc4RateBilled || !Ifc4RateInformational;

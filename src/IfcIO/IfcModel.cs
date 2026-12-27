@@ -1346,10 +1346,12 @@ public sealed partial class IfcModel
                 bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue &&
                     item.UnitRateBilled;
                 double? directRollupQuantity = ifc4 ? item.DirectRollupQuantity : null;
-                // A schedule of rates prices its items per unit of their basis, with no quantity
-                bool catalogueRate = ifc4 && !aggregate && catalogueItems.Contains(item) &&
-                    item.CostValues.Count == 0 && item.UnitRate.HasValue && !item.Quantity.HasValue &&
-                    item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum" or "kg" or "s";
+                bool rateWithoutQuantity = ifc4 && !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && !item.Quantity.HasValue;
+                var sourceQuote = rateWithoutQuantity && item.Ifc4StandaloneQuote is { } quote &&
+                    item.UnitRate == quote.Rate && item.UnitBasis == quote.Label ? item.Ifc4StandaloneQuote : null;
+                // Keep an unchanged native quote, or write a newly authored catalogue price per unit of its basis.
+                bool standaloneRate = sourceQuote.HasValue || (rateWithoutQuantity && catalogueItems.Contains(item) &&
+                    item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum" or "kg" or "s");
                 string costValueType = ifc4 ? "IFCCOSTVALUE" : "IFCAPPLIEDVALUE";
                 string Money(double amount, string? currency) =>
                     !ifc4 ? $"IFCMONETARYMEASURE({StepWriter.Real(amount)})"
@@ -1396,12 +1398,13 @@ public sealed partial class IfcModel
                             $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},{(ifc4 ? StepWriter.Str(cv.Ifc4Condition) : "$")},$,$"));
                     }
                 }
-                if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || catalogueRate))
+                if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || standaloneRate))
                 {
-                    double amount = item.UnitRate.Value;
+                    double amount = sourceQuote?.Amount ?? item.UnitRate.Value;
+                    string? description = sourceQuote is { } sourceRate ? sourceRate.Description : item.UnitBasis;
                     if (directRollupQuantity is double direct && direct != 0) amount *= item.Quantity!.Value / direct;
                     appliedValIds.Add(w.Add(costValueType,
-                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(amount, rateCurrency)},{(catalogueRate ? Basis(item.UnitBasis, 1) : "$")},$,$,'UnitRate',$,$,$"));
+                        $"{StepWriter.Str("UnitRate")},{StepWriter.Str(description)},{Money(amount, rateCurrency)},{(standaloneRate ? Basis(item.UnitBasis, sourceQuote?.BasisQuantity ?? 1) : "$")},$,$,'UnitRate',$,$,$"));
                 }
 
                 // Quantities (IFCQUANTITY*)
@@ -1490,7 +1493,7 @@ public sealed partial class IfcModel
                     w.Add("IFCRELDEFINESBYPROPERTIES",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(ciId)}),{StepWriter.Ref(qtoId)}");
                 }
-                if (ifc4 && item.UnitRate.HasValue && !rateTimesQuantity && !catalogueRate)
+                if (ifc4 && item.UnitRate.HasValue && !rateTimesQuantity && !standaloneRate)
                 {
                     var rateProps = new List<int>
                     {

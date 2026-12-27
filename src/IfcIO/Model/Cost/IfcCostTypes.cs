@@ -293,6 +293,7 @@ public sealed class IfcCostItem
 public sealed class IfcCostSchedule
 {
     internal string? Ifc2x3Identification { get; set; }
+    internal (DateTime Placeholder, Ifc2x3DateSelect? Source)? Ifc2x3UndatedUpdate { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }

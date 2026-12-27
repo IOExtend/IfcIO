@@ -1373,14 +1373,21 @@ public sealed partial class IfcModel
                 }
         }
         var nestedCostItems = new HashSet<Model.Cost.IfcCostItem>();
+        var costScheduleIdentifiers = Schema == IfcSchema.Ifc2x3
+            ? CostSchedules.Select(schedule => schedule.Ifc2x3Identification).OfType<string>().ToHashSet(StringComparer.Ordinal)
+            : null;
         foreach (var cs in CostSchedules)
         {
             string csGuid = cs.GlobalId ?? IfcGuid.NewGuid();
-            string csIdentifier = string.IsNullOrWhiteSpace(cs.Ifc2x3Identification) ? csGuid : cs.Ifc2x3Identification;
-            string csTypeEnum = $".{cs.ScheduleType.ToString().ToUpperInvariant()}.";
+            string csIdentifier = cs.Ifc2x3Identification ?? csGuid;
+            if (costScheduleIdentifiers is not null && cs.Ifc2x3Identification is null)
+                for (int suffix = 1; !costScheduleIdentifiers.Add(csIdentifier); suffix++)
+                    csIdentifier = string.Create(CultureInfo.InvariantCulture, $"{csGuid}-{suffix}");
+            string ifc2x3Update = Schema != IfcSchema.Ifc2x3 ? "$" :
+                cs.Ifc2x3UndatedUpdate is { } update && cs.UpdateDate == update.Placeholder ? dates.SelectRef(update.Source) : dates.Ref(cs.UpdateDate);
             int csId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
-                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csIdentifier)},{Ifc4CostScheduleType(cs.ScheduleType)}");
+                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{ifc2x3Update},{StepWriter.Str(csIdentifier)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
             // Neither schema has a schedule currency attribute.
             string? scheduleCurrency = string.IsNullOrWhiteSpace(cs.Currency) ? projectCurrency : cs.Currency;
@@ -2698,6 +2705,9 @@ public sealed partial class IfcModel
                 Status = csEnt.GetString(thirteen ? 8 : 7),
             };
             if (ReadScheduleDate(step, csEnt, thirteen ? 10 : 9) is { } updateDate) cs.UpdateDate = updateDate;
+            else if (model.Schema == IfcSchema.Ifc2x3 && thirteen &&
+                (csEnt.GetRaw(10) is null || step.Find(csEnt.GetRef(10)) is { Type: "IFCLOCALTIME" }))
+                cs.Ifc2x3UndatedUpdate = (cs.UpdateDate, ReadIfc2x3DateSelect(step, csEnt.GetRef(10)));
 
             string? typeRaw = csEnt.GetRaw(thirteen ? 12 : 6);
             if (!string.IsNullOrWhiteSpace(typeRaw))

@@ -1608,4 +1608,53 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(value.GetRef(3))!.GetRaw(0));
         Assert.Equal(0, Assert.Single(Open(saved).CostSchedules).GetTotalCost());
     }
+
+    [Fact]
+    public void SaveAndOpen_KeepEmptyAndWhitespaceCostIdsAndAvoidFallbackCollisions()
+    {
+        const string collision = "0000000000000000000023";
+        var model = Open(File($"""
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'Empty',$,$,$,$,$,$,$,$,'',.ESTIMATE.);
+            #21=IFCCOSTSCHEDULE('0000000000000000000021',$,'Reserved',$,$,$,$,$,$,$,$,'0000000000000000000020',.ESTIMATE.);
+            #22=IFCCOSTSCHEDULE('0000000000000000000022',$,'Whitespace',$,$,$,$,$,$,$,$,'  ',.ESTIMATE.);
+            #24=IFCCOSTSCHEDULE('0000000000000000000024',$,'Collision',$,$,$,$,$,$,$,$,'{collision}',.ESTIMATE.);
+            """));
+        model.AddCostSchedule("Generated").GlobalId = collision;
+        var expected = new Dictionary<string, string> { ["Empty"] = "", ["Reserved"] = "0000000000000000000020", ["Whitespace"] = "  ", ["Collision"] = collision };
+        string saved = model.ToStepString();
+        foreach (string text in new[] { saved, Open(saved).ToStepString() })
+        {
+            var ids = Step(text).Entities.Values.Where(e => e.Type == "IFCCOSTSCHEDULE").ToDictionary(e => e.GetString(2)!, e => e.GetString(11));
+            foreach (var (name, source) in expected) Assert.Equal(source, ids[name]);
+            Assert.False(string.IsNullOrEmpty(ids["Generated"]));
+            Assert.Equal(ids.Count, ids.Values.Distinct().Count());
+        }
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepUndatedCostScheduleUpdatesUntilEdited()
+    {
+        var model = Open(File("""
+            #7=IFCLOCALTIME(9,30,0.,$,$);
+            #8=IFCCALENDARDATE(2,4,2050);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'Time',$,$,$,$,$,$,$,#7,'T',.ESTIMATE.);
+            #21=IFCCOSTSCHEDULE('0000000000000000000021',$,'Absent',$,$,$,$,$,$,$,$,'A',.ESTIMATE.);
+            #22=IFCCOSTSCHEDULE('0000000000000000000022',$,'Dated',$,$,$,$,$,$,$,#8,'D',.ESTIMATE.);
+            """));
+
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var schedules = step.Entities.Values.Where(e => e.Type == "IFCCOSTSCHEDULE").ToDictionary(e => e.GetString(2)!);
+            var time = Assert.IsType<StepEntity>(step.Find(schedules["Time"].GetRef(10)));
+            Assert.Equal("IFCLOCALTIME", time.Type);
+            Assert.Equal(["9", "30", "0.", "$", "$"], time.Arguments);
+            Assert.Null(schedules["Absent"].GetRaw(10));
+            model = Open(saved);
+            Assert.Equal(new DateTime(2050, 4, 2), Assert.Single(model.CostSchedules, s => s.Name == "Dated").UpdateDate);
+        }
+        foreach (var schedule in model.CostSchedules) schedule.UpdateDate = BuildStart;
+        Assert.All(Open(model.ToStepString()).CostSchedules, schedule => Assert.Equal(BuildStart, schedule.UpdateDate));
+    }
 }

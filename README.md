@@ -164,6 +164,8 @@ by the quantity and its rate, and rates whose extended amount is finite even if 
 IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
 Saving refuses an informational catalogue rate alongside a quantity of the same kind: writing them together
 as a native cost value would turn the rate into a charge.
+Cost schedule IDs are kept verbatim, and an omitted or time-only update stays that way unless the model's
+update date is edited.
 Applicability dates and conditions are kept on IFC2x3 saves
 but are not evaluated in totals; `CostImportWarnings` reports this.
 

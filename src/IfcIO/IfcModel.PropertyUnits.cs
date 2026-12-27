@@ -173,6 +173,23 @@ internal readonly record struct PropertyDecimal(BigInteger Significand, long Exp
         return new PropertyDecimal(negative ? -significand : significand, exponent + places);
     }
 
+    // Whether this positive value is the other one rounded to the digits this one states. No more than 15 are compared:
+    // the rest is binary64 noise, where IfcIO's degree and π/180 already differ
+    internal bool IsRoundingOf(PropertyDecimal other)
+    {
+        int digits = Math.Min(Significand.ToString(CultureInfo.InvariantCulture).Length, 15);
+        return RoundTo(digits) == other.RoundTo(digits);
+    }
+
+    private PropertyDecimal RoundTo(int digits)
+    {
+        int excess = Significand.ToString(CultureInfo.InvariantCulture).Length - digits;
+        if (excess <= 0) return this;
+        var scale = BigInteger.Pow(10, excess);
+        // Multiplying by one drops the trailing zeros, as in every other value of this type
+        return new PropertyDecimal((Significand + scale / 2) / scale, Exponent + excess).Multiply(new PropertyDecimal(1, 0));
+    }
+
     internal PropertyDecimal Multiply(PropertyDecimal other)
     {
         var significand = Significand * other.Significand;

@@ -472,6 +472,34 @@ public class PropertyTypeRoundTripTests
         Assert.Equal("IFCPLANEANGLEMEASURE(90.)", SavedNominal(source));
     }
 
+    // Only the degree rounded to the factor's own precision is read as IfcIO's degree; another factor near it converts
+    // as written, for the project's unit and for the same unit given on the property
+    [Theory]
+    [InlineData("0.017453293", "360.")]
+    [InlineData("0.0174532925", "360.")]
+    [InlineData("0.01745329252", "360.")]
+    [InlineData("0.017453292519943295", "360.")]
+    [InlineData("0.0174533099", "360.00035848940325")]
+    public void Save_ConvertsADegreeAtItsDeclaredValueUnlessItIsARounding(string factor, string saved)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        foreach (bool explicitUnit in new[] { false, true })
+        {
+            var source = Opened("IFCPLANEANGLEMEASURE(360.)", schema, edit: step =>
+            {
+                step = System.Text.RegularExpressions.Regex.Replace(step,
+                    @"IFCMEASUREWITHUNIT\(IFCPLANEANGLEMEASURE\([^)]*\),", $"IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE({factor}),");
+                if (!explicitUnit) return step;
+                string unit = System.Text.RegularExpressions.Regex.Match(step,
+                    @"(#\d+)\s*=\s*IFCCONVERSIONBASEDUNIT\(#\d+,\.PLANEANGLEUNIT\.").Groups[1].Value;
+                Assert.NotEmpty(unit);
+                return step.Replace("IFCPLANEANGLEMEASURE(360.),$);", $"IFCPLANEANGLEMEASURE(360.),{unit});", StringComparison.Ordinal);
+            });
+            Assert.Equal(IfcPlaneAngleUnit.Degree, source.AngleUnit);
+            Assert.Equal($"IFCPLANEANGLEMEASURE({saved})", SavedNominal(source));
+        }
+    }
+
     // A conversion unit #9003 of two metres, given on a length of 3.5
     private static IfcModel OpenedWithScaledUnit(IfcSchema schema, Func<string, string> edit) =>
         Opened("IFCLENGTHMEASURE(3.5)", schema, edit: step => edit(step

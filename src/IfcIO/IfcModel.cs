@@ -1815,10 +1815,12 @@ public sealed partial class IfcModel
         var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
         var projectPropertyUnits = PropertyUnitTypes
             .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
-        // A degree is read as exactly one degree, as for geometry, so a rounded factor in the file does not change an
-        // angle's number when it is written with the factor IfcIO writes
-        var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians));
-        if (isDegree && projectPropertyUnits[".PLANEANGLEUNIT."] is not null) projectPropertyUnits[".PLANEANGLEUNIT."] = writtenDegree;
+        // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
+        // change an unedited angle's number. Any other declared factor converts as written
+        var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
+        PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
+            isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
+        projectPropertyUnits[".PLANEANGLEUNIT."] = ReadAsDegree(projectPropertyUnits[".PLANEANGLEUNIT."]);
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1848,9 +1850,8 @@ public sealed partial class IfcModel
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
                             : projectPropertyUnits[unitType];
-                        if (hasExplicitUnit && isDegree && unitFactor is not null && unitType == ".PLANEANGLEUNIT." &&
-                            angleUnit is not null && unitId == angleUnit.Id)
-                            unitFactor = writtenDegree;
+                        if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
+                            unitFactor = ReadAsDegree(unitFactor);
                         canKeepUnit = unitFactor.HasValue;
                     }
                     pset.Properties.Add(new IfcPropertySingleValue

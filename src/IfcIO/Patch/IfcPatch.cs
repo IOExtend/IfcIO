@@ -331,7 +331,14 @@ public static class IfcPatch
             {
                 psetClone.Properties.Add(new IfcPropertySingleValue
                 {
-                    Name = p.Name, Value = p.Value, Type = p.Type, ImportedNominalType = p.ImportedNominalType,
+                    Name = p.Name,
+                    Value = p.Value,
+                    Type = p.Type,
+                    ImportedNominalType = p.ImportedNominalType,
+                    ImportedStepValue = p.ImportedStepValue,
+                    ImportedValue = p.ImportedValue,
+                    ImportedSchema = p.ImportedSchema,
+                    ImportedUnitFactor = p.ImportedUnitFactor,
                 });
             }
             clone.PropertySets.Add(psetClone);

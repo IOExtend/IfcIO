@@ -148,6 +148,7 @@ schedule's label.
 
 IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
+IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 

@@ -570,7 +570,7 @@ public sealed partial class IfcModel
 
     // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
     // in work time, or one whose length cannot be told, has none, and the reason says why.
-    private static TimeSpan? Ifc2x3Lag(IfcTask predecessor, IfcTaskRelationship link, out string? unwritable)
+    private static TimeSpan? Ifc2x3Lag(TimeSpan? predecessorDuration, IfcTaskRelationship link, out string? unwritable)
     {
         unwritable = null;
         if (link.Lag is not { } lag) return null;
@@ -585,9 +585,7 @@ public sealed partial class IfcModel
             unwritable = $"its duration {text} has calendar months or years";
             return null;
         }
-        var time = predecessor.Time;
-        TimeSpan? duration = time?.Duration ?? (time is { PlannedStartDate: { } start, PlannedFinishDate: { } finish } ? Instant(finish) - Instant(start) : null);
-        if (duration is { } known && double.IsFinite(lag.Ratio!.Value * known.TotalSeconds) &&
+        if (predecessorDuration is { } known && double.IsFinite(lag.Ratio!.Value * known.TotalSeconds) &&
             Math.Abs(lag.Ratio.Value * known.TotalSeconds) < TimeSpan.MaxValue.TotalSeconds)
             return TimeSpan.FromSeconds(lag.Ratio.Value * known.TotalSeconds);
         unwritable = "it is a ratio of a predecessor without a duration";

@@ -1106,15 +1106,14 @@ public sealed partial class IfcModel
 
         // 4D Construction Work Schedules (IFCWORKSCHEDULE, IFCTASK, IFCTASKTIME, IFCRELASSIGNSTOPROCESS, IFCRELSEQUENCE)
         // A task in several schedules is written once, with its declaration, nesting and sequences, and assigned to each
-        var taskEntityMap = new Dictionary<Model.Sequence.IfcTask, int>();
+        var taskEntityMap = new Dictionary<Model.Sequence.IfcTask, (int Id, TimeSpan? Duration)>();
         // IFC2X3 dates are IFCDATEANDTIME entities, shared by equal dates
         var dates = new Ifc2x3Dates(w);
         var declaredTaskIds = new HashSet<int>();
         var nestedTasks = new HashSet<Model.Sequence.IfcTask>();
         // An IFC2X3 time control belongs to one assignment, so a task in several schedules gets one in each
-        int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time)
+        int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time, TimeSpan? duration)
         {
-            TimeSpan? duration = time.Duration ?? (time.ScheduleDuration is { } text ? Model.Sequence.IfcLagTime.ReadFixedDuration(text) : null);
             string completion = time.Completion is > 0 and var ratio && double.IsFinite(ratio) ? StepWriter.RealRoundTrip(ratio) : "$";
             return w.Add("IFCSCHEDULETIMECONTROL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(time.Name)},$,$," +
@@ -1137,13 +1136,13 @@ public sealed partial class IfcModel
 
             foreach (var task in ws.AllTasks)
             {
-                if (taskEntityMap.TryGetValue(task, out int writtenTaskId))
+                if (taskEntityMap.TryGetValue(task, out var writtenTask))
                 {
                     // IFC2X3 assigns the task to this schedule too, with a time control of its own for the same time
                     if (Schema == IfcSchema.Ifc2x3)
                         w.Add("IFCRELASSIGNSTASKS",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTaskId)}),$,{StepWriter.Ref(wsId)}," +
-                            $"{(task.Time is { } sharedTime ? StepWriter.Ref(Ifc2x3TimeControl(sharedTime)) : "$")}");
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTask.Id)}),$,{StepWriter.Ref(wsId)}," +
+                            $"{(task.Time is { } sharedTime ? StepWriter.Ref(Ifc2x3TimeControl(sharedTime, writtenTask.Duration)) : "$")}");
                     continue;
                 }
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
@@ -1157,9 +1156,10 @@ public sealed partial class IfcModel
                     _ => "$",
                 };
                 string? explicitDuration = task.Time?.ScheduleDuration;
-                TimeSpan? fixedDuration = Schema != IfcSchema.Ifc4 ? task.Time?.Duration
-                    : explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
+                TimeSpan? fixedDuration = explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
                     : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
+                if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && fixedDuration is null)
+                    saveWarnings.Add($"The duration '{explicitDuration}' of task '{task.Name}' is omitted because IFC2X3 requires a fixed number of seconds.");
                 bool isMilestone = fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
@@ -1182,7 +1182,7 @@ public sealed partial class IfcModel
                     }
                     else
                     {
-                        timeId = Ifc2x3TimeControl(task.Time);
+                        timeId = Ifc2x3TimeControl(task.Time, fixedDuration);
                     }
                 }
 
@@ -1192,7 +1192,7 @@ public sealed partial class IfcModel
                     ? w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{taskObjectType},{StepWriter.Str(task.Identification)},$,{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr},{timeRef},{tTypeStr}")
                     : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(task.TaskType.ToString().ToUpperInvariant())},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
-                taskEntityMap[task] = taskId;
+                taskEntityMap[task] = (taskId, fixedDuration);
                 // IFC2X3 assigns each task, with its time if it has one, to the schedule in a relation of its own
                 if (Schema == IfcSchema.Ifc2x3)
                     w.Add("IFCRELASSIGNSTASKS",
@@ -1215,7 +1215,7 @@ public sealed partial class IfcModel
             }
 
             // IFC4 declares the root tasks in the project and assigns them to the schedule
-            var scheduleTaskIds = ws.RootTasks.Select(task => taskEntityMap[task]).Distinct().ToList();
+            var scheduleTaskIds = ws.RootTasks.Select(task => taskEntityMap[task].Id).Distinct().ToList();
             if (Schema == IfcSchema.Ifc4 && scheduleTaskIds.Count > 0)
             {
                 var undeclared = scheduleTaskIds.Where(declaredTaskIds.Add).ToList();
@@ -1229,11 +1229,11 @@ public sealed partial class IfcModel
             // Subtasks, which the reader takes from IFCRELNESTS
             foreach (var task in ws.AllTasks)
             {
-                var subTaskIds = task.SubTasks.Where(taskEntityMap.ContainsKey).Select(sub => taskEntityMap[sub]).ToList();
-                if (subTaskIds.Count > 0 && nestedTasks.Add(task) && taskEntityMap.TryGetValue(task, out int parentTaskId))
+                var subTaskIds = task.SubTasks.Where(taskEntityMap.ContainsKey).Select(sub => taskEntityMap[sub].Id).ToList();
+                if (subTaskIds.Count > 0 && nestedTasks.Add(task) && taskEntityMap.TryGetValue(task, out var parentTask))
                 {
                     w.Add("IFCRELNESTS",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(parentTaskId)},{StepWriter.List(subTaskIds.Select(StepWriter.Ref))}");
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(parentTask.Id)},{StepWriter.List(subTaskIds.Select(StepWriter.Ref))}");
                 }
             }
         }
@@ -1244,12 +1244,14 @@ public sealed partial class IfcModel
         {
             foreach (var task in ws.AllTasks)
             {
-                if (!sequencedTasks.Add(task) || !taskEntityMap.TryGetValue(task, out int relProcId)) continue;
+                if (!sequencedTasks.Add(task) || !taskEntityMap.TryGetValue(task, out var predecessor)) continue;
+                int relProcId = predecessor.Id;
 
                 foreach (var succ in task.Successors)
                 {
-                    if (taskEntityMap.TryGetValue(succ.RelatedProcess, out int succId))
+                    if (taskEntityMap.TryGetValue(succ.RelatedProcess, out var successor))
                     {
+                        int succId = successor.Id;
                         string seqEnum = succ.SequenceType switch
                         {
                             Model.Sequence.IfcSequenceType.StartToStart => ".START_START.",
@@ -1280,7 +1282,7 @@ public sealed partial class IfcModel
                         else
                         {
                             // IFC2X3 requires the lag, as elapsed seconds, and has no user-defined sequence
-                            TimeSpan? lag = Ifc2x3Lag(task, succ, out string? unwritable);
+                            TimeSpan? lag = Ifc2x3Lag(predecessor.Duration, succ, out string? unwritable);
                             if (unwritable is not null)
                                 saveWarnings.Add($"The lag from task '{task.Name}' to '{succ.RelatedProcess.Name}' is written as no lag, since {unwritable}.");
                             string seq2x3 = succ.SequenceType is Model.Sequence.IfcSequenceType.UserDefined or Model.Sequence.IfcSequenceType.NotDefined ? ".NOTDEFINED." : seqEnum;

@@ -878,6 +878,31 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("PT0S", false, "0.", ".T.", false)]
+    [InlineData(null, true, "0.", ".T.", false)]
+    [InlineData("PT2H", false, "7200.", ".F.", false)]
+    [InlineData("PT2H", true, "7200.", ".F.", false)]
+    [InlineData("P1M", false, "$", ".F.", true)]
+    public void Save_UsesTheWrittenDurationForTheMilestoneFlag(string? duration, bool zero, string seconds, string milestone, bool warn)
+    {
+        var model = IfcModel.Create("P", IfcSchema.Ifc2x3);
+        var task = model.AddWorkSchedule("Works").AddTask("Handover");
+        task.Time = new IfcTaskTime { ScheduleDuration = duration, Duration = zero ? TimeSpan.Zero : null };
+        model.AddWorkSchedule("Parallel").RootTasks.Add(task);
+        string text = model.ToStepString();
+        if (warn) Assert.Contains("P1M", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+        else Assert.Empty(model.SaveWarnings);
+        foreach (string version in new[] { text, Open(text).ToStepString() })
+        {
+            var step = Step(version);
+            Assert.Equal(milestone, Assert.Single(step.Entities.Values, e => e.Type == "IFCTASK").Arguments[8]);
+            var times = step.Entities.Values.Where(e => e.Type == "IFCSCHEDULETIMECONTROL").ToArray();
+            Assert.Equal(2, times.Length);
+            Assert.All(times, entity => Assert.Equal(seconds, entity.Arguments[13]));
+        }
+    }
+
+    [Theory]
     [InlineData(true, "UnitRate")]
     [InlineData(false, "UnitRate")]
     [InlineData(false, "Catalogue")]

@@ -348,6 +348,10 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\X2\D800\X0\'", null)] // a lone surrogate
     [InlineData(@"'\X4\00110000\X0\'", null)] // above U+10FFFF
     [InlineData(@"'\X\G1'", null)]
+    [InlineData(@"'\PC\\S\&'", "\u0124")] // ISO 8859-3 byte A6
+    [InlineData(@"'\X2\F7F5\X0\'", "\uF7F5")] // a private-use character encoded directly
+    [InlineData(@"'\PC\\S\%'", null)] // ISO 8859-3 leaves byte A5 unassigned
+    [InlineData(@"'\PH\\S\!'", null)] // ISO 8859-8 leaves byte A1 unassigned
     [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
     public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
     {
@@ -394,6 +398,30 @@ public class WriterSchemaAttributeCountTests
         string edited = text.Replace(line, string.Join(',', args).Replace(",.ELEMENT.,.INTERNAL.,", ",.ELEMENT.,.USERDEFINED.,", StringComparison.Ordinal), StringComparison.Ordinal);
         using var reader = new StringReader(edited);
         return IfcModel.Open(reader).ToStepString();
+    }
+
+    // The print control directives \N\ and \F\ around an enumeration or an omitted value only separate tokens
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, ".ELEMENT.", @".EXTERNAL.\N\", IfcInternalOrExternal.External, ".EXTERNAL.")]
+    [InlineData(IfcSchema.Ifc4, ".ELEMENT.", @"\F\ .EXTERNAL.", IfcInternalOrExternal.External, ".EXTERNAL.")]
+    [InlineData(IfcSchema.Ifc4, ".ELEMENT.", @"$\F\", IfcInternalOrExternal.NotDefined, "$")]
+    [InlineData(IfcSchema.Ifc4, @".ELEMENT.\N\", ".GFA.", IfcInternalOrExternal.NotDefined, ".GFA.")]
+    [InlineData(IfcSchema.Ifc2x3, @".ELEMENT.\N\", @".EXTERNAL.\F\", IfcInternalOrExternal.External, ".EXTERNAL.")]
+    [InlineData(IfcSchema.Ifc4, @"\N\.EXTERNAL.", ".ELEMENT.", IfcInternalOrExternal.External, ".EXTERNAL.")] // an earlier IfcIO version's order
+    public void SaveAndOpen_ReadSpaceEnumerationsBetweenPrintControlDirectives(IfcSchema schema, string composition, string classification, IfcInternalOrExternal value, string saved)
+    {
+        var reopened = OpenSpace(schema, composition, classification);
+        Assert.Equal(value, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        Assert.Contains($",.ELEMENT.,{saved},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // A directive inside a token does not join its parts
+    [Fact]
+    public void Open_DoesNotJoinAnEnumerationSplitByAPrintControlDirective()
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", @".EXT\N\ERNAL.");
+        Assert.Equal(IfcInternalOrExternal.NotDefined, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", reopened.ToStepString(), StringComparison.Ordinal);
     }
 
     [Fact]

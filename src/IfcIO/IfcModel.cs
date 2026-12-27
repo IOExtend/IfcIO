@@ -1945,8 +1945,9 @@ public sealed partial class IfcModel
                 // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4. Earlier IfcIO versions
                 // wrote the classification at 8 and the composition at 9. Other IFC4 space types, and an omitted one,
                 // read as not defined.
-                string? compositionToken = entity.GetRaw(8)?.Trim().ToUpperInvariant();
-                string classificationToken = entity.GetRaw(9)?.Trim().ToUpperInvariant() ?? "$";
+                // Spaces and the print control directives \N\ and \F\ around a token only separate it
+                string? compositionToken = TrimStepSeparators(entity.GetRaw(8))?.ToUpperInvariant();
+                string classificationToken = TrimStepSeparators(entity.GetRaw(9))?.ToUpperInvariant() ?? "$";
                 if (classificationToken is ".ELEMENT." or ".COMPLEX." or ".PARTIAL." &&
                     compositionToken is ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED.")
                     classificationToken = compositionToken;
@@ -2603,6 +2604,7 @@ public sealed partial class IfcModel
         int start = SkipStepSeparators(raw, 0);
         if (start >= raw.Length || raw[start] != '\'') return null;
         int i = start + 1;
+        char page = 'A';
         while (true)
         {
             if (i >= raw.Length) return null;
@@ -2618,6 +2620,8 @@ public sealed partial class IfcModel
                 // Every backslash starts a complete directive, so a malformed one is not a label
                 int length = StepDirectiveLength(raw, i);
                 if (length == 0) return null;
+                if (raw[i + 1] == 'P') page = raw[i + 2];
+                else if (raw[i + 1] == 'S' && !IsAssignedIso8859Character(page, raw[i + 3])) return null;
                 i += length;
                 continue;
             }
@@ -2626,6 +2630,40 @@ public sealed partial class IfcModel
         if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
         string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start))!;
         return label.EnumerateRunes().Count() <= 255 ? label : null;
+    }
+
+    // \S\c stands for byte c + 128 of the ISO 8859 part that the last \Pc\ selected (part 1 until then); a byte that
+    // the part leaves unassigned encodes no character
+    private static bool IsAssignedIso8859Character(char page, char operand)
+    {
+        if (page == 'A') return true;
+        var encoding = CodePagesEncodingProvider.Instance.GetEncoding(28591 + page - 'A', EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        if (encoding is null) return false;
+        Span<byte> value = [(byte)(operand + 128)];
+        Span<char> decoded = stackalloc char[2];
+        try
+        {
+            // The code page tables map an unassigned byte to a private-use character
+            return encoding.GetChars(value, decoded) == 1 && decoded[0] is not ('\uFFFD' or (>= '\uE000' and <= '\uF8FF'));
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    // The raw attribute without the token separators around it, or null when it is omitted
+    private static string? TrimStepSeparators(string? raw)
+    {
+        if (raw is null) return null;
+        int start = SkipStepSeparators(raw, 0), end = raw.Length;
+        while (end > start)
+        {
+            if (raw[end - 1] is ' ' or '\t' or '\r' or '\n') end--;
+            else if (end - start >= 3 && (string.CompareOrdinal(raw, end - 3, @"\N\", 0, 3) == 0 || string.CompareOrdinal(raw, end - 3, @"\F\", 0, 3) == 0)) end -= 3;
+            else break;
+        }
+        return raw[start..end];
     }
 
     private static int SkipStepSeparators(string raw, int index)

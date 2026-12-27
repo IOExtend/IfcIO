@@ -2677,7 +2677,8 @@ public sealed partial class IfcModel
                 int length = StepDirectiveLength(raw, i);
                 if (length == 0) return null;
                 if (raw[i + 1] == 'P') page = raw[i + 2];
-                else if (raw[i + 1] == 'S' && !IsAssignedIso8859Character(page, raw[i + 3])) return null;
+                // \S\c stands for byte c + 128 of the part the last \Pc\ selected, part 1 until then
+                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128)) is null) return null;
                 i += length;
                 continue;
             }
@@ -2686,26 +2687,6 @@ public sealed partial class IfcModel
         if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
         string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start))!;
         return label.EnumerateRunes().Count() <= 255 ? label : null;
-    }
-
-    // \S\c stands for byte c + 128 of the ISO 8859 part that the last \Pc\ selected (part 1 until then); a byte that
-    // the part leaves unassigned encodes no character
-    private static bool IsAssignedIso8859Character(char page, char operand)
-    {
-        if (page == 'A') return true;
-        var encoding = CodePagesEncodingProvider.Instance.GetEncoding(28591 + page - 'A', EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-        if (encoding is null) return false;
-        Span<byte> value = [(byte)(operand + 128)];
-        Span<char> decoded = stackalloc char[2];
-        try
-        {
-            // The code page tables map an unassigned byte to a private-use character
-            return encoding.GetChars(value, decoded) == 1 && decoded[0] is not ('\uFFFD' or (>= '\uE000' and <= '\uF8FF'));
-        }
-        catch (DecoderFallbackException)
-        {
-            return false;
-        }
     }
 
     // The raw attribute without the token separators around it, or null when it is omitted

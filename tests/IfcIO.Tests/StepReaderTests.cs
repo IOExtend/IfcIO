@@ -99,6 +99,10 @@ public class StepReaderTests
     [InlineData(@"\X4\ABCDEF", @"\X4\ABCDEF")]
     [InlineData(@"\S\'", "\u00A7")]
     [InlineData(@"a\N\b\F\c", "abc")]
+    [InlineData(@"\PG\\S\!\S\""", "\u2018\u2019")] // ISO 8859-7:2003
+    [InlineData(@"\PG\\S\$\S\%\S\*", "\u20AC\u20AF\u037A")]
+    [InlineData(@"\PH\\S\/\S\}\S\~", "\u00AF\u200E\u200F")] // ISO 8859-8:1999
+    [InlineData(@"\PH\\S\!\S\`", "\\S\\!\u05D0")] // an unassigned byte stays as written
     public void Unescape_DecodesStepPageAndUnicodeDirectives(string source, string expected)
     {
         Assert.Equal(expected, StepWriter.Unescape(source));

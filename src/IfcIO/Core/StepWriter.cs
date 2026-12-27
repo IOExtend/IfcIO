@@ -196,9 +196,7 @@ public sealed class StepWriter
         if (escaped.IsEmpty) return string.Empty;
 
         var sb = new StringBuilder(escaped.Length);
-        Encoding page = Encoding.Latin1;
-        Span<byte> pageByte = stackalloc byte[1];
-        Span<char> pageChar = stackalloc char[1];
+        char page = 'A';
         for (int i = 0; i < escaped.Length; i++)
         {
             char c = escaped[i];
@@ -230,28 +228,15 @@ public sealed class StepWriter
                 }
                 else if (suffix.Length >= 4 && suffix[1] == 'P' && suffix[2] is >= 'A' and <= 'I' && suffix[3] == '\\')
                 {
-                    var encoding = suffix[2] == 'A' ? Encoding.Latin1
-                        : CodePagesEncodingProvider.Instance.GetEncoding(28591 + suffix[2] - 'A',
-                            EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-                    if (encoding is not null) page = encoding;
-                    else if (requireValidEscapes) return null;
-                    else sb.Append(suffix[..4]);
+                    page = suffix[2];
                     i += 3;
                 }
                 else if (suffix.StartsWith("\\S\\", StringComparison.Ordinal) && suffix.Length >= 4
                     && suffix[3] is >= ' ' and <= '~')
                 {
-                    pageByte[0] = (byte)(suffix[3] + 128);
-                    try
-                    {
-                        int read = page.GetChars(pageByte, pageChar);
-                        sb.Append(pageChar[..read]);
-                    }
-                    catch (DecoderFallbackException)
-                    {
-                        if (requireValidEscapes) return null;
-                        sb.Append(suffix[..4]);
-                    }
+                    if (Iso8859Character(page, (byte)(suffix[3] + 128)) is char shifted) sb.Append(shifted);
+                    else if (requireValidEscapes) return null;
+                    else sb.Append(suffix[..4]);
                     i += 3;
                 }
                 else if (suffix.StartsWith("\\X\\", StringComparison.Ordinal))
@@ -302,6 +287,31 @@ public sealed class StepWriter
         }
 
         return sb.ToString();
+    }
+
+    // The runtime's code pages for ISO 8859 parts 1 to 9, which \PA\ to \PI\ select
+    private static readonly Encoding[] Iso8859CodePages =
+        [Encoding.Latin1, .. Enumerable.Range(28592, 8).Select(static id => CodePagesEncodingProvider.Instance.GetEncoding(id)!)];
+
+    // The character of byte 0xA0 to 0xFE in the current edition of the ISO 8859 part that the page letter selects, or
+    // null when the part leaves the byte unassigned. The runtime's code pages follow earlier editions of parts 7 and 8
+    // and give unassigned bytes private-use characters.
+    internal static char? Iso8859Character(char page, byte value)
+    {
+        switch (page, value)
+        {
+            case ('G', 0xA1): return '\u2018';
+            case ('G', 0xA2): return '\u2019';
+            case ('G', 0xA4): return '\u20AC';
+            case ('G', 0xA5): return '\u20AF';
+            case ('G', 0xAA): return '\u037A';
+            case ('H', 0xAF): return '\u00AF';
+            case ('H', 0xFD): return '\u200E';
+            case ('H', 0xFE): return '\u200F';
+        }
+        Span<char> decoded = stackalloc char[1];
+        Iso8859CodePages[page - 'A'].GetChars([value], decoded);
+        return decoded[0] is >= '\uE000' and <= '\uF8FF' ? null : decoded[0];
     }
 
     private static bool AppendExtended(ReadOnlySpan<char> hex, int digits, StringBuilder output)

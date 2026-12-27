@@ -352,6 +352,8 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\X2\F7F5\X0\'", "\uF7F5")] // a private-use character encoded directly
     [InlineData(@"'\PC\\S\%'", null)] // ISO 8859-3 leaves byte A5 unassigned
     [InlineData(@"'\PH\\S\!'", null)] // ISO 8859-8 leaves byte A1 unassigned
+    [InlineData(@"'A\PH\\S\}B'", "A\u200EB")] // byte FD is the left-to-right mark in ISO 8859-8:1999
+    [InlineData(@"'\PH\\S\/'", "\u00AF")] // and byte AF the macron
     [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
     public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
     {

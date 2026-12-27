@@ -2433,9 +2433,9 @@ public sealed partial class IfcModel
         var costItemMap = new Dictionary<int, Model.Cost.IfcCostItem>();
         var costWarnings = new List<string>();
         // Values and quantities of IFC2X3 items and earlier IfcIO exports, gathered from every relation before reading
-        var pendingCosts = new Dictionary<int, (List<StepEntity> Values, List<StepEntity> Quantities)>();
-        (List<StepEntity> Values, List<StepEntity> Quantities) Pending(int itemId) =>
-            pendingCosts.TryGetValue(itemId, out var pending) ? pending : pendingCosts[itemId] = ([], []);
+        var pendingCosts = new Dictionary<int, (List<StepEntity> Values, List<StepEntity> Quantities, HashSet<int> LegacyRates)>();
+        (List<StepEntity> Values, List<StepEntity> Quantities, HashSet<int> LegacyRates) Pending(int itemId) =>
+            pendingCosts.TryGetValue(itemId, out var pending) ? pending : pendingCosts[itemId] = ([], [], []);
         string projectCurrency = ProjectCurrency(step, assignment) ?? "USD";
         foreach (var ciEnt in step.IndexedOfType("IFCCOSTITEM"))
         {
@@ -2463,7 +2463,9 @@ public sealed partial class IfcModel
             var own = Pending(ciEnt.Id);
             foreach (int vRef in ciEnt.GetRefList(valuesIndex))
             {
-                if (step.Find(vRef) is { } vEnt && IsAppliedValue(vEnt)) own.Values.Add(vEnt);
+                if (step.Find(vRef) is not { } vEnt || !IsAppliedValue(vEnt)) continue;
+                own.Values.Add(vEnt);
+                if (ciEnt.Arguments.Count == 8 && IsLegacyCostRate(vEnt)) own.LegacyRates.Add(vRef);
             }
 
             foreach (int qRef in ciEnt.GetRefList(valuesIndex + 1))
@@ -2580,8 +2582,14 @@ public sealed partial class IfcModel
                     {
                         var relatedEnt = step.Find(rId);
                         if (relatedEnt is null) continue;
-                        if (IsAppliedValue(relatedEnt)) Pending(ctrlRef.Value).Values.Add(relatedEnt);
-                        else Pending(ctrlRef.Value).Quantities.Add(relatedEnt);
+                        var pending = Pending(ctrlRef.Value);
+                        if (IsAppliedValue(relatedEnt))
+                        {
+                            pending.Values.Add(relatedEnt);
+                            if (relCtrl.Type == "IFCRELASSIGNSTOCONTROL" && step.Find(ctrlRef.Value)?.Arguments.Count == 6 && IsLegacyCostRate(relatedEnt))
+                                pending.LegacyRates.Add(rId);
+                        }
+                        else pending.Quantities.Add(relatedEnt);
                     }
                 }
             }
@@ -2605,7 +2613,7 @@ public sealed partial class IfcModel
         }
 
         foreach (var (itemId, pending) in pendingCosts)
-            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), projectCurrency, costWarnings);
+            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), pending.LegacyRates, projectCurrency, costWarnings);
 
         MarkCatalogueRates(model.CostSchedules);
         ReportMixedCostCurrencies(model.CostSchedules, costItemMap, costWarnings);

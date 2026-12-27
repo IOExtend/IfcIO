@@ -170,6 +170,32 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(("C1", 100.0, 5.0, "m3"), (concrete.CostCode, concrete.UnitRate!.Value, concrete.Quantity!.Value, concrete.UnitBasis));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SaveAndOpen_DoNotBillAnInformationalLegacyRate(bool hasRate)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT(.USD.);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'USD',$,$,$,$,$,'2026-12-27T12:51:19Z',$,.BUDGET.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Labour',$,$,'L1');
+            #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21),$,#20);
+            #23=IFCAPPLIEDVALUE('UnitRate','m',IFCMONETARYMEASURE(100.),$,$,$,'UnitRate',$,$,$);
+            #24=IFCAPPLIEDVALUE('Crew',$,IFCMONETARYMEASURE(40.),$,$,$,'Labour',$,$,$);
+            #25=IFCRELASSIGNSTOCONTROL('0000000000000000000025',$,$,$,({(hasRate ? "#23,#24" : "#24")}),$,#21);
+            """));
+        string saved = model.ToStepString();
+        foreach (var version in new[] { model, Open(saved) })
+        {
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Equal(40, item.TotalCost);
+            Assert.Equal(hasRate ? 100d : (double?)null, item.UnitRate);
+            Assert.Equal(40, Assert.Single(item.CostValues).Amount);
+        }
+        Assert.Equal("IFCMONETARYMEASURE(40.)", Assert.Single(Step(saved).Entities.Values, e => e.Type == "IFCCOSTVALUE").GetRaw(2));
+    }
+
     private static IfcModel Open(string text)
     {
         using var reader = new StringReader(text);

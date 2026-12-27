@@ -375,25 +375,37 @@ public sealed partial class IfcModel
         _ => ".USERDEFINED.",
     };
 
+    private static bool IsLegacyCostRate(StepEntity value) =>
+        value is { Type: "IFCAPPLIEDVALUE", Arguments.Count: 10 } && IsIfcIOUnitRate(value) && value.GetRaw(3) is null;
+
     /// <summary>Reads the values and quantities of an IFC2X3 cost item, or of one from an earlier IfcIO export, once
     /// every relation that gives them is known. A value named <c>UnitRate</c>, as IfcIO writes it, is the item's rate;
     /// another value with a unit basis is a rate too, priced for the item's quantity; any other value is a total.
     /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
     /// is, with a warning.</summary>
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
-        List<StepEntity> quantities, string currency, List<string> warnings)
+        List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings)
     {
         void NotImported(StepEntity value, string? problem) =>
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
 
         // Each rate's kind of quantity, from its basis measure or its unit label
         var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate, StepEntity? Basis, string? Kind)>();
+        bool hasOtherValues = legacyRates.Count > 0 && values.Any(value => !legacyRates.Contains(value.Id));
         foreach (var value in values)
         {
             if (!TryReadAppliedValue(step, value, currency, 0, out double amount, out string? valueCurrency, out string? problem) ||
                 valueCurrency is null)
             {
                 NotImported(value, problem ?? "its value is not monetary");
+                continue;
+            }
+            // Earlier IfcIO exported its informational rate beside already extended charges.
+            if (hasOtherValues && legacyRates.Contains(value.Id))
+            {
+                item.UnitRate = amount;
+                item.UnitRateCurrency = valueCurrency;
+                item.UnitBasis = value.GetString(1);
                 continue;
             }
             var basis = step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } measure ? measure : null;

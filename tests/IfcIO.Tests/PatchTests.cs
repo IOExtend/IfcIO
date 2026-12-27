@@ -388,9 +388,9 @@ public class PatchTests
         }
     }
 
-    // A Boolean result is converted as its mesh
+    // A Boolean result stays parametric, with its operands scaled
     [Fact]
-    public void Merge_ConvertsABooleanResultAsItsMesh()
+    public void Merge_KeepsABooleanResultParametric()
     {
         var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
         var second = IfcModel.Create("Metres", IfcSchema.Ifc4);
@@ -406,13 +406,18 @@ public class PatchTests
 
         var merged = IfcPatch.Merge([first, second]);
         var copy = Assert.Single(merged.AllElements, e => e.Name == "Cut cylinder");
-        Assert.Null(copy.BooleanResult);
-        Assert.Null(copy.Solid);
-        var expected = cut.BooleanResult.ToMesh();
-        Assert.Equal(expected.Indices, copy.Mesh!.Indices);
-        Assert.Equal(expected.Vertices.Select(v => v * 1000), copy.Mesh.Vertices);
+        var result = copy.BooleanResult!;
+        Assert.Equal(500, Assert.IsType<IfcCircleProfileDef>(result.FirstSolid!.Profile).Radius);
+        Assert.Equal(2000, result.FirstSolid.Depth);
+        Assert.Equal(new IfcVector3(0, 0, 1000), result.SecondHalfSpace!.BaseSurface.Location);
         // The cut leaves half of the 2 m cylinder
-        Assert.Equal(1000, copy.Mesh.Vertices.Max(v => v.Z) - copy.Mesh.Vertices.Min(v => v.Z), 9);
+        var mesh = result.ToMesh();
+        Assert.Equal(1000, mesh.Vertices.Max(v => v.Z) - mesh.Vertices.Min(v => v.Z), 9);
+
+        // Saved and reopened, it is still a clipping of a cylinder
+        using var reader = new StringReader(merged.ToStepString());
+        var reopened = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Cut cylinder");
+        Assert.Equal(500, Assert.IsType<IfcCircleProfileDef>(reopened.BooleanResult!.FirstSolid!.Profile).Radius);
     }
 
     private static void AssertSameBounds(IfcMesh expected, IfcMesh actual, string what)

@@ -239,8 +239,8 @@ public static class IfcPatch
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
-    /// parametric, with their profiles, depths and positions scaled. A Boolean result is converted as its triangulated
-    /// mesh.
+    /// parametric, with their profiles, depths and positions scaled, and so do Boolean results: their extrusion,
+    /// revolution and mesh operands are scaled, and their half-spaces moved with the plane's normal kept.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -414,8 +414,10 @@ public static class IfcPatch
         clone.Mesh = source.Mesh is null ? null : ScaledMesh(source.Mesh, newId, scale);
         clone.Solid = source.Solid is null ? null : IfcGeometryScaling.Scale(source.Solid, scale);
         clone.RevolvedSolid = source.RevolvedSolid is null ? null : IfcGeometryScaling.Scale(source.RevolvedSolid, scale);
-        clone.BooleanResult = null;
-        bool lost = source.BooleanResult is not null || (source.Solid is not null && clone.Solid is null) ||
+        // The Boolean tree is copied with its operands scaled before the source is evaluated below, which uses up the
+        // meshes it was read with
+        clone.BooleanResult = source.BooleanResult is null ? null : IfcGeometryScaling.Scale(source.BooleanResult, scale);
+        bool lost = (source.BooleanResult is not null && clone.BooleanResult is null) || (source.Solid is not null && clone.Solid is null) ||
             (source.RevolvedSolid is not null && clone.RevolvedSolid is null);
         // A body that cannot be scaled as such is kept as its mesh. Curved profiles and revolutions are triangulated
         // finer than for display, so that areas and volumes stay close.
@@ -425,6 +427,7 @@ public static class IfcPatch
             clone.Mesh = ScaledMesh(body, newId, scale);
             clone.Solid = null;
             clone.RevolvedSolid = null;
+            clone.BooleanResult = null;
         }
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;

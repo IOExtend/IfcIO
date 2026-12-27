@@ -19,6 +19,52 @@ internal static class IfcGeometryScaling
                 new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios))
             : null;
 
+    /// <summary>
+    /// The Boolean tree with every operand scaled: extrusions and revolutions as above, meshes vertex by vertex, and
+    /// half-spaces with their plane moved and its normal kept. Null when an extrusion or revolution in it cannot be scaled.
+    /// </summary>
+    internal static IfcBooleanResult? Scale(IfcBooleanResult result, double factor)
+    {
+        var copy = new IfcBooleanResult
+        {
+            Operator = result.Operator,
+            SourceId = result.SourceId,
+            SeparatedAfterPlacementRejection = result.SeparatedAfterPlacementRejection,
+            FirstBounds = Scale(result.FirstBounds, factor),
+            SecondBounds = Scale(result.SecondBounds, factor),
+            FirstMesh = Scale(result.FirstMesh, factor),
+            SecondMesh = Scale(result.SecondMesh, factor),
+            FirstEvaluationMesh = Scale(result.FirstEvaluationMesh, factor),
+            SecondEvaluationMesh = Scale(result.SecondEvaluationMesh, factor),
+            SecondHalfSpace = Scale(result.SecondHalfSpace, factor),
+        };
+        if (result.SecondBoundedHalfSpace is { } bounded)
+        {
+            var position = bounded.Position;
+            copy.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(Scale(bounded.HalfSpace, factor)!,
+                position with { Origin = position.Origin * factor }, bounded.Boundary.Select(p => p * factor).ToList());
+        }
+        if (result.FirstSolid is { } firstSolid && (copy.FirstSolid = Scale(firstSolid, factor)) is null) return null;
+        if (result.SecondSolid is { } secondSolid && (copy.SecondSolid = Scale(secondSolid, factor)) is null) return null;
+        if (result.FirstRevolved is { } firstRevolved && (copy.FirstRevolved = Scale(firstRevolved, factor)) is null) return null;
+        if (result.SecondRevolved is { } secondRevolved && (copy.SecondRevolved = Scale(secondRevolved, factor)) is null) return null;
+        if (result.FirstBoolean is { } firstBoolean && (copy.FirstBoolean = Scale(firstBoolean, factor)) is null) return null;
+        if (result.SecondBoolean is { } secondBoolean && (copy.SecondBoolean = Scale(secondBoolean, factor)) is null) return null;
+        return copy;
+    }
+
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(mesh))]
+    private static IfcMesh? Scale(IfcMesh? mesh, double factor) =>
+        mesh is null ? null : IfcMesh.Create(mesh.Id, mesh.Name, mesh.Vertices.Select(v => v * factor).ToList(), new List<int>(mesh.Indices));
+
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(halfSpace))]
+    private static IfcHalfSpaceSolid? Scale(IfcHalfSpaceSolid? halfSpace, double factor) => halfSpace is null ? null
+        : new IfcHalfSpaceSolid(new IfcPlane { Location = halfSpace.BaseSurface.Location * factor, Normal = halfSpace.BaseSurface.Normal },
+            halfSpace.AgreementFlag);
+
+    private static IfcBoundingBox Scale(IfcBoundingBox box, double factor) =>
+        box.IsEmpty ? box : new IfcBoundingBox(box.Min * factor, box.Max * factor);
+
     /// <summary>The profile with its lengths scaled, or null for a profile type that is not listed here.</summary>
     internal static IfcProfileDef? Scale(IfcProfileDef profile, double k)
     {

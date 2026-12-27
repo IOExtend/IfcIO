@@ -127,4 +127,98 @@ public class GeometryScalingTests
                 $"{what}: vertex {i} is {scaled.Vertices[i]}, expected {expected}");
         }
     }
+    private static IfcExtrudedAreaSolid Box(double x, double y, double z, IfcVector3 centre) =>
+        new(new IfcRectangleProfileDef(x, y), z, centre);
+
+    // Boolean trees as IFC files have them: a wall with an opening whose faces lie on the wall's faces, a column clipped
+    // by a slanted plane through two of its edges, a revolution joined to an extrusion, nested cuts and a mesh operand
+    public static TheoryData<string, double> BooleanTrees()
+    {
+        var data = new TheoryData<string, double>();
+        foreach (string tree in new[] { "opening", "clip", "union", "nested", "mesh", "intersection" })
+            foreach (double factor in new[] { 1000, 0.001, 0.3048, 1 / 0.3048 })
+                data.Add(tree, factor);
+        return data;
+    }
+
+    private static IfcBooleanResult Tree(string name)
+    {
+        var wall = Box(4, 0.2, 3, new IfcVector3(2, 0.1, 0));
+        var opening = Box(0.9, 0.2, 2.1, new IfcVector3(1.5, 0.1, 0));
+        var column = Box(0.4, 0.4, 3, IfcVector3.Zero);
+        var slant = new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(0.2, 0.2, 2.5), new IfcVector3(0.3, 0, 1)));
+        var revolved = new IfcRevolvedAreaSolid(new IfcRectangleProfileDef(0.5, 1, new IfcVector3(1, 0, 0)), Math.PI,
+            IfcVector3.Zero, new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY));
+        return name switch
+        {
+            "opening" => new IfcBooleanResult { Operator = IfcBooleanOperator.Difference, FirstSolid = wall, SecondSolid = opening },
+            "clip" => new IfcBooleanResult(column, slant),
+            "union" => new IfcBooleanResult { Operator = IfcBooleanOperator.Union, FirstRevolved = revolved, SecondSolid = Box(0.3, 0.3, 2, new IfcVector3(1, 0, -1)) },
+            "nested" => new IfcBooleanResult
+            {
+                Operator = IfcBooleanOperator.Difference,
+                FirstBoolean = new IfcBooleanResult { Operator = IfcBooleanOperator.Difference, FirstSolid = wall, SecondSolid = opening },
+                SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(0, 0, 2.7), new IfcVector3(0.1, 0, 1))),
+            },
+            "mesh" => new IfcBooleanResult { Operator = IfcBooleanOperator.Difference, FirstMesh = wall.ToMesh(), SecondSolid = opening },
+            _ => new IfcBooleanResult { Operator = IfcBooleanOperator.Intersection, FirstSolid = column, SecondSolid = Box(1, 0.2, 1, new IfcVector3(0.2, 0.1, 1)) },
+        };
+    }
+
+    // The scaled tree evaluates to the source's result scaled: the same volume and bounds, a closed mesh
+    [Theory]
+    [MemberData(nameof(BooleanTrees))]
+    public void BooleanResult_ScalesEveryOperand(string tree, double factor)
+    {
+        var source = Tree(tree).ToMesh();
+        var scaled = IfcGeometryScaling.Scale(Tree(tree), factor)!.ToMesh();
+
+        double volume = IfcQuantityCalculator.ComputeMeshVolume(source);
+        Assert.True(volume > 0, tree);
+        // The operations are evaluated, not left as their first operand
+        if (tree == "opening") Assert.Equal(4 * 0.2 * 3 - 0.9 * 0.2 * 2.1, volume, 9);
+        if (tree == "intersection") Assert.Equal(0.4 * 0.2 * 1, volume, 9);
+        Assert.Equal(1, IfcQuantityCalculator.ComputeMeshVolume(scaled) / (volume * factor * factor * factor), 9);
+        var (sourceBox, scaledBox) = (IfcBoundingBox.FromPoints(source.Vertices), IfcBoundingBox.FromPoints(scaled.Vertices));
+        Assert.True((scaledBox.Min - sourceBox.Min * factor).Length < 1e-9 * factor && (scaledBox.Max - sourceBox.Max * factor).Length < 1e-9 * factor,
+            $"{tree}: {scaledBox} is not {sourceBox} scaled by {factor}");
+        Assert.True(IsClosed(scaled), tree);
+    }
+
+    private static bool IsClosed(IfcMesh mesh)
+    {
+        // Every edge is shared by two triangles that run it in opposite directions; vertices are matched by position
+        var positions = new Dictionary<IfcVector3, int>();
+        int Key(int index) => positions.TryGetValue(mesh.Vertices[index], out int key) ? key : positions[mesh.Vertices[index]] = positions.Count;
+        var edges = new Dictionary<(int, int), int>();
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            int a = Key(mesh.Indices[i]), b = Key(mesh.Indices[i + 1]), c = Key(mesh.Indices[i + 2]);
+            foreach (var edge in new[] { (a, b), (b, c), (c, a) })
+                edges[edge] = edges.GetValueOrDefault(edge) + 1;
+        }
+        return edges.All(e => edges.GetValueOrDefault((e.Key.Item2, e.Key.Item1)) == e.Value);
+    }
+
+    [Fact]
+    public void BooleanResult_ScalesHalfSpaceBoundsAndFlags()
+    {
+        var tree = new IfcBooleanResult(Box(1, 1, 1, IfcVector3.Zero),
+            new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(1, 2, 3), IfcVector3.UnitZ), agreementFlag: false))
+        {
+            SourceId = 7,
+            FirstBounds = new IfcBoundingBox(new IfcVector3(-1, -1, 0), new IfcVector3(1, 1, 2)),
+        };
+
+        var scaled = IfcGeometryScaling.Scale(tree, 1000)!;
+        Assert.Equal(new IfcVector3(1000, 2000, 3000), scaled.SecondHalfSpace!.BaseSurface.Location);
+        Assert.Equal(IfcVector3.UnitZ, scaled.SecondHalfSpace.BaseSurface.Normal);
+        Assert.False(scaled.SecondHalfSpace.AgreementFlag);
+        Assert.Equal(new IfcBoundingBox(new IfcVector3(-1000, -1000, 0), new IfcVector3(1000, 1000, 2000)), scaled.FirstBounds);
+        Assert.True(scaled.SecondBounds.IsEmpty);
+        Assert.Equal(7, scaled.SourceId);
+        Assert.Equal(1000, scaled.FirstSolid!.Depth);
+        // The source is unchanged
+        Assert.Equal(new IfcVector3(1, 2, 3), tree.SecondHalfSpace!.BaseSurface.Location);
+    }
 }

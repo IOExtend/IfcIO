@@ -187,6 +187,7 @@ an incomplete `Body`, and the skipped-item diagnostics still list what the `Body
 | `IfcAdvancedBrep`, `IfcAdvancedBrepWithVoids` (IFC4 and later) | Faces on planes, cylinders and cones follow the surface, with circular and elliptical edges at most 15° per segment. Faces on other surfaces become the polygon of their bounds and are listed in `IfcModel.GeometryImportWarnings`. | [`advanced-brep.ifc`](tests/IfcIO.Tests/Fixtures/Representations/advanced-brep.ifc) |
 | `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
 | `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
+| `IfcRevolvedAreaSolidTapered` (IFC4 and later) | Equally oriented rectangular area profiles wholly on one side of a coplanar axis; 24 angular intervals in a partial turn, refined up to 6144 to avoid crossing side faces and keep volume within 1%. Saved as mesh geometry. | |
 | `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
 | `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
 

@@ -851,7 +851,9 @@ public sealed partial class IfcModel
                 $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
             storeyIds.Add(storeyId);
 
-            var storeyElementIds = new List<int>(storey.Elements.Count + storey.Spaces.Count);
+            var storeyElementIds = new List<int>(storey.Elements.Count);
+            // A space is a spatial structure element: it decomposes the storey instead of being contained in it
+            var storeySpaceIds = new List<int>(storey.Spaces.Count);
 
             for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
             {
@@ -944,7 +946,7 @@ public sealed partial class IfcModel
                 int spaceId = w.Add("IFCSPACE",
                     $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},{intExt},.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
 
-                storeyElementIds.Add(spaceId);
+                storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
@@ -978,6 +980,12 @@ public sealed partial class IfcModel
             {
                 w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(storeyElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
+            }
+
+            if (storeySpaceIds.Count > 0)
+            {
+                w.Add("IFCRELAGGREGATES",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(storeyId)},{StepWriter.List(storeySpaceIds.Select(StepWriter.Ref))}");
             }
         }
 

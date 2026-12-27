@@ -62,6 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Aggregate each saved space under its storey with `IFCRELAGGREGATES` instead of listing it in the storey's `IFCRELCONTAINEDINSPATIALSTRUCTURE`. A space is a spatial structure element, which that relation may not contain (its WR31), and which must decompose a storey or another spatial element; IfcOpenShell's validator, with the schema rules on, rejected every saved model with a space. IfcIO already read aggregated spaces, so a reopened model keeps each space on its storey.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
 - Keep whitespace-only text in BCF topic and comment fields under an `xml:space="preserve"` on the element or an ancestor, as the reader did before it loaded markup with whitespace preserved; ordinary whitespace-only text is still left out.

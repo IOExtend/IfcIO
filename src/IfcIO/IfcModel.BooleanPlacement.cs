@@ -103,13 +103,13 @@ public sealed partial class IfcModel
         }
         else
         {
-            // Probe each source at most once and retain only its bounds. Mesh a mirrored
+            // Probe each source at most once. Keep a revolved source for its first actual use. Mesh a mirrored
             // section near its own datum so the proof does not depend on rounded corners.
             var anchor = ReadMirroredSectionOrigin(ctx, item) ?? IfcVector3.Zero;
             var path = new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null);
             bool incomplete = false;
             var operand = ReadBooleanOperand(ctx, item, path, IfcTransform.Translation(-anchor),
-                keepRevolvedMesh: false, ref incomplete);
+                keepRevolvedMesh: false, ref incomplete, cacheRevolvedSource: true);
             bounds = operand.Bounds;
             if (incomplete || path.PlacementRejections != 0 || bounds.IsEmpty)
                 bounds = IfcBoundingBox.Empty;
@@ -229,14 +229,35 @@ public sealed partial class IfcModel
 
     private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh, IfcMesh? EvaluationMesh, IfcBoundingBox Bounds) ReadBooleanOperand(
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
-        bool keepRevolvedMesh, ref bool incomplete)
+        bool keepRevolvedMesh, ref bool incomplete, bool cacheRevolvedSource = false)
     {
         var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
         Action? reportPrecisionLoss = rebase is { IsExactIdentity: false }
             ? () => path.RejectPlacedOperand(item.Id, "rebased Boolean") : null;
-        var swept = ParseSweptSolid(ctx, item, "BooleanOperand", out var extruded, out var revolved,
-            rebase, path, composed, reportPrecisionLoss);
+        IfcMesh? swept;
+        IfcExtrudedAreaSolid? extruded;
+        IfcRevolvedAreaSolid? revolved;
+        // A bounds probe may already have built this revolution in its representation
+        // frame. Consume the source once: the parametric object is mutable and later
+        // uses may have different translations. Validate the actual placement as before.
+        bool reusedRevolution = ctx.BooleanRevolvedSources.Remove(item.Id, out var source);
+        if (reusedRevolution)
+        {
+            extruded = null;
+            revolved = source.Solid;
+            var placement = rebase ?? IfcTransform.Identity;
+            swept = placement.ApplyTo(source.Mesh);
+            if (reportPrecisionLoss is not null &&
+                !IfcExtrudedAreaSolid.TranslationPreservesEdges(swept.Vertices, source.Mesh.Indices,
+                    i => source.Mesh.Vertices[i], origin: placement.Origin))
+                reportPrecisionLoss();
+        }
+        else
+        {
+            swept = ParseSweptSolid(ctx, item, "BooleanOperand", out extruded, out revolved,
+                rebase, path, composed, reportPrecisionLoss);
+        }
         var bounds = swept?.BoundingBox ?? IfcBoundingBox.Empty;
         IfcMesh? mesh = null;
         bool validateVolume = swept is not null;
@@ -292,8 +313,14 @@ public sealed partial class IfcModel
                 revolved.Axis.Location += shift.Origin;
             }
         }
-        if (!IsSweptDiskEntity(item)) ctx.ChargeVertices((swept ?? mesh)?.Vertices.Count ?? 0);
-        IfcMesh? evaluationMesh = null;
+        // The proof already charged the unplaced source. A nonidentity placement
+        // creates another vertex array and is still charged, as are all later uses.
+        if (!IsSweptDiskEntity(item) && (!reusedRevolution || rebase is { IsExactIdentity: false }))
+            ctx.ChargeVertices((swept ?? mesh)?.Vertices.Count ?? 0);
+        if (cacheRevolvedSource && rebase is { IsExactIdentity: true } && swept is not null &&
+            item.Type.Equals("IFCREVOLVEDAREASOLID", StringComparison.OrdinalIgnoreCase))
+            ctx.BooleanRevolvedSources[item.Id] = (swept, revolved);
+        IfcMesh? evaluationMesh = reusedRevolution && mesh is null ? swept : null;
         if (rebase is not null && validateVolume)
         {
             // The mesh was already built (and charged) by the swept-solid reader.

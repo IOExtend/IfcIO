@@ -358,6 +358,12 @@ public sealed class IfcTypeProduct
     public string? Tag { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
 
+    // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
+    // predefined type and the other values IfcIO does not model
+    internal string? ImportedEntity { get; set; }
+    internal IfcSchema? ImportedSchema { get; set; }
+    internal string? ImportedTail { get; set; }
+
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {
         var existing = PropertySets.Find(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));

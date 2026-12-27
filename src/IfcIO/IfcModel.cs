@@ -816,14 +816,11 @@ public sealed partial class IfcModel
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
 
-        // 5. Type Products
+        // 5. Type Products: the model's types and those its elements use without having been added to it
         var typeIdMap = new Dictionary<IfcTypeProduct, int>();
-        foreach (var type in TypeProducts)
+        foreach (var type in TypeProducts.Concat(AllElements.Select(e => e.TypeProduct).OfType<IfcTypeProduct>()))
         {
-            string typeGuid = type.GlobalId ?? IfcGuid.NewGuid();
-            int typeEntityId = w.Add(type.IfcType,
-                $"{StepWriter.Str(typeGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},$,$,$,$,{StepWriter.Str(type.Tag ?? type.Name)}");
-            typeIdMap[type] = typeEntityId;
+            if (!typeIdMap.ContainsKey(type)) typeIdMap[type] = WriteTypeProduct(w, type, ownerHistoryId);
         }
 
         // 6. Storeys & Elements
@@ -1606,6 +1603,71 @@ public sealed partial class IfcModel
         return $"{prop.ImportedNominalType}({converted})";
     }
 
+    // The attributes after a type's eighth, each preceded by a comma, when the schema declares that many and none of
+    // them refers to another entity
+    private static string? ImportedTypeTail(StepEntity type, IfcSchema schema)
+    {
+        if (!IfcTypeAttributes.TryGetTail(schema, type.Type, out string declared) ||
+            declared.Count(c => c == ',') != type.Arguments.Count - 8)
+            return null;
+        var tail = new System.Text.StringBuilder();
+        for (int i = 8; i < type.Arguments.Count; i++)
+        {
+            string raw = type.Arguments[i].Trim();
+            // A string may hold a #; any other value with one refers to an entity
+            if (!raw.StartsWith('\'') && raw.Contains('#')) return null;
+            tail.Append(',').Append(raw);
+        }
+        return tail.ToString();
+    }
+
+    // A type with its property sets, as the schema's entity: an entity the schema lacks is written as its IFC2X3 style
+    // or as a building element proxy type
+    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, int ownerHistoryId)
+    {
+        string entity = type.IfcType.ToUpperInvariant();
+        if (!IfcTypeAttributes.TryGetTail(Schema, entity, out string tail))
+        {
+            entity = (Schema, entity) switch
+            {
+                (IfcSchema.Ifc2x3, "IFCDOORTYPE") => "IFCDOORSTYLE",
+                (IfcSchema.Ifc2x3, "IFCWINDOWTYPE") => "IFCWINDOWSTYLE",
+                _ => "IFCBUILDINGELEMENTPROXYTYPE",
+            };
+            IfcTypeAttributes.TryGetTail(Schema, entity, out tail);
+        }
+        if (type.ImportedTail is { } imported && type.ImportedSchema == Schema &&
+            string.Equals(type.ImportedEntity, entity, StringComparison.OrdinalIgnoreCase))
+            tail = imported;
+
+        var psetIds = type.PropertySets.Select(pset => WritePropertySet(w, pset, ownerHistoryId)).ToList();
+        string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
+        return w.Add(entity,
+            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},$,{psets},$,{StepWriter.Str(type.Tag ?? type.Name)}{tail}");
+    }
+
+    private int WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
+    {
+        var propIds = new List<int>();
+        foreach (var prop in pset.Properties)
+        {
+            string typeWrapper = WriteImportedPropertyValue(prop) ?? prop.Type switch
+            {
+                "IfcInteger" => $"IFCINTEGER({prop.Value})",
+                "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
+                "IfcBoolean" => $"IFCBOOLEAN({prop.Value})",
+                _ => $"IFCTEXT({StepWriter.Str(prop.Value)})",
+            };
+
+            int pValId = w.Add("IFCPROPERTYSINGLEVALUE",
+                $"{StepWriter.Str(prop.Name)},$,{typeWrapper},$");
+            propIds.Add(pValId);
+        }
+
+        return w.Add("IFCPROPERTYSET",
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
+    }
+
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
         // Property sets
@@ -1613,24 +1675,7 @@ public sealed partial class IfcModel
         {
             foreach (var pset in element.PropertySets)
             {
-                var propIds = new List<int>();
-                foreach (var prop in pset.Properties)
-                {
-                    string typeWrapper = WriteImportedPropertyValue(prop) ?? prop.Type switch
-                    {
-                        "IfcInteger" => $"IFCINTEGER({prop.Value})",
-                        "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
-                        "IfcBoolean" => $"IFCBOOLEAN({prop.Value})",
-                        _ => $"IFCTEXT({StepWriter.Str(prop.Value)})",
-                    };
-
-                    int pValId = w.Add("IFCPROPERTYSINGLEVALUE",
-                        $"{StepWriter.Str(prop.Name)},$,{typeWrapper},$");
-                    propIds.Add(pValId);
-                }
-
-                int psetId = w.Add("IFCPROPERTYSET",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
+                int psetId = WritePropertySet(w, pset, ownerHistoryId);
 
                 w.Add("IFCRELDEFINESBYPROPERTIES",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(entityId)}),{StepWriter.Ref(psetId)}");
@@ -2153,6 +2198,36 @@ public sealed partial class IfcModel
             {
                 targetStorey.Elements.Add(element);
             }
+        }
+
+        // Element types (IFCRELDEFINESBYTYPE) and their property sets, in their HasPropertySets or related to them
+        var typeMap = new Dictionary<int, IfcTypeProduct>();
+        foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
+        {
+            if (step.Find(relType.GetRef(5)) is not { } typeEnt) continue;
+            if (!typeMap.TryGetValue(typeEnt.Id, out var type))
+            {
+                type = new IfcTypeProduct
+                {
+                    Name = typeEnt.GetString(2) ?? string.Empty,
+                    IfcType = typeEnt.Type.ToUpperInvariant(),
+                    GlobalId = typeEnt.GetString(0),
+                    Description = typeEnt.GetString(3),
+                    Tag = typeEnt.GetString(7),
+                    ImportedEntity = typeEnt.Type.ToUpperInvariant(),
+                    ImportedSchema = schema,
+                    ImportedTail = ImportedTypeTail(typeEnt, schema),
+                };
+                foreach (int psetId in typeEnt.GetRefList(5))
+                    if (psetMap.TryGetValue(psetId, out var pset)) type.PropertySets.Add(pset);
+                if (elementPropertySets.TryGetValue(typeEnt.Id, out var related))
+                    foreach (var pset in related)
+                        if (!type.PropertySets.Contains(pset)) type.PropertySets.Add(pset);
+                typeMap[typeEnt.Id] = type;
+                model.TypeProducts.Add(type);
+            }
+            foreach (int objectId in relType.GetRefList(4))
+                if (allElementsMap.TryGetValue(objectId, out var typed) && typed.TypeProduct is null) typed.TypeProduct = type;
         }
 
         // 7. Parse Voids (IFCRELVOIDSELEMENT) and Fillings (IFCRELFILLSELEMENT)

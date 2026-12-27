@@ -3011,6 +3011,7 @@ public sealed partial class IfcModel
         public GeometryPlacementPath? BooleanResultPlacement { get; init; }
         public List<IfcBoundingBox> DeferredTaperSeams { get; } = [];
         public bool HasRebasedTaper { get; set; }
+        public bool UnsafeTaperExportOperand { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
             ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
@@ -3091,6 +3092,7 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
+        public Dictionary<int, bool> BooleanContainsTaper { get; } = [];
         public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];
         // A revolved operand built for source bounds is consumed by its first actual use.
         public Dictionary<int, (IfcMesh Mesh, IfcRevolvedAreaSolid? Solid)> BooleanRevolvedSources { get; } = [];
@@ -3446,8 +3448,12 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            BooleanRebase? rebase = FindBooleanLocalSectionOrigin(ctx, itemEnt, []) is { } anchor
-                ? RebaseBoolean(placementPath, anchor) : null;
+            var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, []);
+            // A disjoint union can drop every datum component. Tapered
+            // results still need an explicit final placement and validation.
+            if (anchor is null && BooleanContainsTaper(ctx, itemEnt))
+                anchor = IfcVector3.Zero;
+            BooleanRebase? rebase = anchor is { } datum ? RebaseBoolean(placementPath, datum) : null;
             var remaining = rebase?.Remaining ?? placementPath;
             // Operands are evaluated before product placement. A discarded cutter need
             // not be representable in the final product frame; only the result must be.
@@ -3510,12 +3516,17 @@ public sealed partial class IfcModel
                 if (separation == BooleanSeparation.BudgetExceeded)
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result exceeded the component separation check budget after placement");
             }
+            bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand;
+            if (unsafeTaperOperand && (unevaluated || incomplete || !boolRes.HasRequiredOperands() ||
+                (placedBoolean.TriangleCount > 0 && (!localSolid ||
+                    IfcMeshTopology.GetParts(placedBoolean.Vertices.Count, placedBoolean.Indices).Any(part => !part.Closed)))))
+                return RejectGeometryItem(ctx, itemEnt, "the Boolean has an unsafe placed taper operand and no closed evaluated result");
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
-                WriteBooleanAsMesh: removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+                WriteBooleanAsMesh: unsafeTaperOperand || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
             return placedBoolean;
         }
 

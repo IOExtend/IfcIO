@@ -49,6 +49,28 @@ public sealed partial class IfcModel
             : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 
+    // A zero datum is still a local evaluation frame for a tapered Boolean.
+    // Traverse unique source nodes, not every occurrence in a shared Boolean DAG.
+    private static bool BooleanContainsTaper(GeometryReadContext ctx, StepEntity item)
+    {
+        if (ctx.BooleanContainsTaper.TryGetValue(item.Id, out bool cached)) return cached;
+        var active = new HashSet<int>();
+        return Read(item);
+
+        bool Read(StepEntity node)
+        {
+            if (IsTaperedRevolution(node)) return true;
+            if (!IsBooleanEntity(node)) return false;
+            if (ctx.BooleanContainsTaper.TryGetValue(node.Id, out bool found)) return found;
+            if (active.Count >= MaxBooleanDepth || !active.Add(node.Id))
+                throw new InvalidDataException($"Invalid Boolean operand tree at #{node.Id}.");
+            bool result = (ctx.Step.Find(node.GetRef(1)) is { } first && Read(first)) ||
+                (ctx.Step.Find(node.GetRef(2)) is { } second && Read(second));
+            active.Remove(node.Id);
+            return ctx.BooleanContainsTaper[node.Id] = result;
+        }
+    }
+
     private static double KeepDatumComponent(double firstMin, double firstMax, double secondMin, double secondMax, double datum)
     {
         return Farther(firstMin, firstMax, datum) || Farther(secondMin, secondMax, datum) ? 0 : datum;
@@ -599,7 +621,20 @@ public sealed partial class IfcModel
             // Compose the temporary Boolean translation before materialising the
             // taper vertices. The common frame retains the axes and model units.
             var taper = ParseTaperedRevolution(ctx, item, "Mesh", path, rebase: rebase, deferPlacedCaps: !cacheRevolvedSource && rebase is not null);
-            if (taper is not null) ctx.ChargeVertices(taper.Vertices.Count);
+            if (taper is not null)
+            {
+                ctx.ChargeVertices(taper.Vertices.Count);
+                // The saved Boolean tree uses world coordinates. An operand
+                // may be unrepresentable there even when the evaluated cut is sound.
+                if (!cacheRevolvedSource && path.BooleanResultPlacement is { } final &&
+                    !final.Origin.IsExactIdentity && !path.UnsafeTaperExportOperand)
+                {
+                    ctx.CheckVertexBudget(taper.Vertices.Count);
+                    var placed = final.Origin.ApplyTo(taper);
+                    path.UnsafeTaperExportOperand = !SweepSurvivesPlacement(placed, null) ||
+                        !BooleanPlacementPreservesVolume(taper, placed, placed.Indices, final.Origin);
+                }
+            }
             return (null, null, taper, null, taper?.BoundingBox ?? IfcBoundingBox.Empty);
         }
         var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)

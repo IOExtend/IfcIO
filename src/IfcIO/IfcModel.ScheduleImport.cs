@@ -22,6 +22,13 @@ public sealed partial class IfcModel
                 FinishTime = ReadScheduleDate(entity, startIndex + 1),
                 TotalFloat = entity.Arguments.Count == 12 || entity.GetString(10) is not { } totalFloat ? null : IfcLagTime.ReadFixedDuration(totalFloat),
             };
+            if (Schema != IfcSchema.Ifc2x3 && entity.Arguments.Count == 14)
+            {
+                string? type = entity.GetRaw(13)?.ToUpperInvariant();
+                if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")
+                    schedule.Ifc4PredefinedType = type;
+                schedule.Ifc4ObjectType = entity.GetString(4);
+            }
             if (ReadScheduleDate(entity, 6) is { } creationDate) schedule.CreationDate = creationDate;
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
@@ -173,6 +180,13 @@ public sealed partial class IfcModel
         {
             Name = entity.GetString(0),
             ScheduleDuration = entity.GetString(4),
+            Ifc4DurationType = entity.GetRaw(3)?.ToUpperInvariant() switch
+            {
+                ".WORKTIME." => ".WORKTIME.",
+                ".ELAPSEDTIME." => ".ELAPSEDTIME.",
+                ".NOTDEFINED." => ".NOTDEFINED.",
+                _ => null,
+            },
             EarlyStartDate = earlyStart,
             EarlyFinishDate = earlyFinish,
             LateStartDate = ReadScheduleDate(entity, 9),

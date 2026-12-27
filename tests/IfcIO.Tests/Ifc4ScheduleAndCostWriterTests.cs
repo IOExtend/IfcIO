@@ -67,6 +67,53 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void SaveOpenSave_KeepsIfc4TaskAndScheduleTypesAndDurationType()
+    {
+        var original = ReadStep(Model().ToStepString());
+        var schedule = Assert.Single(original.OfType("IFCWORKSCHEDULE"));
+        var task = Assert.Single(original.OfType("IFCTASK"), t => t.GetString(2) == "Build");
+        var time = original.Find(task.GetRef(11))!;
+        foreach (string durationType in new[] { ".WORKTIME.", ".ELAPSEDTIME.", ".NOTDEFINED." })
+        {
+            string text = Model().ToStepString();
+            // IDs are assigned in the same order on each save.
+            text = ReplaceEntityArgument(text, schedule.Id, 13, ".PLANNED.");
+            text = ReplaceEntityArgument(text, task.Id, 12, ".DISMANTLE.");
+            text = ReplaceEntityArgument(text, time.Id, 3, durationType);
+            text = ReplaceEntityArgument(text, time.Id, 4, "'P1D'");
+            var saved = ReadStep(Open(text).ToStepString());
+            Assert.Equal(".PLANNED.", Assert.Single(saved.OfType("IFCWORKSCHEDULE")).GetRaw(13));
+            var written = Assert.Single(saved.OfType("IFCTASK"), t => t.GetString(2) == "Build");
+            Assert.Equal(".DISMANTLE.", written.GetRaw(12));
+            var writtenTime = saved.Find(written.GetRef(11))!;
+            Assert.Equal((durationType, "P1D"), (writtenTime.GetRaw(3), writtenTime.GetString(4)));
+        }
+    }
+
+    private static string ReplaceEntityArgument(string text, int id, int index, string value)
+    {
+        var entity = ReadStep(text).Find(id)!;
+        string prefix = $"#{id}={entity.Type}(";
+        int start = text.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length;
+        int end = text.IndexOf(Environment.NewLine, start, StringComparison.Ordinal);
+        return text[..start] + string.Join(',', entity.Arguments.Select((arg, i) => i == index ? value : arg)) + ");" + text[end..];
+    }
+
+    [Theory]
+    [InlineData(2e-7, 2e-7)]
+    [InlineData(0.1, 0.1)]
+    [InlineData(0.0, null)]
+    public void Save_WritesOnlyPositiveCompletionAtFullPrecision(double completion, double? serialized)
+    {
+        var model = Model();
+        model.WorkSchedules[0].RootTasks[0].SubTasks[0].Time!.Completion = completion;
+        var step = ReadStep(model.ToStepString());
+        var task = Assert.Single(step.OfType("IFCTASK"), t => t.GetString(2) == "Pour");
+        Assert.Equal(serialized, step.Find(task.GetRef(11))!.GetReal(19));
+        Assert.Equal(serialized, Open(model.ToStepString()).WorkSchedules[0].RootTasks[0].SubTasks[0].Time!.Completion);
+    }
+
+    [Fact]
     public void SaveAndOpen_KeepTheTaskTreeAndCostItems()
     {
         using var reader = new StringReader(Model().ToStepString());

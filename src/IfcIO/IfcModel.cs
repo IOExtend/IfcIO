@@ -1099,7 +1099,7 @@ public sealed partial class IfcModel
                 ?? ws.CreationDate);
             string totalFloat = ws.TotalFloat is { } wsFloat ? StepWriter.Str(System.Xml.XmlConvert.ToString(wsFloat)) : "$";
             int wsId = (Schema == IfcSchema.Ifc4)
-                ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},$")
+                ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},{StepWriter.Str(ws.Ifc4ObjectType)},$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},{ws.Ifc4PredefinedType ?? "$"}")
                 : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{wsStartStr},{wsFinStr}");
 
             foreach (var task in ws.AllTasks)
@@ -1133,10 +1133,13 @@ public sealed partial class IfcModel
 
                     if (Schema == IfcSchema.Ifc4)
                     {
+                        // IfcPositiveRatioMeasure does not allow zero; unstarted completion is omitted.
+                        compStr = task.Time.Completion is double completion && completion > 0 && double.IsFinite(completion)
+                            ? StepWriter.RealRoundTrip(completion) : "$";
                         string duration = explicitDuration is not null ? StepWriter.Str(explicitDuration)
                             : fixedDuration is { } span ? StepWriter.Str(System.Xml.XmlConvert.ToString(span)) : "$";
                         timeId = w.Add("IFCTASKTIME",
-                            $"{StepWriter.Str(task.Time.Name)},$,$,$,{duration},{pStart},{pFin},{ScheduleDate(task.Time.EarlyStartDate)},{ScheduleDate(task.Time.EarlyFinishDate)},{ScheduleDate(task.Time.LateStartDate)},{ScheduleDate(task.Time.LateFinishDate)},$,$,$,$,$,{aStart},{aFin},$,{compStr}");
+                            $"{StepWriter.Str(task.Time.Name)},$,$,{task.Time.Ifc4DurationType ?? "$"},{duration},{pStart},{pFin},{ScheduleDate(task.Time.EarlyStartDate)},{ScheduleDate(task.Time.EarlyFinishDate)},{ScheduleDate(task.Time.LateStartDate)},{ScheduleDate(task.Time.LateFinishDate)},$,$,$,$,$,{aStart},{aFin},$,{compStr}");
                     }
                     else
                     {

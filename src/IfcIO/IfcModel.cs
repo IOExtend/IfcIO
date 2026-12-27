@@ -2732,7 +2732,7 @@ public sealed partial class IfcModel
     private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        // Retained Boolean operands must not change dimensions when written.
+        // Swept profiles, including Boolean operands, must not change dimensions when written.
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
@@ -2964,9 +2964,9 @@ public sealed partial class IfcModel
     {
         int firstId = 0;
         if (csg.FirstSolid is not null)
-            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid, preservePrecision: true);
+            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid);
         else if (csg.FirstRevolved is { } revolution && CanWriteRevolution(revolution))
-            firstId = WriteRevolvedAreaSolid(w, revolution, preservePrecision: true);
+            firstId = WriteRevolvedAreaSolid(w, revolution);
         else if ((csg.FirstMesh ?? csg.FirstRevolved?.ToMesh()) is { } firstMesh)
             firstId = WriteBooleanMesh(w, firstMesh, useTessellation);
         else if (csg.FirstBoolean is { } firstBoolean)
@@ -2987,11 +2987,11 @@ public sealed partial class IfcModel
         }
         else if (csg.SecondSolid is not null)
         {
-            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid, preservePrecision: true);
+            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid);
         }
         else if (csg.SecondRevolved is { } secondRevolved && CanWriteRevolution(secondRevolved))
         {
-            secondId = WriteRevolvedAreaSolid(w, secondRevolved, preservePrecision: true);
+            secondId = WriteRevolvedAreaSolid(w, secondRevolved);
         }
         else if ((csg.SecondMesh ?? csg.SecondRevolved?.ToMesh()) is { } secondMesh)
         {
@@ -3016,17 +3016,17 @@ public sealed partial class IfcModel
         return w.Add(entityType, $"{op},{StepWriter.Ref(firstId)},{StepWriter.Ref(secondId)}");
     }
 
-    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid, bool preservePrecision = false)
+    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid)
     {
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
         var frame = solid.GetProfileFrame();
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
             StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
         string axis = "$", refDirection = "$";
         if (frame.Z != IfcVector3.UnitZ)
         {
-            axis = StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision));
-            refDirection = StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision));
+            axis = StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision: true));
+            refDirection = StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision: true));
         }
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},{axis},{refDirection}");
         int dirId = WriteDirection(w, IfcVector3.UnitZ);
@@ -3048,13 +3048,13 @@ public sealed partial class IfcModel
         && (result.FirstSolid is not null || result.FirstRevolved is { } revolution && CanWriteRevolution(revolution)
             || result.FirstBoolean is { } firstBoolean && CanWriteClipping(firstBoolean));
 
-    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid, bool preservePrecision = false)
+    private int WriteRevolvedAreaSolid(StepWriter w, IfcRevolvedAreaSolid solid)
     {
         if (solid.Profile.HasVoids)
             throw new NotSupportedException("Revolving a profile with voids is not supported.");
 
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision);
-        string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
+        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
+        static string Real(double value) => StepWriter.RealRoundTrip(value);
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(Real(solid.Position.X), Real(solid.Position.Y), Real(solid.Position.Z)));
         int solidPlacementId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(solidPtId)},$,$");
 
@@ -3070,12 +3070,7 @@ public sealed partial class IfcModel
         double angle = AngleUnit == IfcPlaneAngleUnit.Degree
             ? (fullTurn ? 360.0 : solid.Angle * (180.0 / Math.PI))
             : (fullTurn ? Math.Tau : solid.Angle);
-        // Avoid rounding a full radian turn down to 6.283185, or a narrow degree gap up to 360.
-        string angleText = preservePrecision || fullTurn || Math.Abs(solid.Angle - Math.Tau) < 1e-4
-            ? StepWriter.RealRoundTrip(angle) : StepWriter.Real(angle);
-        if (angle > 0 && angleText == "0.")
-            angleText = angle.ToString("0.0##############E+0", CultureInfo.InvariantCulture);
-        return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{angleText}");
+        return w.Add("IFCREVOLVEDAREASOLID", $"{StepWriter.Ref(profileId)},{StepWriter.Ref(solidPlacementId)},{StepWriter.Ref(axisPlacementId)},{Real(angle)}");
     }
 
     // Most readers still materialise their meshes at each placement. A mirrored I-section instead

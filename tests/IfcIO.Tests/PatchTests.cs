@@ -388,6 +388,45 @@ public class PatchTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_RoundTripsAThinExtrusion(IfcSchema schema)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        second.AddExtrudedRectangle("Thin stock", 0.0004, 20, 10, ifcType: "IfcBuildingElementProxy");
+
+        var reopened = IfcModel.Open(new StringReader(IfcPatch.Merge([first, second]).ToStepString()));
+        Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
+        var element = Assert.Single(reopened.AllElements);
+        var profile = Assert.IsType<IfcRectangleProfileDef>(element.Solid!.Profile);
+        Assert.InRange(profile.XDim, 3.999999999e-7, 4.000000001e-7);
+        Assert.InRange(GeometryItemFile.SignedVolume(element.Mesh!) / 8e-11, 0.999999, 1.000001);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_RoundTripsASmallRevolutionAngle(IfcSchema schema)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        first.AngleUnit = IfcPlaneAngleUnit.Radian;
+        var second = IfcModel.Create("Millimetres", schema);
+        const double angle = 1.4e-6;
+        second.AddRevolvedSolid("Short sweep", new IfcRectangleProfileDef(200, 400, new IfcVector3(1000, 0, 0)), angle,
+            axis: new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+
+        var reopened = IfcModel.Open(new StringReader(IfcPatch.Merge([first, second]).ToStepString()));
+        Assert.Equal(IfcPlaneAngleUnit.Radian, reopened.AngleUnit);
+        var element = Assert.Single(reopened.AllElements);
+        Assert.Equal(angle, element.RevolvedSolid!.Angle);
+        // Volume = area times the length of the centroid's circular arc of radius 1 m.
+        Assert.InRange(GeometryItemFile.SignedVolume(element.Mesh!) / (0.2 * 0.4 * angle), 0.999999, 1.000001);
+    }
+
     // A Boolean result is converted as its mesh
     [Fact]
     public void Merge_ConvertsABooleanResultAsItsMesh()

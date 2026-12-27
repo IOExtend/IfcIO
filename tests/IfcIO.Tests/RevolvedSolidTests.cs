@@ -451,7 +451,7 @@ public class RevolvedSolidTests
 
         var step = StepReader.Read(new StringReader(model.ToStepString()));
 
-        Assert.Equal("1.0E-8", Assert.Single(step.OfType("IFCREVOLVEDAREASOLID")).GetRaw(3));
+        Assert.Equal(1e-8, Assert.Single(step.OfType("IFCREVOLVEDAREASOLID")).GetReal(3));
     }
 
     [Fact]

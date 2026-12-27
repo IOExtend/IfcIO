@@ -160,7 +160,7 @@ public static class IfcIdsValidator
                 string? baseName = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
                 string? expectedVal = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
 
-                if (!HasProperty(elem, pset, baseName, expectedVal))
+                if (!HasProperty(elem, pset, baseName, expectedVal, DataType(pe)))
                 {
                     matchesProps = false;
                     break;
@@ -203,7 +203,7 @@ public static class IfcIdsValidator
             if (string.IsNullOrEmpty(baseName)) continue;
 
             string label = $"{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}";
-            bool matches = HasProperty(elem, pset, baseName, expectedVal, out string? actualVal, out bool propertyFound);
+            bool matches = HasProperty(elem, pset, baseName, expectedVal, DataType(pr), out string? actualVal, out bool propertyFound);
             string? msg = ReadCardinality(pr) switch
             {
                 IdsCardinality.Required when !propertyFound => $"Missing required property '{label}'",
@@ -333,10 +333,13 @@ public static class IfcIdsValidator
         return IdsCardinality.Required;
     }
 
-    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal) =>
-        HasProperty(elem, pset, baseName, expectedVal, out _, out _);
+    private static string? DataType(XElement facet) => facet.Attribute("dataType")?.Value.Trim() is { Length: > 0 } type ? type : null;
 
-    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, out string? actualVal, out bool propertyFound)
+    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType) =>
+        HasProperty(elem, pset, baseName, expectedVal, dataType, out _, out _);
+
+    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType,
+        out string? actualVal, out bool propertyFound)
     {
         actualVal = null;
         propertyFound = false;
@@ -349,19 +352,41 @@ public static class IfcIdsValidator
                 continue;
             }
 
-            var property = ps.Properties.OfType<IfcPropertySingleValue>()
-                .FirstOrDefault(p => p.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase));
-            if (property?.Value is { } value)
-            {
-                propertyFound = true;
-                actualVal = value;
+            if (ps.Find(baseName) is not { } property) continue;
+            propertyFound = true;
+            actualVal = property.ToString();
 
-                if (string.IsNullOrEmpty(expectedVal)) return true; // Just existence required
-                return PropertyValuesEqual(property.ImportedNominalType ?? property.Type, expectedVal, value);
-            }
+            // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
+            // them equals it in SI units
+            var values = FacetValues(property, dataType);
+            if (values.Count == 0) return false;
+            if (string.IsNullOrEmpty(expectedVal)) return true; // Just existence required
+            return values.Exists(v => PropertyValuesEqual(ValueType(v), expectedVal, IdsSiValues.Text(v)));
         }
 
         return false;
+    }
+
+    private static string ValueType(IfcValue value) => value.ImportedNominalType ?? value.Type;
+
+    // The values that a property facet compares, as IfcTester takes them: the nominal value, the enumerated or list
+    // values, or the bounds and set point, when the first of them has the facet's data type or the facet gives none;
+    // of a table, the columns whose first value has the facet's data type, so a table needs one. A complex property
+    // has none, as IDS 1.0 does not cover it
+    private static List<IfcValue> FacetValues(IfcProperty property, string? dataType)
+    {
+        bool OfType(IfcValue value) => dataType is null || ValueType(value).Equals(dataType, StringComparison.OrdinalIgnoreCase);
+        List<IfcValue> values = property switch
+        {
+            IfcPropertySingleValue single => [single.Nominal],
+            IfcPropertyEnumeratedValue enumerated => enumerated.Values,
+            IfcPropertyListValue list => list.Values,
+            IfcPropertyBoundedValue bounded => new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList(),
+            IfcPropertyTableValue table => dataType is null ? []
+                : new[] { table.DefiningValues, table.DefinedValues }.Where(c => c.Count > 0 && OfType(c[0])).SelectMany(c => c).ToList(),
+            _ => [],
+        };
+        return values.Count > 0 && OfType(values[0]) ? values : [];
     }
 
     private static bool PropertyValuesEqual(string? type, string expected, string actual)

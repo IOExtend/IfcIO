@@ -167,7 +167,9 @@ public class IdsValidatorTests
     [InlineData("IFCIDENTIFIER", "'2000001'", "2000000", false)]
     [InlineData("IFCINTEGER", "2000001", "2000000", false)]
     [InlineData("IFCINTEGER", "+2000001", "02000001", true)]
-    [InlineData("IFCLENGTHMEASURE", "2000001.", "2000000", true)]
+    // The model is in millimetres, and IDS values are in metres
+    [InlineData("IFCLENGTHMEASURE", "2000001.", "2000", true)]
+    [InlineData("IFCLENGTHMEASURE", "2000001.", "2000000", false)]
     public void ImportedProperty_UsesComparisonForItsIfcType(string type, string nominal, string expected, bool passes)
     {
         var model = IfcModel.Create("Cardinality", IfcSchema.Ifc4);

@@ -113,6 +113,8 @@ public sealed class StepWriter
     /// <summary>
     /// Escapes string according to ISO 10303-21 STEP rules:
     /// - Extended Unicode characters (e.g. Cyrillic) encoded as \X2\HHHH...\X0\
+    /// - Characters outside the Basic Multilingual Plane (e.g. emoji) encoded as \X4\HHHHHHHH...\X0\
+    /// - Isolated surrogates, which are not ISO 10646 characters, written as U+FFFD
     /// - Latin-1 control characters encoded as \X\HH
     /// - Single quotes escaped as ''
     /// - Backslashes escaped as \\
@@ -125,34 +127,57 @@ public sealed class StepWriter
         }
 
         var sb = new StringBuilder(s.Length * 2);
-        bool inUnicode = false;
+        // The open \X2\ or \X4\ run, or null.
+        string? run = null;
 
-        foreach (char c in s)
+        void Open(string directive)
         {
+            if (run == directive) return;
+            if (run != null) sb.Append("\\X0\\");
+            sb.Append(directive);
+            run = directive;
+        }
+
+        void Close()
+        {
+            if (run == null) return;
+            sb.Append("\\X0\\");
+            run = null;
+        }
+
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            // \X2\ holds 16-bit characters, so a surrogate pair there reads as two invalid characters in other readers;
+            // \X4\ holds the whole code point.
+            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            {
+                Open("\\X4\\");
+                sb.Append(char.ConvertToUtf32(c, s[++i]).ToString("X8", CultureInfo.InvariantCulture));
+                continue;
+            }
+            // An isolated surrogate does not represent an ISO 10646 character; write U+FFFD in its place.
+            if (char.IsSurrogate(c)) c = '\uFFFD';
             if (c < 0x100 && (c > 0x7E || c < 0x20))
             {
-                if (inUnicode) { sb.Append("\\X0\\"); inUnicode = false; }
+                Close();
                 sb.Append("\\X\\").Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
             }
             else if (c > 0x7E || c < 0x20)
             {
-                if (!inUnicode) { sb.Append("\\X2\\"); inUnicode = true; }
+                Open("\\X2\\");
                 sb.Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
             }
             else
             {
-                if (inUnicode) { sb.Append("\\X0\\"); inUnicode = false; }
+                Close();
                 if (c == '\\') sb.Append("\\\\");
                 else if (c == '\'') sb.Append("''");
                 else sb.Append(c);
             }
         }
 
-        if (inUnicode)
-        {
-            sb.Append("\\X0\\");
-        }
-
+        Close();
         return sb.ToString();
     }
 
@@ -289,7 +314,7 @@ public sealed class StepWriter
                 CultureInfo.InvariantCulture, out int value)) return false;
             if (digits == 4)
             {
-                // Some STEP writers, including ours, use X2 for UTF-16 surrogate pairs.
+                // Some STEP writers, IfcIO up to 0.13 among them, use X2 for UTF-16 surrogate pairs.
                 output.Append((char)value);
             }
             else if (Rune.TryCreate(value, out Rune rune))

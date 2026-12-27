@@ -63,6 +63,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 ### Fixed
 
 - Keep supported types of unchanged imported property values, including through `IfcPatch.Extract` and `IfcPatch.Merge`, when saving in the original schema. Length, area, volume and plane-angle properties with recognized source units are converted to the written project units. Malformed or unsupported typed values, including measures whose units cannot be preserved, fall back to `IFCTEXT`.
+- Write characters outside the Basic Multilingual Plane, such as emoji and musical symbols, in STEP strings as `\X4\` code points instead of as UTF-16 surrogate pairs inside `\X2\`, which holds 16-bit characters. IfcOpenShell dropped such characters from files that IfcIO wrote; IfcIO reads both forms. An isolated surrogate is not an ISO 10646 character and is now written as U+FFFD.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
 - Keep whitespace-only text in BCF topic and comment fields under an `xml:space="preserve"` on the element or an ancestor, as the reader did before it loaded markup with whitespace preserved; ordinary whitespace-only text is still left out.

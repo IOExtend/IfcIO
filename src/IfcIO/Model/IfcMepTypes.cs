@@ -40,10 +40,14 @@ public sealed class IfcDistributionPort
     public IfcFlowDirection FlowDirection { get; set; } = IfcFlowDirection.SourceAndSink;
 
     /// <summary>
-    /// IFC4 IfcDistributionSystemEnum name (for example VENTILATION). IFC4 writes it only when it is a member of that
-    /// enumeration; other text is kept in the model but not written to IFC4 files. IFC2x3 writes it as free text.
+    /// IFC4 IfcDistributionSystemEnum name (for example VENTILATION), or a legacy system label. IFC4 writes a custom
+    /// label as USERDEFINED with the label in <see cref="ObjectType"/> when no explicit ObjectType is set.
+    /// IFC2x3 writes the system label as free text in the ObjectType field.
     /// </summary>
     public string? SystemType { get; set; }
+
+    /// <summary>The IFC4 ObjectType label, independent of <see cref="PredefinedType"/> and <see cref="SystemType"/>.</summary>
+    public string? ObjectType { get; set; }
 
     /// <summary>IFC4 IfcDistributionPortTypeEnum name (for example DUCT). Written to IFC4 files only when it is a member of that enumeration.</summary>
     public string? PredefinedType { get; set; }

@@ -1467,9 +1467,21 @@ public sealed partial class IfcModel
                     // host type; a fixed port, or any port on another element, is nested.
                     bool connect = Schema != IfcSchema.Ifc4
                         || (port.Attachment == IfcPortAttachment.Connected && IfcDistributionSchema.IsWrittenDistributionElement(WrittenElementType(elem)));
-                    string portArgs = Schema == IfcSchema.Ifc4
-                        ? $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},$,{StepWriter.Ref(portPlacementId)},$,{flowDir},{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.SystemTypeName(port.SystemType))}"
-                        : $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(port.SystemType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}";
+                    string? objectType = port.SystemType;
+                    string typeArgs = "";
+                    if (Schema == IfcSchema.Ifc4)
+                    {
+                        objectType = port.ObjectType;
+                        string? systemType = IfcDistributionSchema.SystemTypeName(port.SystemType);
+                        // A free-text system label from the legacy layout belongs in ObjectType, not in an enum slot.
+                        if (systemType is null && !string.IsNullOrEmpty(port.SystemType) && objectType is null)
+                        {
+                            objectType = port.SystemType;
+                            systemType = "USERDEFINED";
+                        }
+                        typeArgs = $",{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(systemType)}";
+                    }
+                    string portArgs = $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}{typeArgs}";
                     int portId = w.Add("IFCDISTRIBUTIONPORT", portArgs);
                     portEntityMap[port] = portId;
 
@@ -2565,10 +2577,12 @@ public sealed partial class IfcModel
             string portGuid = portEnt.GetString(0) ?? IfcGuid.NewGuid();
             string portName = portEnt.GetString(2) ?? "Port";
             string? desc = portEnt.GetString(3);
-            // IFC4 has PredefinedType and SystemType as enumerations after FlowDirection; IFC2x3 keeps SystemType as text
-            bool ifc4Ports = model.Schema is IfcSchema.Ifc4 or IfcSchema.Ifc4x3;
-            string? sysType = ifc4Ports ? IfcDistributionSchema.EnumName(portEnt.GetRaw(9)) : portEnt.GetString(4);
-            string? predefinedType = ifc4Ports ? IfcDistributionSchema.EnumName(portEnt.GetRaw(8)) : null;
+            // Earlier IfcIO IFC4 output used the eight-field IFC2x3 layout with a system label in ObjectType.
+            bool hasNativeTypes = model.Schema == IfcSchema.Ifc4x3 ||
+                (model.Schema == IfcSchema.Ifc4 && portEnt.Arguments.Count != 8);
+            string? objectType = portEnt.GetString(4);
+            string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetRaw(9)) : objectType;
+            string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetRaw(8)) : null;
             if (ResolveObjectPlacement(geometry, portEnt.GetRef(5)) is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
@@ -2592,6 +2606,7 @@ public sealed partial class IfcModel
                 Id = portEnt.Id,
                 GlobalId = portGuid,
                 Description = desc,
+                ObjectType = hasNativeTypes ? objectType : null,
                 PredefinedType = predefinedType,
             };
             portMap[portEnt.Id] = port;

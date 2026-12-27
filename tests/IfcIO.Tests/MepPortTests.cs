@@ -299,8 +299,10 @@ public sealed class MepPortTests
 
     // The attribute layout is checked against a port written by hand, not by the writer: the port keeps its identifiers
     // and placement, and its type and system values are the last two enumeration arguments
-    [Fact]
-    public void Open_ReadsIfc4PortTypeAndSystemFromTheLastTwoAttributes()
+    [Theory]
+    [InlineData("$", "DUCT", "VENTILATION", null)]
+    [InlineData("'Lab Ventilation A'", "USERDEFINED", "USERDEFINED", "Lab Ventilation A")]
+    public void SaveAndOpen_KeepsNativeIfc4PortObjectTypeAndEnums(string objectType, string predefinedType, string systemType, string? objectTypeText)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -319,25 +321,60 @@ public sealed class MepPortTests
         }
 
         // GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, FlowDirection, PredefinedType, SystemType
-        string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,$,#{placementId},$,.SOURCE.,.DUCT.,.VENTILATION.);";
+        string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,{objectType},#{placementId},$,.SOURCE.,.{predefinedType}.,.{systemType}.);";
         string original = System.Text.RegularExpressions.Regex.Match(saved, $@"#{portId}=IFCDISTRIBUTIONPORT\([^\n]*\);").Value;
         Assert.NotEmpty(original);
         string edited = saved.Replace(original, handWritten, StringComparison.Ordinal);
 
         using var editedReader = new StringReader(edited);
-        var element = Assert.Single(IfcModel.Open(editedReader).AllElements, e => e.Name == "Duct");
+        var imported = IfcModel.Open(editedReader);
+        var element = Assert.Single(imported.AllElements, e => e.Name == "Duct");
         var loaded = Assert.Single(element.Ports);
         Assert.Equal(IfcFlowDirection.Source, loaded.FlowDirection);
-        Assert.Equal("DUCT", loaded.PredefinedType);
-        Assert.Equal("VENTILATION", loaded.SystemType);
+        Assert.Equal(objectTypeText, loaded.ObjectType);
+        Assert.Equal(predefinedType, loaded.PredefinedType);
+        Assert.Equal(systemType, loaded.SystemType);
         Assert.Equal(IfcPortAttachment.Nested, loaded.Attachment);
 
         // Saving the reopened model writes the same ten attributes with the enumerations kept
-        using var resavedReader = new StringReader(IfcModel.Open(new StringReader(edited)).ToStepString());
+        using var resavedReader = new StringReader(imported.ToStepString());
         var resavedPort = Assert.Single(StepReader.Read(resavedReader).OfType("IFCDISTRIBUTIONPORT"));
         Assert.Equal(10, resavedPort.Arguments.Count);
-        Assert.Equal(".DUCT.", resavedPort.GetRaw(8));
-        Assert.Equal(".VENTILATION.", resavedPort.GetRaw(9));
+        Assert.Equal(objectTypeText, resavedPort.GetString(4));
+        Assert.Equal($".{predefinedType}.", resavedPort.GetRaw(8));
+        Assert.Equal($".{systemType}.", resavedPort.GetRaw(9));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "VENTILATION", null, ".VENTILATION.")]
+    [InlineData(IfcSchema.Ifc4, "Lab Ventilation A", "Lab Ventilation A", ".USERDEFINED.")]
+    [InlineData(IfcSchema.Ifc2x3, "VENTILATION", "VENTILATION", null)]
+    [InlineData(IfcSchema.Ifc2x3, "Lab Ventilation A", "Lab Ventilation A", null)]
+    public void SaveAndOpen_KeepsLegacyPortSystemLabel(IfcSchema schema, string label, string? objectType, string? systemType)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source);
+        string saved = model.ToStepString();
+        var original = System.Text.RegularExpressions.Regex.Match(saved, @"#(\d+)=IFCDISTRIBUTIONPORT\([^\n]*\);");
+        Assert.True(original.Success);
+        using var reader = new StringReader(saved);
+        var entity = Assert.Single(StepReader.Read(reader).OfType("IFCDISTRIBUTIONPORT"));
+        string legacy = $"#{entity.Id}=IFCDISTRIBUTIONPORT('{entity.GetString(0)}',#{entity.GetRef(1)},'End',$,'{label}',#{entity.GetRef(5)},$,.SOURCE.);";
+        using var edited = new StringReader(saved.Replace(original.Value, legacy, StringComparison.Ordinal));
+        var imported = IfcModel.Open(edited);
+        Assert.Equal(label, Assert.Single(imported.AllPorts).SystemType);
+
+        string resaved = imported.ToStepString();
+        using var resavedReader = new StringReader(resaved);
+        var port = Assert.Single(StepReader.Read(resavedReader).OfType("IFCDISTRIBUTIONPORT"));
+        Assert.Equal(schema == IfcSchema.Ifc4 ? 10 : 8, port.Arguments.Count);
+        Assert.Equal(objectType, port.GetString(4));
+        Assert.Equal(systemType, port.GetRaw(9));
+        using var reopenedReader = new StringReader(resaved);
+        var reopened = Assert.Single(IfcModel.Open(reopenedReader).AllPorts);
+        Assert.Equal(systemType?.Trim('.') ?? label, reopened.SystemType);
+        Assert.Equal(schema == IfcSchema.Ifc4 ? objectType : null, reopened.ObjectType);
     }
 
     // A dynamically attached port stays IFCRELCONNECTSPORTTOELEMENT and a fixed port stays IFCRELNESTS, on the same

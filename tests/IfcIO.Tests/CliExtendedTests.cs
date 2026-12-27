@@ -190,7 +190,7 @@ public class CliExtendedTests
         mixed.AddCostValue(20, "USD");
         schedule.AddCostItem("Dollar only").AddCostValue(20, "USD");
         model.AddCostSchedule("Dollar exposure", "EUR").AddCostItem("US supplier").AddCostValue(40, "USD");
-        string path = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        string path = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
         string csv = Path.ChangeExtension(path, ".csv");
         var original = Console.Out;
         var originalCulture = CultureInfo.CurrentCulture;

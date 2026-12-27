@@ -135,13 +135,18 @@ model.Save("Building_4D_5D.ifc");
 
 See the [public API](docs/public-api.md) for the supported surface and [getting started guide](docs/getting-started.md) for detailed workflows.
 
-IFC4 cost items with children are written as wildcard roll-ups. The parent's own amounts are not billed or
-written as cost values; its informational quantity and unit rate can still be read back. Leaf rates with a
-unit basis use the explicit quantity unit, or the project unit when no override is given. The importer
-reports costs it cannot convert and sums or differences of incompatible currencies in `CostImportWarnings`.
-It does not perform currency exchange. IFC4 has no schedule currency field: IfcIO uses the project monetary
-unit by default and stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Explicit unit-rate
-currencies are preserved independently of the schedule default.
+New IFC4 cost items with children are written as wildcard roll-ups; their local amounts are informational.
+Imported cost items preserve their individual roll-up categories, direct quantity multipliers, and billed
+local amounts. Rates use the explicit quantity unit, or the project unit when no override is given. Count-based
+catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
+and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
+IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
+and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
+schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and
+stores a different schedule currency in `IfcIO_CostSchedule.Currency`.
+
+IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
+precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 

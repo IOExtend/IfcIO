@@ -20,12 +20,13 @@ public sealed partial class IfcModel
         item.Ifc4BillsOwnValues = true;
         var quantityIds = entity.GetRefList(8);
         double? rawQuantity = ReadQuantityTotal(step, quantityIds, item, out bool mixed);
-        item.Quantity = rawQuantity;
+        var quantityUnits = !mixed && quantityIds.Count > 0 ? ReadCostQuantityUnits(step, assignment, quantityIds) : default;
+        item.Quantity = quantityUnits.CanonicalTotal ?? rawQuantity;
+        if (quantityUnits.CanonicalTotal.HasValue) item.UnitBasis = quantityUnits.CanonicalLabel;
         if (mixed)
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{entity.Id}: quantities of different kinds are summed for values without a unit basis."));
 
-        CostQuantityUnits? quantityUnits = null;
-        var values = new List<(StepEntity Entity, double Total, double? Rate, string Currency, (string Label, double Quantity)? Basis)>();
+        var values = new List<(StepEntity Entity, double Total, double? Rate, string Currency, (string Label, double Quantity, bool ContextCount)? Basis)>();
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
@@ -33,29 +34,25 @@ public sealed partial class IfcModel
             if (value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(2) is null && value.GetRaw(3) is null &&
                 value.GetRaw(8) is null && value.GetRaw(9) is null)
             {
-                if (item.Ifc4RollupCategory is { } first && first != rollup)
-                    warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                        $"IFCCOSTITEM #{entity.Id}: roll-up #{value.Id} of category '{rollup}' not imported, the item rolls up '{first}'."));
-                else item.Ifc4RollupCategory = rollup;
+                item.Ifc4Rollups.Add((value.GetString(0), value.GetString(1), rollup));
                 continue;
             }
-            if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
+            if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string? valueCurrency, out string? problem) &&
+                valueCurrency is not null)
             {
                 double? rate = rawQuantity.HasValue ? amount : null;
                 double total = rawQuantity is double quantity ? amount * quantity : amount;
+                if (rawQuantity is double raw && quantityUnits.CanonicalTotal is double canonical && raw != canonical)
+                    rate = total / canonical;
                 if (quantityIds.Count > 0 && value.GetRaw(3) is not null)
                 {
-                    quantityUnits ??= ReadCostQuantityUnits(step, assignment, quantityIds);
-                    if (TryExtendCostRate(step, value, amount, quantityUnits.Value, out total, out rate, out problem) &&
-                        quantityUnits.Value.CanonicalTotal is double converted)
-                    {
-                        item.Quantity = converted;
-                        item.UnitBasis = quantityUnits.Value.CanonicalLabel;
-                    }
+                    TryExtendCostRate(step, value, amount, quantityUnits, out total, out rate, out problem);
                 }
                 // Without quantities, a basis says what the amount is priced for, and is kept with it
                 var basis = quantityIds.Count == 0 && step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } basisMeasure
                     ? CostBasis(step, basisMeasure) : null;
+                if (quantityIds.Count == 0 && value.GetRaw(3) is not null && basis is null)
+                    problem = "its unit basis cannot be represented";
                 if (problem is null && double.IsFinite(total))
                 {
                     values.Add((value, total, rate, valueCurrency, basis));
@@ -64,20 +61,22 @@ public sealed partial class IfcModel
             }
 
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} not imported, {problem ?? "its extended value is not finite"}."));
+                $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} not imported, {problem ?? (valueCurrency is null ? "its value is not monetary" : "its extended value is not finite")}."));
         }
+        if (item.Ifc4Rollups.Count > 0 && rawQuantity is double direct && item.Quantity is double normalized)
+            item.Ifc4DirectRollupQuantity = (direct, normalized);
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
-        if (values.Count == 1 && values[0].Rate is double unitRate && IsIfcIOUnitRate(values[0].Entity))
+        if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity))
         {
             item.UnitRate = unitRate;
             item.Ifc4RateBilled = true;
             item.UnitRateCurrency = values[0].Currency;
-            if (values[0].Entity.GetRef(3) is null && values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+            if (values[0].Entity.GetRef(3) is null && values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis ??= basis;
             return;
         }
         // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
-        if (values.Count == 1 && values[0].Basis is { } rateBasis && IsIfcIOUnitRate(values[0].Entity) &&
+        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
@@ -88,15 +87,8 @@ public sealed partial class IfcModel
         foreach (var (value, total, _, valueCurrency, basis) in values)
         {
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
-            if (basis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
-        }
-
-        // A quantity of one kind without a label of its own keeps its kind, in metres, square metres and the like
-        if (item.UnitRate is null && item.UnitBasis is null && !mixed && quantityIds.Count > 0)
-        {
-            var units = quantityUnits ?? ReadCostQuantityUnits(step, assignment, quantityIds);
-            if (units.CanonicalTotal is double canonical && units.CanonicalLabel is { } label)
-                (item.Quantity, item.UnitBasis) = (canonical, label);
+            if (basis is { } kept)
+                (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
         }
     }
 
@@ -106,49 +98,43 @@ public sealed partial class IfcModel
         string.Equals(value.GetString(0), "UnitRate", StringComparison.Ordinal) &&
         string.Equals(value.GetString(6), "UnitRate", StringComparison.Ordinal);
 
-    // An IFC4 roll-up adds its sub-items' amounts to the item's; amounts in several currencies have no total in one
-    // of them. The item ids are looked up only for a warning.
-    private static void ReportMixedRollupCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
+    private static void ReportMixedCostCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
     {
-        Dictionary<IfcCostItem, int>? ids = null;
+        var ids = items.ToDictionary(pair => pair.Value, pair => pair.Key);
+        var reported = new HashSet<IfcCostItem>();
         foreach (var schedule in schedules)
         {
-            foreach (var item in schedule.AllCostItems.Where(i => i.Ifc4RollupCategory is not null && i.SubCostItems.Count > 0))
+            var subtotals = new Dictionary<(IfcCostItem, string), Dictionary<string, double>>();
+            var currencyTotals = new Dictionary<IfcCostItem, string[]>();
+            foreach (var item in schedule.AllCostItems)
             {
-                var currencies = TotalCurrencies(item, "*", schedule.Currency)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
-                if (currencies.Count < 2) continue;
-                ids ??= items.ToDictionary(pair => pair.Value, pair => pair.Key);
+                if (currencyTotals.ContainsKey(item)) continue;
+                var currencies = item.BilledAmounts(schedule.Currency, subtotals).Select(v => v.Currency).OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+                currencyTotals.Add(item, currencies);
+                if (currencies.Length < 2 || !reported.Add(item)) continue;
+                string source = item.Ifc4Rollups.Count > 0 ? "its roll-up" : "the item";
                 warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: its roll-up sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
+                    $"IFCCOSTITEM #{ids[item]}: {source} sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
             }
+            if (schedule.RootCostItems.All(root => currencyTotals[root].Length < 2) &&
+                schedule.RootCostItems.SelectMany(root => currencyTotals[root]).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.Ordinal).ToArray() is { Length: > 1 } mixed)
+                warnings.Add($"Cost schedule '{schedule.Name}' sums amounts in {string.Join(", ", mixed)}, which have no total in one currency.");
         }
     }
 
-    // The currencies of the amounts that an item's total, or its part in one category, adds up, as TotalCost and
-    // CategoryTotal add them
-    private static IEnumerable<string> TotalCurrencies(IfcCostItem item, string category, string scheduleCurrency)
-    {
-        bool hasSubItems = item.SubCostItems.Count > 0;
-        IEnumerable<string> own = hasSubItems && !item.Ifc4BillsOwnValues ? []
-            : item.CostValues.Count > 0
-                ? item.CostValues.Where(v => category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal)).Select(v => v.Currency)
-            : item.UnitRate.HasValue && item.Quantity.HasValue && (category is "*" or "UnitRate") ? [item.UnitRateCurrency ?? scheduleCurrency]
-            : [];
-        string? subCategory = !hasSubItems ? null
-            : item.Ifc4RollupCategory is null ? (item.Ifc4BillsOwnValues ? null : category)
-            : category == "*" ? item.Ifc4RollupCategory
-            : item.Ifc4RollupCategory == "*" || item.Ifc4RollupCategory == category ? category : null;
-        return subCategory is null ? own
-            : own.Concat(item.SubCostItems.SelectMany(sub => TotalCurrencies(sub, subCategory, scheduleCurrency)));
-    }
-
     // A unit basis of length, area, volume, mass or time, as metres, square metres, cubic metres, kilograms or seconds
-    private static (string Label, double Quantity)? CostBasis(StepFile step, StepEntity basis)
+    private static (string Label, double Quantity, bool ContextCount)? CostBasis(StepFile step, StepEntity basis)
     {
         if (!TryReadNumber(basis.GetRaw(0), out double amount) || amount <= 0 || step.Find(basis.GetRef(1)) is not { } unit ||
             unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } type)
             return null;
+        if (type == ".USERDEFINED." && unit.Type == "IFCCONTEXTDEPENDENTUNIT" &&
+            basis.GetRaw(0)?.StartsWith("IFCCOUNTMEASURE(", StringComparison.OrdinalIgnoreCase) == true &&
+            unit.GetString(2) is { Length: > 0 } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS" } dimensions &&
+            dimensions.Arguments.Count == 7 && Enumerable.Range(0, 7).All(i => dimensions.GetInt(i) == 0))
+            return (name, amount, true);
         string? label = type switch
         {
             ".LENGTHUNIT." => "m",
@@ -160,7 +146,7 @@ public sealed partial class IfcModel
         };
         if (label is null || PositiveUnitFactor(step, unit, type) is not double factor) return null;
         double quantity = amount * factor;
-        return double.IsFinite(quantity) && quantity > 0 ? (label, quantity) : null;
+        return double.IsFinite(quantity) && quantity > 0 ? (label, quantity, false) : null;
     }
 
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
@@ -244,7 +230,7 @@ public sealed partial class IfcModel
             if (kind is null)
             {
                 kind = quantity.Type;
-                if (quantity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+                item.Ifc4QuantityDescription = quantity.GetString(1);
             }
             else if (!kind.Equals(quantity.Type, StringComparison.OrdinalIgnoreCase))
             {
@@ -261,10 +247,10 @@ public sealed partial class IfcModel
     /// <summary>Amount of an applied value: an inline measure, a measure with a monetary unit, or components combined
     /// by an arithmetic operator. The cost item applies the unit basis to its quantities separately.</summary>
     private static bool TryReadAppliedValue(StepFile step, StepEntity value, string defaultCurrency, int depth,
-        out double amount, out string currency, out string? problem)
+        out double amount, out string? currency, out string? problem)
     {
         amount = 0;
-        currency = defaultCurrency;
+        currency = null;
         problem = null;
         if (depth > 16)
         {
@@ -276,42 +262,48 @@ public sealed partial class IfcModel
         var components = value.GetRefList(9);
         if (op is not null && op != "$" && components.Count > 0)
         {
-            var parts = new List<double>();
-            foreach (int id in components)
+            for (int i = 0; i < components.Count; i++)
             {
+                int id = components[i];
                 if (step.Find(id) is not { } component || !IsAppliedValue(component))
                 {
                     problem = string.Create(CultureInfo.InvariantCulture, $"component #{id} is not an applied value");
                     return false;
                 }
-                if (!TryReadAppliedValue(step, component, defaultCurrency, depth + 1, out double part, out string partCurrency, out problem))
+                if (!TryReadAppliedValue(step, component, defaultCurrency, depth + 1, out double part, out string? partCurrency, out problem))
                     return false;
-                if (parts.Count == 0) currency = partCurrency;
-                else if (op is ".ADD." or ".SUBTRACT." && !string.Equals(currency, partCurrency, StringComparison.OrdinalIgnoreCase))
+                if (i == 0)
                 {
-                    problem = "its components have incompatible currencies";
-                    return false;
+                    (amount, currency) = (part, partCurrency);
+                    continue;
                 }
-                parts.Add(part);
-            }
-            double result = parts[0];
-            foreach (double part in parts.Skip(1))
-            {
+                bool sameUnit = string.Equals(currency, partCurrency, StringComparison.OrdinalIgnoreCase);
                 switch (op)
                 {
-                    case ".ADD.": result += part; break;
-                    case ".SUBTRACT.": result -= part; break;
-                    case ".MULTIPLY.": result *= part; break;
-                    case ".DIVIDE." when part != 0: result /= part; break;
+                    case ".ADD." or ".SUBTRACT.":
+                        if (!sameUnit) return Fail(out problem, "its components have incompatible currencies or units");
+                        amount = op == ".ADD." ? amount + part : amount - part;
+                        break;
+                    case ".MULTIPLY.":
+                        if (currency is not null && partCurrency is not null)
+                            return Fail(out problem, "it multiplies two monetary components");
+                        currency ??= partCurrency;
+                        amount *= part;
+                        break;
                     case ".DIVIDE.":
-                        problem = "a component it divides by is zero";
-                        return false;
+                        if (part == 0) return Fail(out problem, "a component it divides by is zero");
+                        if (partCurrency is not null)
+                        {
+                            if (!sameUnit) return Fail(out problem, "it divides by a component with incompatible units or currency");
+                            currency = null;
+                        }
+                        amount /= part;
+                        break;
                     default:
                         problem = $"its operator {op} is not one IFC4 defines";
                         return false;
                 }
             }
-            amount = result;
         }
         else if (value.GetRef(2) is int valueId)
         {
@@ -325,12 +317,22 @@ public sealed partial class IfcModel
                 problem = "its measure has no numeric value";
                 return false;
             }
-            if (MonetaryCurrency(step.Find(measure.GetRef(1))) is { } measureCurrency) currency = measureCurrency;
+            currency = MonetaryCurrency(step.Find(measure.GetRef(1)));
+            if (currency is null) return Fail(out problem, "its measure has an unsupported nonmonetary unit");
         }
-        else if (!TryReadNumber(value.GetRaw(2), out amount))
+        else
         {
-            problem = "it has no numeric value";
-            return false;
+            string? raw = value.GetRaw(2);
+            if (!TryReadNumber(raw, out amount)) return Fail(out problem, "it has no numeric value");
+            int open = raw?.IndexOf('(') ?? -1;
+            string? type = open > 0 ? raw![..open].Trim().ToUpperInvariant() : null;
+            switch (type)
+            {
+                case "IFCMONETARYMEASURE": currency = defaultCurrency; break;
+                case "IFCRATIOMEASURE" or "IFCPOSITIVERATIOMEASURE" or "IFCNORMALISEDRATIOMEASURE" or
+                    "IFCREAL" or "IFCINTEGER" or "IFCPOSITIVEINTEGER" or "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE": break;
+                default: return Fail(out problem, "its value has an unsupported measure type");
+            }
         }
 
         return double.IsFinite(amount) || Fail(out problem, "its value is not finite");
@@ -359,7 +361,8 @@ public sealed partial class IfcModel
 
     /// <summary>Quantities an IFC4 cost item defines as an element quantity, and the unit rate in IfcIO's property
     /// set: the item's informational quantity and rate where its cost values are totals.</summary>
-    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, string projectCurrency, List<string> warnings)
+    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, StepEntity? assignment,
+        string projectCurrency, List<string> warnings)
     {
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
@@ -370,7 +373,15 @@ public sealed partial class IfcModel
             {
                 foreach (var item in targets.Where(item => item.Quantity is null))
                 {
-                    item.Quantity = ReadQuantityTotal(step, definition.GetRefList(5), item, out bool mixed);
+                    var ids = definition.GetRefList(5);
+                    item.Quantity = ReadQuantityTotal(step, ids, item, out bool mixed);
+                    if (!mixed && ids.Count > 0)
+                    {
+                        var units = ReadCostQuantityUnits(step, assignment, ids);
+                        if (units.CanonicalTotal is double canonical) (item.Quantity, item.UnitBasis) = (canonical, units.CanonicalLabel);
+                        // IfcIO's informational quantities previously kept their model unit label in Description.
+                        else if (step.Find(ids[0])?.GetString(0) == "Quantity") item.UnitBasis = item.Ifc4QuantityDescription;
+                    }
                     if (mixed)
                         warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCELEMENTQUANTITY #{definition.Id}: quantities of different kinds are summed."));
                 }

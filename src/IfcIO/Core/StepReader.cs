@@ -11,7 +11,7 @@ public sealed class StepEntity
     public required int Id { get; init; }
     public required string Type { get; init; }
     public required string RawArgs { get; init; }
-    internal Iso8859Revision Revision { get; init; }
+    internal Iso8859Revision Revision { get; init; } = Iso8859Revision.Standalone;
 
     private List<string>? _arguments;
     private List<Range>? _argumentRanges;

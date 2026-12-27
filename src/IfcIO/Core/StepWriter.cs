@@ -16,6 +16,9 @@ internal enum Iso8859Revision
 
     /// <summary>Levels 1;1, 1;2, 2;1 and 2;2: Hebrew from the 1988 table, Greek from ISO 8859-7:1987.</summary>
     Earlier,
+
+    /// <summary>Legacy .NET code page mappings for standalone strings with no file header.</summary>
+    Standalone,
 }
 
 /// <summary>
@@ -198,15 +201,15 @@ public sealed class StepWriter
 
     /// <summary>
     /// Unescapes an ISO 10303-21 STEP string, including ISO 8859 page directives and
-    /// the two- and four-byte Unicode forms.
+    /// the two- and four-byte Unicode forms. Standalone decoding uses the legacy .NET page mappings.
     /// </summary>
-    public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false);
+    public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false, Iso8859Revision.Standalone);
 
     internal static bool HasValidStringEscapes(ReadOnlySpan<char> content, Iso8859Revision revision) =>
         content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true, revision) is not null;
 
     // The reader tolerates malformed escapes for inspection; preserving a typed literal verbatim does not.
-    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, Iso8859Revision revision = Iso8859Revision.Current)
+    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, Iso8859Revision revision)
     {
         if (escaped.IsEmpty) return string.Empty;
 
@@ -310,10 +313,10 @@ public sealed class StepWriter
     // from 3;1, and only 4;1 adds the newer Greek bytes.
     internal static char? Iso8859Character(char page, byte value, Iso8859Revision revision)
     {
-        switch (page, value)
+        switch (revision, page, value)
         {
-            case ('G', 0xA1): return '\u2018';
-            case ('G', 0xA2): return '\u2019';
+            case (not Iso8859Revision.Standalone, 'G', 0xA1): return '\u2018';
+            case (not Iso8859Revision.Standalone, 'G', 0xA2): return '\u2019';
         }
         if (revision == Iso8859Revision.Current)
         {

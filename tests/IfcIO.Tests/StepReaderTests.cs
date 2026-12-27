@@ -101,13 +101,24 @@ public class StepReaderTests
     [InlineData(@"\X4\ABCDEF", @"\X4\ABCDEF")]
     [InlineData(@"\S\'", "\u00A7")]
     [InlineData(@"a\N\b\F\c", "abc")]
-    [InlineData(@"\PG\\S\!\S\""", "\u2018\u2019")] // ISO 8859-7:2003
-    [InlineData(@"\PG\\S\$\S\%\S\*", "\u20AC\u20AF\u037A")]
-    [InlineData(@"\PH\\S\/\S\}\S\~", "\u00AF\u200E\u200F")] // ISO 8859-8:1999
+    [InlineData(@"\PG\\S\!\S\""", "\u02BD\u02BC")] // legacy .NET Greek mappings
     [InlineData(@"\PH\\S\!\S\`", "\\S\\!\u05D0")] // an unassigned byte stays as written
     public void Unescape_DecodesStepPageAndUnicodeDirectives(string source, string expected)
     {
         Assert.Equal(expected, StepWriter.Unescape(source));
+    }
+
+    [Fact]
+    public void Unescape_UsesLegacyPageMappingWithoutAFileHeader()
+    {
+        Assert.Equal("A\u203EB", StepWriter.Unescape(@"A\PH\\S\/B"));
+    }
+
+    [Fact]
+    public void GetString_UsesLegacyPageMappingOnAStandaloneEntity()
+    {
+        var entity = new StepEntity { Id = 1, Type = "IFCA", RawArgs = @"'A\PH\\S\/B'" };
+        Assert.Equal("A\u203EB", entity.GetString(0));
     }
 
     [Theory]
@@ -120,6 +131,16 @@ public class StepReaderTests
         var file = StepReader.Read(reader);
         Assert.Equal(expected, file.Description);
         Assert.Equal(expected, file.FileName);
+    }
+
+    [Theory]
+    [InlineData(@"\PG\\S\!\S\""", "\u2018\u2019")] // ISO 8859-7:2003
+    [InlineData(@"\PG\\S\$\S\%\S\*", "\u20AC\u20AF\u037A")]
+    [InlineData(@"\PH\\S\/\S\}\S\~", "\u00AF\u200E\u200F")] // ISO 8859-8:1999
+    public void Read_UsesCurrentPageMappingsInEntitiesWhenDeclared(string source, string expected)
+    {
+        using var reader = new StringReader($"HEADER; FILE_DESCRIPTION(('View'),'4;1'); ENDSEC; DATA; #1=IFCA('{source}'); ENDSEC;");
+        Assert.Equal(expected, StepReader.Read(reader).Find(1)!.GetString(0));
     }
 
     [Theory]

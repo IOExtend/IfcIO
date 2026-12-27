@@ -183,9 +183,9 @@ public class CliExtendedTests
     [Fact]
     public void Cli_Cost_PrintsWhatTheReaderReportsToStandardError()
     {
-        string ifcPath = Path.Combine(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        string ifcPath = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
         var original = Console.Error;
-        var error = new StringWriter();
+        using var error = new StringWriter();
         try
         {
             File.WriteAllText(ifcPath, """

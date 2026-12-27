@@ -5,7 +5,7 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcVector3? FindBooleanMirroredSectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
+    private static IfcVector3? FindBooleanLocalSectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
     {
         if (ctx.BooleanMirroredSectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
         if (active.Contains(item.Id))
@@ -45,8 +45,8 @@ public sealed partial class IfcModel
         return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
-            : IsBooleanEntity(operand) ? FindBooleanMirroredSectionOrigin(ctx, operand, active)
-            : ReadMirroredSectionOrigin(ctx, operand);
+            : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, active)
+            : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 
     private static double KeepDatumComponent(double firstMin, double firstMax, double secondMin, double secondMax, double datum)
@@ -57,9 +57,17 @@ public sealed partial class IfcModel
             Math.Max(Math.Abs(min - offset), Math.Abs(max - offset)) > Math.Max(Math.Abs(min), Math.Abs(max));
     }
 
-    private static IfcVector3? ReadMirroredSectionOrigin(GeometryReadContext ctx, StepEntity operand)
+    private static IfcVector3? ReadBooleanLocalSectionOrigin(GeometryReadContext ctx, StepEntity operand)
     {
         var step = ctx.Step;
+        if (IsTaperedRevolution(operand) &&
+            ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is { } sweep &&
+            step.Find(operand.GetRef(0)) is { } profile &&
+            profile.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            var taperCentre = sweep.Apply(ParseAxis2Placement(step, profile.GetRef(2)).Origin);
+            return double.IsFinite(AbsMax(taperCentre)) ? taperCentre : null;
+        }
         if (!UsesComposedMirroredSectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
             ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
             ReadMirroredLocalSection(ctx, step.Find(operand.GetRef(0))!) is not { } section)
@@ -105,7 +113,7 @@ public sealed partial class IfcModel
         {
             // Probe each source at most once. Keep a revolved source for its first actual use. Mesh a mirrored
             // section near its own datum so the proof does not depend on rounded corners.
-            var anchor = ReadMirroredSectionOrigin(ctx, item) ?? IfcVector3.Zero;
+            var anchor = ReadBooleanLocalSectionOrigin(ctx, item) ?? IfcVector3.Zero;
             var path = new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null);
             bool incomplete = false;
             var operand = ReadBooleanOperand(ctx, item, path, IfcTransform.Translation(-anchor),
@@ -231,6 +239,14 @@ public sealed partial class IfcModel
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete, bool cacheRevolvedSource = false)
     {
+        if (IsTaperedRevolution(item))
+        {
+            // Compose the temporary Boolean translation before materialising the
+            // taper vertices. The common frame retains the axes and model units.
+            var taper = ParseTaperedRevolution(ctx, item, "Mesh", path, rebase: rebase);
+            if (taper is not null) ctx.ChargeVertices(taper.Vertices.Count);
+            return (null, null, taper, null, taper?.BoundingBox ?? IfcBoundingBox.Empty);
+        }
         var composed = rebase is { } translation && UsesComposedMirroredSectionExtrusion(ctx.Step, item)
             ? new GeometryFrame(translation) : (GeometryFrame?)null;
         Action? reportPrecisionLoss = rebase is { IsExactIdentity: false }

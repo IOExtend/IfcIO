@@ -13,7 +13,7 @@ public sealed partial class IfcModel
     // Interpolate their radial and axial coordinates, then rotate each section about Axis.
     // Restrict this first reader to partial turns wholly on one side of the axis.
     private static IfcMesh? ParseTaperedRevolution(GeometryReadContext ctx, StepEntity item, string meshName,
-        GeometryPlacementPath enclosing, bool composePlacement = false)
+        GeometryPlacementPath enclosing, bool composePlacement = false, IfcTransform? rebase = null)
     {
         var step = ctx.Step;
         if (ctx.Schema == IfcSchema.Ifc2x3)
@@ -47,8 +47,13 @@ public sealed partial class IfcModel
         double scale = Math.Max(Math.Abs(ratios.X), Math.Abs(ratios.Y));
         var scaled = ratios * Math.ScaleB(1.0, Math.Clamp(-Math.ILogB(scale), -1022, 1023));
         double norm = scaled.Length;
-        double centreRadius = RadialCoordinate(startFrame.Origin) - RadialCoordinate(origin);
-        var datum = startFrame.Origin - centreRadius * radial;
+        var relative = startFrame.Origin - origin;
+        // Preserve the low part of a large subtraction as well as the projection.
+        // This matters when the axis point is far along its diagonal line.
+        var relativeError = new IfcVector3(
+            DifferenceResidual(startFrame.Origin.X, origin.X, relative.X),
+            DifferenceResidual(startFrame.Origin.Y, origin.Y, relative.Y), 0);
+        double centreRadius = RadialCoordinate(relative) + RadialCoordinate(relativeError);
         var first = Section(start, startFrame);
         var last = Section(end, endFrame);
         bool positive = first[0].X > 0;
@@ -100,12 +105,16 @@ public sealed partial class IfcModel
         AddTriangle(k, k + 2, k + 1);
         AddTriangle(k, k + 3, k + 2);
 
-        var frame = (composePlacement ? enclosing.ComposedFrame.Append(placement) : new GeometryFrame(placement))
-            .Append(IfcTransform.Translation(datum));
+        var frame = (composePlacement ? enclosing.ComposedFrame : new GeometryFrame(rebase ?? IfcTransform.Identity))
+            .Append(placement).Append(IfcTransform.Translation(startFrame.Origin))
+            .Append(IfcTransform.Translation(-centreRadius * radial));
         var transform = frame.Transform;
         var mesh = transform.ApplyTo(IfcMesh.Create(item.Id, meshName, vertices, indices));
         enclosing.MarkInstanceDependent();
-        if (!SweepSurvivesPlacement(mesh, composePlacement ? null : enclosing) ||
+        var capPlacement = composePlacement ? null : enclosing.BooleanResultPlacement ?? (rebase is null ? enclosing : null);
+        if (!SweepSurvivesPlacement(mesh, composePlacement || rebase is not null ? null : enclosing) ||
+            (Math.Cos(angle) > 0 && (!CapsRemainSeparated(mesh, k, null) ||
+                (capPlacement is not null && !CapsRemainSeparated(mesh, k, capPlacement)))) ||
             !IfcExtrudedAreaSolid.TranslationPreservesEdges(mesh.Vertices, mesh.Indices, i => transform.ApplyVector(vertices[i]), origin: transform.Origin) ||
             !IfcExtrudedAreaSolid.PreservesTranslationOffset(mesh,
                 IfcExtrudedAreaSolid.TranslationRoundoff(frame.Frame.Origin, frame.OriginError, transform.Origin)))
@@ -144,6 +153,47 @@ public sealed partial class IfcModel
             double r = Math.Abs(((1 - t) * (first[0] + first[2]) + t * (last[0] + last[2])).X * 0.5);
             return r * ((1 - t) * start!.XDim + t * end!.XDim) *
                 ((1 - t) * start.YDim + t * end.YDim);
+        }
+
+        static double DifferenceResidual(double a, double b, double difference) =>
+            Math.Abs(a) >= Math.Abs(b) ? (a - difference) - b : (-b - difference) + a;
+
+        // For short and nearly complete turns the two cap rays point into the
+        // same half-plane. Check the actual placed triangles, not just the
+        // ideal angular gap: a large translation can round away that gap.
+        static bool CapsRemainSeparated(IfcMesh mesh, int last, GeometryPlacementPath? path)
+        {
+            return Separates(0, last) && Separates(last, 0);
+
+            bool Separates(int first, int other)
+            {
+                var a = PlacedVertex(first);
+                var b = PlacedVertex(first + 1);
+                var c = PlacedVertex(first + 2);
+                var d = PlacedVertex(first + 3);
+                var n1 = IfcVector3.Cross(b - a, c - a);
+                var n2 = IfcVector3.Cross(c - a, d - a);
+                int sign = 0;
+                for (int i = 0; i < 4; i++)
+                {
+                    var offset = PlacedVertex(other + i) - a;
+                    double side1 = IfcVector3.Dot(n1, offset);
+                    double side2 = IfcVector3.Dot(n2, offset);
+                    if (!double.IsFinite(side1) || !double.IsFinite(side2) || side1 == 0 || side2 == 0 ||
+                        Math.Sign(side1) != Math.Sign(side2) || (sign != 0 && Math.Sign(side1) != sign))
+                        return false;
+                    sign = Math.Sign(side1);
+                }
+                return true;
+            }
+
+            IfcVector3 PlacedVertex(int index)
+            {
+                var vertex = mesh.Vertices[index];
+                for (var current = path; current is not null; current = current.Enclosing)
+                    vertex = current.Target.Apply(current.Origin.Apply(vertex));
+                return vertex;
+            }
         }
 
         double RadialCoordinate(IfcVector3 p)

@@ -3008,6 +3008,7 @@ public sealed partial class IfcModel
         public IfcTransform Origin { get; } = origin;
         public IfcTransform Target { get; } = target;
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
+        public GeometryPlacementPath? BooleanResultPlacement { get; init; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
             ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
@@ -3442,13 +3443,13 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            BooleanRebase? rebase = FindBooleanMirroredSectionOrigin(ctx, itemEnt, []) is { } anchor
+            BooleanRebase? rebase = FindBooleanLocalSectionOrigin(ctx, itemEnt, []) is { } anchor
                 ? RebaseBoolean(placementPath, anchor) : null;
             var remaining = rebase?.Remaining ?? placementPath;
             // Operands are evaluated before product placement. A discarded cutter need
             // not be representable in the final product frame; only the result must be.
             var evaluationPath = rebase is null ? remaining :
-                new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null);
+                new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null) { BooleanResultPlacement = remaining };
             int previousRejections = evaluationPath.PlacementRejections;
             var boolRes = ParseBooleanResult(ctx, itemEnt, [], evaluationPath, rebase?.Translation, ref incomplete);
             if (evaluationPath.PlacementRejections != previousRejections)

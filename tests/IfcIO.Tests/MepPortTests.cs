@@ -187,6 +187,66 @@ public sealed class MepPortTests
         using var reopened = new StringReader(saved);
         var loaded = Assert.Single(Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct").Ports);
         Assert.Equal(position, loaded.Position);
+        Assert.Equal(IfcVector3.UnitZ, loaded.Direction);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, double.NaN, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc4, double.NaN, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc2x3, double.PositiveInfinity, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc4, double.PositiveInfinity, 1.0, 0.0)]
+    [InlineData(IfcSchema.Ifc2x3, 1.0, double.NegativeInfinity, 0.0)]
+    [InlineData(IfcSchema.Ifc4, 1.0, 0.0, double.NegativeInfinity)]
+    public void Save_RejectsANonFinitePortDirection(IfcSchema schema, double x, double y, double z)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000);
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, direction: new IfcVector3(x, y, z));
+
+        using var writer = new StringWriter();
+        var error = Assert.Throws<InvalidDataException>(() => model.Save(writer));
+        Assert.Contains("Distribution port 'End' direction must be finite", error.Message);
+        Assert.Empty(writer.ToString());
+    }
+
+    // The reference direction changes at fixed distances from +X and -X. These axes are one binary64 step past such a
+    // limit and lose that step in the fifteen digits of the file, so the frame must be chosen from the written axis
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveOpenSave_KeepsThePortFrameOfAnAxisNextToAReferenceLimit(IfcSchema schema)
+    {
+        double belowPlusXLimit = Math.BitDecrement(1e-9), aboveMinusXLimit = Math.BitIncrement(1e-12);
+        IfcVector3[] directions =
+        [
+            new(1, 0, belowPlusXLimit),
+            new(1, belowPlusXLimit, 0),
+            new(-1, 0, aboveMinusXLimit),
+        ];
+        var model = IfcModel.Create("Ports", schema);
+        var storey = model.AddStorey("Level 2", 3000);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, new IfcVector3(500, 400, 0), storey: storey);
+        for (int i = 0; i < directions.Length; i++)
+            IfcModel.AddDistributionPort(duct, $"P{i}", IfcFlowDirection.Source, new IfcVector3(500, 400, 5000), directions[i]);
+
+        string first = model.ToStepString();
+        using var reader = new StringReader(first);
+        string second = IfcModel.Open(reader).ToStepString();
+
+        var expected = PortFrames(first);
+        Assert.Equal(directions.Length, expected.Count);
+        Assert.Equal(expected, PortFrames(second));
+    }
+
+    private static List<(string? Name, IfcVector3 Axis, IfcVector3 RefDirection)> PortFrames(string saved)
+    {
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        return step.OfType("IFCDISTRIBUTIONPORT").Select(port =>
+        {
+            var frame = step.Find(step.Find(port.GetRef(5))!.GetRef(1))!;
+            return (port.GetString(2), Direction(step, frame.GetRef(1)), Direction(step, frame.GetRef(2)));
+        }).OrderBy(f => f.Item1, StringComparer.Ordinal).ToList();
     }
 
     // Unit direction of (x, y, z), scaled first so that squared lengths neither overflow nor underflow

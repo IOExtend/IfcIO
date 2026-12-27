@@ -62,6 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Write BCF archives that the buildingSMART BCF 2.1 schemas accept. Markup and viewpoint files were in a namespace the schemas do not declare, `bcf.version` gave `DetailedVersion` as an attribute instead of an element, a topic's `Viewpoints` were inside `Topic` instead of after the comments, and a viewpoint's components came after the camera, with `Visibility` after `Selection` or missing. The markup now names each snapshot by the file the archive holds, not by a name set before saving.
 - Write characters outside the Basic Multilingual Plane, such as emoji and musical symbols, in STEP strings as `\X4\` code points instead of as UTF-16 surrogate pairs inside `\X2\`, which holds 16-bit characters. IfcOpenShell dropped such characters from files that IfcIO wrote; IfcIO reads both forms. An isolated surrogate is not an ISO 10646 character and is now written as U+FFFD.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 

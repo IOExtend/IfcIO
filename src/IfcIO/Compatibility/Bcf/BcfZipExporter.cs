@@ -55,13 +55,23 @@ public static class BcfZipExporter
         using (var writer = new StreamWriter(versionEntry.Open(), new UTF8Encoding(false)))
         {
             writer.WriteLine("""<?xml version="1.0" encoding="UTF-8"?>""");
-            writer.WriteLine("""<Version VersionId="2.1" DetailedVersion="2.1" />""");
+            // BCF 2.1 gives DetailedVersion as an element, not an attribute
+            writer.WriteLine("""<Version VersionId="2.1"><DetailedVersion>2.1</DetailedVersion></Version>""");
         }
 
         // 2. Per-topic folders
         foreach (var topic in topicList)
         {
             string topicFolder = topic.TopicGuid.ToString("D");
+
+            // Name the snapshots first, so that the markup refers to the files the archive holds
+            for (int vIdx = 0; vIdx < topic.Viewpoints.Count; vIdx++)
+            {
+                var vp = topic.Viewpoints[vIdx];
+                vp.SnapshotFileName = vp.SnapshotData is { Length: > 0 }
+                    ? vIdx == 0 ? "snapshot.png" : $"snapshot_{vp.ViewpointGuid:D}.png"
+                    : null;
+            }
 
             // Write markup.bcf
             var markupEntry = archive.CreateEntry($"{topicFolder}/markup.bcf", CompressionLevel.Optimal);
@@ -86,9 +96,7 @@ public static class BcfZipExporter
                 // Write snapshot if provided
                 if (vp.SnapshotData is not null && vp.SnapshotData.Length > 0)
                 {
-                    string snapFileName = vIdx == 0 ? "snapshot.png" : $"snapshot_{vp.ViewpointGuid:D}.png";
-                    vp.SnapshotFileName = snapFileName;
-                    var snapEntry = archive.CreateEntry($"{topicFolder}/{snapFileName}", CompressionLevel.Optimal);
+                    var snapEntry = archive.CreateEntry($"{topicFolder}/{vp.SnapshotFileName}", CompressionLevel.Optimal);
                     using var snapStream = snapEntry.Open();
                     snapStream.Write(vp.SnapshotData);
                 }
@@ -220,7 +228,8 @@ public static class BcfZipExporter
     private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName)
     {
         xml.WriteStartDocument();
-        xml.WriteStartElement("Markup", "http://www.buildingsmart-tech.org/specifications/bcf-releases");
+        // The BCF 2.1 schemas declare their elements in no namespace
+        xml.WriteStartElement("Markup");
         xml.WriteAttributeString("xmlns", "xsi", null, "http://www.w3.org/2001/XMLSchema-instance");
 
         xml.WriteStartElement("Header");
@@ -245,20 +254,6 @@ public static class BcfZipExporter
         if (!string.IsNullOrEmpty(topic.AssignedTo)) xml.WriteElementString("AssignedTo", topic.AssignedTo);
         if (!string.IsNullOrEmpty(topic.Description)) xml.WriteElementString("Description", topic.Description);
 
-        for (int i = 0; i < topic.Viewpoints.Count; i++)
-        {
-            var vp = topic.Viewpoints[i];
-            string vpFileName = i == 0 ? "viewpoint.bcfv" : $"viewpoint_{vp.ViewpointGuid:D}.bcfv";
-            xml.WriteStartElement("Viewpoints");
-            xml.WriteAttributeString("Guid", vp.ViewpointGuid.ToString("D"));
-            xml.WriteElementString("Viewpoint", vpFileName);
-            if (!string.IsNullOrEmpty(vp.SnapshotFileName))
-            {
-                xml.WriteElementString("Snapshot", vp.SnapshotFileName);
-            }
-            xml.WriteEndElement();
-        }
-
         xml.WriteEndElement(); // Topic
 
         if (topic.Comments.Count > 0)
@@ -280,6 +275,21 @@ public static class BcfZipExporter
             }
         }
 
+        // Viewpoints follow the comments in Markup, outside Topic
+        for (int i = 0; i < topic.Viewpoints.Count; i++)
+        {
+            var vp = topic.Viewpoints[i];
+            string vpFileName = i == 0 ? "viewpoint.bcfv" : $"viewpoint_{vp.ViewpointGuid:D}.bcfv";
+            xml.WriteStartElement("Viewpoints");
+            xml.WriteAttributeString("Guid", vp.ViewpointGuid.ToString("D"));
+            xml.WriteElementString("Viewpoint", vpFileName);
+            if (!string.IsNullOrEmpty(vp.SnapshotFileName))
+            {
+                xml.WriteElementString("Snapshot", vp.SnapshotFileName);
+            }
+            xml.WriteEndElement();
+        }
+
         xml.WriteEndElement(); // Markup
         xml.WriteEndDocument();
     }
@@ -287,8 +297,42 @@ public static class BcfZipExporter
     private static void WriteViewpointXml(XmlWriter xml, BcfViewpoint vp)
     {
         xml.WriteStartDocument();
-        xml.WriteStartElement("VisualizationInfo", "http://www.buildingsmart-tech.org/specifications/bcf-releases");
+        xml.WriteStartElement("VisualizationInfo");
         xml.WriteAttributeString("Guid", vp.ViewpointGuid.ToString("D"));
+
+        // BCF 2.1 order: Components before the camera; in Components, Selection before the required Visibility
+        if (vp.SelectedElementGuids.Count > 0 || vp.HiddenElementGuids.Count > 0 || vp.VisibleElementGuids.Count > 0 || !vp.DefaultVisibility)
+        {
+            xml.WriteStartElement("Components");
+            if (vp.SelectedElementGuids.Count > 0)
+            {
+                xml.WriteStartElement("Selection");
+                foreach (var guid in vp.SelectedElementGuids)
+                {
+                    xml.WriteStartElement("Component");
+                    xml.WriteAttributeString("IfcGuid", guid);
+                    xml.WriteEndElement();
+                }
+                xml.WriteEndElement(); // Selection
+            }
+
+            xml.WriteStartElement("Visibility");
+            xml.WriteAttributeString("DefaultVisibility", vp.DefaultVisibility ? "true" : "false");
+            var exceptions = vp.DefaultVisibility ? vp.HiddenElementGuids : vp.VisibleElementGuids;
+            if (exceptions.Count > 0)
+            {
+                xml.WriteStartElement("Exceptions");
+                foreach (var guid in exceptions)
+                {
+                    xml.WriteStartElement("Component");
+                    xml.WriteAttributeString("IfcGuid", guid);
+                    xml.WriteEndElement();
+                }
+                xml.WriteEndElement(); // Exceptions
+            }
+            xml.WriteEndElement(); // Visibility
+            xml.WriteEndElement(); // Components
+        }
 
         if (vp.CameraPosition.HasValue)
         {
@@ -319,41 +363,6 @@ public static class BcfZipExporter
             xml.WriteEndElement(); // PerspectiveCamera
         }
 
-        if (vp.SelectedElementGuids.Count > 0 || vp.HiddenElementGuids.Count > 0 || vp.VisibleElementGuids.Count > 0 || !vp.DefaultVisibility)
-        {
-            xml.WriteStartElement("Components");
-            if (!vp.DefaultVisibility || vp.HiddenElementGuids.Count > 0 || vp.VisibleElementGuids.Count > 0)
-            {
-                xml.WriteStartElement("Visibility");
-                xml.WriteAttributeString("DefaultVisibility", vp.DefaultVisibility ? "true" : "false");
-                var exceptions = vp.DefaultVisibility ? vp.HiddenElementGuids : vp.VisibleElementGuids;
-                if (exceptions.Count > 0)
-                {
-                    xml.WriteStartElement("Exceptions");
-                    foreach (var guid in exceptions)
-                    {
-                        xml.WriteStartElement("Component");
-                        xml.WriteAttributeString("IfcGuid", guid);
-                        xml.WriteEndElement();
-                    }
-                    xml.WriteEndElement(); // Exceptions
-                }
-                xml.WriteEndElement(); // Visibility
-            }
-
-            if (vp.SelectedElementGuids.Count > 0)
-            {
-                xml.WriteStartElement("Selection");
-                foreach (var guid in vp.SelectedElementGuids)
-                {
-                    xml.WriteStartElement("Component");
-                    xml.WriteAttributeString("IfcGuid", guid);
-                    xml.WriteEndElement();
-                }
-                xml.WriteEndElement(); // Selection
-            }
-            xml.WriteEndElement(); // Components
-        }
 
         xml.WriteEndElement(); // VisualizationInfo
         xml.WriteEndDocument();

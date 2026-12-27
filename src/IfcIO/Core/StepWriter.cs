@@ -4,6 +4,21 @@ using System.Text;
 namespace IfcIO.Core;
 
 /// <summary>
+/// The ISO 8859 revisions that a STEP implementation level selects for the \P page directives.
+/// </summary>
+internal enum Iso8859Revision
+{
+    /// <summary>Current tables, used by implementation level 4;1 and by unknown or missing levels.</summary>
+    Current,
+
+    /// <summary>ISO 10303-21:2002 levels 3;1 and 3;2: Hebrew from ISO/IEC 8859-8:1999, Greek from ISO 8859-7:1987.</summary>
+    Edition2002,
+
+    /// <summary>Levels 1;1, 1;2, 2;1 and 2;2: Hebrew from the 1988 table, Greek from ISO 8859-7:1987.</summary>
+    Earlier,
+}
+
+/// <summary>
 /// Low-level IFC STEP physical file writer (ISO 10303-21).
 /// Manages entity IDs, argument formatting, Unicode character escaping, and file structure.
 /// </summary>
@@ -187,11 +202,11 @@ public sealed class StepWriter
     /// </summary>
     public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false);
 
-    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content, bool legacyIso8859) =>
-        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true, legacyIso8859) is not null;
+    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content, Iso8859Revision revision) =>
+        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true, revision) is not null;
 
     // The reader tolerates malformed escapes for inspection; preserving a typed literal verbatim does not.
-    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, bool legacyIso8859 = false)
+    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, Iso8859Revision revision = Iso8859Revision.Current)
     {
         if (escaped.IsEmpty) return string.Empty;
 
@@ -234,7 +249,7 @@ public sealed class StepWriter
                 else if (suffix.StartsWith("\\S\\", StringComparison.Ordinal) && suffix.Length >= 4
                     && suffix[3] is >= ' ' and <= '~')
                 {
-                    if (Iso8859Character(page, (byte)(suffix[3] + 128), legacyIso8859) is char shifted) sb.Append(shifted);
+                    if (Iso8859Character(page, (byte)(suffix[3] + 128), revision) is char shifted) sb.Append(shifted);
                     else if (requireValidEscapes) return null;
                     else sb.Append(suffix[..4]);
                     i += 3;
@@ -290,21 +305,35 @@ public sealed class StepWriter
         [Encoding.Latin1, .. Enumerable.Range(28592, 8).Select(static id => CodePagesEncodingProvider.Instance.GetEncoding(id)!)];
 
     // The runtime's code pages follow the earlier editions of ISO 8859 parts 7 and 8, and give
-    // unassigned bytes private-use characters. Only apply the newer mappings for current STEP editions.
-    internal static char? Iso8859Character(char page, byte value, bool legacyIso8859)
+    // unassigned bytes private-use characters. Each revision selects its own mappings per page:
+    // the 1987 Greek table is corrected for A1 and A2 in every revision, the 1999 Hebrew table applies
+    // from 3;1, and only 4;1 adds the newer Greek bytes.
+    internal static char? Iso8859Character(char page, byte value, Iso8859Revision revision)
     {
-        if (!legacyIso8859)
+        switch (page, value)
+        {
+            case ('G', 0xA1): return '\u2018';
+            case ('G', 0xA2): return '\u2019';
+        }
+        if (revision == Iso8859Revision.Current)
         {
             switch (page, value)
             {
-                case ('G', 0xA1): return '\u2018';
-                case ('G', 0xA2): return '\u2019';
                 case ('G', 0xA4): return '\u20AC';
                 case ('G', 0xA5): return '\u20AF';
                 case ('G', 0xAA): return '\u037A';
                 case ('H', 0xAF): return '\u00AF';
                 case ('H', 0xFD): return '\u200E';
                 case ('H', 0xFE): return '\u200F';
+            }
+        }
+        else if (revision == Iso8859Revision.Edition2002 && page == 'H')
+        {
+            switch (value)
+            {
+                case 0xAF: return '\u00AF';
+                case 0xFD: return '\u200E';
+                case 0xFE: return '\u200F';
             }
         }
         Span<char> decoded = stackalloc char[1];

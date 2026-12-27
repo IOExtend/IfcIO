@@ -122,6 +122,21 @@ public class StepReaderTests
         Assert.Equal(expected, file.FileName);
     }
 
+    [Theory]
+    [InlineData("'2;1' \\N\\", "2;1", "\u203E")]
+    [InlineData("\\F\\'2;1'", "2;1", "\u203E")]
+    [InlineData("'3;1'\\N\\", "3;1", "\u00AF")]
+    [InlineData("'4;1'", "4;1", "\u00AF")]
+    public void Read_IgnoresPrintDirectivesAroundTheImplementationLevel(string levelArgument, string level, string expected)
+    {
+        string name = @"\PH\\S\/";
+        using var reader = new StringReader("HEADER; FILE_DESCRIPTION(('" + name + "')," + levelArgument + "); FILE_NAME('" + name + "', '', (), (), '', '', ''); ENDSEC;");
+        var file = StepReader.Read(reader);
+        Assert.Equal(level, file.ImplementationLevel);
+        Assert.Equal(expected, file.Description);
+        Assert.Equal(expected, file.FileName);
+    }
+
     [Fact]
     public void Read_IgnoresRawControlCharactersAsLineBreaks()
     {

@@ -192,11 +192,13 @@ public class BcfSchemaValidationTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public void OpenAndSave_PreserveAnUnclaimedLegacySnapshot(bool keepSecondReference, bool leaveBrokenReference)
+    [InlineData(false, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(true, false, null)]
+    [InlineData(true, false, "viewpoint.bcfv")]
+    [InlineData(true, false, "primary.bcfv")]
+    public void OpenAndSave_PreserveAnUnclaimedLegacySnapshot(bool keepSecondReference, bool leaveBrokenReference, string? movePrimaryCameraToEnd)
     {
         var topic = Topic(true, false, false, false, true);
         using var stream = new MemoryStream();
@@ -212,9 +214,28 @@ public class BcfSchemaValidationTests
             if (leaveBrokenReference) references[0].Element("Snapshot")!.Value = "missing.png";
             else references[0].Element("Snapshot")!.Remove();
             if (!keepSecondReference) references[1].Element("Snapshot")!.Remove();
+            if (movePrimaryCameraToEnd is not null)
+            {
+                string cameraName = $"{topic.TopicGuid:D}/viewpoint.bcfv";
+                var camera = zip.GetEntry(cameraName)!;
+                XDocument cameraXml;
+                using (var member = camera.Open()) cameraXml = XDocument.Load(member);
+                camera.Delete();
+                references[0].Element("Viewpoint")!.Value = movePrimaryCameraToEnd;
+                using var replacement = zip.CreateEntry($"{topic.TopicGuid:D}/{movePrimaryCameraToEnd}").Open();
+                cameraXml.Save(replacement);
+            }
             entry.Delete();
             using var updated = zip.CreateEntry(markupName).Open();
             markup.Save(updated);
+        }
+        stream.Position = 0;
+
+        if (movePrimaryCameraToEnd is not null)
+        {
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            Assert.Equal(movePrimaryCameraToEnd, zip.Entries.Last(e => e.Name.EndsWith(".bcfv", StringComparison.Ordinal)).Name);
+            Assert.Empty(Validate(zip));
         }
         stream.Position = 0;
 
@@ -227,7 +248,45 @@ public class BcfSchemaValidationTests
 
         using var saved = new MemoryStream();
         reopened.Save(saved);
-        AssertSnapshotLinks(saved, topic);
+        AssertSnapshotLinks(saved, loaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenAndSave_KeepReadableTopicWhenALinkedSnapshotIsCorrupt(bool corruptSnapshot)
+    {
+        var topic = Topic(true, false, false, true, true);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        var first = topic.Viewpoints[0];
+        var second = topic.Viewpoints[1];
+        if (corruptSnapshot)
+        {
+            // The member name first appears in its local header. Break only the DEFLATE payload.
+            var data = stream.GetBuffer().AsSpan(0, (int)stream.Length);
+            var name = Encoding.UTF8.GetBytes($"{topic.TopicGuid:D}/snapshot_{second.ViewpointGuid:D}.png");
+            int nameOffset = data.IndexOf(name);
+            Assert.True(nameOffset >= 30);
+            Assert.True(data.Slice(nameOffset - 30, 4).SequenceEqual("PK\u0003\u0004"u8));
+            Assert.Equal(8, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 22)..]));
+            int extraLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 2)..]);
+            data[nameOffset + name.Length + extraLength] = 0x07; // Reserved DEFLATE block type.
+        }
+        stream.Position = 0;
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        Assert.Equal(topic.TopicGuid, loaded.TopicGuid);
+        Assert.Equal(topic.Comments.Select(c => c.Comment), loaded.Comments.Select(c => c.Comment));
+        Assert.Equal(2, loaded.Viewpoints.Count);
+        Assert.Equal(first.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == first.ViewpointGuid).SnapshotData);
+        var secondRead = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == second.ViewpointGuid);
+        Assert.Equal(second.CameraPosition, secondRead.CameraPosition);
+        Assert.Equal(corruptSnapshot ? null : second.SnapshotData, secondRead.SnapshotData);
+        if (corruptSnapshot) Assert.Null(secondRead.SnapshotFileName);
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        AssertSnapshotLinks(saved, loaded);
     }
 
     [Theory]

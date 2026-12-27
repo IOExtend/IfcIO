@@ -20,6 +20,7 @@ public sealed partial class IfcModel
                 GlobalId = entity.GetString(0) ?? IfcGuid.NewGuid(),
                 StartTime = ReadScheduleDate(entity, startIndex),
                 FinishTime = ReadScheduleDate(entity, startIndex + 1),
+                TotalFloat = entity.Arguments.Count == 12 || entity.GetString(10) is not { } totalFloat ? null : IfcLagTime.ReadFixedDuration(totalFloat),
             };
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
@@ -195,7 +196,11 @@ public sealed partial class IfcModel
         entity.Type.Equals("IFCCOSTVALUE", StringComparison.OrdinalIgnoreCase);
 
     private static string ScheduleDate(DateTime? date) =>
-        date.HasValue ? StepWriter.Str(date.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)) : "$";
+        date.HasValue ? StepWriter.Str(Ifc4DateTime(date.Value)) : "$";
+
+    // A user-defined schedule names its type in ObjectType, as IFC4 requires
+    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostScheduleType type) =>
+        Ifc4CostScheduleType(type) == ".USERDEFINED." ? StepWriter.Str(type.ToString().ToUpperInvariant()) : "$";
 
     // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
     private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch

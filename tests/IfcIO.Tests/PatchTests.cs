@@ -339,7 +339,7 @@ public class PatchTests
         // The extrusion stays parametric, in millimetres
         var solid = Assert.IsType<IfcRectangleProfileDef>(copy.Solid!.Profile);
         Assert.Equal((1000, 2000, 3000), (solid.XDim, solid.YDim, copy.Solid.Depth), new ToleranceComparer(1e-6));
-        Assert.Null(copy.Mesh);
+        Assert.Equal(unit != IfcLengthUnit.Millimetre, copy.Mesh is not null);
     }
 
     // Extrusions and revolutions are converted as parametric bodies and stay so when the merged model is saved
@@ -368,6 +368,11 @@ public class PatchTests
         var circle = Assert.IsType<IfcCircleProfileDef>(cylinder.Solid!.Profile);
         Assert.Equal((500, 2000), (circle.Radius, cylinder.Solid.Depth), new ToleranceComparer(1e-9));
         Assert.Equal(new IfcVector3(4000, 5000, 6000), cylinder.Solid.Position);
+        // Authored cylinders had no source mesh; merge used 64 segments to retain volume.
+        // An opened cylinder instead keeps its existing (16-segment) mesh, converted to millimetres.
+        double exactVolume = Math.PI * 500 * 500 * 2000;
+        double volume = GeometryItemFile.SignedVolume(cylinder.GetEffectiveMesh()!);
+        Assert.InRange(volume / exactVolume, withMeshes ? 0.974 : 0.998, withMeshes ? 0.975 : 1.0);
         var ring = Assert.Single(merged.AllElements, e => e.Name == "Ring").RevolvedSolid!;
         Assert.Equal(Math.PI, ring.Angle);
         Assert.Equal(new IfcVector3(1000, 0, 0), ((IfcRectangleProfileDef)ring.Profile).Position);
@@ -379,10 +384,9 @@ public class PatchTests
         foreach (var name in new[] { "Cylinder", "Ring", "Beam" })
         {
             var copy = Assert.Single(merged.AllElements, e => e.Name == name);
-            // The converted mesh of an opened element matches its converted body
-            Assert.Equal(withMeshes, copy.Mesh is not null);
             var body = copy.Solid?.ToMesh() ?? copy.RevolvedSolid!.ToMesh();
-            if (copy.Mesh is { } mesh) AssertSameBounds(body, mesh, name);
+            // An opened element's mesh uses the same resolution as the reopened parametric body.
+            if (withMeshes) AssertSameBounds(body, copy.GetEffectiveMesh()!, name);
             var element = Assert.Single(reopened.AllElements, e => e.Name == name);
             Assert.True(element.Solid is not null || element.RevolvedSolid is not null, name);
             AssertSameBounds(body, element.Solid?.ToMesh() ?? element.RevolvedSolid!.ToMesh(), name);

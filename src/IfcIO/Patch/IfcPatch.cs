@@ -241,6 +241,7 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved. A Boolean
     /// result, or a revolution whose axis contact changes on conversion, is converted as its triangulated mesh.
+    /// Mesh consumers keep the converted source mesh, or a 64-segment tessellation for authored curved bodies.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -417,14 +418,16 @@ public static class IfcPatch
         clone.BooleanResult = null;
         bool lost = source.BooleanResult is not null || (source.Solid is not null && clone.Solid is null) ||
             (source.RevolvedSolid is not null && clone.RevolvedSolid is null);
-        // A body that cannot be scaled as such is kept as its mesh. Curved profiles and revolutions are triangulated
-        // finer than for display, so that areas and volumes stay close.
-        if (lost && clone.Mesh is null &&
+        // Keep the old mesh resolution for authored sweeps even when the analytic body is retained for STEP.
+        if (clone.Mesh is null &&
             (source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64)) is { } body)
         {
             clone.Mesh = ScaledMesh(body, newId, scale);
-            clone.Solid = null;
-            clone.RevolvedSolid = null;
+            if (lost)
+            {
+                clone.Solid = null;
+                clone.RevolvedSolid = null;
+            }
         }
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;

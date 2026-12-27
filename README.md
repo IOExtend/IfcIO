@@ -151,7 +151,8 @@ schedule default. IFC4 has no schedule currency field: IfcIO uses the project mo
 stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Set `UnitRateCurrency` explicitly before
 saving an IFC4 cost item with a rate that is shared by schedules with different currencies.
 
-IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
+IFC4 task times retain their working or elapsed duration type. Saving rejects invalid explicit duration strings;
+a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.

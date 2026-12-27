@@ -1127,12 +1127,15 @@ public sealed partial class IfcModel
                     Model.Sequence.IfcTaskType.UserDefined => StepWriter.Str(task.Ifc4ObjectType ?? "USERDEFINED"),
                     _ => "$",
                 };
-                string? explicitDuration = task.Time?.ScheduleDuration;
-                TimeSpan? fixedDuration = Schema != IfcSchema.Ifc4 ? task.Time?.Duration
-                    : explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
-                    : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
+                string? explicitDuration = Schema == IfcSchema.Ifc4 ? task.Time?.ScheduleDuration : null;
+                if (explicitDuration is not null && !Model.Sequence.IfcLagTime.IsValidDuration(explicitDuration))
+                    throw new InvalidOperationException($"Task '{task.Name}' has an invalid ScheduleDuration. Expected an IFC duration, such as PT2H or P1M.");
+                TimeSpan? fixedDuration = task.Time?.Duration;
+                if (Schema == IfcSchema.Ifc4 && explicitDuration is null)
+                    fixedDuration ??= Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
                 // A task whose time gives no duration keeps the milestone flag it was read with
-                bool isMilestone = fixedDuration is null && task.Ifc4IsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
+                bool isMilestone = explicitDuration is not null ? Model.Sequence.IfcLagTime.IsZeroDuration(explicitDuration)
+                    : fixedDuration is null ? task.Ifc4IsMilestone ?? false : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;

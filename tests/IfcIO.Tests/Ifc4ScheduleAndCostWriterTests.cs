@@ -1085,6 +1085,38 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("tomorrow")]
+    [InlineData("P1DT")]
+    [InlineData("PT")]
+    [InlineData(" PT2H ")]
+    public void Save_RejectsInvalidIfcTaskDuration(string duration)
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        model.AddWorkSchedule("Works").AddTask("Build").Time = new IfcTaskTime { ScheduleDuration = duration };
+        Assert.Contains("Build", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("PT0.00000001S", false)]
+    [InlineData("PT0S", true)]
+    [InlineData("-P0Y0M0DT0H0M0.000000000S", true)]
+    [InlineData("P1000000000000000000000Y", false)]
+    public void SaveOpenSave_DeterminesMilestoneFromTheExactDuration(string duration, bool milestone)
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        model.AddWorkSchedule("Works").AddTask("Build").Time = new IfcTaskTime { ScheduleDuration = duration };
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string text = model.ToStepString();
+            var step = Step(text);
+            Assert.Equal(milestone, Assert.Single(step.OfType("IFCTASK")).GetBool(9));
+            Assert.Equal(duration, Assert.Single(step.OfType("IFCTASKTIME")).GetString(4));
+            model = Open(text);
+            Assert.Equal(milestone, Assert.Single(Assert.Single(model.WorkSchedules).RootTasks).Time!.IsMilestone);
+        }
+    }
+
+    [Theory]
     [InlineData("'Owner must elect it'", "Owner must elect it")]
     [InlineData("$", null)]
     public void SaveOpenSave_KeepsAConditionOnAnAppliedRate(string token, string? condition)

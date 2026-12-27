@@ -306,7 +306,7 @@ public sealed partial class IfcModel
             if (!units.TryGetValue(unit.Id, out var source))
             {
                 if (ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } factor) return null;
-                units.Add(unit.Id, source = (CaptureCostUnit(step, unit, type), factor));
+                units.Add(unit.Id, source = (CaptureCostUnit(step, ReadUnitRecord(unit)!, type), factor));
             }
             if (sum.Add(exact.Multiply(source.Factor)) is not { } next) return null;
             sum = next;
@@ -317,14 +317,14 @@ public sealed partial class IfcModel
         return new(rawTotal, sum, rows);
     }
 
-    // ReadPropertyUnitFactor has checked the type, dimensions, measure and the bounded conversion chain.
+    // Follow the same separator-normalized records as ReadPropertyUnitFactor, which checked the whole chain.
     private static SourceCostUnit CaptureCostUnit(StepFile step, StepEntity unit, string type)
     {
         if (unit.Type == "IFCSIUNIT") return new(unit.Type, string.Join(",", unit.Arguments));
-        var measure = step.Find(unit.GetRef(3))!;
+        var dimensions = ReadUnitRecord(step.Find(unit.GetRef(0)))!;
+        var measure = ReadUnitRecord(step.Find(unit.GetRef(3)))!;
         return new("IFCCONVERSIONBASEDUNIT", $"{type},{StepWriter.Str(unit.GetString(2))}",
-            string.Join(",", step.Find(unit.GetRef(0))!.Arguments), measure.GetRaw(0),
-            CaptureCostUnit(step, step.Find(measure.GetRef(1))!, type));
+            dimensions.RawArgs, measure.GetRaw(0), CaptureCostUnit(step, ReadUnitRecord(step.Find(measure.GetRef(1)))!, type));
     }
 
     private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed)

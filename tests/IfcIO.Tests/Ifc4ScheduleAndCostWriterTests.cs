@@ -1379,16 +1379,17 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("$", 0.0)]
-    [InlineData("(#23)", 100.0)]
-    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected)
+    [InlineData("$", 0.0, "")]
+    [InlineData("(#23)", 100.0, "")]
+    [InlineData("(#23)", 100.0, @"\N\")]
+    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected, string separator)
     {
         var model = Open(File($"""
             #2=IFCUNITASSIGNMENT((#3));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
             #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
             #5=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-308),#3);
-            #6=IFCCONVERSIONBASEDUNIT(#4,.LENGTHUNIT.,'Tiny unit',#5);
+            #6=IFCCONVERSIONBASEDUNIT(#4{separator},.LENGTHUNIT.,'Tiny unit',#5);
             #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,{values},(#25));
             #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#24,$,$,$,$,$,$);
             #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-20),#6);
@@ -1404,6 +1405,7 @@ public class Ifc4ScheduleAndCostWriterTests
             Assert.Equal("1.E-20", quantity.GetRaw(3));
             var unit = step.Find(quantity.GetRef(2))!;
             Assert.Equal(("IFCCONVERSIONBASEDUNIT", "Tiny unit"), (unit.Type, unit.GetString(2)));
+            Assert.Equal("1,0,0,0,0,0,0", step.Find(unit.GetRef(0))!.RawArgs);
             var factor = step.Find(unit.GetRef(3))!;
             Assert.Equal("IFCLENGTHMEASURE(1.E-308)", factor.GetRaw(0));
             Assert.Equal(".METRE.", step.Find(factor.GetRef(1))?.GetRaw(3));

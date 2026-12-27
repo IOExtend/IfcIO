@@ -3482,6 +3482,7 @@ public sealed partial class IfcModel
             if (deferredSeams.Length != 0 && !removedSeams)
                 return RejectGeometryItem(ctx, itemEnt, "the tapered revolution operand seam collapsed or could not be separated from the Boolean result after placement");
             var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
+            var referenceWinding = placedBoolean.Indices;
             // Boolean tessellation can introduce tiny edges at cut/facet intersections.
             // Their relative roundoff at site coordinates is not evidence of a lost solid.
             bool localSolid = rebase is not null && SweepSurvivesPlacement(booleanMesh, null);
@@ -3495,6 +3496,9 @@ public sealed partial class IfcModel
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
                 placedBoolean = repaired;
             }
+            if (removedSeams && booleanMesh.TriangleCount > 0 &&
+                !BooleanPlacementPreservesVolume(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
+                return RejectGeometryItem(ctx, itemEnt, "the Boolean result changed volume materially after placement");
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree.

@@ -299,10 +299,7 @@ public sealed partial class IfcModel
         if (!SweepSurvivesPlacement(repaired, null) ||
             IfcMeshTopology.GetParts(points.Count, triangles).Any(part => !part.Closed)) return null;
 
-        double expected = Volume(local.Indices, i => placement.ApplyVector(local.Vertices[i] - local.Vertices[0]));
-        double actual = Volume(triangles, i => points[i] - points[0]);
-        return double.IsFinite(expected) && expected != 0 && double.IsFinite(actual) &&
-            Math.Abs(actual - expected) <= Math.Abs(expected) * 1e-8 ? repaired : null;
+        return repaired;
 
         (int A, int B, int C) Face(int i) => (triangles[i], triangles[i + 1], triangles[i + 2]);
         IfcVector3 Normal(int a, int b, int c) => IfcVector3.Cross(points[b] - points[a], points[c] - points[a]);
@@ -320,12 +317,31 @@ public sealed partial class IfcModel
             triangles[i + 1] = b;
             triangles[i + 2] = c;
         }
+    }
+
+    // Compare in the same oriented frame, without the large translated origin.
+    // ApplyTo flips reflected triangle winding. The pre-repair placed indices
+    // retain that orientation even if a sliver repair changes the triangulation.
+    private static bool BooleanPlacementPreservesVolume(IfcMesh local, IfcMesh placed,
+        IReadOnlyList<int> referenceWinding, IfcTransform placement)
+    {
+        double expected = Volume(referenceWinding, i => placement.ApplyVector(local.Vertices[i] - local.Vertices[0]));
+        double actual = Volume(placed.Indices, i => placed.Vertices[i] - placed.Vertices[0]);
+        return double.IsFinite(expected) && expected != 0 && double.IsFinite(actual) &&
+            Math.Abs(actual - expected) <= Math.Abs(expected) * 1e-8;
+
         static double Volume(IReadOnlyList<int> indices, Func<int, IfcVector3> relative)
         {
-            double volume = 0;
+            double volume = 0, error = 0;
             for (int i = 0; i < indices.Count; i += 3)
-                volume += IfcVector3.Dot(relative(indices[i]),
+            {
+                double term = IfcVector3.Dot(relative(indices[i]),
                     IfcVector3.Cross(relative(indices[i + 1]), relative(indices[i + 2])));
+                double y = term - error;
+                double sum = volume + y;
+                error = (sum - volume) - y;
+                volume = sum;
+            }
             return volume;
         }
     }

@@ -64,13 +64,21 @@ public static class BcfZipExporter
         {
             string topicFolder = topic.TopicGuid.ToString("D");
 
-            // Name the snapshots first, so that the markup refers to the files the archive holds
+            // Keep member names and payload references local to this export.
+            var viewpoints = new ViewpointMembers[topic.Viewpoints.Count];
+            bool hasSnapshot = false;
             for (int vIdx = 0; vIdx < topic.Viewpoints.Count; vIdx++)
             {
                 var vp = topic.Viewpoints[vIdx];
-                vp.SnapshotFileName = vp.SnapshotData is { Length: > 0 }
-                    ? vIdx == 0 ? "snapshot.png" : $"snapshot_{vp.ViewpointGuid:D}.png"
-                    : null;
+                string viewpointName = vIdx == 0 ? "viewpoint.bcfv" : $"viewpoint_{vp.ViewpointGuid:D}.bcfv";
+                var snapshot = vp.SnapshotData;
+                string? snapshotName = null;
+                if (snapshot is { Length: > 0 })
+                {
+                    snapshotName = hasSnapshot ? $"snapshot_{vp.ViewpointGuid:D}.png" : "snapshot.png";
+                    hasSnapshot = true;
+                }
+                viewpoints[vIdx] = new(vp, viewpointName, snapshotName, snapshot);
             }
 
             // Write markup.bcf
@@ -78,27 +86,25 @@ public static class BcfZipExporter
             using (var s = markupEntry.Open())
             using (var xml = XmlWriter.Create(s, XmlSettings))
             {
-                WriteMarkupXml(xml, topic, projectName);
+                WriteMarkupXml(xml, topic, projectName, viewpoints);
             }
 
             // Write viewpoint files
-            for (int vIdx = 0; vIdx < topic.Viewpoints.Count; vIdx++)
+            foreach (var members in viewpoints)
             {
-                var vp = topic.Viewpoints[vIdx];
-                string vpFileName = vIdx == 0 ? "viewpoint.bcfv" : $"viewpoint_{vp.ViewpointGuid:D}.bcfv";
-                var vpEntry = archive.CreateEntry($"{topicFolder}/{vpFileName}", CompressionLevel.Optimal);
+                var vpEntry = archive.CreateEntry($"{topicFolder}/{members.ViewpointName}", CompressionLevel.Optimal);
                 using (var s = vpEntry.Open())
                 using (var xml = XmlWriter.Create(s, XmlSettings))
                 {
-                    WriteViewpointXml(xml, vp);
+                    WriteViewpointXml(xml, members.Viewpoint);
                 }
 
                 // Write snapshot if provided
-                if (vp.SnapshotData is not null && vp.SnapshotData.Length > 0)
+                if (members.SnapshotName is { } name && members.SnapshotData is { } data)
                 {
-                    var snapEntry = archive.CreateEntry($"{topicFolder}/{vp.SnapshotFileName}", CompressionLevel.Optimal);
+                    var snapEntry = archive.CreateEntry($"{topicFolder}/{name}", CompressionLevel.Optimal);
                     using var snapStream = snapEntry.Open();
-                    snapStream.Write(vp.SnapshotData);
+                    snapStream.Write(data);
                 }
             }
         }
@@ -225,7 +231,10 @@ public static class BcfZipExporter
         return result;
     }
 
-    private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName)
+    private readonly record struct ViewpointMembers(BcfViewpoint Viewpoint, string ViewpointName,
+        string? SnapshotName, byte[]? SnapshotData);
+
+    private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName, ViewpointMembers[] viewpoints)
     {
         xml.WriteStartDocument();
         // The BCF 2.1 schemas declare their elements in no namespace
@@ -276,16 +285,14 @@ public static class BcfZipExporter
         }
 
         // Viewpoints follow the comments in Markup, outside Topic
-        for (int i = 0; i < topic.Viewpoints.Count; i++)
+        foreach (var members in viewpoints)
         {
-            var vp = topic.Viewpoints[i];
-            string vpFileName = i == 0 ? "viewpoint.bcfv" : $"viewpoint_{vp.ViewpointGuid:D}.bcfv";
             xml.WriteStartElement("Viewpoints");
-            xml.WriteAttributeString("Guid", vp.ViewpointGuid.ToString("D"));
-            xml.WriteElementString("Viewpoint", vpFileName);
-            if (!string.IsNullOrEmpty(vp.SnapshotFileName))
+            xml.WriteAttributeString("Guid", members.Viewpoint.ViewpointGuid.ToString("D"));
+            xml.WriteElementString("Viewpoint", members.ViewpointName);
+            if (members.SnapshotName is { } name)
             {
-                xml.WriteElementString("Snapshot", vp.SnapshotFileName);
+                xml.WriteElementString("Snapshot", name);
             }
             xml.WriteEndElement();
         }

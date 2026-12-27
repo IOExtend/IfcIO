@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Schema;
@@ -77,7 +78,7 @@ public class BcfSchemaValidationTests
             }
             if (snapshots)
             {
-                viewpoint.SnapshotData = [0x89, 0x50, 0x4E, 0x47];
+                viewpoint.SnapshotData = [0x89, 0x50, 0x4E, 0x47, (byte)i];
                 viewpoint.SnapshotFileName = "chosen-by-caller.png";
             }
             topic.Viewpoints.Add(viewpoint);
@@ -131,8 +132,90 @@ public class BcfSchemaValidationTests
         Assert.Equal(["2O2Fr$t4X7Zf8NOew3FLOJ"], first.VisibleElementGuids);
         Assert.Equal(new IfcVector3(10, 5, 3), first.CameraPosition);
         Assert.Equal(50, first.FieldOfView);
-        Assert.Equal("snapshot.png", topic.Viewpoints[0].SnapshotFileName);
-        Assert.Equal([0x89, 0x50, 0x4E, 0x47], read.Viewpoints[0].SnapshotData);
+        Assert.Equal("snapshot.png", first.SnapshotFileName);
         Assert.Equal(2, read.Comments.Count);
+    }
+
+    [Fact]
+    public void Write_KeepsSnapshotLinksWhenAnOverlappingWriteReordersTheSameViews()
+    {
+        var topic = Topic(true, false, false, false, true);
+        var reversed = new BcfTopic("Reversed");
+        reversed.Viewpoints.AddRange(topic.Viewpoints.AsEnumerable().Reverse());
+        using var other = new MemoryStream();
+        using var stream = new OnMemberWriteStream($"{topic.TopicGuid:D}/viewpoint.bcfv",
+            () => BcfZipExporter.Write(other, [reversed]));
+
+        BcfZipExporter.Write(stream, [topic]);
+
+        Assert.True(stream.Triggered);
+        AssertSnapshotLinks(stream, topic);
+        AssertSnapshotLinks(other, reversed);
+        Assert.All(topic.Viewpoints, v => Assert.Equal("chosen-by-caller.png", v.SnapshotFileName));
+    }
+
+    [Fact]
+    public void Write_UsesCompatibilityNameForFirstNonemptySnapshot()
+    {
+        var topic = Topic(true, false, false, false, true);
+        topic.Viewpoints[0].SnapshotData = [];
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+
+        AssertSnapshotLinks(stream, topic);
+    }
+
+    private static void AssertSnapshotLinks(Stream stream, BcfTopic topic)
+    {
+        stream.Position = 0;
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+        string folder = topic.TopicGuid.ToString("D");
+        using var markup = zip.GetEntry($"{folder}/markup.bcf")!.Open();
+        var references = XDocument.Load(markup).Root!.Elements("Viewpoints")
+            .ToDictionary(v => Guid.Parse(v.Attribute("Guid")!.Value));
+        bool firstImage = true;
+        foreach (var view in topic.Viewpoints)
+        {
+            string? name = (string?)references[view.ViewpointGuid].Element("Snapshot");
+            if (view.SnapshotData is not { Length: > 0 } expected)
+            {
+                Assert.Null(name);
+                continue;
+            }
+            Assert.Equal(firstImage ? "snapshot.png" : $"snapshot_{view.ViewpointGuid:D}.png", name);
+            firstImage = false;
+            var entry = zip.GetEntry($"{folder}/{name}");
+            Assert.NotNull(entry);
+            using var payload = entry.Open();
+            using var bytes = new MemoryStream();
+            payload.CopyTo(bytes);
+            Assert.Equal(expected, bytes.ToArray());
+        }
+    }
+
+    // Run the second save after the first has written markup but before it writes any snapshot.
+    private sealed class OnMemberWriteStream(string member, Action callback) : MemoryStream
+    {
+        private readonly byte[] _name = Encoding.UTF8.GetBytes(member);
+        public bool Triggered { get; private set; }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Trigger(buffer.AsSpan(offset, count));
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Trigger(buffer);
+            base.Write(buffer);
+        }
+
+        private void Trigger(ReadOnlySpan<byte> buffer)
+        {
+            if (Triggered || !buffer.SequenceEqual(_name)) return;
+            Triggered = true;
+            callback();
+        }
     }
 }

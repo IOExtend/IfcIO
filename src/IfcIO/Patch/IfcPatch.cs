@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Query;
@@ -163,6 +164,7 @@ public static class IfcPatch
     /// <summary>
     /// Extracts a subset of elements matching an <see cref="IfcSelector"/> query string into a new, self-contained IFC model.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, string query, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -176,6 +178,7 @@ public static class IfcPatch
     /// Extracts a subset of elements matching a predicate function into a new, self-contained IFC model.
     /// Preserves spatial storeys, project units, materials, and property sets of extracted elements.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, Func<IfcElement, bool> predicate, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -202,6 +205,8 @@ public static class IfcPatch
         target.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -216,13 +221,14 @@ public static class IfcPatch
 
             foreach (var elem in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++);
+                var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         return target;
     }
 
@@ -235,6 +241,9 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Their parametric bodies (extrusions,
     /// revolutions and Boolean results) are converted as triangulated meshes, as when a file in a length unit that IfcIO
     /// cannot keep is opened; curved extrusions and revolutions are triangulated with 64 segments around a full turn.
+    /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
+    /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -274,6 +283,8 @@ public static class IfcPatch
         merged.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
 
         foreach (var model in modelList)
         {
@@ -300,27 +311,42 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++, scale);
+                    var clone = CloneElement(elem, nextId++, globalIds, replacements, scale);
                     merged.AddElement(clone, targetStorey);
                 }
             }
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, double scale = 1)
+    private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements,
+        double scale = 1)
     {
-        if (scale != 1) return ScaledClone(source, newId, scale);
+        // All retained element IDs have been reserved before generating any replacements.
+        foreach (var element in replacements)
+        {
+            string id;
+            do { id = IfcGuid.NewGuid(); }
+            while (!globalIds.Add(id));
+            element.GlobalId = id;
+        }
+    }
+
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
+        double scale = 1)
+    {
+        if (scale != 1) return ScaledClone(source, newId, globalIds, replacements, scale);
 
         var clone = new IfcElement
         {
             Id = newId,
             Name = source.Name,
             IfcType = source.IfcType,
-            GlobalId = source.GlobalId ?? Guid.NewGuid().ToString("N")[..22],
+            GlobalId = source.GlobalId,
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
@@ -335,6 +361,9 @@ public static class IfcPatch
             BooleanResult = source.BooleanResult,
             HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
         };
+
+        if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
+            replacements.Add(clone);
 
         foreach (var pset in source.PropertySets)
         {
@@ -378,9 +407,9 @@ public static class IfcPatch
 
     // A clone with its lengths multiplied by the scale: the body as its mesh, and length quantities; areas and volumes
     // are in square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, double scale)
+    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
     {
-        var clone = CloneElement(source, newId);
+        var clone = CloneElement(source, newId, globalIds, replacements);
         // Curved profiles and revolutions are triangulated finer than for display, so that areas and volumes stay close
         var body = source.Mesh ?? source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64);
         if (body is not null)

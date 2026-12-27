@@ -98,10 +98,13 @@ public sealed partial class IfcModel
                 string? kind = entity.GetRaw(statusIndex + 5)?.Trim('.').Replace("_", "");
                 if (Enum.TryParse(kind, ignoreCase: true, out IfcTaskType taskType) && Enum.IsDefined(taskType))
                     task.TaskType = taskType;
-                // A user-defined type named in ObjectType, as IfcIO writes a safety task
-                if (task.TaskType == IfcTaskType.UserDefined && entity.GetString(4) is { } objectType &&
-                    Array.Find(Enum.GetNames<IfcTaskType>(), name => name.Equals(objectType, StringComparison.OrdinalIgnoreCase)) is { } named)
-                    task.TaskType = Enum.Parse<IfcTaskType>(named);
+                // A user-defined type keeps its ObjectType label; SAFETY is the label IfcIO writes a safety task with
+                if (task.TaskType == IfcTaskType.UserDefined && entity.GetString(4) is { } objectType)
+                {
+                    if (objectType.Equals("SAFETY", StringComparison.OrdinalIgnoreCase)) task.TaskType = IfcTaskType.Safety;
+                    else task.Ifc4ObjectType = objectType;
+                }
+                task.Ifc4IsMilestone = entity.GetBool(statusIndex + 2);
             }
             tasks.Add(entity.Id, task);
         }
@@ -392,8 +395,12 @@ public sealed partial class IfcModel
     /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
     /// is, with a warning.</summary>
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
-        List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings)
+        List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings,
+        List<(int ItemId, Model.Cost.IfcCostValue Value)>? bareAmounts = null)
     {
+        // Without a project currency, an amount given without a unit is in its item's schedule currency, which is known
+        // only once the schedules are read
+        bool Bare(StepEntity value) => bareAmounts is not null && value.GetRef(2) is null;
         void NotImported(StepEntity value, string? problem) =>
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
 
@@ -412,7 +419,7 @@ public sealed partial class IfcModel
             if (hasOtherValues && legacyRates.Contains(value.Id))
             {
                 item.UnitRate = amount;
-                item.UnitRateCurrency = valueCurrency;
+                item.UnitRateCurrency = Bare(value) ? null : valueCurrency;
                 item.UnitBasis = value.GetString(1);
                 continue;
             }
@@ -510,7 +517,7 @@ public sealed partial class IfcModel
             if (singleRate && IsUnitRateValue(value) && (basis is null || keptBasis is not null || perQuantityUnit))
             {
                 item.UnitRate = rate;
-                item.UnitRateCurrency = valueCurrency;
+                item.UnitRateCurrency = Bare(value) ? null : valueCurrency;
                 quantityUsedForUnitRate = group is not null;
                 if (keptBasis is { } rateBasis)
                 {
@@ -522,6 +529,7 @@ public sealed partial class IfcModel
             else
             {
                 item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
+                if (Bare(value)) bareAmounts!.Add((itemId, item.CostValues[^1]));
                 if (group is null && keptBasis is { } kept)
                     (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
             }

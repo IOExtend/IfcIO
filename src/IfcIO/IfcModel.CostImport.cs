@@ -67,7 +67,10 @@ public sealed partial class IfcModel
             item.Ifc4DirectRollupQuantity = (direct, normalized);
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
-        if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity))
+        // A value limited to dates stays a value, which keeps them
+        static bool Dated(StepEntity value) => value.GetRaw(4) is not null || value.GetRaw(5) is not null;
+        if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity) &&
+            !Dated(values[0].Entity))
         {
             item.UnitRate = unitRate;
             item.Ifc4RateBilled = true;
@@ -76,7 +79,7 @@ public sealed partial class IfcModel
             return;
         }
         // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
-        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) &&
+        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Dated(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
@@ -89,6 +92,11 @@ public sealed partial class IfcModel
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
             if (basis is { } kept)
                 (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
+            // The model has no dates for a value, so the total counts it whenever it applies; the dates are kept for saving
+            (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate) = (value.GetString(4), value.GetString(5));
+            if (Dated(value))
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} applies only between dates, which the total does not take into account; the dates are kept for saving."));
         }
     }
 
@@ -105,6 +113,28 @@ public sealed partial class IfcModel
         foreach (var schedule in schedules.Where(s => s.ScheduleType == IfcCostScheduleType.ScheduleOfRates))
             foreach (var value in schedule.AllCostItems.SelectMany(item => item.CostValues).Where(v => v.Ifc4BasisQuantity is not null))
                 value.IsCatalogueRate = true;
+    }
+
+    // An amount of an earlier IfcIO export with no project currency is in its item's schedule currency; an item in
+    // schedules of different currencies, or in none, has no known currency for it, which is reported
+    private static void ResolveLegacyCostCurrencies(List<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items,
+        List<(int ItemId, IfcCostValue Value)> amounts, List<string> warnings)
+    {
+        if (amounts.Count == 0) return;
+        var currencies = new Dictionary<IfcCostItem, HashSet<string>>();
+        foreach (var schedule in schedules)
+            foreach (var item in schedule.AllCostItems)
+            {
+                if (!currencies.TryGetValue(item, out var set)) currencies.Add(item, set = new(StringComparer.OrdinalIgnoreCase));
+                set.Add(schedule.Currency);
+            }
+        foreach (var (itemId, value) in amounts)
+        {
+            if (currencies.TryGetValue(items[itemId], out var set) && set.Count == 1) value.Currency = set.First();
+            else
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{itemId}: an amount of {value.Amount} has no currency of its own, and the item is in {(set is null ? "no cost schedule" : "schedules of different currencies")}; it is read in {value.Currency}."));
+        }
     }
 
     private static void ReportMixedCostCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
@@ -140,7 +170,8 @@ public sealed partial class IfcModel
             unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } type)
             return null;
         if (type == ".USERDEFINED." && unit.Type == "IFCCONTEXTDEPENDENTUNIT" &&
-            basis.GetRaw(0)?.StartsWith("IFCCOUNTMEASURE(", StringComparison.OrdinalIgnoreCase) == true &&
+            basis.GetRaw(0) is { } measure && measure.IndexOf('(') is > 0 and var open &&
+            measure.AsSpan(0, open).Trim().Equals("IFCCOUNTMEASURE", StringComparison.OrdinalIgnoreCase) &&
             unit.GetString(2) is { Length: > 0 } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS" } dimensions &&
             dimensions.Arguments.Count == 7 && Enumerable.Range(0, 7).All(i => dimensions.GetInt(i) == 0))
             return (name, amount, true);
@@ -410,6 +441,7 @@ public sealed partial class IfcModel
                             foreach (var item in targets)
                             {
                                 item.UnitRate = rate;
+                                item.Ifc4RateInformational = true;
                                 item.UnitRateCurrency = currency;
                             }
                             break;

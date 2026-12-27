@@ -113,6 +113,7 @@ public sealed class IfcCostItem
     internal List<(string? Name, string? Description, string Category, string? ApplicableDate, string? FixedUntilDate, string? Condition)> Ifc4Rollups { get; } = [];
     internal string? Ifc4QuantityDescription { get; set; }
     internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
+    internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
     // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }

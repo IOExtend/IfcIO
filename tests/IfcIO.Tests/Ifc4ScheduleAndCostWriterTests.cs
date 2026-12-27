@@ -1339,6 +1339,97 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-323", "1.E-323", false, 100.0)]
+    [InlineData(".MILLI.", "$", "1.5E-323", "1.E-323", false, 0.15)]
+    [InlineData(".MILLI.", "$", "1.E-323", "1.E-323", true, 100.1)]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-323", "1.E-323", true, 100100.0)]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-320", "1.E-320", false, 100.0)]
+    [InlineData("$", "$", "1.E-323", "1.E-323", false, 100.0)]
+    [InlineData("$", "$", "1.E-326", "1.E-326", false, 100.0)]
+    public void SaveOpenSave_ExtendsAndKeepsTinyCostQuantities(
+        string prefix, string basisPrefix, string quantity, string basis, bool mixedUnits, double expected)
+    {
+        string extra = mixedUnits ? "#26=IFCQUANTITYLENGTH('Other length',$,#6,1.E-323,$);" : "";
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,{prefix},.METRE.);
+            #4=IFCMONETARYUNIT('USD');
+            #5=IFCSIUNIT(*,.LENGTHUNIT.,{basisPrefix},.METRE.);
+            #6=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,(#23),(#25{(mixedUnits ? ",#26" : "")}));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({basis}),#5);
+            #25=IFCQUANTITYLENGTH('Length',$,$,{quantity},$);
+            {extra}
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.InRange(item.TotalCost, expected * (1 - 1e-14), expected * (1 + 1e-14));
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantities = step.OfType("IFCQUANTITYLENGTH").ToArray();
+            Assert.Equal(mixedUnits ? 2 : 1, quantities.Length);
+            var retained = Assert.Single(quantities, q => q.GetString(0) == "Length");
+            Assert.Equal(quantity, retained.GetRaw(3));
+            Assert.Equal(prefix == "$" ? null : prefix, step.Find(retained.GetRef(2))?.GetRaw(2));
+            model = Open(text);
+        }
+    }
+
+    [Theory]
+    [InlineData("$", 0.0)]
+    [InlineData("(#23)", 100.0)]
+    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-308),#3);
+            #6=IFCCONVERSIONBASEDUNIT(#4,.LENGTHUNIT.,'Tiny unit',#5);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,{values},(#25));
+            #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#24,$,$,$,$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-20),#6);
+            #25=IFCQUANTITYLENGTH('Length',$,#6,1.E-20,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Assert.Equal(expected, Assert.Single(model.CostSchedules).GetTotalCost());
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantity = Assert.Single(step.OfType("IFCQUANTITYLENGTH"));
+            Assert.Equal("1.E-20", quantity.GetRaw(3));
+            var unit = step.Find(quantity.GetRef(2))!;
+            Assert.Equal(("IFCCONVERSIONBASEDUNIT", "Tiny unit"), (unit.Type, unit.GetString(2)));
+            var factor = step.Find(unit.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(1.E-308)", factor.GetRaw(0));
+            Assert.Equal(".METRE.", step.Find(factor.GetRef(1))?.GetRaw(3));
+            model = Open(text);
+        }
+    }
+
+    [Fact]
+    public void Save_RefusesAnUnrepresentableLocalPriceOnATinyRollupQuantity()
+    {
+        var model = Open(File("""
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23,#24),(#27));
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+            #24=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#26,$,$,$,$,$,$);
+            #25=IFCCOSTITEM('0000000000000000000025',$,'Child',$,$,$,$,$,$);
+            #26=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-323),#3);
+            #27=IFCQUANTITYLENGTH('Length',$,#3,1.E-323,$);
+            #28=IFCRELNESTS('0000000000000000000028',$,$,$,#21,(#25));
+            """));
+        Assert.Equal(100, Assert.Single(model.CostSchedules).GetTotalCost());
+        Assert.Contains("per original summary quantity", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("IFCMASSMEASURE(2.)", "*,.MASSUNIT.,.KILO.,.GRAM.", "kg")]
     [InlineData("IFCTIMEMEASURE(3600.)", "*,.TIMEUNIT.,$,.SECOND.", "s")]
     public void SaveAndOpen_KeepABasisOfMassOrTime(string measure, string unit, string label)

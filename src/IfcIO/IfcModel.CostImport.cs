@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Model.Cost;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
@@ -215,11 +216,22 @@ public sealed partial class IfcModel
     }
 
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
-        int? CommonUnit, double RawTotal, bool HasUnit);
+        int? CommonUnit, double RawTotal, bool HasUnit, SourceCostQuantities? Source);
+
+    internal sealed record SourceCostQuantities(double RawTotal, PropertyDecimal Canonical, SourceCostQuantity[] Rows);
+    internal sealed record SourceCostQuantity(string Kind, string Name, string? Description, string? Formula,
+        string Amount, SourceCostUnit Unit);
+    internal sealed record SourceCostUnit(string Type, string Arguments, string? Dimensions = null,
+        string? Measure = null, SourceCostUnit? BaseUnit = null);
 
     private static void ReadUnconvertedCostQuantity(StepFile step, StepEntity entity, IfcCostItem item, List<int> ids,
         CostQuantityUnits units, List<string> warnings)
     {
+        if (units.Source is { } source)
+        {
+            item.Ifc4SourceQuantities = source;
+            return;
+        }
         if (step.Find(units.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
             string.Equals(unit.GetRaw(1), units.Type, StringComparison.OrdinalIgnoreCase) &&
             unit.GetString(2) is { } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions &&
@@ -253,6 +265,7 @@ public sealed partial class IfcModel
         double? defaultFactor = ParseProjectUnitFactor(step, assignment, type, out var defaultUnit);
         double raw = 0;
         double? canonical = 0;
+        bool needsSource = false;
         int? common = first.GetRef(2) ?? defaultUnit?.Id;
         bool hasUnit = common.HasValue;
         foreach (int id in ids)
@@ -266,11 +279,86 @@ public sealed partial class IfcModel
                 common = null;
             raw += amount;
             double? factor = explicitUnit is int unitId ? PositiveUnitFactor(step, step.Find(unitId), type) : defaultFactor;
-            canonical += amount * factor;
+            double? converted = amount * factor;
+            if (converted is double scaled && (double.IsSubnormal(amount) || double.IsSubnormal(scaled) ||
+                scaled == 0 && (amount != 0 || q.GetRaw(3) is { } token && IsPropertyReal(token, out bool zero) && !zero)))
+                needsSource = true;
+            canonical += converted;
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
-        return new CostQuantityUnits(type, label, canonical, common, raw, hasUnit);
+        // Keep the original decimal quantities and their units if rounding the terms loses meaningful bits.
+        var source = needsSource && canonical.HasValue ? ReadSourceCostQuantities(step, ids, defaultUnit, type, raw) : null;
+        return new CostQuantityUnits(type, label, needsSource ? null : canonical, common, raw, hasUnit, source);
     }
+
+    private static SourceCostQuantities? ReadSourceCostQuantities(StepFile step, List<int> ids, StepEntity? defaultUnit,
+        string type, double rawTotal)
+    {
+        if (!double.IsFinite(rawTotal)) return null;
+        var rows = new SourceCostQuantity[ids.Count];
+        var units = new Dictionary<int, (SourceCostUnit Unit, PropertyDecimal Factor)>();
+        PropertyDecimal sum = default;
+        for (int i = 0; i < ids.Count; ++i)
+        {
+            var q = step.Find(ids[i])!;
+            var unit = q.GetRef(2) is int id ? step.Find(id) : defaultUnit;
+            if (unit is null || q.GetRaw(3) is not { } literal || ReadCostDecimal(literal) is not { } exact) return null;
+            if (!units.TryGetValue(unit.Id, out var source))
+            {
+                if (ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } factor) return null;
+                units.Add(unit.Id, source = (CaptureCostUnit(step, unit, type), factor));
+            }
+            if (sum.Add(exact.Multiply(source.Factor)) is not { } next) return null;
+            sum = next;
+            // These quantity kinds store a REAL, even if the reader accepted an integer token.
+            rows[i] = new(q.Type, q.GetString(0) ?? "Quantity", q.GetString(1), q.GetString(4),
+                IsPropertyInteger(literal) ? literal + "." : literal, source.Unit);
+        }
+        return new(rawTotal, sum, rows);
+    }
+
+    // ReadPropertyUnitFactor has checked the type, dimensions, measure and the bounded conversion chain.
+    private static SourceCostUnit CaptureCostUnit(StepFile step, StepEntity unit, string type)
+    {
+        if (unit.Type == "IFCSIUNIT") return new(unit.Type, string.Join(",", unit.Arguments));
+        var measure = step.Find(unit.GetRef(3))!;
+        return new("IFCCONVERSIONBASEDUNIT", $"{type},{StepWriter.Str(unit.GetString(2))}",
+            string.Join(",", step.Find(unit.GetRef(0))!.Arguments), measure.GetRaw(0),
+            CaptureCostUnit(step, step.Find(measure.GetRef(1))!, type));
+    }
+
+    private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed)
+    {
+        var units = new Dictionary<SourceCostUnit, int>();
+        int WriteUnit(SourceCostUnit unit)
+        {
+            if (units.TryGetValue(unit, out int id)) return id;
+            if (unit.BaseUnit is { } baseUnit)
+            {
+                int dim = writer.Add("IFCDIMENSIONALEXPONENTS", unit.Dimensions!);
+                int conversion = writer.Add("IFCMEASUREWITHUNIT", $"{unit.Measure},{StepWriter.Ref(WriteUnit(baseUnit))}");
+                id = writer.Add(unit.Type, $"{StepWriter.Ref(dim)},{unit.Arguments},{StepWriter.Ref(conversion)}");
+            }
+            else id = writer.Add(unit.Type, unit.Arguments);
+            units.Add(unit, id);
+            return id;
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        int suffix = 0;
+        foreach (var row in source.Rows)
+        {
+            string name = row.Name;
+            // IfcElementQuantity requires distinct quantity names, while IfcCostItem does not.
+            if (!listed)
+                while (!names.Add(name)) name = string.Create(CultureInfo.InvariantCulture, $"Quantity {++suffix}");
+            ids.Add(writer.Add(row.Kind,
+                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteUnit(row.Unit))},{row.Amount},{StepWriter.Str(row.Formula)}"));
+        }
+    }
+
+    private static PropertyDecimal? ReadCostDecimal(string literal) =>
+        IsPropertyReal(literal, out _) || IsPropertyInteger(literal) ? PropertyDecimal.Parse(literal) : null;
 
     private static bool EquivalentContextUnits(StepFile step, StepEntity? first, StepEntity? second)
     {
@@ -292,11 +380,23 @@ public sealed partial class IfcModel
         rate = null;
         problem = null;
         if (step.Find(value.GetRef(3)) is not { Type: "IFCMEASUREWITHUNIT" } basis ||
-            !TryReadNumber(basis.GetRaw(0), out double basisAmount) || basisAmount <= 0 ||
+            !TryReadNumber(basis.GetRaw(0), out double basisAmount) ||
             step.Find(basis.GetRef(1)) is not { } unit)
             return Fail(out problem, "it has an invalid unit basis");
         if (quantities.Type is not { } type || !string.Equals(type, unit.GetRaw(1), StringComparison.OrdinalIgnoreCase))
             return Fail(out problem, "its unit basis does not match the quantity kind");
+
+        if (quantities.Source is { } source)
+        {
+            if (ReadCostDecimal(ExtractNominalValue(basis.GetRaw(0))) is not { Significand.Sign: > 0 } exactBasis ||
+                ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } exactFactor ||
+                ReadCostDecimal(StepWriter.RealRoundTrip(amount)) is not { } price ||
+                price.Multiply(source.Canonical).DivideAndRound(exactBasis.Multiply(exactFactor)) is not double extended)
+                return Fail(out problem, "its extended value cannot be represented from the original quantities and unit basis");
+            total = extended;
+            return true;
+        }
+        if (basisAmount <= 0) return Fail(out problem, "it has an invalid unit basis");
 
         if (quantities.CanonicalTotal is double converted && PositiveUnitFactor(step, unit, type) is double factor)
         {

@@ -1371,6 +1371,9 @@ public sealed partial class IfcModel
                         }
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
+                        if (item.Ifc4SourceQuantities is not null && directRollupQuantity.HasValue &&
+                            (!double.IsFinite(amount) || amount == 0 && cv.Amount != 0))
+                            throw new InvalidOperationException($"Cost item '{item.Name}' has a local amount that cannot be written per original summary quantity.");
                         appliedValIds.Add(w.Add(costValueType,
                             $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},{(ifc4 ? StepWriter.Str(cv.Ifc4Condition) : "$")},$,$"));
                     }
@@ -1385,8 +1388,18 @@ public sealed partial class IfcModel
 
                 // Quantities (IFCQUANTITY*)
                 var qtyValIds = new List<int>();
-                int? definedQuantityId = null;
-                if (item.Quantity.HasValue)
+                List<int>? definedQuantityIds = null;
+                // IFC4 multiplies listed values by listed quantities. List them to extend a rate or roll-up, or
+                // when there is no price; otherwise attach them as informational quantities.
+                bool unpriced = ifc4 && !aggregate && item.Ifc4Rollups.Count == 0 && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
+                bool listQuantities = !ifc4 || rateTimesQuantity || unpriced || directRollupQuantity.HasValue;
+                if (ifc4 && item.Ifc4SourceQuantities is { } sourceQuantities && item.UnitBasis is null && item.Quantity.HasValue)
+                {
+                    if (item.Quantity != sourceQuantities.RawTotal)
+                        throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
+                    WriteSourceCostQuantities(w, sourceQuantities, listQuantities ? qtyValIds : (definedQuantityIds = []), listQuantities);
+                }
+                else if (item.Quantity.HasValue)
                 {
                     if (ifc4 && item.Ifc4UnsupportedQuantityUnits)
                         throw new InvalidOperationException($"Cost item '{item.Name}' has quantity units that cannot be written to IFC4.");
@@ -1439,11 +1452,8 @@ public sealed partial class IfcModel
                     string quantity = ifc4 ? StepWriter.RealRoundTrip(directRollupQuantity ?? item.Quantity.Value) : StepWriter.Real(item.Quantity.Value);
                     string? description = ifc4 ? item.Ifc4QuantityDescription ?? (item.Ifc4BillsOwnValues ? null : item.UnitBasis) : item.UnitBasis;
                     int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(description)},{unit},{quantity}{formula}");
-                    // IFC4 multiplies listed values by listed quantities, so an item lists its quantities with a rate
-                    // alone, or with no value at all, as an unpriced bill gives them
-                    bool unpriced = ifc4 && !aggregate && item.Ifc4Rollups.Count == 0 && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
-                    if (!ifc4 || rateTimesQuantity || unpriced || directRollupQuantity.HasValue) qtyValIds.Add(qId);
-                    else definedQuantityId = qId;
+                    if (listQuantities) qtyValIds.Add(qId);
+                    else definedQuantityIds = [qId];
                 }
 
                 string costValuesArg = appliedValIds.Count > 0 ? StepWriter.List(appliedValIds.Select(StepWriter.Ref)) : "$";
@@ -1455,10 +1465,10 @@ public sealed partial class IfcModel
 
                 itemEntityMap[item] = ciId;
 
-                if (definedQuantityId is int definedQuantity)
+                if (definedQuantityIds is not null)
                 {
                     int qtoId = w.Add("IFCELEMENTQUANTITY",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Quantity',$,$,({StepWriter.Ref(definedQuantity)})");
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Quantity',$,$,{StepWriter.List(definedQuantityIds.Select(StepWriter.Ref))}");
                     w.Add("IFCRELDEFINESBYPROPERTIES",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(ciId)}),{StepWriter.Ref(qtoId)}");
                 }

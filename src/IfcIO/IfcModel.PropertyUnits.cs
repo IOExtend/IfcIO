@@ -59,7 +59,7 @@ public sealed partial class IfcModel
                     prefixToken.AsSpan(1, prefixToken.Length - 2).Contains('.')))) return null;
             if (ReadSiUnitPrefix(unit, unitType) is not { } prefix) return null;
             int power = unitType switch { ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 1 };
-            return new PropertyDecimal(1, power * prefix.Exponent);
+            return new PropertyDecimal(1, power * prefix.Exponent - (unitType == ".MASSUNIT." ? 3 : 0));
         }
 
         if (unit.Type != "IFCCONVERSIONBASEDUNIT"
@@ -78,6 +78,8 @@ public sealed partial class IfcModel
             "IFCINTEGER" => IsPropertyInteger(literal),
             "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPropertyInteger(literal),
             "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),
+            "IFCMASSMEASURE" when unitType == ".MASSUNIT." => IsPropertyReal(literal, out _),
+            "IFCTIMEMEASURE" when unitType == ".TIMEUNIT." => IsPropertyReal(literal, out _),
             _ => PropertyUnitType(type) == unitType && IsPropertyMeasure(literal, type, schema),
         };
         if (!valid || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return null;
@@ -85,13 +87,15 @@ public sealed partial class IfcModel
             ? factor.Multiply(inner) : null;
     }
 
-    // IfcNamedUnit.WR1: a unit's dimensions must be those of its type. Only the length exponent is ever nonzero here.
+    // IfcNamedUnit.WR1: a unit's dimensions must be those of its type.
     private static bool HasPropertyUnitDimensions(StepEntity? dimensions, string unitType)
     {
         if (dimensions is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 }) return false;
         int length = unitType switch { ".LENGTHUNIT." => 1, ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 0 };
+        int mass = unitType == ".MASSUNIT." ? 1 : 0;
+        int time = unitType == ".TIMEUNIT." ? 1 : 0;
         for (int i = 0; i < 7; i++)
-            if (dimensions.GetInt(i) != (i == 0 ? length : 0)) return false;
+            if (dimensions.GetInt(i) != (i switch { 0 => length, 1 => mass, 2 => time, _ => 0 })) return false;
         return true;
     }
 }
@@ -169,5 +173,17 @@ internal readonly record struct PropertyDecimal(BigInteger Significand, long Exp
         if (remainder * 1_000_000_000_000_000L > numerator) return null;
         double result = Math.ScaleB((double)mantissa, lowBit);
         return double.IsFinite(result) ? Math.CopySign(result, Significand.Sign) : null;
+    }
+
+    internal PropertyDecimal? Add(PropertyDecimal other)
+    {
+        if (Significand.IsZero) return other;
+        if (other.Significand.IsZero) return this;
+        long shift = Exponent - other.Exponent;
+        // Bound the amount of decimal alignment work on input with widely separated exponents.
+        if (Math.Abs(shift) > 10 * MaxDigits + 400) return null;
+        return shift >= 0
+            ? new(Significand * BigInteger.Pow(10, (int)shift) + other.Significand, other.Exponent)
+            : new(Significand + other.Significand * BigInteger.Pow(10, (int)-shift), Exponent);
     }
 }

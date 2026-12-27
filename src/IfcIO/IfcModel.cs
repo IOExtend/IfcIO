@@ -2827,12 +2827,18 @@ public sealed partial class IfcModel
         }
         if (profile is IfcArbitraryClosedProfileDef poly)
         {
-            var ptIds = new List<int>(poly.CurvePoints.Count);
-            foreach (var pt in poly.CurvePoints)
+            var points = poly.CurvePoints;
+            int count = points.Count;
+            // The model can close the profile implicitly; IFC requires an explicit closing segment.
+            while (count > 1 && points[0].X == points[count - 1].X && points[0].Y == points[count - 1].Y) count--;
+            var ptIds = new List<int>(count + 1);
+            for (int i = 0; i < count; i++)
             {
+                var pt = points[i];
                 ptIds.Add(w.Add("IFCCARTESIANPOINT", StepWriter.List(
                     StepWriter.RealRoundTrip(pt.X), StepWriter.RealRoundTrip(pt.Y))));
             }
+            if (ptIds.Count > 0) ptIds.Add(ptIds[0]);
             int polyLineId = w.Add("IFCPOLYLINE", StepWriter.List(ptIds.Select(StepWriter.Ref)));
             return w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,{StepWriter.Str(poly.ProfileName)},{StepWriter.Ref(polyLineId)}");
         }

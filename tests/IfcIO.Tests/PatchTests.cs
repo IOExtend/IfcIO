@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Diff;
 using IfcIO.Geometry;
 using IfcIO.Model;
@@ -425,6 +426,35 @@ public class PatchTests
         Assert.Equal(angle, element.RevolvedSolid!.Angle);
         // Volume = area times the length of the centroid's circular arc of radius 1 m.
         Assert.InRange(GeometryItemFile.SignedVolume(element.Mesh!) / (0.2 * 0.4 * angle), 0.999999, 1.000001);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_WritesTheClosingSegmentOfAnArbitraryProfile(IfcSchema schema, bool explicitlyClosed)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        var element = second.AddExtrudedRectangle("Polygon", 1, 1, 1, ifcType: "IfcBuildingElementProxy");
+        var profile = new IfcArbitraryClosedProfileDef([new(0, 0, 0), new(500, 0, 0), new(500, 250, 0), new(0, 250, 0)]);
+        if (explicitlyClosed) profile.CurvePoints.Add(profile.CurvePoints[0]);
+        element.Solid = new IfcExtrudedAreaSolid(profile, 800);
+
+        string saved = IfcPatch.Merge([first, second]).ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var profileEntity = Assert.Single(step.OfType("IFCARBITRARYCLOSEDPROFILEDEF"));
+        var outer = step.Find(profileEntity.GetRef(2));
+        Assert.Equal("IFCPOLYLINE", outer!.Type);
+        var points = outer.GetRefList(0);
+        Assert.Equal(5, points.Count);
+        Assert.Equal(4, points.Distinct().Count());
+        Assert.Equal(points[0], points[^1]);
+
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(0.1, GeometryItemFile.SignedVolume(reopened.Mesh!), 12);
     }
 
     // A Boolean result is converted as its mesh

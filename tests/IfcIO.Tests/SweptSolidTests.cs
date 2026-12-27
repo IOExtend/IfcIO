@@ -342,7 +342,7 @@ public class SweptSolidTests
 
         using var input = new StringReader(model.ToStepString());
         var imported = IfcModel.Open(input);
-        Check(Assert.Single(imported.AllElements, e => e.Name == "Slab"), points);
+        Check(Assert.Single(imported.AllElements, e => e.Name == "Slab"), [.. points, points[0]]);
 
         static void Check(IfcElement slab, IfcVector3[] expected)
         {

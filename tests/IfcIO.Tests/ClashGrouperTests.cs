@@ -232,6 +232,39 @@ public sealed class ClashGrouperTests
         }
     }
 
+    [Theory]
+    [InlineData(1e4)]
+    [InlineData(1e18)]
+    public void SaveBcf_KeepsAUsableCameraBasisForStandaloneClashes(double coordinate)
+    {
+        var report = CreateSampleReport(out _);
+        var sample = report.Clashes[0];
+        var target = new IfcVector3(coordinate, coordinate, 0);
+        report.Clashes.Clear();
+        report.Clashes.Add(new IfcClashResult
+        {
+            ElementA = sample.ElementA,
+            ElementB = sample.ElementB,
+            ClashPoint = target,
+        });
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            report.SaveBcf(path);
+            var view = Assert.Single(Assert.Single(BcfZipExporter.Open(path)).Viewpoints);
+            Assert.Equal(new[] { sample.ElementA.GlobalId, sample.ElementB.GlobalId }, view.SelectedElementGuids);
+            var direction = view.CameraDirection!.Value;
+            var up = view.CameraUpVector!.Value;
+            Assert.Equal((target - view.CameraPosition!.Value).Normalized(), direction);
+            Assert.True(IfcVector3.Cross(direction, up).Length > 0.5, $"Camera direction {direction} and up {up} do not form a usable basis.");
+            if (coordinate == 1e4) Assert.Equal(IfcVector3.UnitZ, up);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void SaveBcf_WithGroups_ProducesValidArchive()
     {

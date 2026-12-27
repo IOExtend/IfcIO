@@ -267,8 +267,9 @@ inclusive (60 when omitted). Component IDs written for selection and visibility 
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
 Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit
-must be `0` to `3`); only the component selection link is omitted. If a clash or diff report cannot
-frame a usable camera, the topic and its valid component selections are still written without it.
+must be `0` to `3`); only the component selection link is omitted. A vertical report camera uses
+the Y axis as its up vector to keep the camera basis usable. If a clash or diff report cannot frame
+a usable camera, the topic and its valid component selections are still written without it.
 
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 

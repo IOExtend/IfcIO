@@ -102,7 +102,8 @@ public static class BcfZipExporter
         if (!IsFinite(direction) || direction == IfcVector3.Zero) return viewpoint;
         viewpoint.CameraPosition = eye;
         viewpoint.CameraDirection = direction;
-        viewpoint.CameraUpVector = IfcVector3.UnitZ;
+        // Rounding can erase both horizontal eye offsets, leaving a vertical direction.
+        viewpoint.CameraUpVector = direction.X == 0 && direction.Y == 0 ? IfcVector3.UnitY : IfcVector3.UnitZ;
         viewpoint.FieldOfView = 60;
         return viewpoint;
     }

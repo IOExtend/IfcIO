@@ -46,6 +46,7 @@ public sealed partial class IfcModel
         if (unit.Type != "IFCCONVERSIONBASEDUNIT"
             && !(schema != IfcSchema.Ifc2x3 && unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
+        if (!HasPropertyUnitDimensions(step.Find(unit.GetRef(0)), unitType)) return null;
         var measure = step.Find(unit.GetRef(3));
         if (measure?.Type != "IFCMEASUREWITHUNIT" || measure.GetRaw(0) is not { } raw) return null;
         int open = raw.IndexOf('(');
@@ -63,6 +64,16 @@ public sealed partial class IfcModel
         if (!valid || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return null;
         return ReadPropertyUnitFactor(step, step.Find(measure.GetRef(1)), unitType, schema, depth + 1) is { } inner
             ? factor.Multiply(inner) : null;
+    }
+
+    // IfcNamedUnit.WR1: a unit's dimensions must be those of its type. Only the length exponent is ever nonzero here.
+    private static bool HasPropertyUnitDimensions(StepEntity? dimensions, string unitType)
+    {
+        if (dimensions is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 }) return false;
+        int length = unitType switch { ".LENGTHUNIT." => 1, ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 0 };
+        for (int i = 0; i < 7; i++)
+            if (dimensions.GetInt(i) != (i == 0 ? length : 0)) return false;
+        return true;
     }
 }
 

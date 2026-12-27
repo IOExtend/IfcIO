@@ -409,6 +409,77 @@ public class PropertyTypeRoundTripTests
         Assert.Equal(7, ReadLengthInMetres(control.ToStepString()), 12);
     }
 
+    // IfcNamedUnit.WR1: a factor is used only when the unit's dimensions are those of its type
+    [Theory]
+    [InlineData("IFCLENGTHMEASURE", "LENGTHUNIT", "METRE", "1,0,0,0,0,0,0", "0,1,0,0,0,0,0")]
+    [InlineData("IFCAREAMEASURE", "AREAUNIT", "SQUARE_METRE", "2,0,0,0,0,0,0", "1,0,0,0,0,0,0")]
+    [InlineData("IFCVOLUMEMEASURE", "VOLUMEUNIT", "CUBIC_METRE", "3,0,0,0,0,0,0", "2,0,0,0,0,0,0")]
+    [InlineData("IFCPLANEANGLEMEASURE", "PLANEANGLEUNIT", "RADIAN", "0,0,0,0,0,0,0", "1,0,0,0,0,0,0")]
+    public void Save_UsesAConversionFactorOnlyWithTheDimensionsOfItsType(
+        string measure, string unitType, string siUnit, string dimensions, string wrongDimensions)
+    {
+        string nominal = $"{measure}(3.5)";
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        {
+            string? Saved(string exponents)
+            {
+                var source = Opened(nominal, schema, edit: step => step
+                    .Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                        $"#9000=IFCDIMENSIONALEXPONENTS({exponents});\n#9001=IFCSIUNIT(*,.{unitType}.,$,.{siUnit}.);\n" +
+                        $"#9002=IFCMEASUREWITHUNIT({measure}(2.),#9001);\n#9003=IFCCONVERSIONBASEDUNIT(#9000,.{unitType}.,'scaled',#9002);\n")
+                    .Replace($",{nominal},$);", $",{nominal},#9003);", StringComparison.Ordinal));
+                using var reader = new StringReader(source.ToStepString());
+                return Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2);
+            }
+
+            Assert.StartsWith($"{measure}(", Saved(dimensions), StringComparison.Ordinal);
+            Assert.Equal("IFCTEXT('3.5')", Saved(wrongDimensions));
+        }
+    }
+
+    // The unit with identifier 9003 is the inner step of the chain, 9005 the unit the property names
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 9005, "$")]
+    [InlineData(IfcSchema.Ifc4, 9005, "$")]
+    [InlineData(IfcSchema.Ifc2x3, 9003, "$")]
+    [InlineData(IfcSchema.Ifc4, 9003, "$")]
+    [InlineData(IfcSchema.Ifc4, 9005, "#9999")]
+    [InlineData(IfcSchema.Ifc4, 9005, "#9001")]
+    [InlineData(IfcSchema.Ifc4, 9005, "#9100")]
+    [InlineData(IfcSchema.Ifc4, 9005, "#9101")]
+    [InlineData(IfcSchema.Ifc4, 9005, "#9102")]
+    public void Save_DoesNotKeepTheMeasureThroughAUnitWithoutValidDimensions(IfcSchema schema, int unitId, string dimensions)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        string[] factors = ["IFCLENGTHMEASURE(2.)", "IFCLENGTHMEASURE(1.)"];
+        var source = Opened(nominal, schema, edit: step =>
+        {
+            string edited = AddLengthOverride(step, nominal, factors);
+            string unit = FormattableString.Invariant($"#{unitId}=IFCCONVERSIONBASEDUNIT(#9000,");
+            Assert.Contains(unit, edited, StringComparison.Ordinal);
+            edited = edited.Replace(unit, FormattableString.Invariant($"#{unitId}=IFCCONVERSIONBASEDUNIT({dimensions},"), StringComparison.Ordinal);
+            return edited.Insert(edited.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9100=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0);\n#9101=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0,0);\n" +
+                "#9102=IFCDIMENSIONALEXPONENTS(1.,0,0,0,0,0,0);\n");
+        });
+        using var reader = new StringReader(source.ToStepString());
+        Assert.Equal("IFCTEXT('3.5')", Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2));
+        var control = Opened(nominal, schema, edit: step => AddLengthOverride(step, nominal, factors));
+        Assert.Equal(7, ReadLengthInMetres(control.ToStepString()), 12);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DoesNotKeepTheMeasureOfAProjectUnitWithWrongDimensions(IfcSchema schema)
+    {
+        var source = Opened("IFCLENGTHMEASURE(3.5)", schema, IfcLengthUnit.Foot, step => step.Replace(
+            "IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0)", "IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0)", StringComparison.Ordinal));
+        Assert.Contains(",$,IFCTEXT('3.5'),$);", source.ToStepString(), StringComparison.Ordinal);
+        var control = Opened("IFCLENGTHMEASURE(3.5)", schema, IfcLengthUnit.Foot);
+        Assert.Contains(",$,IFCLENGTHMEASURE(3.5),$);", control.ToStepString(), StringComparison.Ordinal);
+    }
+
     private static string AddLengthOverride(string step, string nominal, IEnumerable<string> factors)
     {
         var units = new System.Text.StringBuilder("#9000=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9001=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n");

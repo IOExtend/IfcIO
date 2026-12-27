@@ -786,22 +786,32 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(1.0, Assert.Single(reopened.CostSchedules[0].RootCostItems).TotalCost, 12);
     }
 
-    [Fact]
-    public void SaveAndOpen_KeepTheKindOfAnUnpricedQuantityWithoutALabel()
+    [Theory]
+    [InlineData("$", null)]
+    [InlineData("'Net cut length'", "Net cut length")]
+    [InlineData("'kg'", "kg")]
+    public void SaveAndOpen_DeriveTheKindOfAnUnpricedQuantityFromItsEntity(string description, string? expectedDescription)
     {
-        var model = Open(File(CostSchedule + """
+        var model = Open(File(CostSchedule + $"""
             #2=IFCUNITASSIGNMENT((#3,#5));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
             #4=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
             #5=IFCMONETARYUNIT(.EUR.);
-            #36=IFCQUANTITYLENGTH('Length',$,#4,5000.);
+            #36=IFCQUANTITYLENGTH('Length',{description},#4,5000.);
             #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
             #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
             """));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
         Assert.Equal((5.0, "m"), (item.Quantity!.Value, item.UnitBasis));
-        var quantity = Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type.StartsWith("IFCQUANTITY", StringComparison.Ordinal));
-        Assert.Equal(("IFCQUANTITYLENGTH", "5."), (quantity.Type, quantity.Arguments[3]));
+        string saved = model.ToStepString();
+        foreach (string version in new[] { saved, Open(saved).ToStepString() })
+        {
+            var step = Step(version);
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type.StartsWith("IFCQUANTITY", StringComparison.Ordinal));
+            Assert.Equal(("IFCQUANTITYLENGTH", "5.", expectedDescription), (quantity.Type, quantity.Arguments[3], quantity.GetString(1)));
+            var unit = Assert.IsType<StepEntity>(step.Find(quantity.GetRef(2)));
+            Assert.Equal(("$", ".METRE."), (unit.Arguments[2], unit.Arguments[3]));
+        }
     }
 
     [Fact]

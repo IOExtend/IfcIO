@@ -422,17 +422,22 @@ public sealed partial class IfcModel
 
         // The item's quantity is that of its first rate's kind, or its only kind
         var used = GroupOf(read.Where(v => v.IsRate).Select(v => v.Kind).FirstOrDefault(k => k is not null));
+        bool legacyQuantityLayout = step.Find(itemId)?.Arguments.Count is 6 or 8;
         if (kinds.Count > 1 && (used is null || read.Any(v => v.IsRate && GroupOf(v.Kind) is null)))
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used where a rate does not name one."));
         if (used is not null)
         {
             item.Quantity = used.Sum(q => q.GetReal(3)!.Value);
-            if (used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d)) is { } label) item.UnitBasis = label;
+            string? description = used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d));
+            item.Ifc2x3QuantityDescription = description;
+            // Only the old IfcIO layout encoded its unit string in the quantity description.
+            if (legacyQuantityLayout && description is not null) item.UnitBasis = description;
         }
 
         // The item's unit rate is a value named so only when it prices the whole line; among other values it is one of them
         bool singleRate = read.Count == 1;
+        bool quantityUsedForUnitRate = false;
         var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
@@ -498,6 +503,7 @@ public sealed partial class IfcModel
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = valueCurrency;
+                quantityUsedForUnitRate = group is not null;
                 if (keptBasis is { } rateBasis)
                 {
                     item.UnitBasis = rateBasis.Label;
@@ -513,9 +519,8 @@ public sealed partial class IfcModel
             }
         }
 
-        // A quantity of length, area, volume, mass or time with no label keeps its kind, in metres, square metres and
-        // the like, where no rate gave it a basis
-        if (used is not null && item.UnitRate is null && item.UnitBasis is null)
+        // An unpriced physical quantity keeps its kind and magnitude regardless of its description.
+        if (used is not null && !quantityUsedForUnitRate && (!legacyQuantityLayout || item.UnitRate is null && item.UnitBasis is null))
         {
             var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
             if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)

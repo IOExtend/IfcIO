@@ -1461,7 +1461,7 @@ public sealed partial class IfcModel
                     }
                     string formula = ifc4 ? ",$" : "";
                     string quantity = StepWriter.RealRoundTrip(directRollupQuantity ?? item.Quantity.Value);
-                    string? description = ifc4 ? item.Ifc4QuantityDescription ?? (item.Ifc4BillsOwnValues ? null : item.UnitBasis) : item.UnitBasis;
+                    string? description = ifc4 ? item.Ifc4QuantityDescription ?? (item.Ifc4BillsOwnValues ? null : item.UnitBasis) : item.Ifc2x3QuantityDescription;
                     int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(description)},{unit},{quantity}{formula}");
                     // IFC4 multiplies listed values by listed quantities, so an item lists its quantities with a rate
                     // alone, or with no value at all, as an unpriced bill gives them

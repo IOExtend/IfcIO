@@ -1014,7 +1014,10 @@ public sealed partial class IfcModel
             }
         }
 
-        WriteClassifications(w, elementEntityMap, ownerHistoryId);
+        WriteClassifications(w,
+            elementEntityMap.Select(e => (e.Key.Classifications, e.Value))
+                .Concat(typeIdMap.Select(t => (t.Key.Classifications, t.Value))),
+            ownerHistoryId);
 
         if (storeyIds.Count > 0)
         {
@@ -1668,13 +1671,16 @@ public sealed partial class IfcModel
 
         return w.Add("IFCPROPERTYSET",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
-    // One IFCRELASSOCIATESCLASSIFICATION per classification reference, relating every product that refers to it
-    private void WriteClassifications(StepWriter w, Dictionary<IfcElement, int> entities, int ownerHistoryId)
+    }
+
+    // One IFCRELASSOCIATESCLASSIFICATION per classification reference, relating every product and type that refers to it
+    private void WriteClassifications(StepWriter w,
+        IEnumerable<(List<IfcClassificationReference> Classifications, int EntityId)> entities, int ownerHistoryId)
     {
         var related = new Dictionary<IfcClassificationReference, List<int>>();
-        foreach (var (element, entityId) in entities)
+        foreach (var (classifications, entityId) in entities)
         {
-            foreach (var reference in element.Classifications)
+            foreach (var reference in classifications)
             {
                 if (!related.TryGetValue(reference, out var ids)) related[reference] = ids = [];
                 if (!ids.Contains(entityId)) ids.Add(entityId);
@@ -2343,7 +2349,7 @@ public sealed partial class IfcModel
             }
         }
 
-        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements and spaces
+        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, spaces and element types
         var classificationSystems = new Dictionary<int, IfcClassification>();
         var classificationReferences = new Dictionary<int, IfcClassificationReference?>();
         foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
@@ -2354,8 +2360,11 @@ public sealed partial class IfcModel
                     ReadClassificationReference(step, step.Find(referenceId), schema, classificationSystems);
             if (reference is null) continue;
             foreach (int objectId in relClass.GetRefList(4))
-                if (allElementsMap.TryGetValue(objectId, out var classified) && !classified.Classifications.Contains(reference))
-                    classified.Classifications.Add(reference);
+            {
+                var classifications = allElementsMap.TryGetValue(objectId, out var classified) ? classified.Classifications
+                    : typeMap.TryGetValue(objectId, out var classifiedType) ? classifiedType.Classifications : null;
+                if (classifications is not null && !classifications.Contains(reference)) classifications.Add(reference);
+            }
         }
 
         // 8. Parse Space Boundaries (IFCRELSPACEBOUNDARY)

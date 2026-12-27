@@ -41,6 +41,9 @@ public sealed class IfcCostValue
     /// <summary>Measurement unit basis (e.g. "m", "m2", "m3", "kg", "hour", "unit").</summary>
     public string? UnitBasis { get; set; }
 
+    // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
+    internal double? Ifc4BasisQuantity { get; set; }
+
     public IfcCostValue() { }
 
     public IfcCostValue(double amount, string currency = "USD", string? category = null, string? name = null)
@@ -80,8 +83,9 @@ public sealed class IfcCostItem
     /// <summary>Discrete applied values and cost components (Labor, Material, etc.).</summary>
     public List<IfcCostValue> CostValues { get; } = [];
 
-    // A wildcard roll-up has no amount, even when the item temporarily has no children.
-    internal bool HasIfc4WildcardRollup { get; set; }
+    // The category of an IFC4 roll-up, which has no amount of its own even when the item has no children: * sums the
+    // sub-items, another category the sub-items' values of that category.
+    internal string? Ifc4RollupCategory { get; set; }
 
     /// <summary>Hierarchical sub-cost items subordinate to this cost node.</summary>
     public List<IfcCostItem> SubCostItems { get; } = [];
@@ -112,7 +116,9 @@ public sealed class IfcCostItem
         {
             if (SubCostItems.Count > 0)
             {
-                return SubCostItems.Sum(item => item.TotalCost);
+                return Ifc4RollupCategory is { } category && category != "*"
+                    ? SubCostItems.Sum(item => item.CategoryTotal(category))
+                    : SubCostItems.Sum(item => item.TotalCost);
             }
 
             if (CostValues.Count > 0)
@@ -127,6 +133,14 @@ public sealed class IfcCostItem
 
             return 0.0;
         }
+    }
+
+    // The part of this item's cost in one category: its values of that category, or its sub-items' parts
+    internal double CategoryTotal(string category)
+    {
+        if (SubCostItems.Count > 0) return SubCostItems.Sum(item => item.CategoryTotal(category));
+        if (CostValues.Count > 0) return CostValues.Where(v => string.Equals(v.Category, category, StringComparison.Ordinal)).Sum(v => v.Amount);
+        return category == "UnitRate" && UnitRate.HasValue && Quantity.HasValue ? UnitRate.Value * Quantity.Value : 0.0;
     }
 
     /// <summary>Adds a nested sub-cost item to this node.</summary>

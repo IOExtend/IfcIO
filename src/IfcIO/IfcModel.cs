@@ -806,7 +806,7 @@ public sealed partial class IfcModel
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
         int buildingId = w.Add("IFCBUILDING",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$,$");
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
 
         w.Add("IFCRELAGGREGATES",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
@@ -857,7 +857,7 @@ public sealed partial class IfcModel
             var storey = Storeys[sIdx];
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
             var storeyElementIds = new List<int>(storey.Elements.Count);
@@ -958,10 +958,20 @@ public sealed partial class IfcModel
                 string spaceShapeRef = spaceShapeId > 0 ? StepWriter.Ref(spaceShapeId) : "$";
 
                 string spaceGuid = ProductGuid(space, "IfcIO-Space");
-                string intExt = space.InteriorOrExteriorSpace == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
+                // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED; an
+                // IFC4 space keeps the type it was read with unless its classification was changed
+                var importedType = Schema == IfcSchema.Ifc4 ? space.ImportedIfc4PredefinedType : null;
+                string intExt = importedType is { } imported
+                    ? imported.Token
+                    : space.InteriorOrExteriorSpace switch
+                    {
+                        IfcInternalOrExternal.External => ".EXTERNAL.",
+                        IfcInternalOrExternal.NotDefined => ".NOTDEFINED.",
+                        _ => ".INTERNAL.",
+                    };
 
                 int spaceId = w.Add("IFCSPACE",
-                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},{intExt},.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},{StepWriter.Str(importedType?.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -1034,7 +1044,7 @@ public sealed partial class IfcModel
         {
             string sysGuid = sys.GlobalId ?? IfcGuid.NewGuid();
             int sysId = (Schema == IfcSchema.Ifc4)
-                ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,$,.NOTDEFINED.")
+                ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,.NOTDEFINED.")
                 : w.Add("IFCSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)}");
 
             var memberIds = new List<int>();
@@ -1057,7 +1067,7 @@ public sealed partial class IfcModel
         {
             string grpGuid = grp.GlobalId ?? IfcGuid.NewGuid();
             int grpId = w.Add("IFCGROUP",
-                $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)}");
+                $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)},$");
 
             var memberIds = new List<int>();
             foreach (var elem in grp.Elements)
@@ -1080,7 +1090,7 @@ public sealed partial class IfcModel
         {
             string zoneGuid = zone.GlobalId ?? IfcGuid.NewGuid();
             int zoneId = w.Add("IFCZONE",
-                $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}");
+                $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
 
             var spaceMemberIds = new List<int>();
             foreach (var space in zone.Spaces)
@@ -1365,13 +1375,10 @@ public sealed partial class IfcModel
             foreach (var layer in ls.Layers)
             {
                 int matId = WriteMaterial(layer.Material);
-                string isVent = layer.IsVentilated ? ".T." : ".F.";
-                int layId = w.Add("IFCMATERIALLAYER",
-                    $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
+                int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
                 layerIds.Add(layId);
             }
-            int lsId = w.Add("IFCMATERIALLAYERSET",
-                $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(ls.LayerSetName)},{StepWriter.Str(ls.Description)}");
+            int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, ls));
             layerSetMap[ls] = lsId;
         }
 
@@ -1386,18 +1393,15 @@ public sealed partial class IfcModel
                     foreach (var layer in usage.ForLayerSet.Layers)
                     {
                         int matId = WriteMaterial(layer.Material);
-                        string isVent = layer.IsVentilated ? ".T." : ".F.";
-                        int layId = w.Add("IFCMATERIALLAYER",
-                            $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
+                        int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
                         layerIds.Add(layId);
                     }
-                    lsId = w.Add("IFCMATERIALLAYERSET",
-                        $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(usage.ForLayerSet.LayerSetName)},{StepWriter.Str(usage.ForLayerSet.Description)}");
+                    lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, usage.ForLayerSet));
                     layerSetMap[usage.ForLayerSet] = lsId;
                 }
 
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}");
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
             }
@@ -1663,13 +1667,13 @@ public sealed partial class IfcModel
                          IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
                              $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
-                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}"),
+                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}{formula}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",
-                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.Real(qv.VolumeValue)}"),
+                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.Real(qv.VolumeValue)}{formula}"),
                         IfcQuantityCount qc => w.Add("IFCQUANTITYCOUNT",
-                            $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}"),
+                            $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}{formula}"),
                         IfcQuantityWeight qw => w.Add("IFCQUANTITYWEIGHT",
-                            $"{StepWriter.Str(qw.Name)},{StepWriter.Str(qw.Description)},$,{StepWriter.Real(qw.WeightValue)}"),
+                            $"{StepWriter.Str(qw.Name)},{StepWriter.Str(qw.Description)},$,{StepWriter.Real(qw.WeightValue)}{formula}"),
                         _ => -1,
                     };
                     if (qId > 0) qIds.Add(qId);
@@ -1829,6 +1833,7 @@ public sealed partial class IfcModel
             {
                 Name = sEnt.GetString(2) ?? $"Level {sEnt.Id}",
                 Elevation = (sEnt.GetReal(9) ?? 0.0) * geometryScale,
+                ElevationOmitted = sEnt.GetReal(9) is null,
                 GlobalId = sEnt.GetString(0),
             };
             model.RegisterStorey(storey);
@@ -1888,7 +1893,7 @@ public sealed partial class IfcModel
                     string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
                     string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
-                    string value = ExtractNominalValue(rawVal);
+                    string value = ExtractNominalValue(rawVal, pValEnt.Revision);
                     PropertyDecimal? unitFactor = null;
                     var unitToken = pValEnt.GetToken(3);
                     bool hasExplicitUnit = !unitToken.SequenceEqual("$");
@@ -1909,7 +1914,7 @@ public sealed partial class IfcModel
                         Value = value,
                         ImportedNominalType = nominalType,
                         ImportedStepValue = canKeepUnit && nominalType is not null
-                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema) : null,
+                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema, pValEnt.Revision) : null,
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
@@ -2047,12 +2052,34 @@ public sealed partial class IfcModel
             {
                 string? spaceNum = entity.GetString(3);
                 string? longName = entity.GetString(7);
+                // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4. Earlier IfcIO versions
+                // wrote the classification at 8 and the composition at 9. Other IFC4 space types, and an omitted one,
+                // read as not defined.
+                // Spaces and the print control directives \N\ and \F\ around a token only separate it
+                string? compositionToken = TrimStepSeparators(entity.GetRaw(8))?.ToUpperInvariant();
+                string classificationToken = TrimStepSeparators(entity.GetRaw(9))?.ToUpperInvariant() ?? "$";
+                if (classificationToken is ".ELEMENT." or ".COMPLEX." or ".PARTIAL." &&
+                    compositionToken is ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED.")
+                    classificationToken = compositionToken;
+                var classification = classificationToken switch
+                {
+                    ".INTERNAL." => IfcInternalOrExternal.Internal,
+                    ".EXTERNAL." => IfcInternalOrExternal.External,
+                    _ => IfcInternalOrExternal.NotDefined,
+                };
                 var space = new IfcSpace
                 {
                     Id = entity.Id,
                     Name = name,
                     LongName = longName ?? name,
                     SpaceNumber = spaceNum,
+                    InteriorOrExteriorSpace = classification,
+                    // Only a declared IfcSpaceTypeEnum value, or an omitted one, is kept; a user-defined type only with
+                    // an ObjectType that is a valid IfcLabel (empty included)
+                    ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
+                        && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
+                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4), entity.Revision) is not null)
+                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4), entity.Revision) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,
@@ -2675,6 +2702,100 @@ public sealed partial class IfcModel
         if (string.Equals(name, "IFC4", StringComparison.OrdinalIgnoreCase)) return IfcSchema.Ifc4;
         if (IsIfc4x3Identifier(step.Schema)) return IfcSchema.Ifc4x3;
         throw new NotSupportedException($"IFC schema '{step.Schema}' is not supported.");
+    }
+
+    // IfcLabel is STRING(255): one STEP string literal, so a reference, a number or two strings are not a label
+    // The decoded text of a raw attribute that is one STEP string literal, with only token separators (spaces and the
+    // print control directives \N\ and \F\) around it, every directive inside complete and every character it
+    // encodes a Unicode scalar value, and at most 255 characters as IfcLabel allows; otherwise null
+    private static string? DecodeStepLabel(string? raw, Iso8859Revision revision)
+    {
+        if (raw is null) return null;
+        int start = SkipStepSeparators(raw, 0);
+        if (start >= raw.Length || raw[start] != '\'') return null;
+        int i = start + 1;
+        char page = 'A';
+        while (true)
+        {
+            if (i >= raw.Length) return null;
+            char c = raw[i];
+            if (c == '\'')
+            {
+                // A doubled apostrophe stands for one; a single one closes the literal
+                if (i + 1 < raw.Length && raw[i + 1] == '\'') { i += 2; continue; }
+                break;
+            }
+            if (c == '\\')
+            {
+                // Every backslash starts a complete directive, so a malformed one is not a label
+                int length = StepDirectiveLength(raw, i);
+                if (length == 0) return null;
+                if (raw[i + 1] == 'P') page = raw[i + 2];
+                // \S\c stands for byte c + 128 of the part the last \Pc\ selected, part 1 until then
+                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128), revision) is null) return null;
+                i += length;
+                continue;
+            }
+            i++;
+        }
+        if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
+        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start), revision)!;
+        return label.EnumerateRunes().Count() <= 255 ? label : null;
+    }
+
+    // The raw attribute without the token separators around it, or null when it is omitted
+    private static string? TrimStepSeparators(string? raw)
+    {
+        if (raw is null) return null;
+        int start = SkipStepSeparators(raw, 0), end = raw.Length;
+        while (end > start)
+        {
+            if (raw[end - 1] is ' ' or '\t' or '\r' or '\n') end--;
+            else if (end - start >= 3 && (string.CompareOrdinal(raw, end - 3, @"\N\", 0, 3) == 0 || string.CompareOrdinal(raw, end - 3, @"\F\", 0, 3) == 0)) end -= 3;
+            else break;
+        }
+        return raw[start..end];
+    }
+
+    private static int SkipStepSeparators(string raw, int index)
+    {
+        while (index < raw.Length)
+        {
+            if (raw[index] is ' ' or '\t' or '\r' or '\n') index++;
+            else if (string.CompareOrdinal(raw, index, @"\N\", 0, 3) == 0 || string.CompareOrdinal(raw, index, @"\F\", 0, 3) == 0) index += 3;
+            else break;
+        }
+        return index;
+    }
+
+    // The length of a STEP string directive that starts at a backslash, or 0 when it is not complete or encodes no
+    // Unicode scalar value: \\, \S\c, \Pc\, \X\hh, \X2\ with whole groups of four hexadecimal digits forming
+    // well-paired UTF-16, \X4\ with whole groups of eight up to U+10FFFF outside the surrogates, each ended by \X0\,
+    // and \N\ or \F\
+    private static int StepDirectiveLength(string raw, int start)
+    {
+        bool At(int index, string text) => string.CompareOrdinal(raw, start + index, text, 0, text.Length) == 0;
+        long? Hex(int index, int count)
+        {
+            if (start + index + count > raw.Length) return null;
+            long value = 0;
+            for (int k = 0; k < count; k++)
+            {
+                char digit = raw[start + index + k];
+                if (!char.IsAsciiHexDigit(digit)) return null;
+                value = value * 16 + (char.IsAsciiDigit(digit) ? digit - '0' : (digit | 0x20) - 'a' + 10);
+            }
+            return value;
+        }
+        if (At(1, "\\")) return 2;
+        if (At(1, "N\\") || At(1, "F\\")) return 3;
+        if (At(1, "S\\") && start + 3 < raw.Length && raw[start + 3] is >= ' ' and <= '~') return 4;
+        if (At(1, "P") && start + 3 < raw.Length && raw[start + 2] is >= 'A' and <= 'I' && raw[start + 3] == '\\') return 4;
+        if (At(1, "X\\") && Hex(3, 2) is not null) return 5;
+        if ((At(1, "X2\\") || At(1, "X4\\")) &&
+            StepWriter.ReadExtended(raw.AsSpan(start), requireValidScalars: true, output: null, out int length))
+            return length;
+        return 0;
     }
 
     private static bool IsIfc4x3Identifier(string? identifier) =>
@@ -4774,7 +4895,7 @@ public sealed partial class IfcModel
         return result;
     }
 
-    private static string ExtractNominalValue(string? rawVal)
+    private static string ExtractNominalValue(string? rawVal, Iso8859Revision revision = Iso8859Revision.Current)
     {
         if (string.IsNullOrWhiteSpace(rawVal) || rawVal == "$" || rawVal == "*") return string.Empty;
 
@@ -4785,12 +4906,12 @@ public sealed partial class IfcModel
             string inner = StepWriter.TrimSeparators(rawVal.AsSpan(p1 + 1, p2 - p1 - 1)).ToString();
             if (inner.StartsWith('\'') && inner.EndsWith('\'') && inner.Length >= 2)
             {
-                return StepWriter.Unescape(inner[1..^1]) ?? inner[1..^1];
+                return StepWriter.Unescape(inner.AsSpan(1, inner.Length - 2), requireValidEscapes: false, revision) ?? inner[1..^1];
             }
-            return StepWriter.Unescape(inner) ?? inner;
+            return StepWriter.Unescape(inner, requireValidEscapes: false, revision) ?? inner;
         }
 
-        return StepWriter.Unescape(rawVal) ?? rawVal;
+        return StepWriter.Unescape(rawVal, requireValidEscapes: false, revision) ?? rawVal;
     }
 
     // Preserve metadata-only imports for the original set of supported occurrences.
@@ -4963,6 +5084,20 @@ public sealed partial class IfcModel
         return styleId;
     }
 
+    // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
+    // category and priority.
+    private string MaterialLayerArgs(int materialId, IfcMaterialLayer layer)
+    {
+        string common = $"{StepWriter.Ref(materialId)},{StepWriter.Real(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
+    }
+
+    private string MaterialLayerSetArgs(List<int> layerIds, IfcMaterialLayerSet layerSet)
+    {
+        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.LayerSetName)}";
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layerSet.Description)}" : common;
+    }
+
     private int AddIfcProduct(
         StepWriter w,
         string ifcType,
@@ -4976,23 +5111,28 @@ public sealed partial class IfcModel
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
 
+        // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
+        // has no IFCFLOWSEGMENT subtypes in IFC2X3.
+        bool ifc4 = Schema == IfcSchema.Ifc4;
         return ifcType switch
         {
-            "IFCWALL" => w.Add("IFCWALL", commonArgs),
+            "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},.FLOOR."),
-            "IFCCOLUMN" => w.Add("IFCCOLUMN", commonArgs),
-            "IFCBEAM" => w.Add("IFCBEAM", commonArgs),
-            "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", $"{commonArgs},$,$,$,$,$"),
-            "IFCWINDOW" => w.Add("IFCWINDOW", $"{commonArgs},$,$"),
-            "IFCDOOR" => w.Add("IFCDOOR", $"{commonArgs},$,$,$"),
+            "IFCCOLUMN" => w.Add("IFCCOLUMN", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCBEAM" => w.Add("IFCBEAM", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", ifc4 ? $"{commonArgs},$,$,$,$,$,$" : $"{commonArgs},$,$,$,$,.NOTDEFINED.,$"),
+            "IFCWINDOW" => w.Add("IFCWINDOW", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
+            "IFCDOOR" => w.Add("IFCDOOR", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
             "IFCFOOTING" => w.Add("IFCFOOTING", $"{commonArgs},.FOOTING_BEAM."),
             "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
-            "IFCPIPESEGMENT" => w.Add("IFCPIPESEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => w.Add("IFCDUCTSEGMENT", commonArgs),
-            "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", Schema == IfcSchema.Ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
-            _ => w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4
+            "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
+            "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
+            _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},.NOTDEFINED."
                 : $"{commonArgs},.ELEMENT."),
         };

@@ -232,9 +232,9 @@ public static class IfcPatch
     /// </summary>
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
-    /// it: their geometry, their storeys' elevations and their length quantities. Their parametric bodies (extrusions,
-    /// revolutions and Boolean results) are converted as triangulated meshes, as when a file in a length unit that IfcIO
-    /// cannot keep is opened; curved extrusions and revolutions are triangulated with 64 segments around a full turn.
+    /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
+    /// parametric, with their profiles, depths and positions scaled. A Boolean result is converted as its triangulated
+    /// mesh.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -376,24 +376,34 @@ public static class IfcPatch
         return clone;
     }
 
-    // A clone with its lengths multiplied by the scale: the body as its mesh, and length quantities; areas and volumes
-    // are in square and cubic metres whatever the length unit
+    // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
+    // square and cubic metres whatever the length unit
     private static IfcElement ScaledClone(IfcElement source, int newId, double scale)
     {
         var clone = CloneElement(source, newId);
-        // Curved profiles and revolutions are triangulated finer than for display, so that areas and volumes stay close
-        var body = source.Mesh ?? source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64);
-        if (body is not null)
+        // An opened file gives an element both its parametric body and its mesh: convert both
+        clone.Mesh = source.Mesh is null ? null : ScaledMesh(source.Mesh, newId, scale);
+        clone.Solid = source.Solid is null ? null : IfcGeometryScaling.Scale(source.Solid, scale);
+        clone.RevolvedSolid = source.RevolvedSolid is null ? null : IfcGeometryScaling.Scale(source.RevolvedSolid, scale);
+        clone.BooleanResult = null;
+        bool lost = source.BooleanResult is not null || (source.Solid is not null && clone.Solid is null) ||
+            (source.RevolvedSolid is not null && clone.RevolvedSolid is null);
+        // A body that cannot be scaled as such is kept as its mesh. Curved profiles and revolutions are triangulated
+        // finer than for display, so that areas and volumes stay close.
+        if (lost && clone.Mesh is null &&
+            (source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64)) is { } body)
         {
-            clone.Mesh = IfcMesh.Create(newId, body.Name, body.Vertices.Select(v => v * scale).ToList(), new List<int>(body.Indices));
+            clone.Mesh = ScaledMesh(body, newId, scale);
             clone.Solid = null;
             clone.RevolvedSolid = null;
-            clone.BooleanResult = null;
         }
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;
         return clone;
     }
+
+    private static IfcMesh ScaledMesh(IfcMesh mesh, int id, double scale) =>
+        IfcMesh.Create(id, mesh.Name, mesh.Vertices.Select(v => v * scale).ToList(), new List<int>(mesh.Indices));
 
     /// <summary>
     /// Migrates an IFC model to a target schema (e.g. upgrades IFC2X3 to IFC4),

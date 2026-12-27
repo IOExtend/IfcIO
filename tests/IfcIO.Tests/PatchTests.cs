@@ -235,28 +235,104 @@ public class PatchTests
         var quantities = Assert.Single(copy.QuantitySets);
         Assert.Equal(3000, quantities.Quantities.OfType<IfcQuantityLength>().Single().LengthValue, 6);
         Assert.Equal((2.0, 6.0), (quantities.GetArea("Area")!.Value, quantities.GetVolume("Volume")!.Value));
-        // A model in the merged model's unit keeps its parametric body
-        Assert.Equal(unit == IfcLengthUnit.Millimetre, copy.Solid is not null);
+        // The extrusion stays parametric, in millimetres
+        var solid = Assert.IsType<IfcRectangleProfileDef>(copy.Solid!.Profile);
+        Assert.Equal((1000, 2000, 3000), (solid.XDim, solid.YDim, copy.Solid.Depth), new ToleranceComparer(1e-6));
+        Assert.Null(copy.Mesh);
     }
 
-    // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
+    // Extrusions and revolutions are converted as parametric bodies and stay so when the merged model is saved
     [Fact]
-    public void Merge_KeepsTheVolumeOfAConvertedCylinder()
+    public void Merge_KeepsTheParametricBodiesOfAConvertedModel()
     {
         var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
         var second = IfcModel.Create("Metres", IfcSchema.Ifc4);
         second.LengthUnit = IfcLengthUnit.Metre;
-        second.AddExtrudedCircle("Cylinder", 0.5, 2);
+        second.AddExtrudedCircle("Cylinder", 0.5, 2, position: new IfcVector3(4, 5, 6));
+        second.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(0.2, 0.4, new IfcVector3(1, 0, 0)), Math.PI,
+            axis: new IfcAxis1Placement(new IfcVector3(0, 0, 0), new IfcVector3(0, 1, 0)));
+        var beam = second.AddExtrudedRectangle("Beam", 1, 1, 1);
+        beam.Solid = new IfcExtrudedAreaSolid(new IfcIShapeProfileDef(0.2, 0.4, 0.01, 0.015, 0.012), 6, direction: IfcVector3.UnitX);
+
+        // As built, and as opened from a file, where elements carry their mesh beside their parametric body
+        var opened = IfcModel.Open(new StringReader(second.ToStepString()));
+        Assert.All(opened.AllElements, e => Assert.NotNull(e.Mesh));
+        foreach (var source in new[] { second, opened })
+            AssertMergedParametric(IfcPatch.Merge([first, source]), source == opened);
+    }
+
+    private static void AssertMergedParametric(IfcModel merged, bool withMeshes)
+    {
+        var cylinder = Assert.Single(merged.AllElements, e => e.Name == "Cylinder");
+        var circle = Assert.IsType<IfcCircleProfileDef>(cylinder.Solid!.Profile);
+        Assert.Equal((500, 2000), (circle.Radius, cylinder.Solid.Depth), new ToleranceComparer(1e-9));
+        Assert.Equal(new IfcVector3(4000, 5000, 6000), cylinder.Solid.Position);
+        var ring = Assert.Single(merged.AllElements, e => e.Name == "Ring").RevolvedSolid!;
+        Assert.Equal(Math.PI, ring.Angle);
+        Assert.Equal(new IfcVector3(1000, 0, 0), ((IfcRectangleProfileDef)ring.Profile).Position);
+        var section = Assert.IsType<IfcIShapeProfileDef>(Assert.Single(merged.AllElements, e => e.Name == "Beam").Solid!.Profile);
+        Assert.Equal((200, 400, 12), (section.OverallWidth, section.OverallDepth, section.FilletRadius!.Value), new ToleranceComparer(1e-9));
+
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        Assert.Equal(IfcLengthUnit.Millimetre, reopened.LengthUnit);
+        foreach (var name in new[] { "Cylinder", "Ring", "Beam" })
+        {
+            var copy = Assert.Single(merged.AllElements, e => e.Name == name);
+            // The converted mesh of an opened element matches its converted body
+            Assert.Equal(withMeshes, copy.Mesh is not null);
+            var body = copy.Solid?.ToMesh() ?? copy.RevolvedSolid!.ToMesh();
+            if (copy.Mesh is { } mesh) AssertSameBounds(body, mesh, name);
+            var element = Assert.Single(reopened.AllElements, e => e.Name == name);
+            Assert.True(element.Solid is not null || element.RevolvedSolid is not null, name);
+            AssertSameBounds(body, element.Solid?.ToMesh() ?? element.RevolvedSolid!.ToMesh(), name);
+        }
+    }
+
+    // A Boolean result is converted as its mesh
+    [Fact]
+    public void Merge_ConvertsABooleanResultAsItsMesh()
+    {
+        var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var second = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        var cut = second.AddExtrudedCircle("Cut cylinder", 0.5, 2);
+        cut.BooleanResult = new IfcBooleanResult
+        {
+            Operator = IfcBooleanOperator.Difference,
+            FirstSolid = cut.Solid,
+            SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(0, 0, 1), IfcVector3.UnitZ)),
+        };
+        cut.Solid = null;
 
         var merged = IfcPatch.Merge([first, second]);
-        var mesh = Assert.Single(merged.AllElements, e => e.Name == "Cylinder").GetEffectiveMesh()!;
-        double volume = 0;
-        for (int i = 0; i < mesh.Indices.Count; i += 3)
-        {
-            var (a, b, c) = (mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]);
-            volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
-        }
-        double exact = Math.PI * 500 * 500 * 2000;
-        Assert.InRange(Math.Abs(volume) / exact, 0.998, 1.0);
+        var copy = Assert.Single(merged.AllElements, e => e.Name == "Cut cylinder");
+        Assert.Null(copy.BooleanResult);
+        Assert.Null(copy.Solid);
+        var expected = cut.BooleanResult.ToMesh();
+        Assert.Equal(expected.Indices, copy.Mesh!.Indices);
+        Assert.Equal(expected.Vertices.Select(v => v * 1000), copy.Mesh.Vertices);
+        // The cut leaves half of the 2 m cylinder
+        Assert.Equal(1000, copy.Mesh.Vertices.Max(v => v.Z) - copy.Mesh.Vertices.Min(v => v.Z), 9);
+    }
+
+    private static void AssertSameBounds(IfcMesh expected, IfcMesh actual, string what)
+    {
+        static (double, double, double, double, double, double) Bounds(IfcMesh m) => (
+            m.Vertices.Min(v => v.X), m.Vertices.Min(v => v.Y), m.Vertices.Min(v => v.Z),
+            m.Vertices.Max(v => v.X), m.Vertices.Max(v => v.Y), m.Vertices.Max(v => v.Z));
+        var (e, a) = (Bounds(expected), Bounds(actual));
+        Assert.True(Math.Abs(e.Item1 - a.Item1) < 1e-3 && Math.Abs(e.Item2 - a.Item2) < 1e-3 && Math.Abs(e.Item3 - a.Item3) < 1e-3 &&
+            Math.Abs(e.Item4 - a.Item4) < 1e-3 && Math.Abs(e.Item5 - a.Item5) < 1e-3 && Math.Abs(e.Item6 - a.Item6) < 1e-3,
+            $"{what}: {a} differs from {e}");
+    }
+
+    private sealed class ToleranceComparer(double tolerance) : IEqualityComparer<(double, double, double)>, IEqualityComparer<(double, double)>
+    {
+        public bool Equals((double, double, double) x, (double, double, double) y) =>
+            Math.Abs(x.Item1 - y.Item1) <= tolerance && Math.Abs(x.Item2 - y.Item2) <= tolerance && Math.Abs(x.Item3 - y.Item3) <= tolerance;
+        public int GetHashCode((double, double, double) obj) => 0;
+        public bool Equals((double, double) x, (double, double) y) =>
+            Math.Abs(x.Item1 - y.Item1) <= tolerance && Math.Abs(x.Item2 - y.Item2) <= tolerance;
+        public int GetHashCode((double, double) obj) => 0;
     }
 }

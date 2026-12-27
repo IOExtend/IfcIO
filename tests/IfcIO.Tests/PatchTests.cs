@@ -266,4 +266,89 @@ public class PatchTests
         var columnStorey = Assert.Single(reopened.Storeys, s => s.Elements.Any(e => e.Name == "Column"));
         Assert.Equal("Upper", columnStorey.Name);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_DoesNotMatchByElevationAStoreyItsInputAlreadyMatchedByName(bool deckFirst)
+    {
+        var structure = deckFirst
+            ? Storeyed("S", ("Equipment Deck", 3020), ("LEVEL 2", 3000))
+            : Storeyed("S", ("LEVEL 2", 3000), ("Equipment Deck", 3020));
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), structure]);
+
+        Assert.Equal(["Equipment Deck: S/Equipment Deck", "Level 2: A/Level 2, S/LEVEL 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsNearbyStoreysOfTheFirstInputApart()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000), ("Equipment Deck", 3020)), Storeyed("S", ("Roof", 9000))]);
+
+        Assert.Equal(["Equipment Deck: A/Equipment Deck", "Level 2: A/Level 2", "Roof: S/Roof"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_MatchesByElevationTheNearestStoreyOfAnInput()
+    {
+        var merged = IfcPatch.Merge([Storeyed("A", ("Level 2", 3000)), Storeyed("S", ("Mezzanine", 3040), ("Floor 2", 3001))]);
+
+        Assert.Equal(["Level 2: A/Level 2, S/Floor 2", "Mezzanine: S/Mezzanine"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_FindsAStoreyByANameAnEarlierInputMatchedByElevation()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Shelf", 3000), ("EQUIPMENT DECK", 3080))]);
+
+        Assert.Equal(["Level 2: A/Level 2, B/Equipment Deck, C/EQUIPMENT DECK", "Shelf: C/Shelf"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_KeepsAnInputsNameMatchApartFromItsStoreyWithARememberedName()
+    {
+        var merged = IfcPatch.Merge([
+            Storeyed("A", ("Level 2", 3000)),
+            Storeyed("B", ("Equipment Deck", 3020)),
+            Storeyed("C", ("Equipment Deck", 3020), ("Level 2", 3000))]);
+
+        Assert.Equal(["Equipment Deck: C/Equipment Deck", "Level 2: A/Level 2, B/Equipment Deck, C/Level 2"], Contents(merged));
+    }
+
+    [Fact]
+    public void Merge_DoesNotCarryAStoreyAlongWithANamesakeMatchedByElevation()
+    {
+        // Two buildings of one file name their storeys alike
+        var buildings = Storeyed("S", ("Level 1", 0), ("Annex", 5000));
+        buildings.Storeys[1].Name = "Level 1";
+
+        var merged = IfcPatch.Merge([Storeyed("A", ("Ground", 0)), buildings]);
+
+        Assert.Equal(["Ground: A/Ground, S/Level 1", "Level 1: S/Annex"], Contents(merged));
+    }
+
+    // A millimetre model with one wall in each storey, named after the model and the storey
+    private static IfcModel Storeyed(string name, params (string Storey, double Elevation)[] storeys)
+    {
+        var model = IfcModel.Create(name, IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        model.Storeys.Clear();
+        foreach (var (storey, elevation) in storeys)
+        {
+            var wall = new IfcElement { Id = model.Storeys.Count + 1, Name = $"{name}/{storey}", IfcType = "IfcWall" };
+            model.AddStorey(storey, elevation).Elements.Add(wall);
+        }
+
+        return model;
+    }
+
+    // The walls of each storey after saving and reopening
+    private static string[] Contents(IfcModel model) =>
+        [.. IfcModel.Open(new StringReader(model.ToStepString())).Storeys
+            .Select(s => $"{s.Name}: {string.Join(", ", s.Elements.Select(e => e.Name).Order(StringComparer.Ordinal))}")
+            .Order(StringComparer.Ordinal)];
 }

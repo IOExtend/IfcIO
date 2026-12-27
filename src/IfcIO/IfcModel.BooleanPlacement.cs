@@ -437,7 +437,7 @@ public sealed partial class IfcModel
         // never consume the expensive triangle-contact budget.
         int traversalBudget = 8_000_000;
         int contactBudget = 1_000_000;
-        int exactBudget = 50_000;
+        int exactBudget = 250_000;
         for (int i = 0; i < order.Length; i++)
         {
             int a = order[i];

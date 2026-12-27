@@ -221,10 +221,18 @@ public static class BcfZipExporter
     /// <summary>The <c>VersionId</c> values of <c>bcf.version</c> whose markup this reader reads.</summary>
     private static readonly string[] SupportedVersions = ["2.0", "2.1"];
 
+    // A real bcf.version holds a few hundred characters; the limit, which also counts expanded DTD entities, keeps a
+    // large one from being read into memory. DTDs are parsed as they are in markup.
+    private static readonly XmlReaderSettings VersionXmlSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Parse,
+        MaxCharactersInDocument = 64 * 1024,
+    };
+
     // BCF 3.0 keeps the comments under the topic and moves the project and extension data to files of their own, so
     // reading it as 2.1 dropped them without a word. An archive without bcf.version, or with one that does not declare a
-    // version (no Version element, or one that cannot be read or decoded), is read as 2.1 as before. 2.0 markup is read
-    // as far as it matches 2.1.
+    // version (no unqualified Version root element, or a member that cannot be read or decoded or is over the limit), is
+    // read as 2.1 as before. 2.0 markup is read as far as it matches 2.1.
     private static void RejectUnsupportedVersion(ZipArchive archive)
     {
         var entry = archive.GetEntry("bcf.version");
@@ -234,9 +242,10 @@ public static class BcfZipExporter
         try
         {
             using var s = entry.Open();
-            var root = XDocument.Load(s).Root;
-            if (root is null || root.Name != "Version") return; // the BCF element is in no namespace
-            versionId = (string?)root.Attribute("VersionId");
+            using var xml = XmlReader.Create(s, VersionXmlSettings);
+            if (xml.MoveToContent() != XmlNodeType.Element || xml.LocalName != "Version" || xml.NamespaceURI.Length != 0) return;
+            versionId = xml.GetAttribute("VersionId");
+            while (xml.Read()) { } // a member that turns out to be malformed declares nothing
         }
         catch (Exception ex) when (ex is XmlException or InvalidDataException)
         {

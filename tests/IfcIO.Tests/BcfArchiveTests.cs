@@ -403,6 +403,7 @@ public class BcfArchiveTests
     [InlineData("<Metadata VersionId=\"3.0\" />")]
     [InlineData("<m:Version xmlns:m=\"urn:archive-metadata\" VersionId=\"3.0\" />")]
     [InlineData("<Version xmlns=\"urn:archive-metadata\" VersionId=\"3.0\" />")]
+    [InlineData("<Version VersionId=\"3.0\"><unclosed></Version>")]
     [InlineData("not xml")]
     [InlineData(null)]
     public void Open_ReadsVersion2AndArchivesThatNameNoVersion(string? versionXml)
@@ -411,6 +412,36 @@ public class BcfArchiveTests
         var topic = Assert.Single(BcfArchive.Open(stream).Topics);
         Assert.Equal("Duct clash", topic.Title);
         Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
+
+    [Fact]
+    public void Open_ReadsAnArchiveWhoseVersionMemberIsOverTheLimit()
+    {
+        using var stream = ArchiveWithVersion($"<Version VersionId=\"3.0\"><!--{new string('a', 70_000)}--></Version>");
+        var topic = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
+
+    [Theory]
+    [InlineData("Metadata")]
+    [InlineData("Version")]
+    public void Open_DoesNotHoldALargeVersionMemberInMemory(string rootName)
+    {
+        static long AllocatedByOpening(string versionXml)
+        {
+            using var stream = ArchiveWithVersion(versionXml);
+            BcfArchive.Open(stream); // the first call also allocates what is set up once
+            stream.Position = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var archive = BcfArchive.Open(stream);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Single(archive.Topics);
+            return allocated;
+        }
+
+        long small = AllocatedByOpening($"<{rootName} />");
+        long large = AllocatedByOpening($"<{rootName}>{string.Concat(Enumerable.Repeat("<a b=\"c\" />", 200_000))}</{rootName}>");
+        Assert.InRange(large - small, long.MinValue, 1024 * 1024);
     }
 
     [Fact]

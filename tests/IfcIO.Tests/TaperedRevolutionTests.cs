@@ -180,7 +180,90 @@ public sealed class TaperedRevolutionTests
         Assert.Contains(model.SkippedRepresentationItems, warning => warning.Reason.Contains("collapsed", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static IfcModel OpenTaperIntersection(double shift, bool reverse, bool widerGap, double center, double width)
+    [Theory]
+    [InlineData(false, false, 0.0)]
+    [InlineData(true, false, 0.0)]
+    [InlineData(false, false, 4096.0)]
+    [InlineData(true, false, 4096.0)]
+    [InlineData(false, true, 4096.0)]
+    [InlineData(true, true, 4096.0)]
+    public void Open_MirroredMapKeepsTrimmedTaperVolumeAndWinding(bool reverse, bool widerGap, double shift)
+    {
+        var control = Read(mirrored: false);
+        var mirror = Read(mirrored: true);
+        AssertBox(mirror, new(control.BoundingBox.Min.X, -control.BoundingBox.Max.Y, control.BoundingBox.Min.Z),
+            new(control.BoundingBox.Max.X, -control.BoundingBox.Min.Y, control.BoundingBox.Max.Z), 1e-7);
+        Assert.InRange(SignedVolume(mirror), 12.78, 12.80);
+        Assert.Equal(SignedVolume(control), SignedVolume(mirror), 7);
+        AssertClosed(mirror);
+        if (!widerGap && shift > 0)
+        {
+            Assert.Equal(control.TriangleCount, mirror.TriangleCount);
+            for (int i = 0; i < mirror.Indices.Count; i += 3)
+            {
+                var a = mirror.Vertices[mirror.Indices[i]];
+                var b = mirror.Vertices[mirror.Indices[i + 1]];
+                var c = mirror.Vertices[mirror.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+        }
+
+        IfcMesh Read(bool mirrored)
+        {
+            var model = OpenTaperIntersection(shift, reverse, widerGap, -4, 2, mapped: true, mirrored: mirrored);
+            Assert.Empty(model.SkippedRepresentationItems);
+            using var output = new StringWriter();
+            model.Save(output);
+            var reopened = IfcModel.Open(new StringReader(output.ToString()));
+            Assert.Empty(reopened.SkippedRepresentationItems);
+            return Assert.IsType<IfcMesh>(Mesh(reopened));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 0.0, true)]
+    [InlineData(true, 0.0, true)]
+    [InlineData(false, 140737488355328.0, true)]
+    [InlineData(true, 140737488355328.0, true)]
+    [InlineData(false, 562949953421312.0, false)]
+    [InlineData(true, 562949953421312.0, false)]
+    public void Open_ThinTrimmedTaperMustRetainVolumeAfterPlacement(bool reverse, double shift, bool accepted)
+    {
+        var body = new StepBody();
+        int taper = Taper(body, angle: Math.Tau - 16 * (Math.BitIncrement(Math.Tau) - Math.Tau));
+        int section = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.5,0.5)");
+        int extrusionFrame = body.Axis(new(-4, 0, 0.25), IfcVector3.UnitZ);
+        int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{extrusionFrame},#{body.Direction(0, 0, 1)},0.09375)");
+        int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{(reverse ? extrusion : taper)},#{(reverse ? taper : extrusion)})");
+        int product = body.Axis(new(0, 0, shift), IfcVector3.UnitZ);
+        var model = OpenPlaced("IFC4", body, "CSG", product, intersection);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        if (!accepted)
+        {
+            Assert.Null(Mesh(model));
+            Assert.Contains("volume", Assert.Single(model.SkippedRepresentationItems).Reason);
+            Assert.True(Mesh(reopened) is not { TriangleCount: > 0 });
+            return;
+        }
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(reopened));
+        AssertClosed(mesh);
+        Assert.Equal(0.09375, mesh.BoundingBox.Size.Z, 9);
+        var origin = mesh.Vertices[0];
+        double volume = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]] - origin;
+            var b = mesh.Vertices[mesh.Indices[i + 1]] - origin;
+            var c = mesh.Vertices[mesh.Indices[i + 2]] - origin;
+            volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
+        }
+        Assert.Equal(0.0234375, volume, 9);
+    }
+
+    private static IfcModel OpenTaperIntersection(double shift, bool reverse, bool widerGap, double center, double width, bool mapped = false, bool mirrored = false)
     {
         var body = new StepBody();
         double gap = widerGap ? 1e-5 : 16 * (Math.BitIncrement(Math.Tau) - Math.Tau);
@@ -190,7 +273,13 @@ public sealed class TaperedRevolutionTests
         int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{extrusionFrame},#{body.Direction(0, 0, 1)},12.)");
         int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{(reverse ? extrusion : taper)},#{(reverse ? taper : extrusion)})");
         int product = body.Axis(new(0, 0, shift), IfcVector3.UnitZ);
-        return OpenPlaced("IFC4", body, "CSG", product, intersection);
+        if (!mapped) return OpenPlaced("IFC4", body, "CSG", product, intersection);
+        int representation = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{intersection}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{representation})");
+        int y = body.Direction(0, mirrored ? -1 : 1, 0);
+        int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,#{y},#5,$,$)");
+        int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        return OpenPlaced("IFC4", body, "MappedRepresentation", product, item);
     }
 
     [Theory]

@@ -848,7 +848,7 @@ public sealed partial class IfcModel
             var storey = Storeys[sIdx];
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
             var storeyElementIds = new List<int>(storey.Elements.Count);
@@ -1788,6 +1788,7 @@ public sealed partial class IfcModel
             {
                 Name = sEnt.GetString(2) ?? $"Level {sEnt.Id}",
                 Elevation = (sEnt.GetReal(9) ?? 0.0) * geometryScale,
+                ElevationOmitted = sEnt.GetReal(9) is null,
                 GlobalId = sEnt.GetString(0),
             };
             model.RegisterStorey(storey);

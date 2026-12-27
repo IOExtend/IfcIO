@@ -331,6 +331,33 @@ public class PatchTests
         Assert.Equal(["Ground: A/Ground, S/Level 1", "Level 1: S/Annex"], Contents(merged));
     }
 
+    [Theory]
+    [InlineData("$", "Upper", 2)]   // no recorded elevation
+    [InlineData("0.", "Upper", 1)]  // a recorded zero
+    [InlineData("$", "GROUND", 1)]  // the name still matches
+    public void Merge_DoesNotReadAnOmittedElevationAsZero(string elevation, string name, int storeys)
+    {
+        var incoming = OpenWithElevation(elevation, name);
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([ground, incoming])).Length);
+        Assert.Equal(storeys, Contents(IfcPatch.Merge([incoming, ground])).Length);
+    }
+
+    [Fact]
+    public void Merge_KeepsAnElevationOmittedThroughScaleExtractAndSave()
+    {
+        var incoming = OpenWithElevation("$", "Upper");
+        IfcPatch.ScaleModel(incoming, 2);
+        var copy = IfcModel.Open(new StringReader(IfcPatch.Extract(incoming, _ => true).ToStepString()));
+        var ground = Storeyed("A", ("Ground", 20));
+
+        Assert.Equal(2, Contents(IfcPatch.Merge([ground, copy])).Length);
+
+        copy.Storeys[0].Elevation = 0;
+        Assert.Single(Contents(IfcPatch.Merge([ground, copy])));
+    }
+
     // A millimetre model with one wall in each storey, named after the model and the storey
     private static IfcModel Storeyed(string name, params (string Storey, double Elevation)[] storeys)
     {
@@ -351,4 +378,11 @@ public class PatchTests
         [.. IfcModel.Open(new StringReader(model.ToStepString())).Storeys
             .Select(s => $"{s.Name}: {string.Join(", ", s.Elements.Select(e => e.Name).Order(StringComparer.Ordinal))}")
             .Order(StringComparer.Ordinal)];
+
+    private static IfcModel OpenWithElevation(string elevation, string storey)
+    {
+        var step = Storeyed("S", (storey, 3000)).ToStepString();
+        Assert.Contains(".ELEMENT.,3000.);", step);
+        return IfcModel.Open(new StringReader(step.Replace(".ELEMENT.,3000.);", $".ELEMENT.,{elevation});")));
+    }
 }

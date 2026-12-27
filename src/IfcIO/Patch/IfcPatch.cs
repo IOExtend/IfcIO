@@ -212,6 +212,7 @@ public static class IfcPatch
             {
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
+                ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
             foreach (var elem in matchedElements)
@@ -310,14 +311,14 @@ public static class IfcPatch
                     Assign(i, known);
             }
 
-            // Then elevations within 50mm, nearest first, when both are in the same length unit.
+            // Then elevations within 50mm, nearest first, when both are recorded and in the same length unit.
             double tolerance = 0.05 / model.LengthUnit.MetresPerUnit();
             var nearby =
                 from i in Enumerable.Range(0, targets.Length)
                 let storey = model.Storeys[i]
-                where targets[i] is null
+                where targets[i] is null && !storey.ElevationOmitted
                 from target in merged.Storeys
-                where storeyUnits[target] == model.LengthUnit
+                where !target.ElevationOmitted && storeyUnits[target] == model.LengthUnit
                 let distance = Math.Abs(target.Elevation - storey.Elevation)
                 where distance < tolerance
                 orderby distance
@@ -341,6 +342,7 @@ public static class IfcPatch
                     {
                         Name = storey.Name,
                         Elevation = storey.Elevation,
+                        ElevationOmitted = storey.ElevationOmitted,
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyUnits[targetStorey] = model.LengthUnit;
@@ -466,8 +468,8 @@ public static class IfcPatch
             }
         }
 
-        // Also scale storey elevations
-        foreach (var s in model.Storeys)
+        // Also scale storey elevations; an omitted one stays omitted
+        foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
         {
             s.Elevation *= scaleFactor;
         }

@@ -85,7 +85,8 @@ among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
 ### Classifications
 
-`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces.
+`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces, and
+`IfcTypeProduct.Classifications` those on element types.
 Both writer schemas retain item references and system edition dates. On IFC4 round trips an entire system
 can be associated without an item (`IsSystemAssociation`). `ParentReference` exposes the immediate parent
 of an item, while `Classification` resolves the system at the top of the chain. IFC4 also retains the system

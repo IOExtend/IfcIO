@@ -1166,7 +1166,10 @@ public sealed partial class IfcModel
         foreach (var (openingId, filling) in listedFillings)
             w.Add("IFCRELFILLSELEMENT",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(elementEntityMap[filling])}");
-        WriteClassifications(w, elementEntityMap.Concat(classifiedOpenings), ownerHistoryId);
+        WriteClassifications(w,
+            elementEntityMap.Concat(classifiedOpenings).Select(e => (e.Key.Classifications, e.Value))
+                .Concat(typeIdMap.Select(t => (t.Key.Classifications, t.Value.Id))),
+            ownerHistoryId);
 
         if (storeyIds.Count > 0)
         {
@@ -2251,7 +2254,8 @@ public sealed partial class IfcModel
         IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets)
     {
         if (first.Name != second.Name || first.Description != second.Description ||
-            first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
+            first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)
+            || !first.Classifications.ToHashSet().SetEquals(second.Classifications)) return false;
 
         // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
         IEnumerable<string> PropertySets(IEnumerable<IfcPropertySet> sets) => sets.Select(TypePropertySetDefinition)
@@ -2382,17 +2386,19 @@ public sealed partial class IfcModel
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(propIds.Select(StepWriter.Ref))}");
     }
 
-    // One IFCRELASSOCIATESCLASSIFICATION per target, relating every product that refers to it.
-    private void WriteClassifications(StepWriter w, IEnumerable<KeyValuePair<IfcElement, int>> entities, int ownerHistoryId)
+    // One IFCRELASSOCIATESCLASSIFICATION per target, relating every product and type that refers to it.
+    private void WriteClassifications(StepWriter w,
+        IEnumerable<(List<IfcClassificationReference> Classifications, int EntityId)> entities, int ownerHistoryId)
     {
         var related = new Dictionary<IfcClassificationReference, List<int>>();
-        foreach (var (element, entityId) in entities)
+        var seen = new HashSet<(IfcClassificationReference, int)>();
+        foreach (var (classifications, entityId) in entities)
         {
-            foreach (var reference in element.Classifications)
+            foreach (var reference in classifications)
             {
                 if (!related.TryGetValue(reference, out var ids)) related[reference] = ids = [];
-                // Each emitted product is visited once, so a duplicate can only be the last ID.
-                if (ids.Count == 0 || ids[^1] != entityId) ids.Add(entityId);
+                // Types that share a GlobalId are written as one entity, which is related once.
+                if (seen.Add((reference, entityId))) ids.Add(entityId);
             }
         }
 
@@ -3233,10 +3239,6 @@ public sealed partial class IfcModel
                 }
             }
         }
-        foreach (var association in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
-            foreach (int id in association.GetTokenRefList(4))
-                if (typeMap.TryGetValue(id, out var type))
-                    (type.OmittedDefinitionData ??= []).Add($"type classification association #{association.Id}");
 
         foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
         {
@@ -3275,7 +3277,7 @@ public sealed partial class IfcModel
             }
         }
 
-        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, openings and spaces.
+        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, openings, spaces and element types.
         var classificationSystems = new Dictionary<int, IfcClassification>();
         var classificationReferences = new Dictionary<int, IfcClassificationReference>();
         var classificationMemberships = new HashSet<(int ProductId, int TargetId)>();
@@ -3287,13 +3289,21 @@ public sealed partial class IfcModel
         {
             if (relClass.GetRef(5) is not int referenceId) continue;
             IfcClassificationReference? reference = null;
-            foreach (int objectId in relClass.GetRefList(4))
+            foreach (int objectId in relClass.GetTokenRefList(4))
             {
-                if (!allElementsMap.TryGetValue(objectId, out var classified)) continue;
+                var classifications = allElementsMap.TryGetValue(objectId, out var classified) ? classified.Classifications
+                    : typeMap.TryGetValue(objectId, out var classifiedType) ? classifiedType.Classifications : null;
+                if (classifications is null) continue;
                 reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences, classificationItemFacets);
-                if (reference is null) break;
+                if (reference is null)
+                {
+                    foreach (int typeId in relClass.GetTokenRefList(4))
+                        if (typeMap.TryGetValue(typeId, out var unreadType))
+                            (unreadType.OmittedDefinitionData ??= []).Add($"type classification association #{relClass.Id}");
+                    break;
+                }
                 if (classificationMemberships.Add((objectId, referenceId)))
-                    classified.Classifications.Add(reference);
+                    classifications.Add(reference);
             }
         }
 

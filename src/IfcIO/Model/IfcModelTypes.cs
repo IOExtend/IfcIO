@@ -361,6 +361,8 @@ public sealed class IfcTypeProduct
     public string? Tag { get; set; }
     public string? ApplicableOccurrence { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
+    /// <summary>The classification items the type is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model

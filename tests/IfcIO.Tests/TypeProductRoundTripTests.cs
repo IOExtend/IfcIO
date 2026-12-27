@@ -106,7 +106,7 @@ public class TypeProductRoundTripTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Save_ReportsOmittedClassificationOnDeclaredType(bool classified)
+    public void Save_KeepsTheClassificationOfADeclaredType(bool classified)
     {
         var model = IfcModel.Open(new StringReader(Fixture(
             "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Classified type',$,$,$,$,$,$,.SOLIDWALL.);",
@@ -119,14 +119,14 @@ public class TypeProductRoundTripTests
         var saved = StepReader.Read(new StringReader(model.ToStepString()));
         var type = Assert.Single(saved.OfType("IFCWALLTYPE"));
         Assert.Equal(type.Id, Assert.Single(Assert.Single(saved.OfType("IFCRELDECLARES")).GetRefList(5)));
-        Assert.DoesNotContain(saved.OfType("IFCRELASSOCIATESCLASSIFICATION"), association => association.GetRefList(4).Contains(type.Id));
+        var associations = saved.OfType("IFCRELASSOCIATESCLASSIFICATION").Where(a => a.GetRefList(4).Contains(type.Id)).ToList();
         if (classified)
         {
-            var warning = Assert.Single(model.TypeProductWriteWarnings);
-            Assert.Contains("Classified type", warning, StringComparison.Ordinal);
-            Assert.Contains("classification association #33", warning, StringComparison.Ordinal);
+            var reference = saved.Find(Assert.Single(associations).GetRef(5))!;
+            Assert.Equal("W-01", reference.GetString(1));
         }
-        else Assert.Empty(model.TypeProductWriteWarnings);
+        else Assert.Empty(associations);
+        Assert.Empty(model.TypeProductWriteWarnings);
     }
 
     // Each type entity has the attributes its schema declares (IFC2X3 TC1 and IFC4 ADD2 TC1, as IfcOpenShell lists

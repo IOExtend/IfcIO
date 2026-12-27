@@ -152,6 +152,25 @@ public class IfcModelTests
         Assert.NotEqual(id1, id3);
     }
 
+    [Theory]
+    [InlineData("\U0001F600", @"\X4\0001F600\X0\")]
+    [InlineData("a\U0001D11E\u00DFb", @"a\X4\0001D11E\X0\\X\DFb")]
+    [InlineData("\u0416\U0001F600\U0001F638\u0416", @"\X2\0416\X0\\X4\0001F6000001F638\X0\\X2\0416\X0\")]
+    public void StepWriter_EscapesCharactersOutsideTheBasicPlaneAsX4(string text, string expected)
+    {
+        // \X2\ holds 16-bit characters: IfcOpenShell dropped an emoji written there as a surrogate pair
+        string escaped = StepWriter.Escape(text);
+        Assert.Equal(expected, escaped);
+        Assert.Equal(text, StepWriter.Unescape(escaped));
+    }
+
+    [Fact]
+    public void StepWriter_KeepsALoneSurrogateInX2()
+    {
+        string text = "a" + (char)0xD83D;
+        Assert.Equal(@"a\X2\D83D\X0\", StepWriter.Escape(text));
+    }
+
     [Fact]
     public void StepWriter_EscapesUnicodeCyrillicCorrectly()
     {

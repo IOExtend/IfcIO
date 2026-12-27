@@ -94,4 +94,44 @@ public class OpeningTests
         Assert.Equal("EntranceDoor", reopenedOpening.Filling.Name);
         Assert.Equal("IFCDOOR", reopenedOpening.Filling.IfcType);
     }
+
+    // A reopened filling is both a storey element and the filling of its opening: it is written once, with its GlobalId
+    [Theory]
+    [InlineData(IfcIO.Schema.IfcSchema.Ifc2x3)]
+    [InlineData(IfcIO.Schema.IfcSchema.Ifc4)]
+    public void Save_WritesAReopenedFillingOnce(IfcIO.Schema.IfcSchema schema)
+    {
+        var model = IfcModel.Create("Fillings", schema);
+        var wall = model.AddExtrudedRectangle(name: "ExteriorWall", xDim: 300.0, yDim: 4000.0, depth: 2700.0);
+        var door = new IfcElement
+        {
+            Id = 88,
+            Name = "EntranceDoor",
+            IfcType = "IFCDOOR",
+            GlobalId = "2ZfKvRLbnB6PNvEdIscwwB",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
+        };
+        door.GetOrCreatePropertySet("Pset_DoorCommon").Add("FireRating", "EI30");
+        model.AddOpening(wall, "DoorOpening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
+
+        string saved = model.ToStepString();
+        for (int round = 0; round < 3; round++)
+        {
+            using var reader = new StringReader(saved);
+            var reopened = IfcModel.Open(reader);
+            var filling = Assert.Single(Assert.Single(reopened.AllElements, e => e.Name == "ExteriorWall").Openings).Filling;
+            Assert.NotNull(filling);
+            Assert.Same(filling, Assert.Single(reopened.AllElements, e => e.Name == "EntranceDoor"));
+            Assert.Equal("EI30", filling.PropertySets.Single().GetValue("FireRating"));
+
+            saved = reopened.ToStepString();
+            using var stepReader = new StringReader(saved);
+            var file = IfcIO.Core.StepReader.Read(stepReader);
+            var written = Assert.Single(file.OfType("IFCDOOR"));
+            Assert.Equal("2ZfKvRLbnB6PNvEdIscwwB", written.GetString(0));
+            var fills = Assert.Single(file.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(written.Id, fills.GetRef(5));
+            Assert.Equal("IFCOPENINGELEMENT", file.Find(fills.GetRef(4))!.Type);
+        }
+    }
 }

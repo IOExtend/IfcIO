@@ -830,6 +830,10 @@ public sealed partial class IfcModel
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
+        // A filling that a storey also lists is written once, as that storey's element; its IfcRelFillsElement is
+        // written once every element has an entity
+        var storeyElements = new HashSet<IfcElement>(Storeys.SelectMany(s => s.Elements), ReferenceEqualityComparer.Instance);
+        var listedFillings = new List<(int OpeningId, IfcElement Filling)>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -893,7 +897,11 @@ public sealed partial class IfcModel
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
 
-                        if (opening.Filling is not null)
+                        if (opening.Filling is { } listed && storeyElements.Contains(listed))
+                        {
+                            listedFillings.Add((openElemId, listed));
+                        }
+                        else if (opening.Filling is not null)
                         {
                             var filling = opening.Filling;
                             int fillPlacementId = w.Add("IFCLOCALPLACEMENT",
@@ -908,6 +916,8 @@ public sealed partial class IfcModel
                             int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
+                            // A filling that only its opening holds has its property and quantity sets written here
+                            WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -991,6 +1001,12 @@ public sealed partial class IfcModel
                 w.Add("IFCRELAGGREGATES",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(storeyId)},{StepWriter.List(storeySpaceIds.Select(StepWriter.Ref))}");
             }
+        }
+
+        foreach (var (openingId, filling) in listedFillings)
+        {
+            w.Add("IFCRELFILLSELEMENT",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(elementEntityMap[filling])}");
         }
 
         // 7. RelDefinesByType

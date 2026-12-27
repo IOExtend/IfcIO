@@ -6,6 +6,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Write a door or window that fills an opening once. A reopened file lists the filling as a storey element and as the opening's filling, and saving wrote it twice with the same GlobalId, which `IfcRoot.UR1` forbids. A filling that only its opening holds, as `AddOpening` makes it, now also keeps its property and quantity sets.
+
 - Import partial IFC4/IFC4X3 tapered revolutions of equally oriented rectangular profiles on one side of the axis. Repair roundoff-scale Boolean triangulation slivers at ordinary site coordinates and diagnose rebased results that materially distort volume or create component contact after placement. Prune disjoint face bounds hierarchically and distinguish an exhausted separation-check budget from lost component separation. Validate tapered Boolean results even when the datum is zero, and save the evaluated closed mesh whenever a retained tapered or extruded operand would lose geometry at export placement, or the tree clips a taper with a half-space. Validate nonempty local results with degenerate faces, and distinguish lost shell contact from an axis interval gap that disappears while the shells stay disjoint. Preserve strict ideal interval separation even below the triangle-contact tolerance, and serialize retained Boolean sweep dimensions and placement parameters with round-trip precision. Resolve ambiguous oblique triangle contacts using exact dyadic predicates within a bounded check budget, and validate retained ordinary revolution geometry in the frame reconstructed by the writer.
 
 - Import IFC4/IFC4X3 mirrored L-section profiles with fitting root fillets in ordinary and disjoint composite extrusions.

@@ -1380,6 +1380,8 @@ public sealed partial class IfcModel
                 int? definedQuantityId = null;
                 if (item.Quantity.HasValue)
                 {
+                    if (ifc4 && item.Ifc4UnsupportedQuantityUnits)
+                        throw new InvalidOperationException($"Cost item '{item.Name}' has quantity units that cannot be written to IFC4.");
                     string qtyType = item.UnitBasis?.ToLowerInvariant() switch
                     {
                         "m2" or "sqm" => "IFCQUANTITYAREA",
@@ -1389,14 +1391,25 @@ public sealed partial class IfcModel
                         "s" when ifc4 => "IFCQUANTITYTIME",
                         _ => "IFCQUANTITYCOUNT"
                     };
-                    string unit = qtyType switch
+                    string unit;
+                    if (ifc4 && item.Ifc4QuantityContextUnit is { } contextUnit)
                     {
-                        "IFCQUANTITYLENGTH" => StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)),
-                        "IFCQUANTITYWEIGHT" => StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM.")),
-                        "IFCQUANTITYTIME" => StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")),
-                        _ => "$",
-                    };
-                    if (directRollupQuantity.HasValue && item.Ifc4DirectRollupQuantity is { Raw: not 0 } source && source.Raw != source.Canonical)
+                        qtyType = contextUnit.Kind;
+                        int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", contextUnit.Dimensions);
+                        unit = StepWriter.Ref(w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},{contextUnit.UnitType},{StepWriter.Str(contextUnit.Name)}"));
+                    }
+                    else
+                    {
+                        unit = qtyType switch
+                        {
+                            "IFCQUANTITYLENGTH" => StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)),
+                            "IFCQUANTITYWEIGHT" => StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM.")),
+                            "IFCQUANTITYTIME" => StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")),
+                            _ => "$",
+                        };
+                    }
+                    if (item.Ifc4QuantityContextUnit is null && directRollupQuantity.HasValue &&
+                        item.Ifc4DirectRollupQuantity is { Raw: not 0 } source && source.Raw != source.Canonical)
                     {
                         var (type, measure, canonicalUnit, dimensions) = qtyType switch
                         {

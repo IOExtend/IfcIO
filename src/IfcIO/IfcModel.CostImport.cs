@@ -23,6 +23,8 @@ public sealed partial class IfcModel
         var quantityUnits = !mixed && quantityIds.Count > 0 ? ReadCostQuantityUnits(step, assignment, quantityIds) : default;
         item.Quantity = quantityUnits.CanonicalTotal ?? rawQuantity;
         if (quantityUnits.CanonicalTotal.HasValue) item.UnitBasis = quantityUnits.CanonicalLabel;
+        else if (rawQuantity.HasValue && quantityUnits.HasUnit)
+            ReadUnconvertedCostQuantity(step, entity, item, quantityIds, quantityUnits, warnings);
         if (mixed)
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{entity.Id}: quantities of different kinds are summed for values without a unit basis."));
 
@@ -212,7 +214,24 @@ public sealed partial class IfcModel
     }
 
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
-        int? CommonUnit, double RawTotal);
+        int? CommonUnit, double RawTotal, bool HasUnit);
+
+    private static void ReadUnconvertedCostQuantity(StepFile step, StepEntity entity, IfcCostItem item, List<int> ids,
+        CostQuantityUnits units, List<string> warnings)
+    {
+        if (step.Find(units.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
+            string.Equals(unit.GetRaw(1), units.Type, StringComparison.OrdinalIgnoreCase) &&
+            unit.GetString(2) is { } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions &&
+            Enumerable.Range(0, 7).All(i => dimensions.GetInt(i).HasValue))
+        {
+            item.Ifc4QuantityContextUnit = (step.Find(ids[0])!.Type, units.Type!, name, string.Join(",", dimensions.Arguments));
+            item.UnitBasis = name;
+            return;
+        }
+        item.Ifc4UnsupportedQuantityUnits = true;
+        warnings.Add(string.Create(CultureInfo.InvariantCulture,
+            $"{entity.Type} #{entity.Id}: the quantity units for cost item '{item.Name}' cannot be converted or written to IFC4."));
+    }
 
     // Prepare the quantity side once, even when the item has multiple cost values with different bases.
     private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids)
@@ -234,18 +253,20 @@ public sealed partial class IfcModel
         double raw = 0;
         double? canonical = 0;
         int? common = first.GetRef(2) ?? defaultUnit?.Id;
+        bool hasUnit = common.HasValue;
         foreach (int id in ids)
         {
             if (step.Find(id) is not { } q || q.Type != first.Type || q.GetReal(3) is not double amount || !double.IsFinite(amount))
                 return default;
             int? explicitUnit = q.GetRef(2);
+            hasUnit |= explicitUnit.HasValue;
             if (common != (explicitUnit ?? defaultUnit?.Id)) common = null;
             raw += amount;
             double? factor = explicitUnit is int unitId ? PositiveUnitFactor(step, step.Find(unitId), type) : defaultFactor;
             canonical += amount * factor;
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
-        return new CostQuantityUnits(type, label, canonical, common, raw);
+        return new CostQuantityUnits(type, label, canonical, common, raw, hasUnit);
     }
 
     private static bool TryExtendCostRate(StepFile step, StepEntity value, double amount, CostQuantityUnits quantities,
@@ -458,6 +479,7 @@ public sealed partial class IfcModel
                     {
                         var units = ReadCostQuantityUnits(step, assignment, ids);
                         if (units.CanonicalTotal is double canonical) (item.Quantity, item.UnitBasis) = (canonical, units.CanonicalLabel);
+                        else if (item.Quantity.HasValue && units.HasUnit) ReadUnconvertedCostQuantity(step, definition, item, ids, units, warnings);
                         // IfcIO's informational quantities previously kept their model unit label in Description.
                         else if (step.Find(ids[0])?.GetString(0) == "Quantity") item.UnitBasis = item.Ifc4QuantityDescription;
                     }

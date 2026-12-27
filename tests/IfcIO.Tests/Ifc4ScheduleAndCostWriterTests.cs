@@ -416,7 +416,7 @@ public class Ifc4ScheduleAndCostWriterTests
             """));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
         Assert.Empty(item.CostValues);
-        Assert.Contains("unit", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        Assert.Contains(model.CostImportWarnings, warning => warning.Contains("quantity units cannot be converted to the cost unit basis", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1301,6 +1301,46 @@ public class Ifc4ScheduleAndCostWriterTests
         var quantity = step.Find(Assert.Single(written.GetRefList(8)))!;
         Assert.Equal(("IFCQUANTITYLENGTH", 4.0), (quantity.Type, quantity.GetReal(3)!.Value));
         Assert.Equal("Measured along centreline", quantity.GetString(1));
+    }
+
+    [Theory]
+    [InlineData("LENGTH", "LENGTHUNIT", "1,0,0,0,0,0,0")]
+    [InlineData("WEIGHT", "MASSUNIT", "0,1,0,0,0,0,0")]
+    public void SaveOpenSave_KeepsAQuantityInANamedContextUnit(string kind, string unitType, string exponents)
+    {
+        var model = Open(File($"""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.{unitType}.,'Catalog unit');
+            #4=IFCDIMENSIONALEXPONENTS({exponents});
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Unpriced',$,$,$,$,$,(#25));
+            #25=IFCQUANTITY{kind}('Takeoff',$,#3,5.,$);
+            """).Replace(".ESTIMATE.", ".UNPRICEDBILLOFQUANTITIES.", StringComparison.Ordinal));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var step = Step(model.ToStepString());
+            var item = Assert.Single(step.OfType("IFCCOSTITEM"));
+            var quantity = step.Find(Assert.Single(item.GetRefList(8)))!;
+            Assert.Equal(($"IFCQUANTITY{kind}", 5.0), (quantity.Type, quantity.GetReal(3)!.Value));
+            var unit = step.Find(quantity.GetRef(2))!;
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", $".{unitType}.", "Catalog unit"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Equal(exponents.Split(','), step.Find(unit.GetRef(0))!.Arguments);
+            Assert.Empty(model.CostImportWarnings);
+            model = Open(model.ToStepString());
+        }
+    }
+
+    [Fact]
+    public void Save_ReportsAnUnrepresentableCombinationOfQuantityUnits()
+    {
+        var model = Open(File("""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'First catalogue');
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'Second catalogue');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Unpriced',$,$,$,$,$,(#25,#26));
+            #25=IFCQUANTITYLENGTH('Length',$,#3,5.,$);
+            #26=IFCQUANTITYLENGTH('Length',$,#5,2.,$);
+            """));
+        Assert.Contains("units", Assert.Single(model.CostImportWarnings), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Unpriced", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
     }
 
     [Fact]

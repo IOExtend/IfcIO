@@ -289,7 +289,7 @@ public class BcfSchemaValidationTests
         Assert.Contains(field, streamError.Message);
         Assert.Equal(0, stream.Length);
 
-        string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
         byte[] sentinel = [1, 2, 3];
         try
         {

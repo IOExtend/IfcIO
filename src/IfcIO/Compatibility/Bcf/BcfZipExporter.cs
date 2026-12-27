@@ -364,10 +364,9 @@ public static class BcfZipExporter
         }
 
         bool linked = false;
-        foreach (var viewpoint in viewpoints)
+        foreach (var viewpoint in viewpoints.Where(v => snapshots.ContainsKey(v.ViewpointGuid)))
         {
-            if (!snapshots.TryGetValue(viewpoint.ViewpointGuid, out var entry)) continue;
-            ReadSnapshot(viewpoint, entry);
+            ReadSnapshot(viewpoint, snapshots[viewpoint.ViewpointGuid]);
             linked = true;
         }
         if (linked) return;

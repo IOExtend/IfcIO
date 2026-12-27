@@ -795,6 +795,7 @@ public sealed partial class IfcModel
             $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},$");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
             $"'Body','Model',*,*,*,*,{StepWriter.Ref(mainContextId)},$,.MODEL_VIEW.,$");
+        WriteMapConversion(w, mainContextId);
 
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         int projectId = w.Add("IFCPROJECT",
@@ -1783,6 +1784,8 @@ public sealed partial class IfcModel
         else if (isDegree)
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
+
+        model.MapConversion = ReadMapConversion(step, geometryScale);
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();

@@ -188,6 +188,7 @@ public static class IfcPatch
         {
             ProjectName = newProjectName ?? $"{source.ProjectName} (Extracted)",
             BuildingName = source.BuildingName,
+            MapConversion = source.MapConversion,
             Author = source.Author,
             Organization = source.Organization,
             Application = source.Application,
@@ -264,6 +265,7 @@ public static class IfcPatch
         {
             ProjectName = mergedProjectName,
             BuildingName = baseModel.BuildingName,
+            MapConversion = baseModel.MapConversion,
             Author = baseModel.Author,
             Organization = baseModel.Organization,
             Application = baseModel.Application,

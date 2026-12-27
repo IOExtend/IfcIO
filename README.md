@@ -149,7 +149,8 @@ IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, di
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
 schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and
 stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Set `UnitRateCurrency` explicitly before
-saving an IFC4 cost item with a rate that is shared by schedules with different currencies.
+saving an IFC4 cost item with a rate that is shared by schedules with different currencies. A blank rate currency
+uses the schedule's currency, just as an unset one does.
 
 IFC4 task times retain their working or elapsed duration type. If an imported task has no stored duration,
 its milestone flag is kept rather than inferred from its dates. Saving rejects invalid explicit duration strings;

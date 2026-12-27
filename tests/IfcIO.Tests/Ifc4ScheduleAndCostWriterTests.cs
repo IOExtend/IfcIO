@@ -1418,14 +1418,16 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("USD", "EUR")]
-    [InlineData("EUR", "USD")]
-    [InlineData("USD", "usd")]
-    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second)
+    [InlineData("USD", "EUR", null)]
+    [InlineData("EUR", "USD", "")]
+    [InlineData("USD", "EUR", " \t")]
+    [InlineData("USD", "usd", "")]
+    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second, string? rateCurrency)
     {
         var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
         var summary = model.AddCostSchedule("Estimate", first).AddCostItem("Summary");
         var item = summary.AddSubItem("Shared", unitRate: 25, quantity: 4);
+        item.UnitRateCurrency = rateCurrency;
         model.AddCostSchedule("Tender", second).RootCostItems.Add(item);
 
         if (!first.Equals(second, StringComparison.OrdinalIgnoreCase))
@@ -1438,6 +1440,25 @@ public class Ifc4ScheduleAndCostWriterTests
         var root = Assert.Single(reopened.CostSchedules[0].RootCostItems);
         Assert.Same(Assert.Single(root.SubCostItems), Assert.Single(reopened.CostSchedules[1].RootCostItems));
         foreach (var schedule in reopened.CostSchedules)
-            Assert.Equal((100.0, item.UnitRateCurrency ?? first), (schedule.GetTotalCost(out var currency), currency));
+            Assert.Equal((100.0, first.Equals(second, StringComparison.OrdinalIgnoreCase) ? first : "GBP"),
+                (schedule.GetTotalCost(out var currency), currency));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t")]
+    [InlineData("GBP")]
+    public void SaveOpenSave_DefaultsBlankRatesToTheirScheduleCurrency(string? rateCurrency)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        model.AddCostSchedule("Project currency", "USD");
+        model.AddCostSchedule("Estimate", "EUR").AddCostItem("Line", unitRate: 25, quantity: 4).UnitRateCurrency = rateCurrency;
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            var schedule = Assert.Single(model.CostSchedules, s => s.Name == "Estimate");
+            Assert.Equal((100.0, rateCurrency == "GBP" ? "GBP" : "EUR"), (schedule.GetTotalCost(out var currency), currency));
+            model = Open(model.ToStepString());
+        }
     }
 }

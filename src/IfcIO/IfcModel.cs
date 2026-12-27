@@ -1281,7 +1281,7 @@ public sealed partial class IfcModel
             foreach (var schedule in CostSchedules)
                 foreach (var item in schedule.AllCostItems)
                 {
-                    if (!item.UnitRate.HasValue || item.UnitRateCurrency is not null) continue;
+                    if (!item.UnitRate.HasValue || item.ExplicitRateCurrency is not null) continue;
                     if (!implicitRateCurrencies.TryAdd(item, schedule.Currency) &&
                         !implicitRateCurrencies[item].Equals(schedule.Currency, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"Cost item '{item.Name}' is shared by schedules with different currencies. Set its UnitRateCurrency before saving IFC4.");
@@ -1324,7 +1324,7 @@ public sealed partial class IfcModel
                 // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
                 // keeps its own values and its roll-up, if it has one
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
-                string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
+                string rateCurrency = item.ExplicitRateCurrency ?? cs.Currency;
                 bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue &&
                     item.UnitRateBilled;
                 double? directRollupQuantity = ifc4 ? item.DirectRollupQuantity : null;

@@ -407,16 +407,18 @@ public static class BcfZipExporter
             }
         }
 
+        bool readLinkedSnapshot = false;
         foreach (var viewpoint in viewpoints.Where(v => snapshots.ContainsKey(v.ViewpointGuid)))
         {
-            ReadSnapshot(viewpoint, snapshots[viewpoint.ViewpointGuid]);
+            if (ReadSnapshot(viewpoint, snapshots[viewpoint.ViewpointGuid]))
+                readLinkedSnapshot = true;
         }
         if (legacyViewpoint is null) return;
 
         // An unclaimed topic snapshot belongs to the compatibility viewpoint unless it declares its own image.
         // When no links resolve, retain the older fallback for archives with missing or broken references.
         var fallback = archive.GetEntry($"{folder}/snapshot.png");
-        if (snapshots.Count == 0)
+        if (!readLinkedSnapshot)
         {
             fallback ??= archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
         }
@@ -427,7 +429,7 @@ public static class BcfZipExporter
         if (fallback is not null) ReadSnapshot(legacyViewpoint, fallback);
     }
 
-    private static void ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)
+    private static bool ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)
     {
         using var bytes = new MemoryStream();
         try
@@ -438,10 +440,12 @@ public static class BcfZipExporter
         catch (Exception ex) when (ex is InvalidDataException or IOException)
         {
             // A broken optional image must not discard the topic or any other viewpoint data.
-            return;
+            return false;
         }
+        if (bytes.Length == 0) return false;
         viewpoint.SnapshotData = bytes.ToArray();
         viewpoint.SnapshotFileName = Path.GetFileName(entry.FullName);
+        return true;
     }
 
     private static void WriteViewpointXml(XmlWriter xml, BcfViewpoint vp)

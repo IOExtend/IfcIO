@@ -252,20 +252,39 @@ public class BcfSchemaValidationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OpenAndSave_KeepReadableTopicWhenALinkedSnapshotIsCorrupt(bool corruptSnapshot)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OpenAndSave_KeepReadableTopicWhenALinkedSnapshotIsCorrupt(bool corruptSnapshot, bool linkOnlyToPrimary)
     {
         var topic = Topic(true, false, false, true, true);
         using var stream = new MemoryStream();
         BcfZipExporter.Write(stream, [topic]);
         var first = topic.Viewpoints[0];
         var second = topic.Viewpoints[1];
+        string linkedImage = $"snapshot_{second.ViewpointGuid:D}.png";
+        if (linkOnlyToPrimary)
+        {
+            // Explicitly link the primary camera to the other image, leaving snapshot.png unclaimed.
+            stream.Position = 0;
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true);
+            string markupName = $"{topic.TopicGuid:D}/markup.bcf";
+            var entry = zip.GetEntry(markupName)!;
+            XDocument markup;
+            using (var member = entry.Open()) markup = XDocument.Load(member);
+            var references = markup.Root!.Elements("Viewpoints").ToArray();
+            references[0].Element("Snapshot")!.Value = linkedImage;
+            references[1].Element("Snapshot")!.Remove();
+            entry.Delete();
+            using var updated = zip.CreateEntry(markupName).Open();
+            markup.Save(updated);
+        }
         if (corruptSnapshot)
         {
             // The member name first appears in its local header. Break only the DEFLATE payload.
             var data = stream.GetBuffer().AsSpan(0, (int)stream.Length);
-            var name = Encoding.UTF8.GetBytes($"{topic.TopicGuid:D}/snapshot_{second.ViewpointGuid:D}.png");
+            var name = Encoding.UTF8.GetBytes($"{topic.TopicGuid:D}/{linkedImage}");
             int nameOffset = data.IndexOf(name);
             Assert.True(nameOffset >= 30);
             Assert.True(data.Slice(nameOffset - 30, 4).SequenceEqual("PK\u0003\u0004"u8));
@@ -279,11 +298,13 @@ public class BcfSchemaValidationTests
         Assert.Equal(topic.TopicGuid, loaded.TopicGuid);
         Assert.Equal(topic.Comments.Select(c => c.Comment), loaded.Comments.Select(c => c.Comment));
         Assert.Equal(2, loaded.Viewpoints.Count);
-        Assert.Equal(first.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == first.ViewpointGuid).SnapshotData);
+        var firstRead = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == first.ViewpointGuid);
+        Assert.Equal(linkOnlyToPrimary && !corruptSnapshot ? second.SnapshotData : first.SnapshotData, firstRead.SnapshotData);
+        Assert.Equal(linkOnlyToPrimary && !corruptSnapshot ? linkedImage : "snapshot.png", firstRead.SnapshotFileName);
         var secondRead = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == second.ViewpointGuid);
         Assert.Equal(second.CameraPosition, secondRead.CameraPosition);
-        Assert.Equal(corruptSnapshot ? null : second.SnapshotData, secondRead.SnapshotData);
-        if (corruptSnapshot) Assert.Null(secondRead.SnapshotFileName);
+        Assert.Equal(corruptSnapshot || linkOnlyToPrimary ? null : second.SnapshotData, secondRead.SnapshotData);
+        if (corruptSnapshot || linkOnlyToPrimary) Assert.Null(secondRead.SnapshotFileName);
         using var saved = new MemoryStream();
         reopened.Save(saved);
         AssertSnapshotLinks(saved, loaded);

@@ -257,8 +257,9 @@ it reports touching or crossing triangles, not a positive gap between nearly cop
 BCF snapshots are read by viewpoint GUID using the markup references. An unclaimed legacy
 `snapshot.png` can be retained even when another viewpoint links to a different image. The fallback
 uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
-camera when markup does not identify one. An unreadable snapshot is skipped without discarding the
-topic, cameras or other images. On save, the first nonempty image in each topic is named
+camera when markup does not identify one. If no linked image can be read, the fallback still applies
+even when the legacy camera declares its own image. An unreadable snapshot is skipped without discarding
+the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 
 BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees

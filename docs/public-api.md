@@ -138,6 +138,11 @@ profiles that share the same orientation and remain strictly on one side of a co
 The matching corners are interpolated in cylindrical coordinates over 24 angular intervals (refined up to 6144 if needed to certify non-crossing sections and keep volume within 1%), capped,
 and placed in the model; the writable IFC4 round trip saves the mesh, not the original parametric solid.
 Other profile types, axis-touching profiles and full turns are diagnosed rather than approximated.
+If placement collapses the gap between a taper's caps, a Boolean may still be imported when
+its evaluated result is empty or provably separated from both original end wedges. The IFC4
+writer retains the evaluated mesh, not an operand whose caps would overlap after placement.
+Roundoff-scale collinear Boolean triangles may be retriangulated without changing vertices,
+provided the repaired result remains closed and retains its volume.
 
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not

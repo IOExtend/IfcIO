@@ -281,6 +281,119 @@ public class BcfSchemaValidationTests
         Assert.Equal(fieldOfView, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid).FieldOfView);
     }
 
+    // A coordinate that is finite is written to round-trip precision, so it reads back finite and the archive saves again
+    [Theory]
+    [InlineData(double.MaxValue)]
+    [InlineData(-double.MaxValue)]
+    [InlineData(1e307)]
+    [InlineData(0.1234567891)]
+    public void SaveOpenSave_KeepsAFiniteCameraCoordinate(double coordinate)
+    {
+        var topic = Topic(true, false, false, true, false);
+        topic.Viewpoints[1].CameraPosition = new IfcVector3(coordinate, 5, 3);
+        using var first = new MemoryStream();
+        BcfZipExporter.Write(first, [topic]);
+        first.Position = 0;
+        var loaded = Assert.Single(BcfArchive.Open(first).Topics);
+        var view = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid);
+        Assert.Equal(coordinate, view.CameraPosition!.Value.X);
+        using var second = new MemoryStream();
+        BcfZipExporter.Write(second, [loaded]);
+        second.Position = 0;
+        using var zip = new ZipArchive(second, ZipArchiveMode.Read);
+        Assert.Empty(Validate(zip));
+    }
+
+    // Markup links viewpoints and snapshots by GUID, so a topic cannot hold two viewpoints with one GUID
+    [Fact]
+    public void Save_RejectsAViewpointGuidUsedTwiceInATopicBeforeTouchingOutput()
+    {
+        var topic = Topic(true, false, false, false, true);
+        topic.Viewpoints[1].ViewpointGuid = topic.Viewpoints[0].ViewpointGuid;
+        AssertRejectedBeforeWriting(topic, "used by more than one viewpoint");
+    }
+
+    // BCF 2.1 makes the viewpoint file optional: a reference with only a snapshot keeps its image and GUID
+    [Fact]
+    public void OpenAndSave_KeepASnapshotOnlyViewpoint()
+    {
+        var topic = Topic(true, false, false, false, true);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            string folder = topic.TopicGuid.ToString("D");
+            string markupName = $"{folder}/markup.bcf";
+            var entry = zip.GetEntry(markupName)!;
+            XDocument markup;
+            using (var member = entry.Open()) markup = XDocument.Load(member);
+            var reference = markup.Root!.Elements("Viewpoints").First(v => v.Attribute("Guid")!.Value == topic.Viewpoints[0].ViewpointGuid.ToString("D"));
+            string viewpointFile = reference.Element("Viewpoint")!.Value;
+            reference.Element("Viewpoint")!.Remove();
+            zip.GetEntry($"{folder}/{viewpointFile}")!.Delete();
+            entry.Delete();
+            using var updated = zip.CreateEntry(markupName).Open();
+            markup.Save(updated);
+        }
+        stream.Position = 0;
+
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        foreach (var expected in topic.Viewpoints)
+            Assert.Equal(expected.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid).SnapshotData);
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        saved.Position = 0;
+        var again = Assert.Single(BcfArchive.Open(saved).Topics);
+        foreach (var expected in topic.Viewpoints)
+            Assert.Equal(expected.SnapshotData, Assert.Single(again.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid).SnapshotData);
+    }
+
+    // A report keeps every issue; an element id that BCF cannot write is named in the topic, without a viewpoint
+    [Fact]
+    public void SaveBcf_KeepsReportTopicsWhoseElementIdCannotBeLinked()
+    {
+        var report = new IfcIO.Validation.Ids.IfcIdsValidationReport();
+        report.Failures.Add(new IfcIO.Validation.Ids.IfcIdsFailure { SpecificationName = "Valid", ElementGuid = "2O2Fr$t4X7Zf8NOew3FLOH", Message = "Missing name" });
+        report.Failures.Add(new IfcIO.Validation.Ids.IfcIdsFailure { SpecificationName = "Short", ElementGuid = "short", Message = "Missing name" });
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            report.SaveBcf(path);
+            var topics = BcfZipExporter.Open(path);
+            Assert.Equal(2, topics.Count);
+            Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(Assert.Single(topics, t => t.Title.Contains("Valid")).Viewpoints).SelectedElementGuids.Single());
+            var shortTopic = Assert.Single(topics, t => t.Title.Contains("Short"));
+            Assert.Empty(shortTopic.Viewpoints);
+            Assert.Contains("short", shortTopic.Description, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ExportValidationBcf_KeepsTopicsWhoseElementIdCannotBeLinked()
+    {
+        var model = IfcModel.Create("Validation Model");
+        var space = model.AddSpace("Invalid Room", grossFloorArea: 25.0, height: -2.0);
+        space.GlobalId = "short";
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            model.ExportValidationBcf(path);
+            var topic = Assert.Single(BcfZipExporter.Open(path), t => t.Title.Contains("IFC_SPACE_HEIGHT"));
+            Assert.Empty(topic.Viewpoints);
+            Assert.Contains("'short'", topic.Description, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static void AssertRejectedBeforeWriting(BcfTopic invalid, string field)
     {
         BcfTopic[] topics = [new BcfTopic("Valid first topic"), invalid];

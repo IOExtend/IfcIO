@@ -59,8 +59,12 @@ public static class BcfZipExporter
     {
         foreach (var topic in topics)
         {
+            // Markup links each viewpoint and its snapshot by GUID, so two viewpoints of a topic cannot share one
+            var guids = new HashSet<Guid>();
             foreach (var vp in topic.Viewpoints)
             {
+                if (!guids.Add(vp.ViewpointGuid))
+                    throw new InvalidDataException($"BCF 2.1 topic {topic.TopicGuid:D}: viewpoint GUID {vp.ViewpointGuid:D} is used by more than one viewpoint.");
                 if (vp.CameraPosition is { } position)
                 {
                     if (vp.FieldOfView is { } angle && !(angle >= 45 && angle <= 60))
@@ -85,11 +89,15 @@ public static class BcfZipExporter
             throw new InvalidDataException($"BCF 2.1 viewpoint {viewpointGuid:D}: {field} must contain finite coordinates.");
     }
 
+    // An IfcGuid as BCF 2.1 writes a component's IfcGuid: 22 characters of the IFC base-64 alphabet
+    internal static bool IsBcfComponentId([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? id) =>
+        id is { Length: 22 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$');
+
     private static void ValidateComponentIds(List<string> ids, string field, Guid viewpointGuid)
     {
         foreach (var id in ids)
         {
-            if (id is not { Length: 22 } || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '$')))
+            if (!IsBcfComponentId(id))
                 throw new InvalidDataException($"BCF 2.1 viewpoint {viewpointGuid:D}: each IfcGuid in {field} must be 22 characters from 0-9, A-Z, a-z, _ or $.");
         }
     }
@@ -349,9 +357,9 @@ public static class BcfZipExporter
 
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints)
     {
-        if (viewpoints.Count == 0) return;
 
         var snapshots = new Dictionary<Guid, ZipArchiveEntry>();
+        var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
         foreach (var reference in markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase)))
         {
             if (!Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) ||
@@ -359,8 +367,12 @@ public static class BcfZipExporter
             {
                 continue;
             }
-            if (archive.GetEntry($"{folder}/{name}") is { Length: > 0 } entry)
-                snapshots.TryAdd(guid, entry);
+            if (archive.GetEntry($"{folder}/{name}") is { Length: > 0 } entry && snapshots.TryAdd(guid, entry) && !parsed.Contains(guid))
+            {
+                // BCF 2.1 makes the viewpoint file optional: a reference with a snapshot alone is a viewpoint too
+                viewpoints.Add(new BcfViewpoint { ViewpointGuid = guid });
+                parsed.Add(guid);
+            }
         }
 
         bool linked = false;
@@ -374,7 +386,7 @@ public static class BcfZipExporter
         // Older archives may not link their topic snapshot to a viewpoint in markup.
         var fallback = archive.GetEntry($"{folder}/snapshot.png") ??
                        archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-        if (fallback is not null) ReadSnapshot(viewpoints[0], fallback);
+        if (fallback is not null && viewpoints.Count > 0) ReadSnapshot(viewpoints[0], fallback);
     }
 
     private static void ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)
@@ -429,26 +441,27 @@ public static class BcfZipExporter
         if (vp.CameraPosition.HasValue)
         {
             xml.WriteStartElement("PerspectiveCamera");
+            // Coordinates are written to round-trip precision, so a finite one reads back as the same finite value
             var pos = vp.CameraPosition.Value;
             var dir = vp.CameraDirection ?? new IfcVector3(0, 1, 0);
             var up = vp.CameraUpVector ?? new IfcVector3(0, 0, 1);
 
             xml.WriteStartElement("CameraViewPoint");
-            xml.WriteElementString("X", pos.X.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Y", pos.Y.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Z", pos.Z.ToString("0.######", CultureInfo.InvariantCulture));
+            xml.WriteElementString("X", XmlConvert.ToString(pos.X));
+            xml.WriteElementString("Y", XmlConvert.ToString(pos.Y));
+            xml.WriteElementString("Z", XmlConvert.ToString(pos.Z));
             xml.WriteEndElement();
 
             xml.WriteStartElement("CameraDirection");
-            xml.WriteElementString("X", dir.X.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Y", dir.Y.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Z", dir.Z.ToString("0.######", CultureInfo.InvariantCulture));
+            xml.WriteElementString("X", XmlConvert.ToString(dir.X));
+            xml.WriteElementString("Y", XmlConvert.ToString(dir.Y));
+            xml.WriteElementString("Z", XmlConvert.ToString(dir.Z));
             xml.WriteEndElement();
 
             xml.WriteStartElement("CameraUpVector");
-            xml.WriteElementString("X", up.X.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Y", up.Y.ToString("0.######", CultureInfo.InvariantCulture));
-            xml.WriteElementString("Z", up.Z.ToString("0.######", CultureInfo.InvariantCulture));
+            xml.WriteElementString("X", XmlConvert.ToString(up.X));
+            xml.WriteElementString("Y", XmlConvert.ToString(up.Y));
+            xml.WriteElementString("Z", XmlConvert.ToString(up.Z));
             xml.WriteEndElement();
 
             xml.WriteElementString("FieldOfView", XmlConvert.ToString(vp.FieldOfView ?? 60.0));

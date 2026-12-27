@@ -114,33 +114,47 @@ public sealed class IfcCostItem
     {
         get
         {
-            if (SubCostItems.Count > 0)
+            if (SubCostItems.Count > 0 && !Ifc4BillsOwnValues)
             {
                 return Ifc4RollupCategory is { } category && category != "*"
                     ? SubCostItems.Sum(item => item.CategoryTotal(category))
                     : SubCostItems.Sum(item => item.TotalCost);
             }
 
-            if (CostValues.Count > 0)
+            // An IFC4 item bills its own values, and adds its sub-items only through a roll-up
+            double rolledUp = SubCostItems.Count == 0 ? 0.0 : Ifc4RollupCategory switch
             {
-                return CostValues.Sum(v => v.Amount);
-            }
-
-            if (UnitRate.HasValue && Quantity.HasValue)
-            {
-                return UnitRate.Value * Quantity.Value;
-            }
-
-            return 0.0;
+                null => 0.0,
+                "*" => SubCostItems.Sum(item => item.TotalCost),
+                var category => SubCostItems.Sum(item => item.CategoryTotal(category)),
+            };
+            return rolledUp + OwnCost;
         }
     }
 
-    // The part of this item's cost in one category: its values of that category, or its sub-items' parts
+    // A rate that IFC4 gave as a value times the quantities is billed; on an item with sub-items, one kept only in
+    // IfcIO's property set is not
+    private double OwnCost => CostValues.Count > 0 ? CostValues.Sum(v => v.Amount)
+        : UnitRate.HasValue && Quantity.HasValue && (SubCostItems.Count == 0 || Ifc4RateBilled) ? UnitRate.Value * Quantity.Value : 0.0;
+
+    // Set when an item read from IFC4 has its unit rate as a value listed with its quantities
+    internal bool Ifc4RateBilled { get; set; }
+
+    // Set for an item read from IFC4, whose total is its own values plus what a roll-up value adds of its sub-items;
+    // an item built in the model with sub-items totals them instead.
+    internal bool Ifc4BillsOwnValues { get; set; }
+
+    // The part of this item's cost in one category: its own values of that category, and its sub-items' parts where
+    // the item rolls up that category, every category, or, built in the model, its sub-items
     internal double CategoryTotal(string category)
     {
-        if (SubCostItems.Count > 0) return SubCostItems.Sum(item => item.CategoryTotal(category));
-        if (CostValues.Count > 0) return CostValues.Where(v => string.Equals(v.Category, category, StringComparison.Ordinal)).Sum(v => v.Amount);
-        return category == "UnitRate" && UnitRate.HasValue && Quantity.HasValue ? UnitRate.Value * Quantity.Value : 0.0;
+        double own = SubCostItems.Count > 0 && !Ifc4BillsOwnValues ? 0.0
+            : CostValues.Count > 0 ? CostValues.Where(v => string.Equals(v.Category, category, StringComparison.Ordinal)).Sum(v => v.Amount)
+            : category == "UnitRate" && UnitRate.HasValue && Quantity.HasValue && (SubCostItems.Count == 0 || Ifc4RateBilled)
+                ? UnitRate.Value * Quantity.Value : 0.0;
+        bool rollsUp = SubCostItems.Count > 0 && (Ifc4RollupCategory == "*" || Ifc4RollupCategory == category ||
+            Ifc4RollupCategory is null && !Ifc4BillsOwnValues);
+        return own + (rollsUp ? SubCostItems.Sum(item => item.CategoryTotal(category)) : 0.0);
     }
 
     /// <summary>Adds a nested sub-cost item to this node.</summary>

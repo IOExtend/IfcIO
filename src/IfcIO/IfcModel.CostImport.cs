@@ -16,6 +16,8 @@ public sealed partial class IfcModel
     private static void ReadIfc4CostItemValues(StepFile step, StepEntity entity, IfcCostItem item, StepEntity? assignment,
         string currency, List<string> warnings)
     {
+        // IFC4 bills an item's own values, and its sub-items only through a roll-up value
+        item.Ifc4BillsOwnValues = true;
         var quantityIds = entity.GetRefList(8);
         double? rawQuantity = ReadQuantityTotal(step, quantityIds, item, out bool mixed);
         item.Quantity = rawQuantity;
@@ -65,18 +67,20 @@ public sealed partial class IfcModel
                 $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} not imported, {problem ?? "its extended value is not finite"}."));
         }
 
-        // One named unit rate times the quantity, as IfcIO writes it, stays a unit rate.
-        if (values.Count == 1 && values[0].Rate is double unitRate && IsUnitRateValue(values[0].Entity))
+        // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
+        if (values.Count == 1 && values[0].Rate is double unitRate && IsIfcIOUnitRate(values[0].Entity))
         {
             item.UnitRate = unitRate;
+            item.Ifc4RateBilled = true;
             item.UnitRateCurrency = values[0].Currency;
             if (values[0].Entity.GetRef(3) is null && values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
             return;
         }
-        // So does one with a basis and no quantity, as a schedule of rates gives it
-        if (values.Count == 1 && values[0].Basis is { } rateBasis && IsUnitRateValue(values[0].Entity))
+        // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
+        if (values.Count == 1 && values[0].Basis is { } rateBasis && IsIfcIOUnitRate(values[0].Entity) &&
+            values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
-            item.UnitRate = values[0].Total / rateBasis.Quantity;
+            item.UnitRate = perUnit;
             item.UnitRateCurrency = values[0].Currency;
             item.UnitBasis = rateBasis.Label;
             return;
@@ -86,33 +90,60 @@ public sealed partial class IfcModel
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
             if (basis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
         }
-    }
 
-    // An IFC4 roll-up sums its sub-items' amounts; amounts in several currencies have no total in one of them
-    private static void ReportMixedRollupCurrencies(IfcCostSchedule schedule, Dictionary<int, IfcCostItem> items, List<string> warnings)
-    {
-        var ids = items.ToDictionary(pair => pair.Value, pair => pair.Key);
-        foreach (var item in schedule.AllCostItems.Where(i => i.Ifc4RollupCategory is not null && i.SubCostItems.Count > 0))
+        // A quantity of one kind without a label of its own keeps its kind, in metres, square metres and the like
+        if (item.UnitRate is null && item.UnitBasis is null && !mixed && quantityIds.Count > 0)
         {
-            string category = item.Ifc4RollupCategory!;
-            var currencies = item.SubCostItems.SelectMany(sub => RollupCurrencies(sub, category, schedule.Currency))
-                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
-            if (currencies.Count > 1)
-                warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: its roll-up sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
+            var units = quantityUnits ?? ReadCostQuantityUnits(step, assignment, quantityIds);
+            if (units.CanonicalTotal is double canonical && units.CanonicalLabel is { } label)
+                (item.Quantity, item.UnitBasis) = (canonical, label);
         }
     }
 
-    private static IEnumerable<string> RollupCurrencies(IfcCostItem item, string category, string scheduleCurrency)
+    // IfcIO writes a unit rate with both its name and its category UnitRate; another program's value of that name is
+    // a value like any other
+    private static bool IsIfcIOUnitRate(StepEntity value) =>
+        string.Equals(value.GetString(0), "UnitRate", StringComparison.Ordinal) &&
+        string.Equals(value.GetString(6), "UnitRate", StringComparison.Ordinal);
+
+    // An IFC4 roll-up adds its sub-items' amounts to the item's; amounts in several currencies have no total in one
+    // of them. The item ids are looked up only for a warning.
+    private static void ReportMixedRollupCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
     {
-        if (item.SubCostItems.Count > 0) return item.SubCostItems.SelectMany(sub => RollupCurrencies(sub, category, scheduleCurrency));
-        if (item.CostValues.Count > 0)
-            return item.CostValues.Where(v => category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal)).Select(v => v.Currency);
-        return item.UnitRate.HasValue && item.Quantity.HasValue && (category is "*" or "UnitRate")
-            ? [item.UnitRateCurrency ?? scheduleCurrency] : [];
+        Dictionary<IfcCostItem, int>? ids = null;
+        foreach (var schedule in schedules)
+        {
+            foreach (var item in schedule.AllCostItems.Where(i => i.Ifc4RollupCategory is not null && i.SubCostItems.Count > 0))
+            {
+                var currencies = TotalCurrencies(item, "*", schedule.Currency)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
+                if (currencies.Count < 2) continue;
+                ids ??= items.ToDictionary(pair => pair.Value, pair => pair.Key);
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: its roll-up sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
+            }
+        }
     }
 
-    // A unit basis of length, area or volume, as metres, square metres or cubic metres
+    // The currencies of the amounts that an item's total, or its part in one category, adds up, as TotalCost and
+    // CategoryTotal add them
+    private static IEnumerable<string> TotalCurrencies(IfcCostItem item, string category, string scheduleCurrency)
+    {
+        bool hasSubItems = item.SubCostItems.Count > 0;
+        IEnumerable<string> own = hasSubItems && !item.Ifc4BillsOwnValues ? []
+            : item.CostValues.Count > 0
+                ? item.CostValues.Where(v => category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal)).Select(v => v.Currency)
+            : item.UnitRate.HasValue && item.Quantity.HasValue && (category is "*" or "UnitRate") ? [item.UnitRateCurrency ?? scheduleCurrency]
+            : [];
+        string? subCategory = !hasSubItems ? null
+            : item.Ifc4RollupCategory is null ? (item.Ifc4BillsOwnValues ? null : category)
+            : category == "*" ? item.Ifc4RollupCategory
+            : item.Ifc4RollupCategory == "*" || item.Ifc4RollupCategory == category ? category : null;
+        return subCategory is null ? own
+            : own.Concat(item.SubCostItems.SelectMany(sub => TotalCurrencies(sub, subCategory, scheduleCurrency)));
+    }
+
+    // A unit basis of length, area, volume, mass or time, as metres, square metres, cubic metres, kilograms or seconds
     private static (string Label, double Quantity)? CostBasis(StepFile step, StepEntity basis)
     {
         if (!TryReadNumber(basis.GetRaw(0), out double amount) || amount <= 0 || step.Find(basis.GetRef(1)) is not { } unit ||
@@ -123,6 +154,8 @@ public sealed partial class IfcModel
             ".LENGTHUNIT." => "m",
             ".AREAUNIT." => "m2",
             ".VOLUMEUNIT." => "m3",
+            ".MASSUNIT." => "kg",
+            ".TIMEUNIT." => "s",
             _ => null,
         };
         if (label is null || PositiveUnitFactor(step, unit, type) is not double factor) return null;

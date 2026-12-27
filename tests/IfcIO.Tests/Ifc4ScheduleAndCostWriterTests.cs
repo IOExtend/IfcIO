@@ -658,4 +658,143 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(4, costs.GetTotalCost());
         Assert.Equal(2, model.CostImportWarnings.Count);
     }
+
+    [Fact]
+    public void Open_RollsUpOnlyTheSubItemValuesOfItsCategory()
+    {
+        var model = Open(File("""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'Material',$,$,$);
+            #24=IFCCOSTITEM('0000000000000000000024',$,'Child',$,$,$,$,(#25,#26),$);
+            #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(30.),$,$,$,'Material',$,$,$);
+            #26=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(70.),$,$,$,'Labour',$,$,$);
+            #27=IFCRELNESTS('0000000000000000000027',$,$,$,#21,(#24));
+            """));
+        Assert.Empty(model.CostImportWarnings);
+        Assert.Equal(30, Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).TotalCost);
+
+        string saved = model.ToStepString();
+        var step = Step(saved);
+        var parent = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTITEM" && e.GetString(2) == "Parent");
+        Assert.Equal("Material", step.Find(Assert.Single(parent.GetRefList(7)))!.GetString(6));
+        Assert.Equal(30, Assert.Single(Assert.Single(Open(saved).CostSchedules).RootCostItems).TotalCost);
+    }
+
+    [Fact]
+    public void Open_ReportsARollUpOfAmountsInSeveralCurrencies()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCMONETARYUNIT('EUR');
+            #4=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+            #24=IFCCOSTITEM('0000000000000000000024',$,'Europe',$,$,$,$,(#25),$);
+            #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(10.),$,$,$,$,$,$,$);
+            #26=IFCCOSTITEM('0000000000000000000026',$,'America',$,$,$,$,(#27),$);
+            #27=IFCCOSTVALUE($,$,#28,$,$,$,$,$,$,$);
+            #28=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(20.),#4);
+            #29=IFCRELNESTS('0000000000000000000029',$,$,$,#21,(#24,#26));
+            """));
+        Assert.Contains("#21: its roll-up sums amounts in EUR, USD", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveAndOpen_WriteTheRateOfAScheduleOfRatesAsACostValueWithItsBasis()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        model.AddCostSchedule("Rates", "EUR", IfcCostScheduleType.ScheduleOfRates).AddCostItem("Kerb", unitRate: 125, unitBasis: "m");
+        string text = model.ToStepString();
+        var step = Step(text);
+        var item = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTITEM");
+        var value = step.Find(Assert.Single(item.GetRefList(7)))!;
+        Assert.Equal("IFCMONETARYMEASURE(125.)", value.Arguments[2]);
+        var basis = step.Find(value.GetRef(3))!;
+        Assert.Equal("IFCLENGTHMEASURE(1.)", basis.Arguments[0]);
+        Assert.Equal(".METRE.", step.Find(basis.GetRef(1))!.Arguments[3]);
+        Assert.Empty(item.GetRefList(8));
+
+        var reopened = Assert.Single(Assert.Single(Open(text).CostSchedules).RootCostItems);
+        Assert.Equal((125.0, "m", (double?)null), (reopened.UnitRate!.Value, reopened.UnitBasis, reopened.Quantity));
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepTheUnitBasisOfAValueWithoutQuantities()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('Kerb',$,IFCMONETARYMEASURE(125.),#24,$,$,'Material',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1000.),#3);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        var value = Assert.Single(item.CostValues);
+        Assert.Equal((125.0, "m"), (value.Amount, value.UnitBasis));
+
+        var step = Step(model.ToStepString());
+        var written = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        var basis = step.Find(written.GetRef(3))!;
+        Assert.Equal("IFCLENGTHMEASURE(1.)", basis.Arguments[0]);
+        Assert.Equal((".LENGTHUNIT.", ".METRE."), (step.Find(basis.GetRef(1))!.Arguments[1], step.Find(basis.GetRef(1))!.Arguments[3]));
+        Assert.Equal("$", step.Find(basis.GetRef(1))!.Arguments[2]);
+    }
+
+    [Fact]
+    public void Open_ReportsALinePricedByAnotherCostItem()
+    {
+        var model = Open(File("""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb line',$,$,$,$,$,(#25));
+            #25=IFCQUANTITYLENGTH('Length',$,$,4.,$);
+            #30=IFCCOSTITEM('0000000000000000000030',$,'Kerb rate',$,$,$,$,(#31),$);
+            #31=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(125.),$,$,$,$,$,$,$);
+            #32=IFCRELASSIGNSTOCONTROL('0000000000000000000032',$,$,$,(#21),$,#30);
+            """));
+        Assert.Contains("IFCCOSTITEM #21: its price from cost item #30 through IFCRELASSIGNSTOCONTROL #32 not imported",
+            Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepFractionsOfASecond()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        var start = new DateTime(2026, 1, 1, 3, 4, 5, 100, DateTimeKind.Utc);
+        var finish = new DateTime(2026, 1, 1, 3, 4, 5, 800, DateTimeKind.Utc);
+        model.AddWorkSchedule("Works").AddTask("Pour", "A", start, finish);
+        string text = model.ToStepString();
+        var time = Assert.Single(Step(text).Entities.Values, e => e.Type == "IFCTASKTIME");
+        Assert.Equal(("'2026-01-01T03:04:05.1Z'", "'2026-01-01T03:04:05.8Z'", "'PT0.7S'"), (time.Arguments[5], time.Arguments[6], time.Arguments[4]));
+        Assert.Equal(".F.", Assert.Single(Step(text).Entities.Values, e => e.Type == "IFCTASK").Arguments[9]);
+        var reopened = Assert.Single(Assert.Single(Open(text).WorkSchedules).RootTasks).Time!;
+        Assert.Equal((start, finish), (reopened.PlannedStartDate!.Value, reopened.PlannedFinishDate!.Value));
+    }
+
+    [Fact]
+    public void SaveOpenSave_WriteATaskInTwoSchedulesOnce()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc4);
+        var task = model.AddWorkSchedule("Main").AddTask("Pour", "A", new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 1, 16, 0, 0, DateTimeKind.Utc));
+        task.AddSubTask("Rebar", "A1");
+        task.AddSuccessor(model.WorkSchedules[0].AddTask("Cure", "B"));
+        model.AddWorkSchedule("Lookahead").RootTasks.Add(task);
+
+        foreach (string text in new[] { model.ToStepString(), Open(model.ToStepString()).ToStepString() })
+        {
+            var step = Step(text);
+            var pour = Assert.Single(step.Entities.Values, e => e.Type == "IFCTASK" && e.GetString(2) == "Pour");
+            Assert.Equal(3, step.Entities.Values.Count(e => e.Type == "IFCTASK"));
+            Assert.Single(step.Entities.Values, e => e.Type == "IFCRELDECLARES" && e.GetRefList(5).Contains(pour.Id));
+            Assert.Single(step.Entities.Values, e => e.Type == "IFCRELNESTS" && e.GetRef(4) == pour.Id);
+            Assert.Single(step.Entities.Values, e => e.Type == "IFCRELSEQUENCE");
+            Assert.Equal(2, step.Entities.Values.Count(e => e.Type == "IFCRELASSIGNSTOCONTROL" && e.GetRefList(4).Contains(pour.Id)));
+            var reopened = Open(text);
+            Assert.Same(reopened.WorkSchedules[0].RootTasks[0], reopened.WorkSchedules[1].RootTasks[0]);
+        }
+    }
+
+    private static StepFile Step(string text)
+    {
+        using var reader = new StringReader(text);
+        return StepReader.Read(reader);
+    }
 }

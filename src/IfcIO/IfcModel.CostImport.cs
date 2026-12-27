@@ -23,14 +23,18 @@ public sealed partial class IfcModel
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{entity.Id}: quantities of different kinds are summed for values without a unit basis."));
 
         CostQuantityUnits? quantityUnits = null;
-        var values = new List<(StepEntity Entity, double Total, double? Rate, string Currency)>();
+        var values = new List<(StepEntity Entity, double Total, double? Rate, string Currency, (string Label, double Quantity)? Basis)>();
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
-            if (value.GetString(6) == "*" && value.GetRaw(2) is null && value.GetRaw(3) is null &&
+            // A value with a category and nothing else rolls up the sub-items: all of them for *, else that category
+            if (value.GetString(6) is { Length: > 0 } rollup && value.GetRaw(2) is null && value.GetRaw(3) is null &&
                 value.GetRaw(8) is null && value.GetRaw(9) is null)
             {
-                item.HasIfc4WildcardRollup = true;
+                if (item.Ifc4RollupCategory is { } first && first != rollup)
+                    warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"IFCCOSTITEM #{entity.Id}: roll-up #{value.Id} of category '{rollup}' not imported, the item rolls up '{first}'."));
+                else item.Ifc4RollupCategory = rollup;
                 continue;
             }
             if (TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
@@ -47,9 +51,12 @@ public sealed partial class IfcModel
                         item.UnitBasis = quantityUnits.Value.CanonicalLabel;
                     }
                 }
+                // Without quantities, a basis says what the amount is priced for, and is kept with it
+                var basis = quantityIds.Count == 0 && step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } basisMeasure
+                    ? CostBasis(step, basisMeasure) : null;
                 if (problem is null && double.IsFinite(total))
                 {
-                    values.Add((value, total, rate, valueCurrency));
+                    values.Add((value, total, rate, valueCurrency, basis));
                     continue;
                 }
             }
@@ -66,8 +73,61 @@ public sealed partial class IfcModel
             if (values[0].Entity.GetRef(3) is null && values[0].Entity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
             return;
         }
-        foreach (var (value, total, _, valueCurrency) in values)
+        // So does one with a basis and no quantity, as a schedule of rates gives it
+        if (values.Count == 1 && values[0].Basis is { } rateBasis && IsUnitRateValue(values[0].Entity))
+        {
+            item.UnitRate = values[0].Total / rateBasis.Quantity;
+            item.UnitRateCurrency = values[0].Currency;
+            item.UnitBasis = rateBasis.Label;
+            return;
+        }
+        foreach (var (value, total, _, valueCurrency, basis) in values)
+        {
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
+            if (basis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
+        }
+    }
+
+    // An IFC4 roll-up sums its sub-items' amounts; amounts in several currencies have no total in one of them
+    private static void ReportMixedRollupCurrencies(IfcCostSchedule schedule, Dictionary<int, IfcCostItem> items, List<string> warnings)
+    {
+        var ids = items.ToDictionary(pair => pair.Value, pair => pair.Key);
+        foreach (var item in schedule.AllCostItems.Where(i => i.Ifc4RollupCategory is not null && i.SubCostItems.Count > 0))
+        {
+            string category = item.Ifc4RollupCategory!;
+            var currencies = item.SubCostItems.SelectMany(sub => RollupCurrencies(sub, category, schedule.Currency))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
+            if (currencies.Count > 1)
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: its roll-up sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
+        }
+    }
+
+    private static IEnumerable<string> RollupCurrencies(IfcCostItem item, string category, string scheduleCurrency)
+    {
+        if (item.SubCostItems.Count > 0) return item.SubCostItems.SelectMany(sub => RollupCurrencies(sub, category, scheduleCurrency));
+        if (item.CostValues.Count > 0)
+            return item.CostValues.Where(v => category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal)).Select(v => v.Currency);
+        return item.UnitRate.HasValue && item.Quantity.HasValue && (category is "*" or "UnitRate")
+            ? [item.UnitRateCurrency ?? scheduleCurrency] : [];
+    }
+
+    // A unit basis of length, area or volume, as metres, square metres or cubic metres
+    private static (string Label, double Quantity)? CostBasis(StepFile step, StepEntity basis)
+    {
+        if (!TryReadNumber(basis.GetRaw(0), out double amount) || amount <= 0 || step.Find(basis.GetRef(1)) is not { } unit ||
+            unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } type)
+            return null;
+        string? label = type switch
+        {
+            ".LENGTHUNIT." => "m",
+            ".AREAUNIT." => "m2",
+            ".VOLUMEUNIT." => "m3",
+            _ => null,
+        };
+        if (label is null || PositiveUnitFactor(step, unit, type) is not double factor) return null;
+        double quantity = amount * factor;
+        return double.IsFinite(quantity) && quantity > 0 ? (label, quantity) : null;
     }
 
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
@@ -326,12 +386,13 @@ public sealed partial class IfcModel
         }
     }
 
-    /// <summary>An IFC4 date and time: UTC with Z, a local time converted to UTC, and an unspecified time as it is.</summary>
+    /// <summary>An IFC4 date and time: UTC with Z, a local time converted to UTC, and an unspecified time as it is,
+    /// each with its fraction of a second, to the tick, when it has one.</summary>
     internal static string Ifc4DateTime(DateTime date) => date.Kind switch
     {
-        DateTimeKind.Utc => date.ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture),
-        DateTimeKind.Local => date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture),
-        _ => date.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture),
+        DateTimeKind.Utc => date.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture),
+        DateTimeKind.Local => date.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture),
+        _ => date.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
     };
 
     /// <summary>A time for comparison with others: local times as UTC, unspecified ones as they are.</summary>

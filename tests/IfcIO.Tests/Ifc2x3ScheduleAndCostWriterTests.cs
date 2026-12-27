@@ -507,4 +507,23 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Contains(model.ScheduleImportWarnings, w => w.StartsWith("IFCWORKSCHEDULE #10", StringComparison.Ordinal));
         Assert.Contains(model.ScheduleImportWarnings, w => w.StartsWith("IFCSCHEDULETIMECONTROL #12", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void SaveAndOpen_WriteATaskInTwoSchedulesOnceWithOneTime()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        var task = model.AddWorkSchedule("Main").AddTask("Pour", "A", BuildStart, BuildStart.AddHours(8));
+        model.AddWorkSchedule("Lookahead").RootTasks.Add(task);
+        string text = model.ToStepString();
+        var step = Step(text);
+        int pour = Assert.Single(step.Entities.Values, e => e.Type == "IFCTASK").Id;
+        var assignments = step.Entities.Values.Where(e => e.Type == "IFCRELASSIGNSTASKS" && e.GetRefList(4).Contains(pour)).ToList();
+        Assert.Equal(2, assignments.Count);
+        Assert.Single(assignments.Select(a => a.GetRef(7)).Distinct());
+
+        var reopened = Open(text);
+        Assert.Empty(reopened.ScheduleImportWarnings);
+        Assert.Same(reopened.WorkSchedules[0].RootTasks[0], reopened.WorkSchedules[1].RootTasks[0]);
+        Assert.Equal(BuildStart, reopened.WorkSchedules[1].RootTasks[0].Time!.PlannedStartDate);
+    }
 }

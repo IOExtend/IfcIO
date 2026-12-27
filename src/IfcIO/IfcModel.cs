@@ -1101,9 +1101,13 @@ public sealed partial class IfcModel
         }
 
         // 4D Construction Work Schedules (IFCWORKSCHEDULE, IFCTASK, IFCTASKTIME, IFCRELASSIGNSTOPROCESS, IFCRELSEQUENCE)
+        // A task in several schedules is written once, with its declaration, nesting and sequences, and assigned to each
         var taskEntityMap = new Dictionary<Model.Sequence.IfcTask, int>();
         // IFC2X3 dates are IFCDATEANDTIME entities, shared by equal dates
         var dates = new Ifc2x3Dates(w);
+        var declaredTaskIds = new HashSet<int>();
+        var taskTimeRefs = new Dictionary<Model.Sequence.IfcTask, string>();
+        var nestedTasks = new HashSet<Model.Sequence.IfcTask>();
         foreach (var ws in WorkSchedules)
         {
             string wsGuid = ws.GlobalId ?? IfcGuid.NewGuid();
@@ -1119,6 +1123,14 @@ public sealed partial class IfcModel
 
             foreach (var task in ws.AllTasks)
             {
+                if (taskEntityMap.TryGetValue(task, out int writtenTaskId))
+                {
+                    // IFC2X3 assigns the task, with the time it was first written with, to this schedule too
+                    if (Schema == IfcSchema.Ifc2x3)
+                        w.Add("IFCRELASSIGNSTASKS",
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTaskId)}),$,{StepWriter.Ref(wsId)},{taskTimeRefs[task]}");
+                    continue;
+                }
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
                 // IFC4 has no safety task type; it is written as user-defined, named in ObjectType
                 string tTypeStr = task.TaskType == Model.Sequence.IfcTaskType.Safety ? ".USERDEFINED." : $".{task.TaskType.ToString().ToUpperInvariant()}.";
@@ -1172,6 +1184,7 @@ public sealed partial class IfcModel
                     : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(task.TaskType.ToString().ToUpperInvariant())},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
                 taskEntityMap[task] = taskId;
+                taskTimeRefs[task] = timeRef;
                 // IFC2X3 assigns each task, with its time if it has one, to the schedule in a relation of its own
                 if (Schema == IfcSchema.Ifc2x3)
                     w.Add("IFCRELASSIGNSTASKS",
@@ -1197,8 +1210,10 @@ public sealed partial class IfcModel
             var scheduleTaskIds = ws.RootTasks.Select(task => taskEntityMap[task]).Distinct().ToList();
             if (Schema == IfcSchema.Ifc4 && scheduleTaskIds.Count > 0)
             {
-                w.Add("IFCRELDECLARES",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))}");
+                var undeclared = scheduleTaskIds.Where(declaredTaskIds.Add).ToList();
+                if (undeclared.Count > 0)
+                    w.Add("IFCRELDECLARES",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(undeclared.Select(StepWriter.Ref))}");
                 w.Add("IFCRELASSIGNSTOCONTROL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(scheduleTaskIds.Select(StepWriter.Ref))},$,{StepWriter.Ref(wsId)}");
             }
@@ -1207,7 +1222,7 @@ public sealed partial class IfcModel
             foreach (var task in ws.AllTasks)
             {
                 var subTaskIds = task.SubTasks.Where(taskEntityMap.ContainsKey).Select(sub => taskEntityMap[sub]).ToList();
-                if (subTaskIds.Count > 0 && taskEntityMap.TryGetValue(task, out int parentTaskId))
+                if (subTaskIds.Count > 0 && nestedTasks.Add(task) && taskEntityMap.TryGetValue(task, out int parentTaskId))
                 {
                     w.Add("IFCRELNESTS",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(parentTaskId)},{StepWriter.List(subTaskIds.Select(StepWriter.Ref))}");
@@ -1216,11 +1231,12 @@ public sealed partial class IfcModel
         }
 
         // Sequence relationships (IFCRELSEQUENCE)
+        var sequencedTasks = new HashSet<Model.Sequence.IfcTask>();
         foreach (var ws in WorkSchedules)
         {
             foreach (var task in ws.AllTasks)
             {
-                if (!taskEntityMap.TryGetValue(task, out int relProcId)) continue;
+                if (!sequencedTasks.Add(task) || !taskEntityMap.TryGetValue(task, out int relProcId)) continue;
 
                 foreach (var succ in task.Successors)
                 {
@@ -1305,6 +1321,10 @@ public sealed partial class IfcModel
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0;
                 string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
                 bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue;
+                // A schedule of rates prices its items per unit of their basis, with no quantity
+                bool catalogueRate = ifc4 && !aggregate && cs.ScheduleType == Model.Cost.IfcCostScheduleType.ScheduleOfRates &&
+                    item.CostValues.Count == 0 && item.UnitRate.HasValue && !item.Quantity.HasValue &&
+                    item.UnitBasis?.Trim().ToLowerInvariant() is "m" or "lm" or "m2" or "sqm" or "m3" or "cum";
                 const string costValueType = "IFCCOSTVALUE";
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
                 string Money(double amount, string? currency) =>
@@ -1320,18 +1340,27 @@ public sealed partial class IfcModel
                     _ => "$",
                 };
                 var appliedValIds = new List<int>();
-                if (ifc4 && (aggregate || item.HasIfc4WildcardRollup))
-                    appliedValIds.Add(w.Add("IFCCOSTVALUE", "$,$,$,$,$,$,'*',$,$,$"));
+                // A basis of length, area or volume, in metres, square metres or cubic metres
+                string Basis(string? label, double quantity) => label?.Trim().ToLowerInvariant() switch
+                {
+                    "m" or "lm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCLENGTHMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre))}")),
+                    "m2" or "sqm" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCAREAMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(areaUnitId)}")),
+                    "m3" or "cum" => StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCVOLUMEMEASURE({StepWriter.RealRoundTrip(quantity)}),{StepWriter.Ref(volumeUnitId)}")),
+                    _ => "$",
+                };
+                if (ifc4 && (aggregate || item.Ifc4RollupCategory is not null))
+                    appliedValIds.Add(w.Add("IFCCOSTVALUE", $"$,$,$,$,$,$,{StepWriter.Str(item.Ifc4RollupCategory ?? "*")},$,$,$"));
                 if (!aggregate)
                 {
                     foreach (var cv in item.CostValues)
                     {
                         string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
+                        string basis = ifc4 && cv.Ifc4BasisQuantity is double basisQuantity ? Basis(cv.UnitBasis, basisQuantity) : "$";
                         appliedValIds.Add(w.Add(costValueType,
-                            $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},$,$,$,{category}{costValueTail}"));
+                            $"{StepWriter.Str(cv.Name)},$,{Money(cv.Amount, cv.Currency)},{basis},$,$,{category}{costValueTail}"));
                     }
                 }
-                if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity))
+                if (item.UnitRate.HasValue && (!ifc4 || rateTimesQuantity || catalogueRate))
                 {
                     appliedValIds.Add(w.Add(costValueType,
                         $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, rateCurrency)},{RateBasis(item.UnitBasis)},$,$,'UnitRate'{costValueTail}"));
@@ -1382,7 +1411,7 @@ public sealed partial class IfcModel
                     w.Add("IFCRELDEFINESBYPROPERTIES",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(ciId)}),{StepWriter.Ref(qtoId)}");
                 }
-                if (ifc4 && item.UnitRate.HasValue && !rateTimesQuantity)
+                if (ifc4 && item.UnitRate.HasValue && !rateTimesQuantity && !catalogueRate)
                 {
                     var rateProps = new List<int>
                     {
@@ -2467,7 +2496,13 @@ public sealed partial class IfcModel
             {
                 foreach (var rId in relCtrl.GetRefList(4))
                 {
-                    if (allElementsMap.TryGetValue(rId, out var el))
+                    // A line priced by another item, such as a row of a schedule of rates, keeps only its own values
+                    if (costItemMap.ContainsKey(rId))
+                    {
+                        costWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"IFCCOSTITEM #{rId}: its price from cost item #{ctrlRef.Value} through {relCtrl.Type} #{relCtrl.Id} not imported, the item keeps only its own values."));
+                    }
+                    else if (allElementsMap.TryGetValue(rId, out var el))
                     {
                         costItem.AssignElement(el);
                     }
@@ -2501,6 +2536,12 @@ public sealed partial class IfcModel
 
         foreach (var (itemId, pending) in pendingCosts)
             ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), projectCurrency, costWarnings);
+
+        if (model.Schema == IfcSchema.Ifc4)
+        {
+            foreach (var schedule in model.CostSchedules)
+                ReportMixedRollupCurrencies(schedule, costItemMap, costWarnings);
+        }
 
         // 10. Parse Materials & Composite Systems (IFCMATERIAL, IFCMATERIALLAYER, IFCMATERIALLAYERSET, IFCMATERIALLAYERSETUSAGE)
         var materialMap = new Dictionary<int, IfcMaterial>();

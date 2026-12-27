@@ -349,7 +349,7 @@ public class PatchTests
     {
         var incoming = OpenWithElevation("$", "Upper");
         IfcPatch.ScaleModel(incoming, 2);
-        var copy = IfcModel.Open(new StringReader(IfcPatch.Extract(incoming, _ => true).ToStepString()));
+        var copy = OpenStep(IfcPatch.Extract(incoming, _ => true).ToStepString());
         var ground = Storeyed("A", ("Ground", 20));
 
         Assert.Equal(2, Contents(IfcPatch.Merge([ground, copy])).Length);
@@ -375,7 +375,7 @@ public class PatchTests
 
     // The walls of each storey after saving and reopening
     private static string[] Contents(IfcModel model) =>
-        [.. IfcModel.Open(new StringReader(model.ToStepString())).Storeys
+        [.. OpenStep(model.ToStepString()).Storeys
             .Select(s => $"{s.Name}: {string.Join(", ", s.Elements.Select(e => e.Name).Order(StringComparer.Ordinal))}")
             .Order(StringComparer.Ordinal)];
 
@@ -383,6 +383,12 @@ public class PatchTests
     {
         var step = Storeyed("S", (storey, 3000)).ToStepString();
         Assert.Contains(".ELEMENT.,3000.);", step);
-        return IfcModel.Open(new StringReader(step.Replace(".ELEMENT.,3000.);", $".ELEMENT.,{elevation});")));
+        return OpenStep(step.Replace(".ELEMENT.,3000.);", $".ELEMENT.,{elevation});"));
+    }
+
+    private static IfcModel OpenStep(string step)
+    {
+        using var reader = new StringReader(step);
+        return IfcModel.Open(reader);
     }
 }

@@ -101,13 +101,24 @@ public class StepReaderTests
     [InlineData(@"\X4\ABCDEF", @"\X4\ABCDEF")]
     [InlineData(@"\S\'", "\u00A7")]
     [InlineData(@"a\N\b\F\c", "abc")]
-    [InlineData(@"\PG\\S\!\S\""", "\u2018\u2019")] // ISO 8859-7:2003
-    [InlineData(@"\PG\\S\$\S\%\S\*", "\u20AC\u20AF\u037A")]
-    [InlineData(@"\PH\\S\/\S\}\S\~", "\u00AF\u200E\u200F")] // ISO 8859-8:1999
+    [InlineData(@"\PG\\S\!\S\""", "\u02BD\u02BC")] // legacy .NET Greek mappings
     [InlineData(@"\PH\\S\!\S\`", "\\S\\!\u05D0")] // an unassigned byte stays as written
     public void Unescape_DecodesStepPageAndUnicodeDirectives(string source, string expected)
     {
         Assert.Equal(expected, StepWriter.Unescape(source));
+    }
+
+    [Fact]
+    public void Unescape_UsesLegacyPageMappingWithoutAFileHeader()
+    {
+        Assert.Equal("A\u203EB", StepWriter.Unescape(@"A\PH\\S\/B"));
+    }
+
+    [Fact]
+    public void GetString_UsesLegacyPageMappingOnAStandaloneEntity()
+    {
+        var entity = new StepEntity { Id = 1, Type = "IFCA", RawArgs = @"'A\PH\\S\/B'" };
+        Assert.Equal("A\u203EB", entity.GetString(0));
     }
 
     [Theory]
@@ -118,6 +129,35 @@ public class StepReaderTests
         using var reader = new StringReader($@"HEADER; FILE_DESCRIPTION(('\PH\\S\/'),'{level}');
             FILE_NAME('\PH\\S\/', '', (), (), '', '', ''); ENDSEC;");
         var file = StepReader.Read(reader);
+        Assert.Equal(expected, file.Description);
+        Assert.Equal(expected, file.FileName);
+    }
+
+    [Theory]
+    [InlineData(@"\PG\\S\!\S\""", "\u2018\u2019")] // ISO 8859-7:2003
+    [InlineData(@"\PG\\S\$\S\%\S\*", "\u20AC\u20AF\u037A")]
+    [InlineData(@"\PH\\S\/\S\}\S\~", "\u00AF\u200E\u200F")] // ISO 8859-8:1999
+    public void Read_UsesCurrentPageMappingsInEntitiesWhenDeclared(string source, string expected)
+    {
+        using var reader = new StringReader($"HEADER; FILE_DESCRIPTION(('View'),'4;1'); ENDSEC; DATA; #1=IFCA('{source}'); ENDSEC;");
+        Assert.Equal(expected, StepReader.Read(reader).Find(1)!.GetString(0));
+    }
+
+    [Theory]
+    [InlineData("'2;1' \\N\\", "2;1", "\u203E")]
+    [InlineData("\\F\\'2;1'", "2;1", "\u203E")]
+    [InlineData("'3;1'\\N\\", "3;1", "\u00AF")]
+    [InlineData("'4;1'", "4;1", "\u00AF")]
+    [InlineData(@"'2;\N\1'", "2;1", "\u203E")]
+    [InlineData(@"'\X\32;1'", "2;1", "\u203E")]
+    [InlineData(@"'\F\3;\F\1' \N\", "3;1", "\u00AF")]
+    [InlineData(@"'\X2\0032\X0\;1'", "2;1", "\u203E")]
+    public void Read_DecodesTheImplementationLevel(string levelArgument, string level, string expected)
+    {
+        string name = @"\PH\\S\/";
+        using var reader = new StringReader("HEADER; FILE_DESCRIPTION(('" + name + "')," + levelArgument + "); FILE_NAME('" + name + "', '', (), (), '', '', ''); ENDSEC;");
+        var file = StepReader.Read(reader);
+        Assert.Equal(level, file.ImplementationLevel);
         Assert.Equal(expected, file.Description);
         Assert.Equal(expected, file.FileName);
     }

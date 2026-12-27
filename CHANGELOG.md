@@ -83,6 +83,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
 
+- `IfcPatch.Merge` and `IfcModel.Merge` reconcile storeys of other names whose elevations are within 50 mm, when both elevations are in the same length unit. The tolerance was 0.05 of that unit, so in a millimetre model only elevations less than 0.05 mm apart were one storey. A storey with the same name still matches whatever its elevation. One input model never has two of its storey names brought together by elevation, and a name matched that way also finds the storey for later inputs. A storey without a recorded elevation is matched by name only, and is now saved without one instead of as 0.
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.
@@ -112,6 +113,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   A radius that does not fit, or a tapered extrusion whose end outlines match only without fillets, keeps sharp
   corners and is reported in `IfcModel.GeometryImportWarnings`.
 
+- `Extract` and multi-input `Merge` keep the first occurrence of each element GlobalId and assign fresh IFC GlobalIds to later duplicates and to elements with null or empty IDs. The output model retains these IDs across saves, so independent outputs no longer reuse IDs based on the elements' new positions. A single-input `Merge` still returns the original model without repairing IDs.
 - CSV import reads quoted fields that contain line breaks, in data rows and in the header, instead of dropping the
   row (#126). A quoted field that is never closed, or one with a line break and text after its closing quote, throws
   `FormatException` with its starting line, and the model is left unchanged. A `"` inside an unquoted field is an
@@ -124,6 +126,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   BCF topics label the distance as a gap or a duplicate instead of a penetration depth. An undefined
   `IfcClashType` value is rejected.
 
+- Write a distribution port's placement relative to its element's placement, as `IfcPort` requires, with a unit axis from any finite nonzero direction and a reference direction beside it. It was placed relative to an `IfcAxis2Placement3D`, which `PlacementRelTo` does not accept, and had an axis without a reference direction, which `IfcAxis2Placement3D` does not allow; ifcopenshell rejected both. A zero direction uses the default axes; saving a port with a non-finite direction throws `InvalidDataException`.
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
 - `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or

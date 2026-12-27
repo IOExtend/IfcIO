@@ -676,6 +676,10 @@ public sealed partial class IfcModel
         Patch.IfcPatch.Extract(this, predicate, newProjectName);
 
     /// <summary>Merges multiple IFC models into a single coordinated model, reconciling storeys and re-indexing IDs.</summary>
+    /// <remarks>
+    /// With multiple inputs, replaces missing, empty, and repeated element GlobalIds in the merged model.
+    /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project") =>
         Patch.IfcPatch.Merge(models, mergedProjectName);
 
@@ -826,6 +830,7 @@ public sealed partial class IfcModel
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
+        var elementPlacementMap = new Dictionary<IfcElement, int>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -848,7 +853,7 @@ public sealed partial class IfcModel
             var storey = Storeys[sIdx];
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
             var storeyElementIds = new List<int>(storey.Elements.Count);
@@ -872,6 +877,7 @@ public sealed partial class IfcModel
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture), element);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
+                elementPlacementMap[element] = prodPlacementId;
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
@@ -904,6 +910,7 @@ public sealed partial class IfcModel
                             int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture), filling);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
+                            elementPlacementMap[filling] = fillPlacementId;
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -958,6 +965,7 @@ public sealed partial class IfcModel
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
+                elementPlacementMap[space] = spacePlacementId;
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
             }
@@ -1434,14 +1442,31 @@ public sealed partial class IfcModel
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         foreach (var elem in AllElements)
         {
-            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId))
+            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
+                && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
                 foreach (var port in elem.Ports)
                 {
+                    var direction = port.Direction;
+                    if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
+                        throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
-                    int dirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(port.Direction.X), StepWriter.Real(port.Direction.Y), StepWriter.Real(port.Direction.Z)));
-                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{StepWriter.Ref(dirId)},$");
-                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(worldPlacement3dId)},{StepWriter.Ref(pl3dId)}");
+                    // One unit axis, from the scale-safe normalization, serves both the written axis and the reference direction
+                    // derived from it, so both fit the same frame. A zero direction gives no axis: the reader's default applies.
+                    string axis = "$", refDirection = "$";
+                    if (NormalizeDirection(direction) is { } unitAxis)
+                    {
+                        axis = StepWriter.Ref(WriteDirection(w, unitAxis));
+                        // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
+                        // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
+                        var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, null)));
+                    }
+                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
+                    // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
+                    // port frame keeps the world coordinates written above.
+                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(hostPlacementId)},{StepWriter.Ref(pl3dId)}");
 
                     string flowDir = port.FlowDirection switch
                     {
@@ -1792,6 +1817,7 @@ public sealed partial class IfcModel
             {
                 Name = sEnt.GetString(2) ?? $"Level {sEnt.Id}",
                 Elevation = (sEnt.GetReal(9) ?? 0.0) * geometryScale,
+                ElevationOmitted = sEnt.GetReal(9) is null,
                 GlobalId = sEnt.GetString(0),
             };
             model.RegisterStorey(storey);
@@ -1851,7 +1877,7 @@ public sealed partial class IfcModel
                     string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
                     string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
-                    string value = ExtractNominalValue(rawVal, pValEnt.UsesLegacyIso8859);
+                    string value = ExtractNominalValue(rawVal, pValEnt.Revision);
                     PropertyDecimal? unitFactor = null;
                     var unitToken = pValEnt.GetToken(3);
                     bool hasExplicitUnit = !unitToken.SequenceEqual("$");
@@ -1872,7 +1898,7 @@ public sealed partial class IfcModel
                         Value = value,
                         ImportedNominalType = nominalType,
                         ImportedStepValue = canKeepUnit && nominalType is not null
-                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema, pValEnt.UsesLegacyIso8859) : null,
+                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema, pValEnt.Revision) : null,
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
@@ -2036,8 +2062,8 @@ public sealed partial class IfcModel
                     // an ObjectType that is a valid IfcLabel (empty included)
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4), entity.UsesLegacyIso8859) is not null)
-                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4), entity.UsesLegacyIso8859) : null) : null,
+                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4), entity.Revision) is not null)
+                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4), entity.Revision) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,
@@ -2673,7 +2699,7 @@ public sealed partial class IfcModel
     // The decoded text of a raw attribute that is one STEP string literal, with only token separators (spaces and the
     // print control directives \N\ and \F\) around it, every directive inside complete and every character it
     // encodes a Unicode scalar value, and at most 255 characters as IfcLabel allows; otherwise null
-    private static string? DecodeStepLabel(string? raw, bool legacyIso8859)
+    private static string? DecodeStepLabel(string? raw, Iso8859Revision revision)
     {
         if (raw is null) return null;
         int start = SkipStepSeparators(raw, 0);
@@ -2697,14 +2723,14 @@ public sealed partial class IfcModel
                 if (length == 0) return null;
                 if (raw[i + 1] == 'P') page = raw[i + 2];
                 // \S\c stands for byte c + 128 of the part the last \Pc\ selected, part 1 until then
-                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128), legacyIso8859) is null) return null;
+                else if (raw[i + 1] == 'S' && StepWriter.Iso8859Character(page, (byte)(raw[i + 3] + 128), revision) is null) return null;
                 i += length;
                 continue;
             }
             i++;
         }
         if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
-        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start), legacyIso8859)!;
+        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start), revision)!;
         return label.EnumerateRunes().Count() <= 255 ? label : null;
     }
 
@@ -3162,6 +3188,10 @@ public sealed partial class IfcModel
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.RealExact(value);
         return w.Add("IFCDIRECTION", StepWriter.List(Real(direction.X), Real(direction.Y), Real(direction.Z)));
     }
+
+    // The value a reader gets back for a component written by WriteDirection.
+    private static double AsWritten(double component) =>
+        double.Parse(StepWriter.RealExact(component), CultureInfo.InvariantCulture);
 
     private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
@@ -4856,7 +4886,7 @@ public sealed partial class IfcModel
         return result;
     }
 
-    private static string ExtractNominalValue(string? rawVal, bool legacyIso8859 = false)
+    private static string ExtractNominalValue(string? rawVal, Iso8859Revision revision = Iso8859Revision.Current)
     {
         if (string.IsNullOrWhiteSpace(rawVal) || rawVal == "$" || rawVal == "*") return string.Empty;
 
@@ -4867,12 +4897,12 @@ public sealed partial class IfcModel
             string inner = StepWriter.TrimSeparators(rawVal.AsSpan(p1 + 1, p2 - p1 - 1)).ToString();
             if (inner.StartsWith('\'') && inner.EndsWith('\'') && inner.Length >= 2)
             {
-                return StepWriter.Unescape(inner.AsSpan(1, inner.Length - 2), requireValidEscapes: false, legacyIso8859) ?? inner[1..^1];
+                return StepWriter.Unescape(inner.AsSpan(1, inner.Length - 2), requireValidEscapes: false, revision) ?? inner[1..^1];
             }
-            return StepWriter.Unescape(inner, requireValidEscapes: false, legacyIso8859) ?? inner;
+            return StepWriter.Unescape(inner, requireValidEscapes: false, revision) ?? inner;
         }
 
-        return StepWriter.Unescape(rawVal, requireValidEscapes: false, legacyIso8859) ?? rawVal;
+        return StepWriter.Unescape(rawVal, requireValidEscapes: false, revision) ?? rawVal;
     }
 
     // Preserve metadata-only imports for the original set of supported occurrences.

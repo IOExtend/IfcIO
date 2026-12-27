@@ -364,6 +364,11 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\PH\\S\/'", "\u203E")]
     [InlineData(@"'\PG\\S\$'", null)]
     [InlineData(@"'\PG\\S\$'", null, "3;1")]
+    [InlineData(@"'\PG\\S\$'", null, @"3;\F\1")] // the level is 3;1 once decoded
+    [InlineData(@"'A\PH\\S\}B'", "A\u200EB", "3;1")] // ISO 8859-8:1999 gives byte FD U+200E
+    [InlineData(@"'\PH\\S\/'", "\u00AF", "3;1")]
+    [InlineData(@"'\PG\\S\!\S\""'", "\u2018\u2019", "3;1")] // the corrected 1987 Greek table for A1 and A2
+    [InlineData(@"'\PG\\S\!\S\""'", "\u2018\u2019", "2;1")]
     [InlineData(@"'A\PH\\S\}B'", "A\u200EB", "4;1")]
     [InlineData(@"'\PH\\S\/'", "\u00AF", "4;1")]
     [InlineData(@"'\PG\\S\$'", "\u20AC", "4;1")]
@@ -392,6 +397,12 @@ public class WriterSchemaAttributeCountTests
     [InlineData(IfcSchema.Ifc2x3, "4;1", "\\X\\AF", "A\u00AFB")]
     [InlineData(IfcSchema.Ifc4, "2;1", "\\X2\\203E\\X0\\", "A\u203EB")]
     [InlineData(IfcSchema.Ifc4, "4;1", "\\X\\AF", "A\u00AFB")]
+    [InlineData(IfcSchema.Ifc4, "3;1", "\\X\\AF", "A\u00AFB")]
+    [InlineData(IfcSchema.Ifc2x3, "3;1", "\\X\\AF", "A\u00AFB")]
+    [InlineData(IfcSchema.Ifc2x3, @"2;\N\1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc4, @"2;\N\1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc2x3, @"\X\32;1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc4, @"\X\32;1", "\\X2\\203E\\X0\\", "A\u203EB")]
     public void SaveAndOpen_DecodesWallNamesUsingTheDeclaredStepEdition(IfcSchema schema, string level, string unicode, string expected)
     {
         var model = IfcModel.Create("Walls", schema);
@@ -407,6 +418,29 @@ public class WriterSchemaAttributeCountTests
         using var saved = new StringReader(opened.ToStepString());
         var reopened = IfcModel.Open(saved);
         Assert.Collection(reopened.AllElements, wall => Assert.Equal(expected, wall.Name), wall => Assert.Equal(expected, wall.Name));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, @"\N\FILE_DESCRIPTION", ")")]
+    [InlineData(IfcSchema.Ifc2x3, @"FILE_DESCRIPTION\N\", ")")]
+    [InlineData(IfcSchema.Ifc2x3, "FILE_DESCRIPTION", @")\F\")]
+    [InlineData(IfcSchema.Ifc4, @"\N\FILE_DESCRIPTION", ")")]
+    [InlineData(IfcSchema.Ifc4, @"FILE_DESCRIPTION\N\", ")")]
+    [InlineData(IfcSchema.Ifc4, "FILE_DESCRIPTION", @")\F\")]
+    public void SaveAndOpen_AcceptsPrintSeparatorsAroundFileDescription(IfcSchema schema, string keyword, string end)
+    {
+        var model = IfcModel.Create("Walls", schema);
+        model.AddStorey("Storey", 0).AddWall("Shifted");
+        string source = model.ToStepString()
+            .Replace("FILE_DESCRIPTION(", keyword + "(", StringComparison.Ordinal)
+            .Replace("'2;1');", "'2;1'" + end + ";", StringComparison.Ordinal)
+            .Replace("'Shifted'", @"'A\PH\\S\/B'", StringComparison.Ordinal);
+
+        using var header = new StringReader(source);
+        Assert.Equal("2;1", StepReader.Read(header).ImplementationLevel);
+        using var reader = new StringReader(source);
+        using var saved = new StringReader(IfcModel.Open(reader).ToStepString());
+        Assert.Equal("A\u203EB", Assert.Single(IfcModel.Open(saved).AllElements).Name);
     }
 
     // IfcLabel is STRING(255), counted in characters rather than in escape sequences or UTF-16 units

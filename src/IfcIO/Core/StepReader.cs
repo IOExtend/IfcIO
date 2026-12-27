@@ -11,7 +11,7 @@ public sealed class StepEntity
     public required int Id { get; init; }
     public required string Type { get; init; }
     public required string RawArgs { get; init; }
-    internal bool UsesLegacyIso8859 { get; init; }
+    internal Iso8859Revision Revision { get; init; } = Iso8859Revision.Standalone;
 
     private List<string>? _arguments;
     private List<Range>? _argumentRanges;
@@ -52,13 +52,13 @@ public sealed class StepEntity
         return true;
     }
 
-    public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg, UsesLegacyIso8859) : null;
+    public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg, Revision) : null;
 
-    internal static string? DecodeString(ReadOnlySpan<char> arg, bool legacyIso8859 = false)
+    internal static string? DecodeString(ReadOnlySpan<char> arg, Iso8859Revision revision = Iso8859Revision.Current)
     {
         if (Omitted(arg)) return null;
         if (arg.Length >= 2 && arg[0] == '\'' && arg[^1] == '\'') arg = arg[1..^1];
-        return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg, requireValidEscapes: false, legacyIso8859);
+        return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg, requireValidEscapes: false, revision);
     }
 
     public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
@@ -175,7 +175,12 @@ public sealed class StepFile
     /// <summary>All entries in the FILE_DESCRIPTION list, in their original order.</summary>
     public IReadOnlyList<string> Descriptions { get; internal set; } = [];
     public string? ImplementationLevel { get; set; }
-    internal bool UsesLegacyIso8859 => ImplementationLevel is "1;1" or "1;2" or "2;1" or "2;2" or "3;1" or "3;2";
+    internal Iso8859Revision Revision => ImplementationLevel switch
+    {
+        "1;1" or "1;2" or "2;1" or "2;2" => Iso8859Revision.Earlier,
+        "3;1" or "3;2" => Iso8859Revision.Edition2002,
+        _ => Iso8859Revision.Current,
+    };
     public string? FileName { get; set; }
     public string? TimeStamp { get; set; }
     public string? Author { get; set; }
@@ -327,18 +332,19 @@ public static class StepReader
         return file;
     }
 
-    private static void ParseHeaderStatement(string statement, StepFile file)
+    private static void ParseHeaderStatement(ReadOnlySpan<char> statement, StepFile file)
     {
+        statement = StepWriter.TrimSeparators(statement);
         int open = statement.IndexOf('(');
-        if (open <= 0 || !statement.EndsWith(')')) return;
-        var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1]);
-        string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index], file.UsesLegacyIso8859) : null;
+        if (open <= 0 || statement[^1] != ')') return;
+        var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1].ToString());
+        string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index], file.Revision) : null;
         IEnumerable<string> Strings(int index)
         {
             if (index < arguments.Count && arguments[index] is { Length: >= 2 } list
                 && list[0] == '(' && list[^1] == ')')
                 foreach (string item in StepEntity.ParseArguments(list[1..^1]))
-                    if (StepEntity.DecodeString(item, file.UsesLegacyIso8859) is { } decoded)
+                    if (StepEntity.DecodeString(item, file.Revision) is { } decoded)
                         yield return decoded;
         }
         string? Names(int index)
@@ -347,7 +353,7 @@ public static class StepReader
             return names.Length == 0 ? null : string.Join(", ", names);
         }
 
-        switch (statement[..open].TrimEnd().ToUpperInvariant())
+        switch (StepWriter.TrimSeparators(statement[..open]).ToString().ToUpperInvariant())
         {
             case "FILE_SCHEMA":
                 if (file.HasSchemaDeclaration)
@@ -371,7 +377,10 @@ public static class StepReader
                 file.Schema = identifiers[0];
                 break;
             case "FILE_DESCRIPTION":
-                file.ImplementationLevel = Scalar(1);
+                // Print control directives around the level only separate tokens; inside it they and encoded
+                // characters are decoded as in any string. The level selects the tables for the strings after it.
+                file.ImplementationLevel = arguments.Count > 1
+                    ? StepEntity.DecodeString(StepWriter.TrimSeparators(arguments[1])) : null;
                 file.Descriptions = Strings(0).ToArray();
                 file.Description = file.Descriptions.Count == 0 ? null : file.Descriptions[0];
                 break;
@@ -413,7 +422,7 @@ public static class StepReader
             Id = id,
             Type = type,
             RawArgs = rawArgs,
-            UsesLegacyIso8859 = file.UsesLegacyIso8859,
+            Revision = file.Revision,
         });
     }
 

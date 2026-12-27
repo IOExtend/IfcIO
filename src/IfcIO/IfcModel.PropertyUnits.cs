@@ -77,7 +77,7 @@ public sealed partial class IfcModel
     // A record that a property unit factor is read from, with its arguments as bare tokens; null when one is missing
     private static StepEntity? ReadUnitRecord(StepEntity? entity) =>
         entity is not null && TryReadStepMembers(entity.RawArgs, out var members)
-            ? new StepEntity { Id = entity.Id, Type = entity.Type, RawArgs = string.Join(',', members), UsesLegacyIso8859 = entity.UsesLegacyIso8859 }
+            ? new StepEntity { Id = entity.Id, Type = entity.Type, RawArgs = string.Join(',', members), Revision = entity.Revision }
             : null;
 
     // IfcUnit SELECT: IfcDerivedUnit, IfcMonetaryUnit or a named unit (IfcSIUnit, IfcConversionBasedUnit, IfcContextDependentUnit)
@@ -108,7 +108,7 @@ public sealed partial class IfcModel
             && !(schema != IfcSchema.Ifc2x3 && withOffset
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
         // A conversion unit declares its dimensions, type, required name and factor, and an offset unit its offset too
-        if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetRaw(2) is not { } name || !IsPropertyString(name, unit.UsesLegacyIso8859))
+        if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetRaw(2) is not { } name || !IsPropertyString(name, unit.Revision))
             return null;
         if (!HasPropertyUnitDimensions(ReadUnitRecord(step.Find(unit.GetRef(0))), unitType)) return null;
         var measure = ReadUnitRecord(step.Find(unit.GetRef(3)));

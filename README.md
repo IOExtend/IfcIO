@@ -146,6 +146,8 @@ schedule default. Neither IFC2x3 nor IFC4 has a schedule currency field: IfcIO u
 by default and stores schedule currency overrides in `IfcIO_CostSchedule.Currency`, leaving `ObjectType` for the
 schedule's label. Older IfcIO exports stored currency as text; IFC2x3 saves warn in `SaveWarnings` when that
 currency cannot be written as a monetary unit.
+An IFC2x3 save refuses a shared cost item's rate if it has no explicit `UnitRateCurrency` and the owning
+schedules have different default currencies. Set the rate currency explicitly if it should be the same in both.
 
 In IFC2x3 a native cost value without a unit basis is a flat amount, even if its name is `UnitRate` and the
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its

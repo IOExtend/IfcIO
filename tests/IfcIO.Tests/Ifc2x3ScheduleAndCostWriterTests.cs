@@ -897,6 +897,36 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(("GBP", label, IfcCostScheduleType.Estimate), (reopened.Currency, reopened.ObjectType, reopened.ScheduleType));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_RefusesConflictingDefaultCurrenciesForASharedRate(bool reverse)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc2x3);
+        var eur = model.AddCostSchedule("Euro estimate", "EUR");
+        var gbp = model.AddCostSchedule("Sterling estimate", "GBP");
+        var item = eur.AddCostItem("Shared work", unitRate: 100, quantity: 5, unitBasis: "m");
+        gbp.AddCostItem("Group").SubCostItems.Add(item);
+        if (reverse) model.CostSchedules.Reverse();
+        Assert.Equal((500d, "EUR"), (eur.GetTotalCost(out var eurCurrency), eurCurrency));
+        Assert.Equal((500d, "GBP"), (gbp.GetTotalCost(out var gbpCurrency), gbpCurrency));
+
+        using var output = new MemoryStream();
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(output));
+        Assert.Contains("Shared work", error.Message, StringComparison.Ordinal);
+        Assert.Contains("EUR", error.Message, StringComparison.Ordinal);
+        Assert.Contains("GBP", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, output.Length);
+
+        item.UnitRateCurrency = "CHF";
+        var reopened = Open(model.ToStepString());
+        Assert.All(reopened.CostSchedules, schedule => Assert.Equal((500d, "CHF"), (schedule.GetTotalCost(out var currency), currency)));
+        item.UnitRateCurrency = null;
+        gbp.Currency = "EUR";
+        reopened = Open(model.ToStepString());
+        Assert.All(reopened.CostSchedules, schedule => Assert.Equal((500d, "EUR"), (schedule.GetTotalCost(out var currency), currency)));
+    }
+
     [Fact]
     public void Save_UsesASchedulePropertyForAnIfc2x3CurrencyOverride()
     {

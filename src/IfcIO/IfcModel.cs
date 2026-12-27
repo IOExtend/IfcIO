@@ -783,6 +783,21 @@ public sealed partial class IfcModel
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;
 
+        // One IFC2X3 cost item is shared by all its owning schedules; its rate can name only one currency.
+        if (Schema == IfcSchema.Ifc2x3 && CostSchedules.Count > 1)
+        {
+            var defaultRateCurrencies = new Dictionary<Model.Cost.IfcCostItem, string>();
+            foreach (var schedule in CostSchedules)
+            foreach (var item in schedule.AllCostItems)
+            {
+                if (!item.UnitRate.HasValue || item.UnitRateCurrency is not null) continue;
+                if (!defaultRateCurrencies.TryAdd(item, schedule.Currency) &&
+                    !string.Equals(defaultRateCurrencies[item], schedule.Currency, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Shared IFC2X3 cost item '{item.Name}' has conflicting schedule currencies " +
+                        $"'{defaultRateCurrencies[item]}' and '{schedule.Currency}'. Set an explicit UnitRateCurrency before saving.");
+            }
+        }
+
         // 1. Project infrastructure & Owner History
         int personId = w.Add("IFCPERSON", $"$,{StepWriter.Str(Author)},$,$,$,$,$,$");
         int orgId = w.Add("IFCORGANIZATION", $"$,{StepWriter.Str(Organization)},$,$,$");

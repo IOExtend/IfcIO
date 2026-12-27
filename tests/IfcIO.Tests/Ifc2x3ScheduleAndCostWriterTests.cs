@@ -1168,6 +1168,43 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal((currency, 250d), (reopened.Currency, reopened.GetTotalCost()));
     }
 
+    [Theory]
+    [InlineData("0.5", 5e307, true)]
+    [InlineData("1.", 2.5e307, false)]
+    public void SaveAndOpen_KeepFiniteCostWhenThePerMetreRateOverflows(string denominator, double expected, bool overflows)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(1.E+308),#31,$,$,'UnitRate',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({denominator}),#3);
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            #34=IFCQUANTITYLENGTH('Length',$,#3,0.25);
+            #35=IFCELEMENTQUANTITY('0000000000000000000035',$,'Quantity',$,$,(#34));
+            #36=IFCRELDEFINESBYPROPERTIES('0000000000000000000036',$,$,$,(#21),#35);
+            """));
+        string saved = model.ToStepString();
+        var reopened = Open(saved);
+        foreach (var version in new[] { model, reopened })
+        {
+            Assert.Empty(version.CostImportWarnings);
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Equal(expected, item.TotalCost);
+            Assert.Equal(overflows ? null : 1e308, item.UnitRate);
+            Assert.Equal(0.25, item.Quantity);
+        }
+        foreach (string text in new[] { saved, reopened.ToStepString() })
+        {
+            var step = Step(text);
+            var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal("IFCMONETARYMEASURE(1.E+308)", value.GetRaw(2));
+            var basis = Assert.IsType<StepEntity>(step.Find(value.GetRef(3)));
+            Assert.Equal($"IFCLENGTHMEASURE({denominator})", basis.GetRaw(0));
+            Assert.Equal(".METRE.", step.Find(basis.GetRef(1))!.GetRaw(3));
+        }
+    }
+
     [Fact]
     public void SaveAndOpen_WriteAnExplicitBasisForANewRatePerCount()
     {

@@ -243,8 +243,19 @@ public sealed partial class IfcModel
         {
             double divisor = basisAmount * factor;
             if (divisor <= 0 || !double.IsFinite(divisor)) return Fail(out problem, "its converted unit basis is out of range");
-            rate = amount / divisor;
-            total = rate.Value * converted;
+            double perUnit = amount / divisor;
+            if (double.IsNormal(perUnit) || amount == 0)
+            {
+                rate = perUnit;
+                total = perUnit * converted;
+            }
+            else if (converted != 0)
+            {
+                // Apply the quantity before rounding the result to a double. A material total can survive
+                // even if the normalized rate alone would overflow or underflow.
+                int a = Math.ILogB(amount), q = Math.ILogB(converted), d = Math.ILogB(divisor);
+                total = Math.ScaleB(Math.ScaleB(amount, -a) * Math.ScaleB(converted, -q) / Math.ScaleB(divisor, -d), a + q - d);
+            }
             return true;
         }
         if (unit.Id == quantities.CommonUnit && unit.Type == "IFCCONTEXTDEPENDENTUNIT")

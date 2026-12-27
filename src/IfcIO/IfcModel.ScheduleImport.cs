@@ -515,7 +515,8 @@ public sealed partial class IfcModel
                     rate = amount / context.Quantity;
                     perQuantityUnit = true;
                 }
-                else if (group == used && groupUnits.RawTotal is > 0 and var raw && total / raw is var perRawUnit && double.IsFinite(perRawUnit))
+                else if (group == used && groupUnits.CanonicalTotal is null && groupUnits.RawTotal is > 0 and var raw &&
+                    total / raw is var perRawUnit && double.IsFinite(perRawUnit))
                 {
                     // A basis in a unit of the quantity's own, such as a context-dependent one, prices each of those units
                     rate = perRawUnit;
@@ -537,14 +538,14 @@ public sealed partial class IfcModel
             {
                 total = amount * group.Sum(q => q.GetReal(3)!.Value);
             }
-            if (!double.IsFinite(total) || !double.IsFinite(rate))
+            if (!double.IsFinite(total))
             {
                 NotImported(value, "its amount for the quantity is out of range");
                 continue;
             }
 
             // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
-            if (itemRate && (basis is null || keptBasis is not null || perQuantityUnit))
+            if (itemRate && double.IsFinite(rate) && (basis is null || keptBasis is not null || perQuantityUnit))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = Bare(value) ? null : valueCurrency;

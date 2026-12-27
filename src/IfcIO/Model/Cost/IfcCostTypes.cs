@@ -273,6 +273,7 @@ public sealed class IfcCostItem
 /// </summary>
 public sealed class IfcCostSchedule
 {
+    internal string? Ifc2x3Identification { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }

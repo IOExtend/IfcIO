@@ -980,6 +980,19 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Null(Assert.Single(step.Entities.Values, e => e.Type == "IFCRELASSIGNSTASKS").GetRef(7));
     }
 
+    [Fact]
+    public void SaveAndOpen_KeepTheIfc2x3CostScheduleLocalIdentifier()
+    {
+        const string global = "0000000000000000000020";
+        var model = Open(File(CostSchedule.Replace("'CS',.ESTIMATE.", "'EST-041',.ESTIMATE.", StringComparison.Ordinal)));
+        string text = model.ToStepString();
+        foreach (string version in new[] { text, Open(text).ToStepString() })
+        {
+            var schedule = Assert.Single(Step(version).Entities.Values, e => e.Type == "IFCCOSTSCHEDULE");
+            Assert.Equal((global, "EST-041"), (schedule.GetString(0), schedule.GetString(11)));
+        }
+    }
+
     // IFC2X3 declares weight and time quantities and their measures, so these rates keep their kind and basis
     [Theory]
     [InlineData("kg", "IFCQUANTITYWEIGHT", "IFCMASSMEASURE(1.)")]

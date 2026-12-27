@@ -1329,10 +1329,11 @@ public sealed partial class IfcModel
         foreach (var cs in CostSchedules)
         {
             string csGuid = cs.GlobalId ?? IfcGuid.NewGuid();
+            string csIdentifier = string.IsNullOrWhiteSpace(cs.Ifc2x3Identification) ? csGuid : cs.Ifc2x3Identification;
             string csTypeEnum = $".{cs.ScheduleType.ToString().ToUpperInvariant()}.";
             int csId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
-                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csGuid)},{Ifc4CostScheduleType(cs.ScheduleType)}");
+                : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csIdentifier)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
             // Neither schema has a schedule currency attribute. The explicit property also disambiguates IFC2X3
             // object type labels that look like a known currency in the old IfcIO encoding.
@@ -2585,6 +2586,7 @@ public sealed partial class IfcModel
                 GlobalId = csGuid,
                 Description = csDesc,
                 ObjectType = currencyInObjectType ? null : objectType,
+                Ifc2x3Identification = model.Schema == IfcSchema.Ifc2x3 && thirteen ? csEnt.GetString(11) : null,
                 Status = csEnt.GetString(thirteen ? 8 : 7),
             };
             if (ReadScheduleDate(step, csEnt, thirteen ? 10 : 9) is { } updateDate) cs.UpdateDate = updateDate;

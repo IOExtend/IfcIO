@@ -676,6 +676,10 @@ public sealed partial class IfcModel
         Patch.IfcPatch.Extract(this, predicate, newProjectName);
 
     /// <summary>Merges multiple IFC models into a single coordinated model, reconciling storeys and re-indexing IDs.</summary>
+    /// <remarks>
+    /// With multiple inputs, replaces missing, empty, and repeated element GlobalIds in the merged model.
+    /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project") =>
         Patch.IfcPatch.Merge(models, mergedProjectName);
 

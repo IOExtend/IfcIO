@@ -1,3 +1,4 @@
+using IfcIO.Diff;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -147,31 +148,103 @@ public class PatchTests
         Assert.Equal([1, 2, 3], allIds);
     }
 
-    // IFC requires unique GlobalIds of the IFC alphabet: an element whose GlobalId an earlier one has, or that has none,
-    // gets a new one on saving, and the first keeps its own
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Merge_GivesEachElementItsOwnGlobalId(IfcSchema schema)
     {
         const string shared = "2O2Fr$t4X7Zf8NOew3FLOH";
+        const string unique = "2O2Fr$t4X7Zf8NOew3FLOI";
         var first = IfcModel.Create("First", schema);
         first.Storeys[0].AddWall("Wall").GlobalId = shared;
         var second = IfcModel.Create("Second", schema);
-        second.Storeys[0].AddWall("Copy of wall").GlobalId = shared;
-        second.Storeys[0].Elements.Add(new IfcElement { Id = 50, Name = "Unnamed", IfcType = "IfcColumn" });
-        second.Storeys[0].Elements.Add(new IfcElement { Id = 51, Name = "Unnamed too", IfcType = "IfcColumn" });
+        var copy = second.Storeys[0].AddWall("Copy of wall");
+        copy.GlobalId = shared;
+        var missing = second.Storeys[0].AddWall("Missing id");
+        missing.GlobalId = null;
+        var empty = second.Storeys[0].AddWall("Empty id");
+        empty.GlobalId = string.Empty;
+        second.Storeys[0].AddWall("Unique wall").GlobalId = unique;
 
         var merged = IfcPatch.Merge([first, second]);
-        using var reader = new StringReader(merged.ToStepString());
-        var step = Core.StepReader.Read(reader);
-        string[] names = ["Wall", "Copy of wall", "Unnamed", "Unnamed too"];
-        var products = step.Entities.Values.Where(e => e.Arguments.Count > 2 && names.Contains(e.GetString(2))).ToList();
-        var ids = products.Select(p => p.GetString(0)!).ToList();
-        Assert.Equal(4, ids.Count);
-        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
-        Assert.Equal(shared, Assert.Single(products, p => p.GetString(2) == "Wall").GetString(0));
-        Assert.All(ids, id => Assert.Matches("^[0-3][0-9A-Za-z_$]{21}$", id));
+        var ids = Reopen(merged).AllElements.ToDictionary(e => e.Name, e => e.GlobalId);
+        Assert.Equal(5, ids.Count);
+        Assert.Equal(ids.Count, ids.Values.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(shared, ids["Wall"]);
+        Assert.Equal(unique, ids["Unique wall"]);
+        Assert.All(ids.Values, id => Assert.Matches("^[0-3][0-9A-Za-z_$]{21}$", id ?? string.Empty));
+        Assert.All(merged.AllElements, element => Assert.Equal(ids[element.Name], element.GlobalId));
+        Assert.Equal(shared, copy.GlobalId);
+        Assert.Null(missing.GlobalId);
+        Assert.Empty(empty.GlobalId!);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_IndependentOutputsDoNotReuseReplacementGlobalIds(IfcSchema schema)
+    {
+        const string shared = "2O2Fr$t4X7Zf8NOew3FLOH";
+        var common = IfcModel.Create("Common model", schema);
+        common.Storeys[0].AddWall("Original wall").GlobalId = shared;
+        var first = IfcModel.Create("First", schema);
+        first.Storeys[0].AddWall("First copy").GlobalId = shared;
+        var second = IfcModel.Create("Second", schema);
+        second.Storeys[0].AddWall("Second copy").GlobalId = shared;
+
+        var baseline = Reopen(IfcPatch.Merge([common, first]));
+        var revision = Reopen(IfcPatch.Merge([common, second]));
+        var diff = IfcDiffEngine.Compare(baseline, revision);
+        Assert.Equal("First copy", Assert.Single(diff.Deleted).Name);
+        Assert.Equal("Second copy", Assert.Single(diff.Added).Name);
+        Assert.Equal(shared, Assert.Single(diff.Unchanged).GlobalId);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_SingleInputReturnsOriginalModelWithoutChangingGlobalIds(IfcSchema schema)
+    {
+        const string shared = "2O2Fr$t4X7Zf8NOew3FLOH";
+        var model = IfcModel.Create("Single model", schema);
+        model.Storeys[0].AddWall("First wall").GlobalId = shared;
+        model.Storeys[0].AddWall("Second wall").GlobalId = shared;
+
+        Assert.Same(model, IfcModel.Merge([model]));
+        Assert.All(model.AllElements, element => Assert.Equal(shared, element.GlobalId));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Extract_DifferentWallsWithoutGlobalIdsStayDistinctAfterReopen(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var first = source.Storeys[0].AddWall("First wall");
+        var second = source.Storeys[0].AddWall("Second wall");
+        first.GlobalId = second.GlobalId = null;
+
+        var firstExtract = source.Extract(e => e == first);
+        var secondExtract = source.Extract(e => e == second);
+        var baseline = Reopen(firstExtract);
+        var revision = Reopen(secondExtract);
+
+        var diff = IfcDiffEngine.Compare(baseline, revision);
+        Assert.Equal("First wall", Assert.Single(diff.Deleted).Name);
+        Assert.Equal("Second wall", Assert.Single(diff.Added).Name);
+        Assert.Empty(diff.Unchanged);
+        Assert.NotEqual(Assert.Single(baseline.AllElements).GlobalId, Assert.Single(revision.AllElements).GlobalId);
+        Assert.Equal(Assert.Single(baseline.AllElements).GlobalId, Assert.Single(firstExtract.AllElements).GlobalId);
+        Assert.Equal(Assert.Single(revision.AllElements).GlobalId, Assert.Single(secondExtract.AllElements).GlobalId);
+        Assert.All(source.AllElements, element => Assert.Null(element.GlobalId));
+    }
+
+    private static IfcModel Reopen(IfcModel model)
+    {
+        using var stream = new MemoryStream();
+        model.Save(stream);
+        stream.Position = 0;
+        return IfcModel.Open(stream);
     }
 
     [Fact]

@@ -1812,8 +1812,9 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
+        var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
         var projectPropertyUnits = PropertyUnitTypes
-            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, projectAssignment, type, schema));
+            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
         // A degree is read as exactly one degree, as for geometry, so a rounded factor in the file does not change an
         // angle's number when it is written with the factor IfcIO writes
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians));
@@ -1838,15 +1839,17 @@ public sealed partial class IfcModel
                     string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
                     string value = ExtractNominalValue(rawVal);
                     PropertyDecimal? unitFactor = null;
-                    bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
+                    var unitToken = pValEnt.GetToken(3);
+                    bool hasExplicitUnit = !unitToken.SequenceEqual("$");
+                    int? unitId = StepEntity.ParseRef(unitToken);
                     bool canKeepUnit = !hasExplicitUnit;
                     if (PropertyUnitType(nominalType) is { } unitType)
                     {
                         unitFactor = hasExplicitUnit
-                            ? ReadPropertyUnitFactor(step, step.Find(pValEnt.GetRef(3)), unitType, schema)
+                            ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
                             : projectPropertyUnits[unitType];
                         if (hasExplicitUnit && isDegree && unitFactor is not null && unitType == ".PLANEANGLEUNIT." &&
-                            angleUnit is not null && pValEnt.GetRef(3) == angleUnit.Id)
+                            angleUnit is not null && unitId == angleUnit.Id)
                             unitFactor = writtenDegree;
                         canKeepUnit = unitFactor.HasValue;
                     }

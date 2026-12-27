@@ -35,32 +35,50 @@ public sealed partial class IfcModel
 
     private static PropertyDecimal? ReadProjectPropertyUnitFactor(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
-        if (assignment is not { Type: "IFCUNITASSIGNMENT" }) return null;
+        // IfcUnitAssignment has one attribute, its Units list
+        if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] })
+            return null;
         // Every member is read: an omitted member or one that is not a reference to an IfcUnit leaves no default
-        if (!TryReadUnitReferences(assignment.GetRaw(0), out var ids)) return null;
+        if (!TryReadUnitReferences(list, out var ids)) return null;
         var members = ids.Select(id => step.Find(id)).ToList();
         if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return null;
         // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
-        var matches = members.Where(unit => string.Equals(unit!.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        var matches = members.Where(unit => unit!.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
         return matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null;
     }
 
-    // The Units list of an IfcUnitAssignment: a parenthesised list of references, each optionally surrounded by print controls
-    private static bool TryReadUnitReferences(string? list, out List<int> ids)
+    // The Units list of an IfcUnitAssignment: a parenthesised list of references
+    private static bool TryReadUnitReferences(string list, out List<int> ids)
     {
         ids = [];
-        if (list is null) return false;
-        var trimmed = StepWriter.TrimSeparators(list);
-        if (trimmed.Length < 2 || trimmed[0] != '(' || trimmed[^1] != ')') return false;
-        foreach (var item in StepEntity.ParseArguments(trimmed[1..^1].ToString()))
+        if (list.Length < 2 || list[0] != '(' || list[^1] != ')' || !TryReadStepMembers(list[1..^1], out var members))
+            return false;
+        foreach (string member in members)
         {
-            var reference = StepWriter.TrimSeparators(item);
-            if (reference.Length < 2 || reference[0] != '#'
-                || !int.TryParse(reference[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id)) return false;
+            if (StepEntity.ParseRef(member) is not int id) return false;
             ids.Add(id);
         }
         return true;
     }
+
+    // The members of a record or aggregate without the print control directives around them. False when one is empty,
+    // including the one after a trailing comma, which the argument scanner does not report
+    private static bool TryReadStepMembers(string text, out List<string> members)
+    {
+        members = StepEntity.ParseArguments(text);
+        for (int i = 0; i < members.Count; i++)
+        {
+            members[i] = StepWriter.TrimSeparators(members[i]).ToString();
+            if (members[i].Length == 0) return false;
+        }
+        return !StepWriter.TrimSeparators(text).EndsWith(",");
+    }
+
+    // A record that a property unit factor is read from, with its arguments as bare tokens; null when one is missing
+    private static StepEntity? ReadUnitRecord(StepEntity? entity) =>
+        entity is not null && TryReadStepMembers(entity.RawArgs, out var members)
+            ? new StepEntity { Id = entity.Id, Type = entity.Type, RawArgs = string.Join(',', members) }
+            : null;
 
     // IfcUnit SELECT: IfcDerivedUnit, IfcMonetaryUnit or a named unit (IfcSIUnit, IfcConversionBasedUnit, IfcContextDependentUnit)
     private static bool IsIfcUnitMember(StepEntity? unit, IfcSchema schema) => unit?.Type.ToUpperInvariant() switch
@@ -70,11 +88,9 @@ public sealed partial class IfcModel
         _ => false,
     };
 
-    // IfcConversionBasedUnit.Name is a required IfcLabel: a single quoted STEP string
-    private static bool IsRequiredPropertyLabel(string? raw) => raw is not null && IsPropertyString(StepWriter.TrimSeparators(raw));
-
     private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema, int depth = 0)
     {
+        unit = ReadUnitRecord(unit);
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)) return null;
         if (unit.Type == "IFCSIUNIT")
         {
@@ -92,16 +108,16 @@ public sealed partial class IfcModel
             && !(schema != IfcSchema.Ifc2x3 && withOffset
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
         // A conversion unit declares its dimensions, type, required name and factor, and an offset unit its offset too
-        if (unit.Arguments.Count != (withOffset ? 5 : 4) || !IsRequiredPropertyLabel(unit.GetRaw(2))) return null;
-        if (!HasPropertyUnitDimensions(step.Find(unit.GetRef(0)), unitType)) return null;
-        var measure = step.Find(unit.GetRef(3));
-        if (measure is not { Type: "IFCMEASUREWITHUNIT", Arguments.Count: 2 } || measure.GetRaw(0) is not { } rawMeasure) return null;
+        if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetRaw(2) is not { } name || !IsPropertyString(name))
+            return null;
+        if (!HasPropertyUnitDimensions(ReadUnitRecord(step.Find(unit.GetRef(0))), unitType)) return null;
+        var measure = ReadUnitRecord(step.Find(unit.GetRef(3)));
+        if (measure is not { Type: "IFCMEASUREWITHUNIT", Arguments.Count: 2 } || measure.GetRaw(0) is not { } raw) return null;
         // The wrapper and its value may carry print control directives around their tokens, as a nominal value may
-        var raw = StepWriter.TrimSeparators(rawMeasure);
         int open = raw.IndexOf('(');
         if (open <= 0 || raw[^1] != ')') return null;
-        string type = StepWriter.TrimSeparators(raw[..open]).ToString().ToUpperInvariant();
-        var literal = StepWriter.TrimSeparators(raw[(open + 1)..^1]);
+        string type = StepWriter.TrimSeparators(raw.AsSpan(0, open)).ToString().ToUpperInvariant();
+        var literal = StepWriter.TrimSeparators(raw.AsSpan(open + 1, raw.Length - open - 2));
         bool valid = type switch
         {
             "IFCREAL" or "IFCRATIOMEASURE" => IsPropertyReal(literal, out _),

@@ -472,6 +472,92 @@ public class PropertyTypeRoundTripTests
         Assert.Equal("IFCPLANEANGLEMEASURE(90.)", SavedNominal(source));
     }
 
+    // A conversion unit #9003 of two metres, given on a length of 3.5
+    private static IfcModel OpenedWithScaledUnit(IfcSchema schema, Func<string, string> edit) =>
+        Opened("IFCLENGTHMEASURE(3.5)", schema, edit: step => edit(step
+            .Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9000=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9001=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n" +
+                "#9002=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001);\n#9003=IFCCONVERSIONBASEDUNIT(#9000,.LENGTHUNIT.,'scaled',#9002);\n")
+            .Replace(",IFCLENGTHMEASURE(3.5),$);", ",IFCLENGTHMEASURE(3.5),#9003);", StringComparison.Ordinal)));
+
+    private static string Replaced(string step, string old, string replacement)
+    {
+        Assert.Contains(old, step, StringComparison.Ordinal);
+        return step.Replace(old, replacement, StringComparison.Ordinal);
+    }
+
+    // Print control directives separate the unit token and the tokens of each record it is read from
+    [Theory]
+    [InlineData(",#9003);", ",#9003);")]
+    [InlineData(",#9003);", @",\F\#9003\N\);")]
+    [InlineData("'scaled',#9002)", @"'scaled',#9002\N\)")]
+    [InlineData(",#9001);", @",#9001\N\);")]
+    [InlineData("(#9000,", @"(\N\#9000\N\,")]
+    [InlineData("(1,0,0,0,0,0,0)", @"(1\N\,0,0,0,0,0,\F\0)")]
+    [InlineData("*,.LENGTHUNIT.,$,.METRE.)", @"*\N\,\F\.LENGTHUNIT.,$\N\,.METRE.\N\)")]
+    public void Save_ReadsAnExplicitUnitWithPrintControlsAroundItsTokens(string old, string replacement)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+            Assert.Equal(7, ReadLengthInMetres(OpenedWithScaledUnit(schema, step => Replaced(step, old, replacement)).ToStepString()), 12);
+    }
+
+    // A missing last member is not an omitted one that the factor can be read without
+    [Theory]
+    [InlineData(",#9001);", ",#9001,);")]
+    [InlineData(",#9001);", @",#9001,\N\);")]
+    [InlineData("'scaled',#9002)", "'scaled',#9002,)")]
+    [InlineData("(1,0,0,0,0,0,0)", "(1,0,0,0,0,0,0,)")]
+    [InlineData("$,.METRE.)", "$,.METRE.,)")]
+    public void Save_FallsBackToTextForATrailingCommaInAUnitRecord(string old, string replacement)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+            Assert.Equal("IFCTEXT('3.5')", SavedNominal(OpenedWithScaledUnit(schema, step => Replaced(step, old, replacement))));
+    }
+
+    // {0} is the project's own list of units and {1} a second length unit
+    [Theory]
+    [InlineData("IFCUNITASSIGNMENT(({0}))", true)]
+    [InlineData(@"IFCUNITASSIGNMENT(\N\(\F\{0}\N\)\F\)", true)]
+    [InlineData("IFCUNITASSIGNMENT(({0}),)", false)]
+    [InlineData("IFCUNITASSIGNMENT(({0},))", false)]
+    [InlineData("IFCUNITASSIGNMENT(({0}),$)", false)]
+    [InlineData("IFCUNITASSIGNMENT(({0},{1}))", false)]
+    public void Save_ReadsAProjectDefaultOnlyFromAWellFormedAssignment(string assignment, bool kept)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        {
+            var source = Opened(nominal, schema, edit: step =>
+            {
+                using var reader = new StringReader(step);
+                string units = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT")).RawArgs;
+                string replaced = Replaced(step, $"IFCUNITASSIGNMENT({units})",
+                    string.Format(CultureInfo.InvariantCulture, assignment, units[1..^1], "#9001"));
+                return replaced.Insert(replaced.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                    "#9001=IFCSIUNIT(*,\\N\\.LENGTHUNIT.\\N\\,$,.METRE.);\n");
+            });
+            Assert.Equal(kept ? nominal : "IFCTEXT('3.5')", SavedNominal(source));
+        }
+    }
+
+    // A unit given as '$' stays omitted, and the project's reference to its assignment stays readable
+    [Theory]
+    [InlineData("IFCLABEL('Fire')", @"IFCLABEL\('Fire'\),\$\);", @"IFCLABEL('Fire'),$\N\);")]
+    [InlineData("IFCLENGTHMEASURE(3.5)", @"IFCLENGTHMEASURE\(3\.5\),\$\);", @"IFCLENGTHMEASURE(3.5),\F\$\N\);")]
+    [InlineData("IFCLENGTHMEASURE(3.5)", @"(IFCPROJECT\(.*,#\d+)\);", @"$1\N\);")]
+    public void Save_KeepsTheTypeWithPrintControlsAroundAnOmittedUnitOrTheProjectUnits(string nominal, string pattern, string replacement)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        {
+            var source = Opened(nominal, schema, edit: step =>
+            {
+                Assert.Matches(pattern, step);
+                return System.Text.RegularExpressions.Regex.Replace(step, pattern, replacement);
+            });
+            Assert.Equal(nominal, SavedNominal(source));
+        }
+    }
+
     private static double ReadLengthInMetres(string saved)
     {
         using var reader = new StringReader(saved);

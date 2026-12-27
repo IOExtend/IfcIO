@@ -104,8 +104,8 @@ public sealed partial class IfcModel
                     if (objectType.Equals("SAFETY", StringComparison.OrdinalIgnoreCase)) task.TaskType = IfcTaskType.Safety;
                     else task.Ifc4ObjectType = objectType;
                 }
-                task.Ifc4IsMilestone = entity.GetBool(statusIndex + 2);
             }
+            task.ImportedIsMilestone = entity.GetBool(statusIndex + 2);
             tasks.Add(entity.Id, task);
         }
 

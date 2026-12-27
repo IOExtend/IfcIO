@@ -962,6 +962,24 @@ public class Ifc2x3ScheduleAndCostWriterTests
         }
     }
 
+    [Theory]
+    [InlineData(".T.")]
+    [InlineData(".F.")]
+    public void SaveAndOpen_KeepTheMilestoneFlagWithoutAddingATimeControl(string milestone)
+    {
+        var model = Open(File($"""
+            #7=IFCCALENDARDATE(2,4,2050);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'SCH-37',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Handover',$,$,'A',$,$,{milestone},$);
+            #12=IFCRELASSIGNSTASKS('0000000000000000000012',$,$,$,(#11),$,#10,$);
+            """));
+        var task = Assert.Single(Assert.Single(model.WorkSchedules).RootTasks);
+        Assert.Null(task.Time);
+        var step = Step(model.ToStepString());
+        Assert.Equal(milestone, Assert.Single(step.Entities.Values, e => e.Type == "IFCTASK").GetRaw(8));
+        Assert.Null(Assert.Single(step.Entities.Values, e => e.Type == "IFCRELASSIGNSTASKS").GetRef(7));
+    }
+
     // IFC2X3 declares weight and time quantities and their measures, so these rates keep their kind and basis
     [Theory]
     [InlineData("kg", "IFCQUANTITYWEIGHT", "IFCMASSMEASURE(1.)")]

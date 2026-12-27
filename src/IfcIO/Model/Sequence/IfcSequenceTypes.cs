@@ -216,7 +216,7 @@ public sealed class IfcTask
 
     // The ObjectType label of a user-defined task read from IFC4, and its milestone flag, written back with it
     internal string? Ifc4ObjectType { get; set; }
-    internal bool? Ifc4IsMilestone { get; set; }
+    internal bool? ImportedIsMilestone { get; set; }
 
     /// <summary>Hierarchical subtasks subordinate to this task.</summary>
     public List<IfcTask> SubTasks { get; } = [];

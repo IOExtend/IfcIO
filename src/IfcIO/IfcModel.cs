@@ -1175,7 +1175,7 @@ public sealed partial class IfcModel
                 if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && fixedDuration is null)
                     saveWarnings.Add($"The duration '{explicitDuration}' of task '{task.Name}' is omitted because IFC2X3 requires a fixed number of seconds.");
                 // A task whose time gives no duration keeps the milestone flag it was read with
-                bool isMilestone = fixedDuration is null && task.Ifc4IsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
+                bool isMilestone = fixedDuration is null && task.ImportedIsMilestone is bool imported ? imported : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
 
                 int? timeId = null;

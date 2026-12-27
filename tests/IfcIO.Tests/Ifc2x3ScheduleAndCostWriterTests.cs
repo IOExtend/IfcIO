@@ -1373,4 +1373,125 @@ public class Ifc2x3ScheduleAndCostWriterTests
         var item = Assert.Single(Assert.Single(Open(text).CostSchedules).RootCostItems);
         Assert.Equal((20.0, 30.0, basis, 600.0), (item.UnitRate!.Value, item.Quantity!.Value, item.UnitBasis, item.TotalCost));
     }
+    [Theory]
+    [InlineData("none")]
+    [InlineData("quantity")]
+    [InlineData("no quantity")]
+    [InlineData("unit")]
+    public void SaveAndOpen_WriteAValueAsItsExtendedAmountOnceItsQuantityIsEdited(string edit)
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Quoted',$,IFCMONETARYMEASURE(100.),#31,$,$,'Quoted',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal(250, item.TotalCost);
+        switch (edit)
+        {
+            case "quantity": item.Quantity = 7; break;
+            case "no quantity": item.Quantity = null; break;
+            case "unit": item.UnitBasis = "m2"; break;
+        }
+        string saved = model.ToStepString();
+        var step = Step(saved);
+        var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        if (edit == "none")
+        {
+            Assert.Equal("IFCMONETARYMEASURE(100.)", value.GetRaw(2));
+            Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(value.GetRef(3))!.Arguments[0]);
+        }
+        else
+        {
+            // The model's total is the value's extended amount, so that is what the file gives
+            Assert.Equal("IFCMONETARYMEASURE(250.)", value.GetRaw(2));
+            Assert.Null(value.GetRaw(3));
+        }
+        var reopened = Open(saved);
+        Assert.Empty(reopened.CostImportWarnings);
+        Assert.Equal(250, Assert.Single(Assert.Single(reopened.CostSchedules).RootCostItems).TotalCost);
+    }
+
+    [Theory]
+    [InlineData("Quoted")]
+    [InlineData("UnitRate")]
+    public void SaveAndOpen_KeepARateWhoseBasisIsOfAnotherKindThanTheOnlyQuantity(string name)
+    {
+        static string Data(string name, string quantity) => $"""
+            #2=IFCUNITASSIGNMENT((#3,#4,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
+            #31=IFCMEASUREWITHUNIT(IFCAREAMEASURE(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            {quantity}
+            """;
+        var model = Open(File(CostSchedule + Data(name, """
+            #36=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """)));
+        // Either name is read as a value with its basis, as such a value is read beside no quantity at all
+        var control = Assert.Single(Assert.Single(Open(File(CostSchedule + Data("Quoted", ""))).CostSchedules).RootCostItems);
+        string saved = model.ToStepString();
+        foreach (var version in new[] { model, Open(saved) })
+        {
+            Assert.Empty(version.CostImportWarnings);
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Null(item.UnitRate);
+            Assert.Equal((5d, "m"), (item.Quantity, item.UnitBasis));
+            var value = Assert.Single(item.CostValues);
+            Assert.Equal((100d, "m2"), (value.Amount, value.UnitBasis));
+            Assert.Equal(control.TotalCost, item.TotalCost);
+        }
+        var step = Step(saved);
+        var written = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        Assert.Equal("IFCAREAMEASURE(2.)", step.Find(written.GetRef(3))!.Arguments[0]);
+        Assert.Equal("5.", Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH").Arguments[3]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_KeepTheNamedUnitOfAQuantityThatNoRatePrices(bool fee)
+    {
+        string value = fee ? """
+            #30=IFCCOSTVALUE('Fee',$,IFCMONETARYMEASURE(40.),$,$,$,'Fee',$);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            """ : "";
+        var model = Open(File(CostSchedule + value + """
+            #2=IFCUNITASSIGNMENT((#4,#5));
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'panel-length');
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #36=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        string saved = model.ToStepString();
+        var reopened = Open(saved);
+        foreach (var version in new[] { model, reopened })
+        {
+            Assert.Empty(version.CostImportWarnings);
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Equal((5d, "panel-length", fee ? 40d : 0d), (item.Quantity, item.UnitBasis, item.TotalCost));
+        }
+        foreach (string text in new[] { saved, reopened.ToStepString() })
+        {
+            var step = Step(text);
+            Assert.DoesNotContain(step.Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH");
+            var unit = Assert.IsType<StepEntity>(step.Find(quantity.GetRef(2)));
+            Assert.Equal(("IFCCONTEXTDEPENDENTUNIT", ".LENGTHUNIT.", "panel-length"), (unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Equal(["1", "0", "0", "0", "0", "0", "0"], step.Find(unit.GetRef(0))!.Arguments);
+            Assert.Equal(5d, quantity.GetReal(3));
+        }
+    }
 }

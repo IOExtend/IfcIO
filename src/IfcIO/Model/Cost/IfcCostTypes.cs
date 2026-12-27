@@ -125,6 +125,9 @@ public sealed class IfcCostItem
     internal string? Ifc2x3QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
     internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }
+    // The quantity and unit an imported IFC2X3 value was extended for; its original amount and basis are written back
+    // only while the item still has them
+    internal (double? Quantity, string? UnitBasis)? Ifc2x3PricedQuantity { get; set; }
     // A context-unit rate keeps its original denominator and amount when exposed per unit as UnitRate.
     internal (string Unit, double Denominator, double Amount, double NormalizedRate, string? PhysicalMeasure)? Ifc2x3ContextRate { get; set; }
     // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.

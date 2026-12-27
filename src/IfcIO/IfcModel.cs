@@ -1476,6 +1476,7 @@ public sealed partial class IfcModel
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
                         if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label &&
+                            item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis) &&
                             (source.PhysicalMeasure is null || physicalContextUnit.HasValue && item.Quantity.HasValue))
                         {
                             amount = source.Amount;

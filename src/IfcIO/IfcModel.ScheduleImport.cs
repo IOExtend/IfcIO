@@ -487,6 +487,8 @@ public sealed partial class IfcModel
             bool qualified = nativeCostValue && (value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null);
             bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value) && !qualified;
             var group = isRate ? GroupOf(kind) : null;
+            // A basis of a known kind prices only a quantity of that kind, even when the item has no other
+            if (basis is not null && kind is not null && group is not null && group.Key != kind) group = null;
             double rate = amount;
             double total = amount;
             // Set when the rate is known per unit of the item's quantity, so that the item's unit rate times its
@@ -549,7 +551,9 @@ public sealed partial class IfcModel
             }
 
             // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
-            if (itemRate && double.IsFinite(rate) && (basis is null || keptBasis is not null || perQuantityUnit))
+            // A rate that prices none of the item's quantities is not its unit rate, which would be billed for that quantity
+            if (itemRate && (group is not null || used is null) && double.IsFinite(rate) &&
+                (basis is null || keptBasis is not null || perQuantityUnit))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = Bare(value) ? null : valueCurrency;
@@ -604,7 +608,36 @@ public sealed partial class IfcModel
             else if (used.Key == "IFCQUANTITYCOUNT" && step.Find(usedUnits.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
                 unit.GetString(2) is { Length: > 0 } name)
                 item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
+            else if (Ifc2x3UnpricedPhysicalContextUnit(step, used.Key, usedUnits) is { } physical)
+                (item.Ifc2x3PhysicalQuantityUnit, item.UnitBasis) = (physical, physical.Name);
         }
+        item.Ifc2x3PricedQuantity = (item.Quantity, item.UnitBasis);
+    }
+
+    // The named unit of a physical quantity that no rate prices, which has no basis to take its measure from
+    private static Model.Cost.Ifc2x3PhysicalContextUnit? Ifc2x3UnpricedPhysicalContextUnit(StepFile step, string kind, CostQuantityUnits quantities)
+    {
+        string? measure = kind switch
+        {
+            "IFCQUANTITYLENGTH" => "IFCLENGTHMEASURE",
+            "IFCQUANTITYAREA" => "IFCAREAMEASURE",
+            "IFCQUANTITYVOLUME" => "IFCVOLUMEMEASURE",
+            "IFCQUANTITYWEIGHT" => "IFCMASSMEASURE",
+            "IFCQUANTITYTIME" => "IFCTIMEMEASURE",
+            _ => null,
+        };
+        if (measure is null || quantities.Type is not { } unitType ||
+            step.Find(quantities.CommonUnit) is not { Type: "IFCCONTEXTDEPENDENTUNIT" } unit ||
+            !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase) || unit.GetString(2) is not { Length: > 0 } name ||
+            step.Find(unit.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions)
+            return null;
+        var exponents = new string[7];
+        for (int i = 0; i < exponents.Length; i++)
+        {
+            if (dimensions.GetInt(i) is not int exponent) return null;
+            exponents[i] = StepWriter.Number(exponent);
+        }
+        return new(name, kind, unitType, string.Join(',', exponents), measure);
     }
 
     private static (Model.Cost.Ifc2x3PhysicalContextUnit Unit, double Denominator)? ReadIfc2x3PhysicalContextUnit(

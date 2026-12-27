@@ -299,7 +299,7 @@ public sealed class IfcDiffReport
     private static BcfViewpoint CreateFramingViewpoint(IfcVector3 target, string? globalId)
     {
         var vp = BcfZipExporter.CreateReportViewpoint(target, new IfcVector3(6.0, -6.0, 4.0));
-        if (BcfZipExporter.IsBcfComponentId(globalId))
+        if (BcfZipExporter.CanLinkGlobalId(globalId))
         {
             vp.SelectedElementGuids.Add(globalId);
         }

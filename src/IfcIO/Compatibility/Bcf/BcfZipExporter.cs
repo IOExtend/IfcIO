@@ -111,6 +111,10 @@ public static class BcfZipExporter
     internal static bool IsBcfComponentId([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? id) =>
         id is { Length: 22 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$');
 
+    // The BCF schema only checks the spelling. A generated link must fit in a 128-bit IFC GlobalId.
+    internal static bool CanLinkGlobalId([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? id) =>
+        IsBcfComponentId(id) && id[0] is >= '0' and <= '3';
+
     private static void ValidateComponentIds(List<string> ids, string field, Guid viewpointGuid)
     {
         foreach (var id in ids)

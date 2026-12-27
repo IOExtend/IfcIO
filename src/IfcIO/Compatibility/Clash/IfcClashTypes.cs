@@ -256,8 +256,8 @@ public sealed class IfcClashReport
 
             foreach (var c in group.Clashes)
             {
-                if (BcfZipExporter.IsBcfComponentId(c.ElementA.GlobalId)) vp.SelectedElementGuids.Add(c.ElementA.GlobalId);
-                if (BcfZipExporter.IsBcfComponentId(c.ElementB.GlobalId)) vp.SelectedElementGuids.Add(c.ElementB.GlobalId);
+                if (BcfZipExporter.CanLinkGlobalId(c.ElementA.GlobalId)) vp.SelectedElementGuids.Add(c.ElementA.GlobalId);
+                if (BcfZipExporter.CanLinkGlobalId(c.ElementB.GlobalId)) vp.SelectedElementGuids.Add(c.ElementB.GlobalId);
             }
 
             topic.Viewpoints.Add(vp);
@@ -284,11 +284,11 @@ public sealed class IfcClashReport
 
             var vp = BcfZipExporter.CreateReportViewpoint(clash.ClashPoint, new IfcVector3(5.0, -5.0, 3.5));
 
-            if (BcfZipExporter.IsBcfComponentId(clash.ElementA.GlobalId))
+            if (BcfZipExporter.CanLinkGlobalId(clash.ElementA.GlobalId))
             {
                 vp.SelectedElementGuids.Add(clash.ElementA.GlobalId);
             }
-            if (BcfZipExporter.IsBcfComponentId(clash.ElementB.GlobalId))
+            if (BcfZipExporter.CanLinkGlobalId(clash.ElementB.GlobalId))
             {
                 vp.SelectedElementGuids.Add(clash.ElementB.GlobalId);
             }

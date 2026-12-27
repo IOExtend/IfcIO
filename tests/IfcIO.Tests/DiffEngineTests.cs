@@ -137,6 +137,7 @@ public sealed class DiffEngineTests
 
     [Theory]
     [InlineData("short", "Wall-A")]
+    [InlineData("4O2Fr$t4X7Zf8NOew3FLOH", "Wall-A")]
     [InlineData(null, "Wall-A")]
     [InlineData(null, "2O2Fr$t4X7Zf8NOew3FLOH")]
     public void SaveBcf_KeepsDiffTopicsWithoutLinkingComparisonKeys(string? globalId, string tag)

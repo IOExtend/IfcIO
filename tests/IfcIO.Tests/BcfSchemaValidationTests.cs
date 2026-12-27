@@ -439,19 +439,28 @@ public class BcfSchemaValidationTests
         }
     }
 
-    [Fact]
-    public void ExportValidationBcf_KeepsTopicsWhoseElementIdCannotBeLinked()
+    [Theory]
+    [InlineData("short", false)]
+    [InlineData("4O2Fr$t4X7Zf8NOew3FLOH", false)]
+    [InlineData("3O2Fr$t4X7Zf8NOew3FLOH", true)]
+    public void ExportValidationBcf_LinksOnlyDecodableGlobalIds(string id, bool canLink)
     {
         var model = IfcModel.Create("Validation Model");
         var space = model.AddSpace("Invalid Room", grossFloorArea: 25.0, height: -2.0);
-        space.GlobalId = "short";
+        space.GlobalId = id;
         string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
         try
         {
             model.ExportValidationBcf(path);
             var topic = Assert.Single(BcfZipExporter.Open(path), t => t.Title.Contains("IFC_SPACE_HEIGHT"));
-            Assert.Empty(topic.Viewpoints);
-            Assert.Contains("'short'", topic.Description, StringComparison.Ordinal);
+            Assert.Equal(canLink, Core.IfcGuid.Parse(id).HasValue);
+            if (canLink)
+                Assert.Equal(id, Assert.Single(Assert.Single(topic.Viewpoints).SelectedElementGuids));
+            else
+            {
+                Assert.Empty(topic.Viewpoints);
+                Assert.Contains($"'{id}'", topic.Description, StringComparison.Ordinal);
+            }
         }
         finally
         {

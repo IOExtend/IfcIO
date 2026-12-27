@@ -25,7 +25,7 @@ public sealed partial class IfcIdsValidationReport
             };
 
             // An element id that BCF cannot write as a component stays in the description, without a viewpoint
-            if (BcfZipExporter.IsBcfComponentId(failure.ElementGuid))
+            if (BcfZipExporter.CanLinkGlobalId(failure.ElementGuid))
             {
                 var vp = new BcfViewpoint();
                 vp.SelectedElementGuids.Add(failure.ElementGuid);

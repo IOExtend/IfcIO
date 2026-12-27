@@ -109,7 +109,7 @@ public sealed partial class IfcModel
     private static void AddValidationViewpoint(Bcf.BcfTopic topic, string? guid)
     {
         if (string.IsNullOrEmpty(guid)) return;
-        if (Bcf.BcfZipExporter.IsBcfComponentId(guid))
+        if (Bcf.BcfZipExporter.CanLinkGlobalId(guid))
         {
             var vp = new Bcf.BcfViewpoint();
             vp.SelectedElementGuids.Add(guid);

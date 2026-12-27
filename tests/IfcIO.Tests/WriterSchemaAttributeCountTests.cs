@@ -35,7 +35,7 @@ public class WriterSchemaAttributeCountTests
         ["IFCEXTRUDEDAREASOLID"] = (4, 4),
         ["IFCFACE"] = (1, 1),
         ["IFCFACEOUTERBOUND"] = (2, 2),
-        ["IFCFLOWSEGMENT"] = (8, -1),
+        ["IFCFLOWSEGMENT"] = (8, 8),
         ["IFCFOOTING"] = (9, 9),
         ["IFCGEOMETRICREPRESENTATIONCONTEXT"] = (6, 6),
         ["IFCGEOMETRICREPRESENTATIONSUBCONTEXT"] = (10, 10),
@@ -55,7 +55,7 @@ public class WriterSchemaAttributeCountTests
         ["IFCPERSONANDORGANIZATION"] = (3, 3),
         ["IFCPIPESEGMENT"] = (-1, 9),
         ["IFCPOLYLOOP"] = (1, 1),
-        ["IFCPRESENTATIONSTYLEASSIGNMENT"] = (1, -1),
+        ["IFCPRESENTATIONSTYLEASSIGNMENT"] = (1, 1),
         ["IFCPRODUCTDEFINITIONSHAPE"] = (3, 3),
         ["IFCPROJECT"] = (9, 9),
         ["IFCPROPERTYSET"] = (5, 5),
@@ -87,7 +87,7 @@ public class WriterSchemaAttributeCountTests
         ["IFCSTYLEDREPRESENTATION"] = (4, 4),
         ["IFCSURFACESTYLE"] = (3, 3),
         ["IFCSURFACESTYLESHADING"] = (1, 2),
-        ["IFCSYSTEM"] = (5, -1),
+        ["IFCSYSTEM"] = (5, 5),
         ["IFCTRIANGULATEDFACESET"] = (-1, 5),
         ["IFCUNITASSIGNMENT"] = (1, 1),
         ["IFCWALL"] = (8, 9),
@@ -146,7 +146,8 @@ public class WriterSchemaAttributeCountTests
     [InlineData(IfcSchema.Ifc4, true)]
     public void Save_WritesTheAttributesTheSchemaDeclares(IfcSchema schema, bool tessellation)
     {
-        var step = StepReader.Read(new StringReader(Model(schema, tessellation).ToStepString()));
+        using var text = new StringReader(Model(schema, tessellation).ToStepString());
+        var step = StepReader.Read(text);
         var wrong = new List<string>();
         foreach (var entity in step.Entities.Values)
         {
@@ -157,7 +158,39 @@ public class WriterSchemaAttributeCountTests
 
         Assert.Empty(wrong.Distinct());
         Assert.Contains(step.Entities.Values, e => e.Type == "IFCZONE");
-        Assert.Contains(step.Entities.Values, e => e.Type == (schema == IfcSchema.Ifc4 ? "IFCPIPESEGMENT" : "IFCFLOWSEGMENT"));
+
+        // The classes this writer picks where a schema has no other: IFC2X3 has no pipe or duct segment and no
+        // distribution system, and IFC4 takes a surface style directly
+        var types = step.Entities.Values.Select(e => e.Type).ToHashSet(StringComparer.Ordinal);
+        if (schema == IfcSchema.Ifc4)
+        {
+            Assert.Contains("IFCPIPESEGMENT", types);
+            Assert.Contains("IFCDISTRIBUTIONSYSTEM", types);
+            Assert.DoesNotContain("IFCPRESENTATIONSTYLEASSIGNMENT", types);
+        }
+        else
+        {
+            Assert.Contains("IFCFLOWSEGMENT", types);
+            Assert.Contains("IFCSYSTEM", types);
+            Assert.DoesNotContain("IFCPIPESEGMENT", types);
+            Assert.DoesNotContain("IFCDUCTSEGMENT", types);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCFLOWSEGMENT")]
+    [InlineData(IfcSchema.Ifc4, "IFCPIPESEGMENT")]
+    public void SaveOpenSave_KeepsAPipeSegmentClass(IfcSchema schema, string written)
+    {
+        var model = IfcModel.Create("Segments", schema);
+        model.AddExtrudedCircle("Pipe", 0.05, 2, ifcType: "IFCPIPESEGMENT");
+        string first = model.ToStepString();
+        Assert.Contains($"={written}(", first, StringComparison.Ordinal);
+
+        var reopened = IfcModel.Open(new StringReader(first));
+        string second = reopened.ToStepString();
+        Assert.Contains($"={written}(", second, StringComparison.Ordinal);
+        Assert.DoesNotContain("=IFCBUILDINGELEMENTPROXY(", second, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -165,9 +198,29 @@ public class WriterSchemaAttributeCountTests
     [InlineData(IfcSchema.Ifc4)]
     public void Save_WritesTheSpaceCompositionBeforeInteriorOrExterior(IfcSchema schema)
     {
-        var step = StepReader.Read(new StringReader(Model(schema, false).ToStepString()));
+        using var text = new StringReader(Model(schema, false).ToStepString());
+        var step = StepReader.Read(text);
         var space = Assert.Single(step.Entities.Values, e => e.Type == "IFCSPACE");
         Assert.Equal(".ELEMENT.", space.Arguments[8]);
         Assert.Equal(".INTERNAL.", space.Arguments[9]);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcInternalOrExternal.Internal, ".INTERNAL.")]
+    [InlineData(IfcSchema.Ifc2x3, IfcInternalOrExternal.External, ".EXTERNAL.")]
+    [InlineData(IfcSchema.Ifc2x3, IfcInternalOrExternal.NotDefined, ".NOTDEFINED.")]
+    [InlineData(IfcSchema.Ifc4, IfcInternalOrExternal.Internal, ".INTERNAL.")]
+    [InlineData(IfcSchema.Ifc4, IfcInternalOrExternal.External, ".EXTERNAL.")]
+    [InlineData(IfcSchema.Ifc4, IfcInternalOrExternal.NotDefined, ".NOTDEFINED.")]
+    public void SaveAndOpen_KeepTheSpaceClassification(IfcSchema schema, IfcInternalOrExternal value, string written)
+    {
+        var model = IfcModel.Create("Spaces", schema);
+        model.AddSpace("Terrace").InteriorOrExteriorSpace = value;
+        string first = model.ToStepString();
+        Assert.Contains($",.ELEMENT.,{written},", first, StringComparison.Ordinal);
+
+        var reopened = IfcModel.Open(new StringReader(first));
+        Assert.Equal(value, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        Assert.Contains($",.ELEMENT.,{written},", reopened.ToStepString(), StringComparison.Ordinal);
     }
 }

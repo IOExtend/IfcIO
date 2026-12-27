@@ -939,7 +939,13 @@ public sealed partial class IfcModel
                 string spaceShapeRef = spaceShapeId > 0 ? StepWriter.Ref(spaceShapeId) : "$";
 
                 string spaceGuid = ProductGuid(space, "IfcIO-Space");
-                string intExt = space.InteriorOrExteriorSpace == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
+                // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED
+                string intExt = space.InteriorOrExteriorSpace switch
+                {
+                    IfcInternalOrExternal.External => ".EXTERNAL.",
+                    IfcInternalOrExternal.NotDefined => ".NOTDEFINED.",
+                    _ => ".INTERNAL.",
+                };
 
                 int spaceId = w.Add("IFCSPACE",
                     $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
@@ -1938,6 +1944,15 @@ public sealed partial class IfcModel
                     Name = name,
                     LongName = longName ?? name,
                     SpaceNumber = spaceNum,
+                    // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4; other IFC4 space
+                    // types have no model value and read as not defined.
+                    InteriorOrExteriorSpace = entity.GetRaw(9)?.Trim().ToUpperInvariant() switch
+                    {
+                        ".INTERNAL." => IfcInternalOrExternal.Internal,
+                        ".EXTERNAL." => IfcInternalOrExternal.External,
+                        null => IfcInternalOrExternal.Internal,
+                        _ => IfcInternalOrExternal.NotDefined,
+                    },
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,
@@ -4743,6 +4758,8 @@ public sealed partial class IfcModel
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
             "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
+            "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},.NOTDEFINED."

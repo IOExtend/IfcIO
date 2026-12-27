@@ -343,6 +343,63 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
+    [InlineData(false, false, false, 15000)]
+    [InlineData(true, false, false, 15000)]
+    [InlineData(true, true, false, 15000)]
+    [InlineData(false, false, true, 64)]
+    [InlineData(true, false, false, 64)]
+    public void Import_DisjointBooleanReusesRevolvedSourceFromBounds(bool revolutionFirst, bool difference,
+        bool rotated, int points)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int sectionFrame = body.Axis(new(-1, 0, 0), IfcVector3.UnitZ);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{sectionFrame},#{direction},3.)");
+
+        var ring = new System.Text.StringBuilder();
+        for (int i = 0; i <= points; i++)
+        {
+            if (i != 0) ring.Append(',');
+            double angle = Math.Tau * (i % points) / points;
+            ring.Append(System.Globalization.CultureInfo.InvariantCulture, $"({StepBody.Real(3 + Math.Cos(angle))},{StepBody.Real(Math.Sin(angle))})");
+        }
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST2D(({ring}))");
+        int curve = body.Add($"IFCINDEXEDPOLYCURVE(#{coordinates},$,.F.)");
+        int profile = body.Add($"IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#{curve})");
+        int position = body.Axis(new(40, 0, 0), rotated ? IfcVector3.UnitY : IfcVector3.UnitZ);
+        int axis = body.Add($"IFCAXIS1PLACEMENT(#{body.Point(0, 0, 0)},#{body.Direction(0, 1, 0)})");
+        int revolution = body.Add($"IFCREVOLVEDAREASOLID(#{profile},#{position},#{axis},{StepBody.Real(Math.Tau)})");
+        string op = difference ? ".DIFFERENCE." : ".UNION.";
+        int boolean = body.Add($"IFCBOOLEANRESULT({op},#{(revolutionFirst ? revolution : tee)},#{(revolutionFirst ? tee : revolution)})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", boolean);
+
+        Check(model);
+        if (points == 64)
+        {
+            using var reader = new StringReader(model.ToStepString());
+            Check(IfcModel.Open(reader));
+        }
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.RepresentationImportWarnings);
+            Assert.Empty(result.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            Assert.Equal(points * 24 + (difference ? 0 : 144), mesh.Vertices.Count);
+            Assert.Equal(points * 48 + (difference ? 0 : 284), mesh.TriangleCount);
+            GeometryItemFile.AssertBox(mesh, rotated ? new(-2.5, -4, -1)
+                : difference ? new(36, -1, -4) : new(-2.5, -2, -4),
+                rotated ? new(44, 4, 3) : difference ? new(44, 1, 4) : new(44, 2, 4), 1e-8);
+            // Area of the regular profile polygon, multiplied by the radius and
+            // the inscribed 24-sector revolution's angular factor.
+            double volume = 0.5 * points * Math.Sin(Math.Tau / points) * 3 * 24 * Math.Sin(Math.Tau / 24);
+            Assert.Equal(volume + (difference ? 0 : 9.75 + RootVolume), GeometryItemFile.SignedVolume(mesh), 5);
+        }
+    }
+
+    [Theory]
     [InlineData(false, 9007199254740992d)]
     [InlineData(true, 9007199254740992d)]
     [InlineData(false, 1000000000000d)]

@@ -239,6 +239,9 @@ Model import builds a case-insensitive index for its type queries. Public `StepF
 lazily; `Arguments` materializes the full string list on demand. Model import does not retain the temporary
 `StepFile` or stream model objects incrementally.
 
+STEP files select the ISO 8859 page mappings for string escapes from the `FILE_DESCRIPTION` implementation level.
+`StepWriter.Unescape(string)` and manually constructed `StepEntity` objects use the legacy .NET page mappings instead.
+
 `IfcArbitraryProfileDefWithVoids` supports `AREA` extrusions with closed 2D `IfcPolyline` rings in IFC2x3,
 IFC4 and IFC4.3. In IFC4 and IFC4.3, outer and inner rings can also use straight `IfcIndexedPolyCurve`
 boundaries, in point-list order or with continuous `IfcLineIndex` segments. A profile can mix both

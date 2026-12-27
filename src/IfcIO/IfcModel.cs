@@ -4392,7 +4392,7 @@ public sealed partial class IfcModel
             {
                 if (curve.GetBool(2) == true ||
                     ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
-                    ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring)
+                    ReadIndexedLinearCurve(curve, points, closeRing: true) is not { Count: >= 4 } ring)
                     return null;
 
                 return new IfcArbitraryClosedProfileDef(ring, pName);

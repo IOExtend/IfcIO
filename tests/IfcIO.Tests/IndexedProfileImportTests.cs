@@ -20,6 +20,19 @@ public class IndexedProfileImportTests
         AssertPrism(IfcModel.Open(new StringReader(saved)));
     }
 
+    // A boundary whose last point does not repeat its first is closed by it, as IfcOpenShell reads it. The last case
+    // closes on a separate point at the first point's coordinates.
+    [Theory]
+    [InlineData(false, "$", "((3.,5.),(7.,5.),(8.,7.),(7.,9.),(3.,9.))")]
+    [InlineData(true, "(IFCLINEINDEX((2,4,1)),IFCLINEINDEX((1,5,3)))", null)]
+    [InlineData(true, "(IFCLINEINDEX((1,2,3,4,5,6)))", "((3.,5.),(7.,5.),(8.,7.),(7.,9.),(3.,9.),(3.,5.))")]
+    public void Open_ExtrudesAnOpenIndexedBoundaryAsClosed(bool explicitSegments, string segments, string? points)
+    {
+        var model = IfcModel.Open(new StringReader(ProfileFixture(explicitSegments, segments, points)));
+        AssertPrism(model);
+        AssertPrism(IfcModel.Open(new StringReader(model.ToStepString())));
+    }
+
     [Fact]
     public void Open_DoesNotReplaceAnIndexedArcWithAChord()
     {

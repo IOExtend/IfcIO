@@ -165,6 +165,65 @@ public class BcfSchemaValidationTests
         AssertSnapshotLinks(stream, topic);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenAndSave_PreserveSnapshotBytesByViewpointGuid(bool onlySecondHasSnapshot)
+    {
+        var topic = Topic(true, false, false, false, true);
+        if (onlySecondHasSnapshot) topic.Viewpoints[0].SnapshotData = null;
+        var original = new BcfArchive();
+        original.Topics.Add(topic);
+        using var initial = new MemoryStream();
+        original.Save(initial);
+        initial.Position = 0;
+
+        var reopened = BcfArchive.Open(initial);
+        var loaded = Assert.Single(reopened.Topics);
+        foreach (var expected in topic.Viewpoints)
+        {
+            var actual = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid);
+            Assert.Equal(expected.SnapshotData, actual.SnapshotData);
+        }
+
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        AssertSnapshotLinks(saved, topic);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Open_UsesLegacyFallbackOnlyWithoutAnyUsableSnapshotReference(bool keepSecondReference, bool leaveBrokenReference)
+    {
+        var topic = Topic(true, false, false, false, true);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            string markupName = $"{topic.TopicGuid:D}/markup.bcf";
+            var entry = zip.GetEntry(markupName)!;
+            XDocument markup;
+            using (var member = entry.Open()) markup = XDocument.Load(member);
+            var references = markup.Root!.Elements("Viewpoints").ToArray();
+            if (leaveBrokenReference) references[0].Element("Snapshot")!.Value = "missing.png";
+            else references[0].Element("Snapshot")!.Remove();
+            if (!keepSecondReference) references[1].Element("Snapshot")!.Remove();
+            entry.Delete();
+            using var updated = zip.CreateEntry(markupName).Open();
+            markup.Save(updated);
+        }
+        stream.Position = 0;
+
+        var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
+        var first = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[0].ViewpointGuid);
+        var second = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid);
+        Assert.Equal(keepSecondReference ? null : topic.Viewpoints[0].SnapshotData, first.SnapshotData);
+        Assert.Equal(keepSecondReference ? topic.Viewpoints[1].SnapshotData : null, second.SnapshotData);
+    }
+
     private static void AssertSnapshotLinks(Stream stream, BcfTopic topic)
     {
         stream.Position = 0;

@@ -254,6 +254,10 @@ of circular hollow profiles as unsupported.
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
 
+BCF snapshots are read by viewpoint GUID using the markup references. If no reference resolves,
+the legacy topic snapshot is assigned to the first viewpoint. On save, the first nonempty image
+in each topic is named `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
+
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 
 ## 4D Construction Sequencing & Temporal Simulation

@@ -264,9 +264,26 @@ public sealed partial class IfcModel
         if (quantities.CanonicalTotal is double converted && PositiveUnitFactor(step, unit, type) is double factor)
         {
             double divisor = basisAmount * factor;
-            if (divisor <= 0 || !double.IsFinite(divisor)) return Fail(out problem, "its converted unit basis is out of range");
-            rate = amount / divisor;
-            total = rate.Value * converted;
+            double perUnit = amount / divisor;
+            if (double.IsNormal(divisor) && (double.IsNormal(perUnit) || amount == 0))
+            {
+                total = perUnit * converted;
+                if (double.IsFinite(total))
+                {
+                    rate = perUnit;
+                    return true;
+                }
+            }
+            // Extend the original price before rounding a per-unit projection. Keep the significands near
+            // one so neither the price per unit nor the converted basis needs to fit in a double by itself.
+            if (amount != 0 && converted != 0)
+            {
+                int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(converted);
+                int basisPower = Math.ILogB(basisAmount), factorPower = Math.ILogB(factor);
+                double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(converted, -quantityPower);
+                double denominator = Math.ScaleB(basisAmount, -basisPower) * Math.ScaleB(factor, -factorPower);
+                total = Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
+            }
             return true;
         }
         if (unit.Id == quantities.CommonUnit && unit.Type == "IFCCONTEXTDEPENDENTUNIT")

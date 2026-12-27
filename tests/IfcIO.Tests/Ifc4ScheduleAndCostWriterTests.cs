@@ -1234,6 +1234,30 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("1.E+308", "0.25", "0.5", 5e307, null)]
+    [InlineData("100.", "0.25", "0.5", 50.0, 200.0)]
+    [InlineData("1.E-308", "1.E+308", "1.E+308", 1e-308, null)]
+    public void SaveAndOpen_ExtendThePriceEvenWhenItsUnitRateCannotBeProjected(
+        string price, string quantity, string basis, double expected, double? rate)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),(#25));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE({price}),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({basis}),#3);
+            #25=IFCQUANTITYLENGTH('Length',$,#3,{quantity},$);
+            """));
+        foreach (var current in new[] { model, Open(model.ToStepString()) })
+        {
+            var item = Assert.Single(Assert.Single(current.CostSchedules).RootCostItems);
+            Assert.Equal(expected, item.TotalCost);
+            Assert.Equal(rate, item.UnitRate);
+            Assert.Empty(current.CostImportWarnings);
+        }
+    }
+
+    [Theory]
     [InlineData("IFCMASSMEASURE(2.)", "*,.MASSUNIT.,.KILO.,.GRAM.", "kg")]
     [InlineData("IFCTIMEMEASURE(3600.)", "*,.TIMEUNIT.,$,.SECOND.", "s")]
     public void SaveAndOpen_KeepABasisOfMassOrTime(string measure, string unit, string label)

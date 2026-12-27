@@ -338,7 +338,7 @@ public class BcfArchiveTests
     }
 
     // A written archive with its bcf.version replaced, or removed when version is null
-    private static MemoryStream ArchiveWithVersion(string? versionXml)
+    private static MemoryStream ArchiveWithVersion(string? versionXml, bool versionCompressedWithBZip2 = false)
     {
         var archive = new BcfArchive("Project");
         archive.AddTopic("Duct clash").AddComment("Move the duct.", "Lead");
@@ -360,13 +360,30 @@ public class BcfArchiveTests
 
             if (versionXml is not null)
             {
-                using var w = new StreamWriter(target.CreateEntry("bcf.version").Open(), new UTF8Encoding(false));
+                var level = versionCompressedWithBZip2 ? System.IO.Compression.CompressionLevel.NoCompression : System.IO.Compression.CompressionLevel.Optimal;
+                using var w = new StreamWriter(target.CreateEntry("bcf.version", level).Open(), new UTF8Encoding(false));
                 w.Write(versionXml);
             }
         }
 
+        if (versionCompressedWithBZip2) MarkBZip2(result.GetBuffer().AsSpan(0, (int)result.Length), "bcf.version");
         result.Position = 0;
         return result;
+    }
+
+    // Sets the compression method of one stored member to BZip2 (12) in its local and central headers, which the zip
+    // reader cannot decode
+    private static void MarkBZip2(Span<byte> zip, string name)
+    {
+        byte[] nameBytes = Encoding.ASCII.GetBytes(name);
+        for (int i = 0; i + 46 < zip.Length; i++)
+        {
+            uint signature = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(zip[i..]);
+            int nameAt = signature switch { 0x04034b50 => 30, 0x02014b50 => 46, _ => -1 };
+            int methodAt = signature == 0x04034b50 ? 8 : 10;
+            if (nameAt < 0 || !zip.Slice(i + nameAt, nameBytes.Length).SequenceEqual(nameBytes)) continue;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(zip[(i + methodAt)..], 12);
+        }
     }
 
     [Theory]
@@ -383,6 +400,7 @@ public class BcfArchiveTests
     [InlineData("<Version VersionId=\"2.0\" />")]
     [InlineData("<Version VersionId=\" 2.1 \" DetailedVersion=\"2.1\" />")]
     [InlineData("<Version />")]
+    [InlineData("<Metadata VersionId=\"3.0\" />")]
     [InlineData("not xml")]
     [InlineData(null)]
     public void Open_ReadsVersion2AndArchivesThatNameNoVersion(string? versionXml)
@@ -390,6 +408,14 @@ public class BcfArchiveTests
         using var stream = ArchiveWithVersion(versionXml);
         var topic = Assert.Single(BcfArchive.Open(stream).Topics);
         Assert.Equal("Duct clash", topic.Title);
+        Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
+
+    [Fact]
+    public void Open_ReadsAnArchiveWhoseVersionMemberCannotBeDecoded()
+    {
+        using var stream = ArchiveWithVersion("<Version VersionId=\"3.0\" />", versionCompressedWithBZip2: true);
+        var topic = Assert.Single(BcfArchive.Open(stream).Topics);
         Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
     }
 }

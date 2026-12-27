@@ -325,10 +325,26 @@ public sealed partial class IfcModel
     private static bool BooleanPlacementPreservesVolume(IfcMesh local, IfcMesh placed,
         IReadOnlyList<int> referenceWinding, IfcTransform placement)
     {
-        double expected = Volume(referenceWinding, i => placement.ApplyVector(local.Vertices[i] - local.Vertices[0]));
-        double actual = Volume(placed.Indices, i => placed.Vertices[i] - placed.Vertices[0]);
-        return double.IsFinite(expected) && expected != 0 && double.IsFinite(actual) &&
-            Math.Abs(actual - expected) <= Math.Abs(expected) * 1e-8;
+        var parts = IfcMeshTopology.GetParts(local.Vertices.Count, referenceWinding);
+        if (parts.Count == 0) return false;
+        // The repair replaces faces in their original slots using only edges
+        // within a part. Thus both lists enumerate the same parts by first face.
+        var actualParts = ReferenceEquals(referenceWinding, placed.Indices)
+            ? parts : IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
+        if (actualParts.Count != parts.Count) return false;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var reference = parts[i].Indices;
+            var actual = actualParts[i].Indices;
+            var origin = local.Vertices[reference[0]];
+            var placedOrigin = placed.Vertices[reference[0]];
+            double expectedVolume = Volume(reference, j => placement.ApplyVector(local.Vertices[j] - origin));
+            double actualVolume = Volume(actual, j => placed.Vertices[j] - placedOrigin);
+            if (!double.IsFinite(expectedVolume) || expectedVolume == 0 || !double.IsFinite(actualVolume) ||
+                Math.Abs(actualVolume - expectedVolume) > Math.Abs(expectedVolume) * 1e-8)
+                return false;
+        }
+        return true;
 
         static double Volume(IReadOnlyList<int> indices, Func<int, IfcVector3> relative)
         {
@@ -346,12 +362,63 @@ public sealed partial class IfcModel
         }
     }
 
+    // A closed mesh can keep its total volume while rounding two separate
+    // shells onto each other. Preserve separating coordinate intervals of the
+    // evaluated components, even when no original taper seam was lost.
+    private static bool BooleanPlacementPreservesComponentSeparation(IfcMesh local, IfcMesh placed,
+        IReadOnlyList<int> referenceWinding, IfcTransform placement)
+    {
+        var parts = IfcMeshTopology.GetParts(local.Vertices.Count, referenceWinding);
+        if (parts.Count <= 1) return true;
+
+        var bounds = new (IfcBoundingBox Expected, IfcBoundingBox Actual)[parts.Count];
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var indices = parts[i].Indices;
+            var expected = IfcBoundingBox.Empty;
+            var actual = IfcBoundingBox.Empty;
+            foreach (int index in indices)
+            {
+                var a = placement.ApplyVector(local.Vertices[index]);
+                var b = placed.Vertices[index];
+                expected = expected.IsEmpty ? new(a, a) : EncloseBoth(expected, new(a, a));
+                actual = actual.IsEmpty ? new(b, b) : EncloseBoth(actual, new(b, b));
+            }
+            bounds[i] = (expected, actual);
+        }
+
+        return PreservesIntervals(p => p.X) && PreservesIntervals(p => p.Y) && PreservesIntervals(p => p.Z);
+
+        bool PreservesIntervals(Func<IfcVector3, double> axis)
+        {
+            // Sweep ideal lower and upper endpoints independently. The
+            // largest placed upper endpoint of all earlier disjoint intervals
+            // must remain strictly below the current placed lower endpoint.
+            // This detects rounded-away gaps without a quadratic shell scan.
+            var starts = bounds.OrderBy(b => axis(b.Expected.Min)).ToArray();
+            var ends = bounds.OrderBy(b => axis(b.Expected.Max)).ToArray();
+            double last = double.NegativeInfinity;
+            int k = 0;
+            foreach (var current in starts)
+            {
+                while (k < ends.Length && axis(ends[k].Expected.Max) < axis(current.Expected.Min))
+                {
+                    last = Math.Max(last, axis(ends[k].Actual.Max));
+                    k++;
+                }
+                if (last >= axis(current.Actual.Min)) return false;
+            }
+            return true;
+        }
+    }
+
     private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh, IfcMesh? EvaluationMesh, IfcBoundingBox Bounds) ReadBooleanOperand(
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete, bool cacheRevolvedSource = false)
     {
         if (IsTaperedRevolution(item))
         {
+            if (rebase is not null && !cacheRevolvedSource) path.HasRebasedTaper = true;
             // Compose the temporary Boolean translation before materialising the
             // taper vertices. The common frame retains the axes and model units.
             var taper = ParseTaperedRevolution(ctx, item, "Mesh", path, rebase: rebase, deferPlacedCaps: !cacheRevolvedSource && rebase is not null);

@@ -3010,6 +3010,7 @@ public sealed partial class IfcModel
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
         public GeometryPlacementPath? BooleanResultPlacement { get; init; }
         public List<IfcBoundingBox> DeferredTaperSeams { get; } = [];
+        public bool HasRebasedTaper { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
             ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
@@ -3496,9 +3497,12 @@ public sealed partial class IfcModel
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
                 placedBoolean = repaired;
             }
-            if (removedSeams && booleanMesh.TriangleCount > 0 &&
+            if (evaluationPath.HasRebasedTaper && localSolid &&
                 !BooleanPlacementPreservesVolume(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result changed volume materially after placement");
+            if (evaluationPath.HasRebasedTaper && localSolid &&
+                !BooleanPlacementPreservesComponentSeparation(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
+                return RejectGeometryItem(ctx, itemEnt, "the Boolean result lost separation between components after placement");
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree.

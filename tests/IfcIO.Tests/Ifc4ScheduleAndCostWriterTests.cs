@@ -1171,6 +1171,33 @@ public class Ifc4ScheduleAndCostWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("'2026-02-01'", "$", "$", true)]
+    [InlineData("$", "'2026-03-01'", "$", true)]
+    [InlineData("$", "$", "'Owner must elect it'", true)]
+    [InlineData("$", "$", "$", false)]
+    public void Save_DoesNotFlattenQualifiedCostComponents(string start, string end, string condition, bool qualified)
+    {
+        var model = Open(File($"""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Estimate',$,$,$,$,(#23,#27),$);
+            #23=IFCCOSTVALUE('Expression',$,$,$,$,$,$,$,.ADD.,(#24,#25));
+            #24=IFCCOSTVALUE('Base',$,IFCMONETARYMEASURE(100.),$,$,$,$,$,$,$);
+            #25=IFCCOSTVALUE('Subtotal',$,$,$,$,$,$,$,.ADD.,(#26,#28));
+            #26=IFCCOSTVALUE('Option',$,IFCMONETARYMEASURE(20.),$,{start},{end},$,{condition},$,$);
+            #27=IFCCOSTVALUE('Other fee',$,IFCMONETARYMEASURE(5.),$,$,$,$,$,$,$);
+            #28=IFCCOSTVALUE('Allowance',$,IFCMONETARYMEASURE(1.),$,$,$,$,$,$,$);
+            """));
+        if (qualified)
+            Assert.Contains("component #26", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(model.CostImportWarnings);
+        double expected = qualified ? 5 : 126;
+        Assert.Equal(expected, Assert.Single(model.CostSchedules).GetTotalCost());
+        string saved = model.ToStepString();
+        Assert.Equal(qualified ? 1 : 2, Step(saved).OfType("IFCCOSTVALUE").Count());
+        Assert.Equal(expected, Assert.Single(Open(saved).CostSchedules).GetTotalCost());
+    }
+
     [Fact]
     public void SaveAndOpen_BillAParentsOwnValuesBesideItsRollUp()
     {

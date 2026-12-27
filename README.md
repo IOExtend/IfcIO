@@ -144,7 +144,8 @@ and incompatible monetary expressions are reported in `CostImportWarnings` rathe
 Quantities in a shared named context-dependent unit retain that unit and their quantity kind; saving refuses
 quantities whose declared units can neither be converted nor preserved.
 Dates and conditions on applied values are retained when saving IFC4; reported totals do not evaluate those
-restrictions and the importer warns when they are present.
+restrictions and the importer warns when they are present. An expression with a date, condition or unit basis
+on any of its components is reported and omitted instead of being saved as an unconditional amount.
 IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
 schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and

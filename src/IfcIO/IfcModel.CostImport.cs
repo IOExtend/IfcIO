@@ -73,10 +73,8 @@ public sealed partial class IfcModel
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
         // Qualified values stay values so their restrictions can be written back.
-        static bool Qualified(StepEntity value) =>
-            value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null;
         if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity) &&
-            !Qualified(values[0].Entity))
+            !HasCostValueQualifications(values[0].Entity))
         {
             item.UnitRate = unitRate;
             item.Ifc4RateBilled = true;
@@ -85,7 +83,7 @@ public sealed partial class IfcModel
             return;
         }
         // So does one with a basis and no quantity, as IfcIO writes a schedule of rates, where the rate per unit is finite
-        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !Qualified(values[0].Entity) &&
+        if (values.Count == 1 && values[0].Basis is { ContextCount: false } rateBasis && IsIfcIOUnitRate(values[0].Entity) && !HasCostValueQualifications(values[0].Entity) &&
             values[0].Total / rateBasis.Quantity is var perUnit && double.IsFinite(perUnit))
         {
             item.UnitRate = perUnit;
@@ -132,6 +130,9 @@ public sealed partial class IfcModel
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} has a condition whose applicability the total does not evaluate; the condition is kept for saving."));
     }
+
+    private static bool HasCostValueQualifications(StepEntity value) =>
+        value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null;
 
     // IfcIO writes a unit rate with both its name and its category UnitRate; another program's value of that name is
     // a value like any other
@@ -370,6 +371,9 @@ public sealed partial class IfcModel
                     problem = string.Create(CultureInfo.InvariantCulture, $"component #{id} is not an applied value");
                     return false;
                 }
+                if (HasCostValueQualifications(component) || component.GetRaw(3) is not null)
+                    return Fail(out problem, string.Create(CultureInfo.InvariantCulture,
+                        $"component #{id} has a date, condition or unit basis that cannot be preserved when evaluating the expression"));
                 if (!TryReadAppliedValue(step, component, defaultCurrency, depth + 1, out double part, out string? partCurrency, out problem))
                     return false;
                 if (i == 0)

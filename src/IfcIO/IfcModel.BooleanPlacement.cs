@@ -409,56 +409,15 @@ public sealed partial class IfcModel
         var parts = IfcMeshTopology.GetParts(local.Vertices.Count, referenceWinding);
         if (parts.Count <= 1) return BooleanSeparation.Preserved;
 
-        var bounds = new (IfcBoundingBox Expected, IfcBoundingBox Actual)[parts.Count];
-        for (int i = 0; i < parts.Count; i++)
-        {
-            var indices = parts[i].Indices;
-            var expected = IfcBoundingBox.Empty;
-            var actual = IfcBoundingBox.Empty;
-            foreach (int index in indices)
-            {
-                var a = placement.ApplyVector(local.Vertices[index]);
-                var b = placed.Vertices[index];
-                expected = expected.IsEmpty ? new(a, a) : EncloseBoth(expected, new(a, a));
-                actual = actual.IsEmpty ? new(b, b) : EncloseBoth(actual, new(b, b));
-            }
-            bounds[i] = (expected, actual);
-        }
-
-        if (!PreservesIntervals(p => p.X) || !PreservesIntervals(p => p.Y) || !PreservesIntervals(p => p.Z))
-            return BooleanSeparation.Lost;
-
-        // An oblique separating plane need not separate any world-coordinate
-        // interval. Test only potentially contacting cross-component faces.
-        // Exact common translation cannot create a new contact.
+        // An interval gap may round away even though another axis (or an
+        // oblique separating plane) still separates the shells. Only actual
+        // new cross-component contact constitutes lost separation.
         var residual = IfcExtrudedAreaSolid.TranslationRoundoff(placement.ApplyVector(local.Vertices[0]),
             placement.Origin, placed.Vertices[0]);
         if (placement.IsExactTranslation && Enumerable.Range(0, local.Vertices.Count).All(i =>
             IfcExtrudedAreaSolid.TranslationRoundoff(placement.ApplyVector(local.Vertices[i]),
                 placement.Origin, placed.Vertices[i]) == residual)) return BooleanSeparation.Preserved;
         return CheckBooleanFaceSeparation(local, placed, placement);
-
-        bool PreservesIntervals(Func<IfcVector3, double> axis)
-        {
-            // Sweep ideal lower and upper endpoints independently. The
-            // largest placed upper endpoint of all earlier disjoint intervals
-            // must remain strictly below the current placed lower endpoint.
-            // This detects rounded-away gaps without a quadratic shell scan.
-            var starts = bounds.OrderBy(b => axis(b.Expected.Min)).ToArray();
-            var ends = bounds.OrderBy(b => axis(b.Expected.Max)).ToArray();
-            double last = double.NegativeInfinity;
-            int k = 0;
-            foreach (var current in starts)
-            {
-                while (k < ends.Length && axis(ends[k].Expected.Max) < axis(current.Expected.Min))
-                {
-                    last = Math.Max(last, axis(ends[k].Actual.Max));
-                    k++;
-                }
-                if (last >= axis(current.Actual.Min)) return false;
-            }
-            return true;
-        }
     }
 
     private readonly record struct BooleanFace(int A, int B, int C, IfcBoundingBox Bounds);
@@ -726,6 +685,20 @@ public sealed partial class IfcModel
         if (cacheRevolvedSource && rebase is { IsExactIdentity: true } && swept is not null &&
             item.Type.Equals("IFCREVOLVEDAREASOLID", StringComparison.OrdinalIgnoreCase))
             ctx.BooleanRevolvedSources[item.Id] = (swept, revolved);
+        // The written tree reconstructs an extrusion from its translated frame,
+        // rather than translating its already evaluated corners. Detect both
+        // a collapsed profile and a frame offset rounded before adding corners.
+        if (!cacheRevolvedSource && path.ValidateTaperExportOperands && !path.UnsafeTaperExportOperand &&
+            path.BooleanResultPlacement is { } finalFrame && finalFrame.Origin.IsExactTranslation &&
+            !finalFrame.Origin.IsExactIdentity && extruded is not null && swept is not null)
+        {
+            ctx.CheckVertexBudget(swept.Vertices.Count);
+            bool precisionLost = false;
+            var reconstructed = extruded.ToMesh(16, "BooleanOperand", finalFrame.Origin, () => precisionLost = true);
+            path.UnsafeTaperExportOperand = precisionLost || reconstructed.Vertices.Count != swept.Vertices.Count ||
+                !reconstructed.Indices.SequenceEqual(swept.Indices) || !SweepSurvivesPlacement(reconstructed, null) ||
+                !BooleanPlacementPreservesVolume(swept, reconstructed, reconstructed.Indices, finalFrame.Origin);
+        }
         IfcMesh? evaluationMesh = reusedRevolution && mesh is null ? swept : null;
         if (rebase is not null && validateVolume)
         {

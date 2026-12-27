@@ -2903,7 +2903,7 @@ public sealed partial class IfcModel
         {
             var hs = csg.SecondHalfSpace;
             var plane = hs.BaseSurface;
-            int locPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(plane.Location.X), StepWriter.Real(plane.Location.Y), StepWriter.Real(plane.Location.Z)));
+            int locPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(plane.Location.X), StepWriter.RealRoundTrip(plane.Location.Y), StepWriter.RealRoundTrip(plane.Location.Z)));
             int axisDirId = WriteDirection(w, plane.Normal);
             int refDirId = WriteDirection(w, FirstProjAxis(plane.Normal.Normalized(), null));
             int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(locPtId)},{StepWriter.Ref(axisDirId)},{StepWriter.Ref(refDirId)}");
@@ -3011,6 +3011,7 @@ public sealed partial class IfcModel
         public GeometryPlacementPath? BooleanResultPlacement { get; init; }
         public List<IfcBoundingBox> DeferredTaperSeams { get; } = [];
         public bool HasRebasedTaper { get; set; }
+        public bool ValidateTaperExportOperands { get; init; }
         public bool UnsafeTaperExportOperand { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
@@ -3451,14 +3452,15 @@ public sealed partial class IfcModel
             var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, []);
             // A disjoint union can drop every datum component. Tapered
             // results still need an explicit final placement and validation.
-            if (anchor is null && BooleanContainsTaper(ctx, itemEnt))
+            bool containsTaper = BooleanContainsTaper(ctx, itemEnt);
+            if (anchor is null && containsTaper)
                 anchor = IfcVector3.Zero;
             BooleanRebase? rebase = anchor is { } datum ? RebaseBoolean(placementPath, datum) : null;
             var remaining = rebase?.Remaining ?? placementPath;
             // Operands are evaluated before product placement. A discarded cutter need
             // not be representable in the final product frame; only the result must be.
             var evaluationPath = rebase is null ? remaining :
-                new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null) { BooleanResultPlacement = remaining };
+                new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null) { BooleanResultPlacement = remaining, ValidateTaperExportOperands = containsTaper };
             int previousRejections = evaluationPath.PlacementRejections;
             int previousSeams = evaluationPath.DeferredTaperSeams.Count;
             var boolRes = ParseBooleanResult(ctx, itemEnt, [], evaluationPath, rebase?.Translation, ref incomplete);
@@ -3488,6 +3490,18 @@ public sealed partial class IfcModel
                     AreSeparated(seam, booleanMesh.BoundingBox, IfcVector3.Zero)));
             if (deferredSeams.Length != 0 && !removedSeams)
                 return RejectGeometryItem(ctx, itemEnt, "the tapered revolution operand seam collapsed or could not be separated from the Boolean result after placement");
+            // A locally degenerate triangulation must not exempt a nonempty
+            // tapered Boolean from the placement checks. Repair only bounded
+            // collinear slivers; otherwise report the unsupported result.
+            bool repairedSlivers = false;
+            if (evaluationPath.HasRebasedTaper && booleanMesh.TriangleCount > 0 &&
+                !SweepSurvivesPlacement(booleanMesh, null))
+            {
+                if (RetriangulatePlacedBooleanSlivers(booleanMesh, booleanMesh, IfcTransform.Identity) is not { } repairedLocal)
+                    return RejectGeometryItem(ctx, itemEnt, "the local tapered Boolean result has degenerate faces that cannot be safely repaired");
+                booleanMesh = repairedLocal;
+                repairedSlivers = true;
+            }
             var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
             var referenceWinding = placedBoolean.Indices;
             // Boolean tessellation can introduce tiny edges at cut/facet intersections.
@@ -3496,7 +3510,6 @@ public sealed partial class IfcModel
             if (removedSeams && booleanMesh.TriangleCount > 0 && (!localSolid ||
                 IfcMeshTopology.GetParts(booleanMesh.Vertices.Count, booleanMesh.Indices).Any(part => !part.Closed)))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result after removing the tapered seam is not a closed solid");
-            bool repairedSlivers = false;
             if (localSolid && !SweepSurvivesPlacement(placedBoolean, null))
             {
                 if (!evaluationPath.HasRebasedTaper ||
@@ -3516,11 +3529,15 @@ public sealed partial class IfcModel
                 if (separation == BooleanSeparation.BudgetExceeded)
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result exceeded the component separation check budget after placement");
             }
-            bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand;
+            // Re-evaluating a saved tessellated taper against a half-space
+            // can change BSP triangulation or move its plane. Preserve the
+            // successfully evaluated closed result rather than a different tree.
+            bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand ||
+                evaluationPath.HasRebasedTaper && HasBooleanHalfSpace(boolRes);
             if (unsafeTaperOperand && (unevaluated || incomplete || !boolRes.HasRequiredOperands() ||
                 (placedBoolean.TriangleCount > 0 && (!localSolid ||
                     IfcMeshTopology.GetParts(placedBoolean.Vertices.Count, placedBoolean.Indices).Any(part => !part.Closed)))))
-                return RejectGeometryItem(ctx, itemEnt, "the Boolean has an unsafe placed taper operand and no closed evaluated result");
+                return RejectGeometryItem(ctx, itemEnt, "the tapered Boolean has an unsafe export operand and no closed evaluated result");
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree
@@ -4163,6 +4180,11 @@ public sealed partial class IfcModel
             ctx.BooleanWarnings.Add($"Boolean #{itemEnt.Id}: skipped {operand} operand ({description}).");
         }
     }
+
+    private static bool HasBooleanHalfSpace(IfcBooleanResult result) =>
+        result.SecondHalfSpace is not null || result.SecondBoundedHalfSpace is not null ||
+        result.FirstBoolean is { } first && HasBooleanHalfSpace(first) ||
+        result.SecondBoolean is { } second && HasBooleanHalfSpace(second);
 
     private static void PlaceBooleanOperands(IfcBooleanResult result, IfcTransform placement)
     {

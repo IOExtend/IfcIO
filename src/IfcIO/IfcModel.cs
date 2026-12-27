@@ -847,6 +847,8 @@ public sealed partial class IfcModel
 
         bool useTessellation = (Schema == IfcSchema.Ifc4 && UseTessellationInIfc4);
 
+        var siteElementIds = new List<int>();
+        var buildingElementIds = new List<int>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -874,7 +876,16 @@ public sealed partial class IfcModel
                     : ClassifyElement(element.Name, element.Material?.Name);
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
-                storeyElementIds.Add(elemId);
+                // An element read from a site or building is contained there again while it stays in the storey it
+                // was put in; its fillings stay with the storey
+                var containerIds = !ReferenceEquals(element.ImportedContainerStorey, storey) ? storeyElementIds
+                    : element.ImportedContainer switch
+                    {
+                        ImportedSpatialContainer.Site => siteElementIds,
+                        ImportedSpatialContainer.Building => buildingElementIds,
+                        _ => storeyElementIds,
+                    };
+                containerIds.Add(elemId);
                 elementEntityMap[element] = elemId;
 
                 // Openings (voids) and fillings
@@ -1007,6 +1018,13 @@ public sealed partial class IfcModel
         {
             w.Add("IFCRELAGGREGATES",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingId)},{StepWriter.List(storeyIds.Select(StepWriter.Ref))}");
+        }
+
+        foreach (var (containedIds, containerId) in new[] { (siteElementIds, siteId), (buildingElementIds, buildingId) })
+        {
+            if (containedIds.Count > 0)
+                w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(containedIds.Select(StepWriter.Ref))},{StepWriter.Ref(containerId)}");
         }
 
         // 8. Systems and Groups
@@ -1823,6 +1841,22 @@ public sealed partial class IfcModel
         }
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
+        // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
+        // remember their container so that saving can contain them there again.
+        var elementToContainer = new Dictionary<int, ImportedSpatialContainer>();
+        foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
+        {
+            var container = step.Find(relSpatial.GetRef(5))?.Type switch
+            {
+                "IFCSITE" => ImportedSpatialContainer.Site,
+                "IFCBUILDING" => ImportedSpatialContainer.Building,
+                _ => ImportedSpatialContainer.None,
+            };
+            if (container == ImportedSpatialContainer.None) continue;
+            foreach (int eId in relSpatial.GetRefList(4))
+                if (!elementToStoreyMap.ContainsKey(eId)) elementToContainer.TryAdd(eId, container);
+        }
+
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
         var projectPropertyUnits = PropertyUnitTypes
@@ -2104,6 +2138,11 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
+                if (elementToContainer.TryGetValue(entity.Id, out var container))
+                {
+                    element.ImportedContainer = container;
+                    element.ImportedContainerStorey = targetStorey;
+                }
             }
         }
 

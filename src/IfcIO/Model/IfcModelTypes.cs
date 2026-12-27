@@ -361,6 +361,13 @@ public sealed class IfcTypeProduct
 /// <summary>
 /// Base class for physical BIM elements (Wall, Slab, Column, Beam, Proxy, etc.).
 /// </summary>
+internal enum ImportedSpatialContainer
+{
+    None,
+    Site,
+    Building,
+}
+
 public class IfcElement
 {
     private string? _duplicateIdentity;
@@ -372,6 +379,11 @@ public class IfcElement
     public string? GlobalId { get; set; }
     public string? Tag { get; set; }
     public string? GridLocation { get; set; }
+
+    // The site or building that the file contained this element in directly, and the storey that it was put in for
+    // want of one. While the element stays in that storey, saving contains it in the site or building again.
+    internal ImportedSpatialContainer ImportedContainer { get; set; }
+    internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     public IfcMesh? Mesh { get; set; }

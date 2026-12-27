@@ -222,6 +222,7 @@ public static class IfcPatch
             foreach (var elem in matchedElements)
             {
                 var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                KeepSpatialContainer(elem, srcStorey, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
             }
 
@@ -304,6 +305,7 @@ public static class IfcPatch
                 foreach (var elem in storey.Elements)
                 {
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                    KeepSpatialContainer(elem, storey, clone, targetStorey);
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -313,6 +315,15 @@ public static class IfcPatch
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
+    }
+
+    // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
+    private static void KeepSpatialContainer(IfcElement source, IfcBuildingStorey sourceStorey, IfcElement clone, IfcBuildingStorey targetStorey)
+    {
+        if (source.ImportedContainer == ImportedSpatialContainer.None || !ReferenceEquals(source.ImportedContainerStorey, sourceStorey))
+            return;
+        clone.ImportedContainer = source.ImportedContainer;
+        clone.ImportedContainerStorey = targetStorey;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)

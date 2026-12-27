@@ -1542,6 +1542,13 @@ public sealed partial class IfcModel
         return new string(buffer[..length]);
     }
 
+    // An imported property is written as the file had it while its value and type are unchanged and the model is saved
+    // in the schema it was read in, since a type of one schema may not exist in the other.
+    private bool KeepsImportedValue(IfcPropertySingleValue prop) =>
+        prop.ImportedStepValue is not null
+        && prop.ImportedSchema == Schema
+        && string.Equals(prop.Value, prop.ImportedValue, StringComparison.Ordinal);
+
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
         // Property sets
@@ -1552,7 +1559,7 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    string typeWrapper = prop.Type switch
+                    string typeWrapper = KeepsImportedValue(prop) ? prop.ImportedStepValue! : prop.Type switch
                     {
                         "IfcInteger" => $"IFCINTEGER({prop.Value})",
                         "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
@@ -1799,11 +1806,15 @@ public sealed partial class IfcModel
                     string propName = pValEnt.GetString(0) ?? "Property";
                     string? rawVal = pValEnt.GetRaw(2);
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
+                    string value = ExtractNominalValue(rawVal);
                     pset.Properties.Add(new IfcPropertySingleValue
                     {
                         Name = propName,
-                        Value = ExtractNominalValue(rawVal),
+                        Value = value,
                         ImportedNominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null,
+                        ImportedStepValue = IsTypedStepValue(rawVal) ? rawVal!.Trim() : null,
+                        ImportedValue = value,
+                        ImportedSchema = schema,
                     });
                 }
             }
@@ -4513,6 +4524,44 @@ public sealed partial class IfcModel
             result.Add(new IfcVector3(x, y, z));
         }
         return result;
+    }
+
+    // A nominal value written as a type name and one literal, such as IFCLABEL('A') or IFCBOOLEAN(.T.), which can be
+    // written back as read. A reference or anything else is not kept.
+    private static bool IsTypedStepValue(string? rawVal)
+    {
+        if (rawVal is null) return false;
+        var text = rawVal.AsSpan().Trim();
+        int open = text.IndexOf('(');
+        if (open <= 0 || text[^1] != ')' || !char.IsAsciiLetter(text[0])) return false;
+        foreach (char c in text[..open])
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_') return false;
+        }
+
+        bool inString = false;
+        int depth = 0;
+        for (int i = open; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (inString)
+            {
+                if (c == '\'') inString = false;
+                continue;
+            }
+
+            switch (c)
+            {
+                case '\'': inString = true; break;
+                case '(': depth++; break;
+                case ')':
+                    if (--depth == 0 && i != text.Length - 1) return false;
+                    break;
+                case '#' or '$' or '*' or '/': return false;
+            }
+        }
+
+        return !inString && depth == 0;
     }
 
     private static string ExtractNominalValue(string? rawVal)

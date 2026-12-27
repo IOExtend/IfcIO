@@ -62,6 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Save an opened model with each property value in the type the file gave it, such as `IFCLABEL`, `IFCBOOLEAN` or `IFCLENGTHMEASURE`, instead of writing every imported property as `IFCTEXT`. A property keeps its type while its `Value` and `Type` are unchanged, also through `IfcPatch.Extract` and `IfcPatch.Merge`, and when the model is saved in the schema it was read in; otherwise it is written as before.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
 - Keep whitespace-only text in BCF topic and comment fields under an `xml:space="preserve"` on the element or an ancestor, as the reader did before it loaded markup with whitespace preserved; ordinary whitespace-only text is still left out.

@@ -34,8 +34,8 @@ public class ZShapeProfileTests
             (17, 28.5), (17, 23.5), (19, 23.5), (19, 27.5)];
         Assert.Equal(16, mesh.Vertices.Distinct().Count());
         foreach (var (x, y) in world)
-            foreach (double z in new[] { 4.0, 9.0 })
-                Assert.Contains(mesh.Vertices, p => Math.Abs(p.X - x) < 1e-10 && Math.Abs(p.Y - y) < 1e-10 && Math.Abs(p.Z - z) < 1e-10);
+        foreach (double z in new[] { 4.0, 9.0 })
+            Assert.Contains(mesh.Vertices, p => Math.Abs(p.X - x) < 1e-10 && Math.Abs(p.Y - y) < 1e-10 && Math.Abs(p.Z - z) < 1e-10);
         Assert.Equal(28, mesh.TriangleCount);
         Assert.Equal(140, IfcQuantityCalculator.ComputeMeshVolume(mesh), 9);
         Assert.Equal(266, IfcQuantityCalculator.ComputeMeshSurfaceArea(mesh), 9);

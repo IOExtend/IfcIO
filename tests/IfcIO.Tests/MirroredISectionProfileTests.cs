@@ -74,14 +74,14 @@ public class MirroredISectionProfileTests
             Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
             GeometryItemFile.AssertClosed(mesh);
             foreach (double sx in new[] { -1.0, 1.0 })
-                foreach (double sy in new[] { -1.0, 1.0 })
-                {
-                    double x = sx * (.25 + radius * (1 - Math.Sqrt(.5)));
-                    double y = sy * (depth * .5 - .5 - radius * (1 - Math.Sqrt(.5)));
-                    var expected = new IfcVector3(10 - .6 * x - .8 * y, -70 - .8 * x + .6 * y, 4);
-                    Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
-                    Assert.Contains(mesh.Vertices, p => (p - expected - new IfcVector3(0, 0, 3)).Length < 1e-9);
-                }
+            foreach (double sy in new[] { -1.0, 1.0 })
+            {
+                double x = sx * (.25 + radius * (1 - Math.Sqrt(.5)));
+                double y = sy * (depth * .5 - .5 - radius * (1 - Math.Sqrt(.5)));
+                var expected = new IfcVector3(10 - .6 * x - .8 * y, -70 - .8 * x + .6 * y, 4);
+                Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
+                Assert.Contains(mesh.Vertices, p => (p - expected - new IfcVector3(0, 0, 3)).Length < 1e-9);
+            }
         }
     }
 
@@ -178,13 +178,13 @@ public class MirroredISectionProfileTests
             }
             double innerY = depth * .5 - flange, inset = radius * (1 - Math.Sqrt(.5));
             foreach (double sx in new[] { -1.0, 1.0 })
-                foreach (double sy in new[] { -1.0, 1.0 })
-                    foreach (var (x, y) in new[]
-                        { (web / 2, innerY - radius), (web / 2 + inset, innerY - inset), (web / 2 + radius, innerY) })
-                    {
-                        var expected = new IfcVector3(10 - .6 * sx * x - .8 * sy * y, -70 - .8 * sx * x + .6 * sy * y, 4);
-                        Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-12);
-                    }
+            foreach (double sy in new[] { -1.0, 1.0 })
+            foreach (var (x, y) in new[]
+                { (web / 2, innerY - radius), (web / 2 + inset, innerY - inset), (web / 2 + radius, innerY) })
+            {
+                var expected = new IfcVector3(10 - .6 * sx * x - .8 * sy * y, -70 - .8 * sx * x + .6 * sy * y, 4);
+                Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-12);
+            }
         }
     }
 
@@ -240,11 +240,11 @@ public class MirroredISectionProfileTests
             Assert.Equal((composite ? 2 : 1) * (8 + 3 * web) * 3, GeometryItemFile.SignedVolume(mesh), 9);
             GeometryItemFile.AssertClosed(mesh);
             foreach (double x in new[] { -web / 2, web / 2 })
-                foreach (double y in new[] { -1.5, 1.5 })
-                {
-                    Assert.Contains(new IfcVector3(x, y, 0), mesh.Vertices);
-                    Assert.Contains(new IfcVector3(x, y, 3), mesh.Vertices);
-                }
+            foreach (double y in new[] { -1.5, 1.5 })
+            {
+                Assert.Contains(new IfcVector3(x, y, 0), mesh.Vertices);
+                Assert.Contains(new IfcVector3(x, y, 3), mesh.Vertices);
+            }
         }
     }
 
@@ -335,11 +335,11 @@ public class MirroredISectionProfileTests
                 GeometryItemFile.SignedVolume(mesh), 9);
             GeometryItemFile.AssertClosed(mesh);
             foreach (double x in new[] { (sweepX - web / 2) * xScale, (sweepX + web / 2) * xScale })
-                foreach (double y in composite ? new[] { -1.5 + radius, 1.5 - radius, 8.5 + radius, 11.5 - radius } : new[] { -1.5 + radius, 1.5 - radius })
-                {
-                    Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 0), mesh.Vertices);
-                    Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 3), mesh.Vertices);
-                }
+            foreach (double y in composite ? new[] { -1.5 + radius, 1.5 - radius, 8.5 + radius, 11.5 - radius } : new[] { -1.5 + radius, 1.5 - radius })
+            {
+                Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 0), mesh.Vertices);
+                Assert.Contains(new IfcVector3(x, yOffset + ySign * y, 3), mesh.Vertices);
+            }
         }
     }
 

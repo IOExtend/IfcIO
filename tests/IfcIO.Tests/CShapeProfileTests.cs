@@ -121,8 +121,7 @@ public class CShapeProfileTests
         var model = IfcModel.Create("Legacy channel", IfcSchema.Ifc2x3);
         var element = model.AddExtrudedRectangle("Channel", 6, 8, 3, position: new(20, 29, 4));
         element.Solid!.Profile = new IfcCShapeProfileDef(8, 6, 0.5, 1.5, new(-1, 1, 0),
-            rotationRadians: -Math.PI / 2)
-        { CentreOfGravityInX = 1.3 };
+            rotationRadians: -Math.PI / 2) { CentreOfGravityInX = 1.3 };
         string step = model.ToStepString();
         string legacy = System.Text.RegularExpressions.Regex.Replace(step,
             @"(IFCCSHAPEPROFILEDEF\([^;]+),\$,1\.3\);", "$1,0.,1.3);");

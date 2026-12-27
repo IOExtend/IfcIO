@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Schema;
@@ -129,6 +130,80 @@ public class QuantitySetTests
             var qto = Assert.Single(Assert.Single(version.AllElements).QuantitySets);
             Assert.InRange(qto.GetArea("TotalSurfaceArea")!.Value, area * (1 - 1e-12), area * (1 + 1e-12));
             Assert.InRange(qto.GetVolume("GrossVolume")!.Value, volume * (1 - 1e-12), volume * (1 + 1e-12));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ImportedQuantities_UseProjectUnitsOrExplicitOverridesBeforeExport(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Measured cube", schema);
+        source.LengthUnit = IfcLengthUnit.Millimetre;
+        var cube = source.AddExtrudedRectangle("Cube", 1000, 1000, 1000);
+        var measured = new IfcQuantitySet("Measured");
+        measured.AddArea("DefaultArea", 6e6);
+        measured.AddVolume("DefaultVolume", 1e9);
+        measured.AddArea("ExplicitArea", 6);
+        measured.AddVolume("ExplicitVolume", 1000);
+        measured.AddArea("UnconvertibleArea", 2);
+        cube.QuantitySets.Add(measured);
+
+        string step = source.ToStepString()
+            .Replace("*,.AREAUNIT.,$,.SQUARE_METRE.", "*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.", StringComparison.Ordinal)
+            .Replace("*,.VOLUMEUNIT.,$,.CUBIC_METRE.", "*,.VOLUMEUNIT.,.MILLI.,.CUBIC_METRE.", StringComparison.Ordinal)
+            .Replace("'ExplicitArea',$,$,", "'ExplicitArea',$,#9001,", StringComparison.Ordinal)
+            .Replace("'ExplicitVolume',$,$,", "'ExplicitVolume',$,#9005,", StringComparison.Ordinal)
+            .Replace("'UnconvertibleArea',$,$,", "'UnconvertibleArea',$,#9007,", StringComparison.Ordinal);
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
+            #9001=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #9002=IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);
+            #9003=IFCDIMENSIONALEXPONENTS(3,0,0,0,0,0,0);
+            #9004=IFCMEASUREWITHUNIT(IFCVOLUMEMEASURE(0.001),#9002);
+            #9005=IFCCONVERSIONBASEDUNIT(#9003,.VOLUMEUNIT.,'litre',#9004);
+            #9006=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);
+            #9007=IFCCONTEXTDEPENDENTUNIT(#9006,.AREAUNIT.,'local area');
+
+            """);
+        var model = IfcModel.Open(new StringReader(step));
+        var imported = Assert.Single(Assert.Single(model.AllElements).QuantitySets);
+        Assert.Equal(6, imported.GetArea("DefaultArea"));
+        Assert.Equal(1, imported.GetVolume("DefaultVolume"));
+        Assert.Equal(6, imported.GetArea("ExplicitArea"));
+        Assert.Equal(1, imported.GetVolume("ExplicitVolume"));
+        Assert.Null(imported.GetArea("UnconvertibleArea"));
+        Assert.Contains(model.Validate().Issues, issue => issue.RuleId == "IFC_QUANTITY_IMPORT"
+            && issue.Message.Contains("#9007", StringComparison.Ordinal));
+
+        model.CalculateAllBaseQuantities();
+        string saved = model.ToStepString();
+        var parsed = StepReader.Read(new StringReader(saved));
+        var assignment = parsed.Find(Assert.Single(parsed.OfType("IFCPROJECT")).GetRef(8))!;
+        var units = assignment.GetRefList(0).Select(id => parsed.Find(id)!).ToArray();
+        CheckUnitAndValues(".AREAUNIT.", ".SQUARE_METRE.", "IFCQUANTITYAREA", 6,
+            "DefaultArea", "ExplicitArea", "TotalSurfaceArea");
+        CheckUnitAndValues(".VOLUMEUNIT.", ".CUBIC_METRE.", "IFCQUANTITYVOLUME", 1,
+            "DefaultVolume", "ExplicitVolume", "GrossVolume");
+
+        var reopened = IfcModel.Open(new StringReader(saved));
+        var sets = Assert.Single(reopened.AllElements).QuantitySets;
+        Assert.Equal(2, sets.Count);
+        Assert.Equal(6, Assert.Single(sets, q => q.Name == "Measured").GetArea("DefaultArea"));
+        Assert.Equal(1, Assert.Single(sets, q => q.Name != "Measured").GetVolume("GrossVolume"));
+
+        void CheckUnitAndValues(string unitType, string unitName, string quantityType, double value, params string[] names)
+        {
+            var unit = Assert.Single(units, u => u.GetRaw(1) == unitType);
+            Assert.Equal("IFCSIUNIT", unit.Type);
+            Assert.Equal("$", unit.Arguments[2]);
+            Assert.Equal(unitName, unit.GetRaw(3));
+            foreach (string name in names)
+            {
+                var quantity = Assert.Single(parsed.OfType(quantityType), q => q.GetString(0) == name);
+                Assert.Equal("$", quantity.Arguments[2]);
+                Assert.Equal(value, quantity.GetReal(3)!.Value, 12);
+                Assert.Equal(schema == IfcSchema.Ifc4 ? 5 : 4, quantity.Arguments.Count);
+            }
         }
     }
 

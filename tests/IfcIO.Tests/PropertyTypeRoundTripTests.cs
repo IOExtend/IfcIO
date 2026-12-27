@@ -553,19 +553,18 @@ public class PropertyTypeRoundTripTests
     public void Save_ReadsAProjectDefaultOnlyFromAWellFormedAssignment(string assignment, bool kept)
     {
         const string nominal = "IFCLENGTHMEASURE(3.5)";
-        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        string Edit(string step)
         {
-            var source = Opened(nominal, schema, edit: step =>
-            {
-                using var reader = new StringReader(step);
-                string units = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT")).RawArgs;
-                string replaced = Replaced(step, $"IFCUNITASSIGNMENT({units})",
-                    string.Format(CultureInfo.InvariantCulture, assignment, units[1..^1], "#9001"));
-                return replaced.Insert(replaced.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
-                    "#9001=IFCSIUNIT(*,\\N\\.LENGTHUNIT.\\N\\,$,.METRE.);\n");
-            });
-            Assert.Equal(kept ? nominal : "IFCTEXT('3.5')", SavedNominal(source));
+            using var reader = new StringReader(step);
+            string units = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT")).RawArgs;
+            string replaced = Replaced(step, $"IFCUNITASSIGNMENT({units})",
+                string.Format(CultureInfo.InvariantCulture, assignment, units[1..^1], "#9001"));
+            return replaced.Insert(replaced.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9001=IFCSIUNIT(*,\\N\\.LENGTHUNIT.\\N\\,$,.METRE.);\n");
         }
+
+        foreach (var source in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 }.Select(schema => Opened(nominal, schema, edit: Edit)))
+            Assert.Equal(kept ? nominal : "IFCTEXT('3.5')", SavedNominal(source));
     }
 
     // A unit given as '$' stays omitted, and the project's reference to its assignment stays readable
@@ -575,15 +574,14 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCLENGTHMEASURE(3.5)", @"(IFCPROJECT\(.*,#\d+)\);", @"$1\N\);")]
     public void Save_KeepsTheTypeWithPrintControlsAroundAnOmittedUnitOrTheProjectUnits(string nominal, string pattern, string replacement)
     {
-        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        string Edit(string step)
         {
-            var source = Opened(nominal, schema, edit: step =>
-            {
-                Assert.Matches(pattern, step);
-                return System.Text.RegularExpressions.Regex.Replace(step, pattern, replacement);
-            });
-            Assert.Equal(nominal, SavedNominal(source));
+            Assert.Matches(pattern, step);
+            return System.Text.RegularExpressions.Regex.Replace(step, pattern, replacement);
         }
+
+        foreach (var source in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 }.Select(schema => Opened(nominal, schema, edit: Edit)))
+            Assert.Equal(nominal, SavedNominal(source));
     }
 
     private static double ReadLengthInMetres(string saved)

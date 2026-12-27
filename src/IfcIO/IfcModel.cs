@@ -2441,7 +2441,7 @@ public sealed partial class IfcModel
         }
 
         // Connect control assignments via IFCRELASSIGNSTOCONTROL, and IFC2X3 schedule items via IFCRELSCHEDULESCOSTITEMS
-        foreach (var relCtrl in step.IndexedOfType("IFCRELASSIGNSTOCONTROL").Concat(step.IndexedOfType("IFCRELSCHEDULESCOSTITEMS")).OrderBy(r => r.Id))
+        foreach (var relCtrl in InFileOrder(step, "IFCRELASSIGNSTOCONTROL", "IFCRELSCHEDULESCOSTITEMS"))
         {
             var ctrlRef = relCtrl.GetRef(6);
             if (!ctrlRef.HasValue) continue;

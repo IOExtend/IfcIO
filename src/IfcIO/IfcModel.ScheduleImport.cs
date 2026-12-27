@@ -156,13 +156,13 @@ public sealed partial class IfcModel
                 link.TimeLag = lagTime;
         }
 
-        var assignments = step.IndexedOfType("IFCRELASSIGNSTOCONTROL").Concat(step.IndexedOfType("IFCRELASSIGNSTASKS"))
+        var assignments = InFileOrder(step, "IFCRELASSIGNSTOCONTROL", "IFCRELASSIGNSTASKS")
             .Where(relation => relation.GetRef(6) is int scheduleId && schedules.ContainsKey(scheduleId))
             .ToLookup(relation => relation.GetRef(6)!.Value);
         foreach (var (scheduleId, schedule) in schedules)
         {
             // In file order: IFC2X3 assigns each timed task in a relation of its own
-            var assigned = assignments[scheduleId].OrderBy(relation => relation.Id).SelectMany(relation => relation.GetRefList(4))
+            var assigned = assignments[scheduleId].SelectMany(relation => relation.GetRefList(4))
                 .Where(tasks.ContainsKey).Distinct().ToArray();
             var included = assigned.ToHashSet();
             foreach (int id in assigned)
@@ -236,6 +236,18 @@ public sealed partial class IfcModel
     private static DateTime? ReadScheduleDate(StepFile step, StepEntity entity, int index) =>
         entity.GetRef(index) is int id ? ReadIfc2x3Date(step, step.Find(id)) : ReadScheduleDate(entity, index);
 
+    /// <summary>Entities of two types in the order the file gives them, across both types.</summary>
+    private static IEnumerable<StepEntity> InFileOrder(StepFile step, string first, string second)
+    {
+        var a = step.IndexedOfType(first);
+        var b = step.IndexedOfType(second);
+        if (!a.Any()) return b;
+        if (!b.Any()) return a;
+        // Entities are kept in the order they were read, so one pass gives the order between the types
+        return step.EntityValues.Where(e => e.Type.Equals(first, StringComparison.OrdinalIgnoreCase) ||
+            e.Type.Equals(second, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
     private static DateTime? ReadIfc2x3Date(StepFile step, StepEntity? entity)
     {
         StepEntity? date = entity, time = null;
@@ -252,13 +264,16 @@ public sealed partial class IfcModel
             var value = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc);
             if (time is { Type: "IFCLOCALTIME" })
             {
-                value = value.AddHours(time.GetInt(0) ?? 0).AddMinutes(time.GetInt(1) ?? 0).AddSeconds(time.GetReal(2) ?? 0);
+                value = value.AddHours(time.GetInt(0) ?? 0).AddMinutes(time.GetInt(1) ?? 0)
+                    .AddTicks((long)Math.Round((time.GetReal(2) ?? 0) * TimeSpan.TicksPerSecond));
                 // A zone ahead of UTC is subtracted to give UTC; a time without a zone is taken as UTC
                 if (step.Find(time.GetRef(3)) is { Type: "IFCCOORDINATEDUNIVERSALTIMEOFFSET" } zone)
                 {
                     var offset = TimeSpan.FromHours(zone.GetInt(0) ?? 0) + TimeSpan.FromMinutes(zone.GetInt(1) ?? 0);
                     value = zone.GetRaw(2)?.Equals(".BEHIND.", StringComparison.OrdinalIgnoreCase) == true ? value + offset : value - offset;
                 }
+                // Daylight saving time is ahead of the basis time by its offset
+                if (time.GetInt(4) is int daylightSaving) value = value.AddHours(-daylightSaving);
             }
             return value;
         }
@@ -486,7 +501,7 @@ public sealed partial class IfcModel
             if (_utc == 0) _utc = writer.Add("IFCCOORDINATEDUNIVERSALTIMEOFFSET", "0,$,.AHEAD.");
             int day = writer.Add("IFCCALENDARDATE", $"{utc.Day},{utc.Month},{utc.Year}");
             double seconds = utc.Second + (utc.Ticks % TimeSpan.TicksPerSecond / (double)TimeSpan.TicksPerSecond);
-            int time = writer.Add("IFCLOCALTIME", $"{utc.Hour},{utc.Minute},{StepWriter.Real(seconds)},{StepWriter.Ref(_utc)},$");
+            int time = writer.Add("IFCLOCALTIME", $"{utc.Hour},{utc.Minute},{StepWriter.RealRoundTrip(seconds)},{StepWriter.Ref(_utc)},$");
             id = writer.Add("IFCDATEANDTIME", $"{StepWriter.Ref(day)},{StepWriter.Ref(time)}");
             _written.Add(utc, id);
             return id;

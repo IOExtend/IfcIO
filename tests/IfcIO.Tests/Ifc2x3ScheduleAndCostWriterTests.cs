@@ -452,4 +452,42 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(500, item.TotalCost, 9);
         Assert.Empty(model.CostImportWarnings);
     }
+
+    [Fact]
+    public void Open_TakesADaylightSavingOffsetOffTheLocalTime()
+    {
+        var model = Open(File("""
+            #7=IFCCALENDARDATE(2,4,2026);
+            #8=IFCCOORDINATEDUNIVERSALTIMEOFFSET(0,$,.AHEAD.);
+            #9=IFCLOCALTIME(10,0,0.,#8,1);
+            #6=IFCDATEANDTIME(#7,#9);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'WS',$,$,'WS-1',#6,$,$,$,$,#6,$,.PLANNED.,$);
+            """));
+        Assert.Equal(new DateTime(2026, 4, 2, 9, 0, 0, DateTimeKind.Utc), Assert.Single(model.WorkSchedules).StartTime);
+    }
+
+    [Fact]
+    public void Save_WritesSecondsUnderAMinuteWithoutRoundingIntoTheNext()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        var created = new DateTime(2026, 1, 1, 8, 1, 0, DateTimeKind.Utc).AddTicks(-1);
+        model.AddWorkSchedule("Works").CreationDate = created;
+        string text = model.ToStepString();
+        var seconds = Assert.Single(Step(text).Entities.Values, e => e.Type == "IFCLOCALTIME").GetReal(2)!.Value;
+        Assert.InRange(seconds, 59, 59.99999999);
+        Assert.Equal(created, Open(text).WorkSchedules[0].CreationDate);
+    }
+
+    [Fact]
+    public void Open_TakesTheRootTasksInTheOrderOfTheFile()
+    {
+        var model = Open(File("""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'WS',$,$,'WS-1',$,$,$,$,$,$,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'First',$,$,'A',$,$,.F.,$);
+            #12=IFCTASK('0000000000000000000012',$,'Second',$,$,'B',$,$,.F.,$);
+            #21=IFCRELASSIGNSTASKS('0000000000000000000021',$,$,$,(#11),$,#10,$);
+            #20=IFCRELASSIGNSTOCONTROL('0000000000000000000020',$,$,$,(#12),$,#10);
+            """));
+        Assert.Equal(["First", "Second"], Assert.Single(model.WorkSchedules).RootTasks.Select(t => t.Name));
+    }
 }

@@ -93,8 +93,8 @@ public sealed class MepPortTests
         Assert.Equal(portA, portB.ConnectedPort);
     }
 
-    // A port's placement is absolute, as its position is in world coordinates, and gives a reference direction with
-    // its axis, as IfcAxis2Placement3D requires
+    // A port's placement is relative to its host's placement, and its axis needs a reference direction beside it
+    // (IfcAxis2Placement3D). Small and large nonzero scales must give the same unit axis as the written one
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, 0, 0, 1)]
     [InlineData(IfcSchema.Ifc4, 0, 0, -1)]
@@ -102,6 +102,10 @@ public sealed class MepPortTests
     [InlineData(IfcSchema.Ifc2x3, -1, 0, 0)]
     [InlineData(IfcSchema.Ifc4, 0, 1, 0)]
     [InlineData(IfcSchema.Ifc4, 0.6, 0, 0.8)]
+    [InlineData(IfcSchema.Ifc2x3, 0, 1e-8, 0)]
+    [InlineData(IfcSchema.Ifc4, 1e-8, 0, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 1e155, 0, 0)]
+    [InlineData(IfcSchema.Ifc4, 0, 3e200, 4e200)]
     public void SaveAndOpen_WritesAPortPlacementThatTheSchemaAccepts(IfcSchema schema, double x, double y, double z)
     {
         var model = IfcModel.Create("Ports", schema);
@@ -110,6 +114,7 @@ public sealed class MepPortTests
         var position = new IfcVector3(500, 400, 5000);
         var direction = new IfcVector3(x, y, z);
         IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, position, direction);
+        var expectedAxis = UnitDirection(x, y, z);
 
         string saved = model.ToStepString();
         using (var reader = new StringReader(saved))
@@ -118,12 +123,20 @@ public sealed class MepPortTests
             var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
             var placement = step.Find(port.GetRef(5))!;
             Assert.Equal("IFCLOCALPLACEMENT", placement.Type);
-            Assert.Null(placement.GetRaw(0));
+
+            // PlacementRelTo is the host's own placement
+            var relation = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+            var host = step.Find(relation.GetRef(5))!;
+            Assert.NotNull(placement.GetRef(0));
+            Assert.Equal(host.GetRef(5), placement.GetRef(0));
+
             var frame = step.Find(placement.GetRef(1))!;
             Assert.Equal("IFCAXIS2PLACEMENT3D", frame.Type);
             var axis = Direction(step, frame.GetRef(1));
             var reference = Direction(step, frame.GetRef(2));
-            Assert.Equal(direction, axis);
+            Assert.Equal(expectedAxis.X, axis.X, 12);
+            Assert.Equal(expectedAxis.Y, axis.Y, 12);
+            Assert.Equal(expectedAxis.Z, axis.Z, 12);
             Assert.Equal(0, IfcVector3.Dot(axis, reference), 12);
             Assert.Equal(1, reference.Length, 12);
         }
@@ -131,9 +144,46 @@ public sealed class MepPortTests
         using var reopened = new StringReader(saved);
         var loaded = Assert.Single(Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct").Ports);
         Assert.Equal(position, loaded.Position);
-        Assert.Equal(direction.X, loaded.Direction.X, 12);
-        Assert.Equal(direction.Y, loaded.Direction.Y, 12);
-        Assert.Equal(direction.Z, loaded.Direction.Z, 12);
+        Assert.Equal(expectedAxis.X, loaded.Direction.X, 12);
+        Assert.Equal(expectedAxis.Y, loaded.Direction.Y, 12);
+        Assert.Equal(expectedAxis.Z, loaded.Direction.Z, 12);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_WritesAZeroDirectionPortWithoutAnAxis(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var storey = model.AddStorey("Level 2", 3000);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, new IfcVector3(500, 400, 0), storey: storey);
+        var position = new IfcVector3(500, 400, 5000);
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, position, IfcVector3.Zero);
+
+        string saved = model.ToStepString();
+        using (var reader = new StringReader(saved))
+        {
+            var step = StepReader.Read(reader);
+            var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+            var placement = step.Find(port.GetRef(5))!;
+            var frame = step.Find(placement.GetRef(1))!;
+            Assert.Equal("IFCAXIS2PLACEMENT3D", frame.Type);
+            Assert.Null(frame.GetRef(1));
+            Assert.Null(frame.GetRef(2));
+        }
+
+        using var reopened = new StringReader(saved);
+        var loaded = Assert.Single(Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct").Ports);
+        Assert.Equal(position, loaded.Position);
+    }
+
+    // Unit direction of (x, y, z), scaled first so that squared lengths neither overflow nor underflow
+    private static IfcVector3 UnitDirection(double x, double y, double z)
+    {
+        double scale = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+        double sx = x / scale, sy = y / scale, sz = z / scale;
+        double length = Math.Sqrt(sx * sx + sy * sy + sz * sz);
+        return new IfcVector3(sx / length, sy / length, sz / length);
     }
 
     private static IfcVector3 Direction(StepFile step, int? id)

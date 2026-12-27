@@ -141,7 +141,7 @@ local amounts. Roll-ups use the nested subtotal and warn if a cached amount disa
 quantity unit, or the project unit when no override is given. Count-based
 catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
-Quantities in a shared named context-dependent unit retain that unit and their quantity kind; saving refuses
+Quantities in context-dependent units with the same name, unit type and dimensions retain that unit and their quantity kind; saving refuses
 quantities whose declared units can neither be converted nor preserved.
 Dates and conditions on applied values are retained when saving IFC4; reported totals do not evaluate those
 restrictions and the importer warns when they are present. An expression with a date, condition or unit basis

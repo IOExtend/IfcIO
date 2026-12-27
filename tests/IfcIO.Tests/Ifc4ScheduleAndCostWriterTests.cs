@@ -1409,6 +1409,36 @@ public class Ifc4ScheduleAndCostWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("$", 0.0)]
+    [InlineData("(#23)", 35.0)]
+    public void SaveOpenSave_CombinesEquivalentContextUnitDeclarations(string values, double total)
+    {
+        var model = Open(File($"""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'Catalog unit');
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'Catalog unit');
+            #6=IFCDIMENSIONALEXPONENTS(+1,0,0,0,0,0,0);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Line',$,$,$,$,{values},(#25,#26));
+            #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(10.),#24,$,$,$,$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#5);
+            #25=IFCQUANTITYLENGTH('First length',$,#3,5.,$);
+            #26=IFCQUANTITYLENGTH('Second length',$,#5,2.,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal((7.0, "Catalog unit", total), (item.Quantity!.Value, item.UnitBasis, item.TotalCost));
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantity = Assert.Single(step.OfType("IFCQUANTITYLENGTH"));
+            Assert.Equal(7, quantity.GetReal(3));
+            Assert.Equal("Catalog unit", step.Find(quantity.GetRef(2))?.GetString(2));
+            model = Open(text);
+        }
+    }
+
     [Fact]
     public void Save_ReportsAnUnrepresentableCombinationOfQuantityUnits()
     {

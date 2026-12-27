@@ -261,13 +261,28 @@ public sealed partial class IfcModel
                 return default;
             int? explicitUnit = q.GetRef(2);
             hasUnit |= explicitUnit.HasValue;
-            if (common != (explicitUnit ?? defaultUnit?.Id)) common = null;
+            int? effectiveUnit = explicitUnit ?? defaultUnit?.Id;
+            if (common != effectiveUnit && !EquivalentContextUnits(step, step.Find(common), step.Find(effectiveUnit)))
+                common = null;
             raw += amount;
             double? factor = explicitUnit is int unitId ? PositiveUnitFactor(step, step.Find(unitId), type) : defaultFactor;
             canonical += amount * factor;
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
         return new CostQuantityUnits(type, label, canonical, common, raw, hasUnit);
+    }
+
+    private static bool EquivalentContextUnits(StepFile step, StepEntity? first, StepEntity? second)
+    {
+        if (first is not { Type: "IFCCONTEXTDEPENDENTUNIT" } || second is not { Type: "IFCCONTEXTDEPENDENTUNIT" }) return false;
+        if (first.Id == second.Id) return true;
+        if (!string.Equals(first.GetRaw(1), second.GetRaw(1), StringComparison.OrdinalIgnoreCase) ||
+            first.GetString(2) is not { } name || name != second.GetString(2) ||
+            step.Find(first.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } a ||
+            step.Find(second.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } b) return false;
+        for (int i = 0; i < 7; ++i)
+            if (a.GetInt(i) is not int exponent || b.GetInt(i) != exponent) return false;
+        return true;
     }
 
     private static bool TryExtendCostRate(StepFile step, StepEntity value, double amount, CostQuantityUnits quantities,
@@ -308,7 +323,7 @@ public sealed partial class IfcModel
             }
             return true;
         }
-        if (unit.Id == quantities.CommonUnit && unit.Type == "IFCCONTEXTDEPENDENTUNIT")
+        if (EquivalentContextUnits(step, unit, step.Find(quantities.CommonUnit)))
         {
             total = amount * (quantities.RawTotal / basisAmount);
             return true;

@@ -224,6 +224,26 @@ public class PropertyTypeRoundTripTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "*", "*")]
+    [InlineData(IfcSchema.Ifc4, "*", "*")]
+    [InlineData(IfcSchema.Ifc2x3, "#9998", "$")]
+    [InlineData(IfcSchema.Ifc4, "#9998", "$")]
+    [InlineData(IfcSchema.Ifc4, "$", "$")]
+    [InlineData(IfcSchema.Ifc4, "*", "MILLI")]
+    [InlineData(IfcSchema.Ifc4, "*", "..MILLI..")]
+    [InlineData(IfcSchema.Ifc4, "*", ".UNKNOWN.")]
+    public void Save_DoesNotKeepTheMeasureWithAMalformedSiUnit(IfcSchema schema, string dimensions, string prefix)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        var source = Opened(nominal, schema, edit: step => step
+            .Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9998=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n" + $"#9999=IFCSIUNIT({dimensions},.LENGTHUNIT.,{prefix},.METRE.);\n")
+            .Replace($",{nominal},$);", $",{nominal},#9999);", StringComparison.Ordinal));
+        using var reader = new StringReader(source.ToStepString());
+        Assert.Equal("IFCTEXT('3.5')", Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

@@ -53,6 +53,10 @@ public sealed partial class IfcModel
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)) return null;
         if (unit.Type == "IFCSIUNIT")
         {
+            // Dimensions are derived; only the optional Prefix may be omitted with '$'.
+            if (unit.Arguments is not ["*", _, var prefixToken, _] ||
+                (prefixToken != "$" && (prefixToken.Length < 3 || prefixToken[0] != '.' || prefixToken[^1] != '.' ||
+                    prefixToken.AsSpan(1, prefixToken.Length - 2).Contains('.')))) return null;
             if (ReadSiUnitPrefix(unit, unitType) is not { } prefix) return null;
             int power = unitType switch { ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 1 };
             return new PropertyDecimal(1, power * prefix.Exponent);

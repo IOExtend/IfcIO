@@ -1235,4 +1235,28 @@ public class Ifc4ScheduleAndCostWriterTests
             Assert.Same(reopened.CostSchedules[0].RootCostItems[0], reopened.CostSchedules[1].RootCostItems[0]);
         }
     }
+
+    [Theory]
+    [InlineData("USD", "EUR")]
+    [InlineData("EUR", "USD")]
+    [InlineData("USD", "usd")]
+    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        var summary = model.AddCostSchedule("Estimate", first).AddCostItem("Summary");
+        var item = summary.AddSubItem("Shared", unitRate: 25, quantity: 4);
+        model.AddCostSchedule("Tender", second).RootCostItems.Add(item);
+
+        if (!first.Equals(second, StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains("Shared", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+            item.UnitRateCurrency = "GBP";
+        }
+
+        var reopened = Open(model.ToStepString());
+        var root = Assert.Single(reopened.CostSchedules[0].RootCostItems);
+        Assert.Same(Assert.Single(root.SubCostItems), Assert.Single(reopened.CostSchedules[1].RootCostItems));
+        foreach (var schedule in reopened.CostSchedules)
+            Assert.Equal((100.0, item.UnitRateCurrency ?? first), (schedule.GetTotalCost(out var currency), currency));
+    }
 }

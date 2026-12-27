@@ -1267,6 +1267,18 @@ public sealed partial class IfcModel
         // An item in a schedule of rates is priced per unit of its basis in every schedule it is in
         var catalogueItems = CostSchedules.Where(s => s.ScheduleType == Model.Cost.IfcCostScheduleType.ScheduleOfRates)
             .SelectMany(s => s.AllCostItems).ToHashSet();
+        if (Schema == IfcSchema.Ifc4)
+        {
+            var implicitRateCurrencies = new Dictionary<Model.Cost.IfcCostItem, string>();
+            foreach (var schedule in CostSchedules)
+                foreach (var item in schedule.AllCostItems)
+                {
+                    if (!item.UnitRate.HasValue || item.UnitRateCurrency is not null) continue;
+                    if (!implicitRateCurrencies.TryAdd(item, schedule.Currency) &&
+                        !implicitRateCurrencies[item].Equals(schedule.Currency, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Cost item '{item.Name}' is shared by schedules with different currencies. Set its UnitRateCurrency before saving IFC4.");
+                }
+        }
         var nestedCostItems = new HashSet<Model.Cost.IfcCostItem>();
         foreach (var cs in CostSchedules)
         {

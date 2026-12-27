@@ -20,6 +20,11 @@ public sealed partial class IfcModel
                 GlobalId = entity.GetString(0) ?? IfcGuid.NewGuid(),
                 StartTime = ReadScheduleDate(step, entity, startIndex),
                 FinishTime = ReadScheduleDate(step, entity, startIndex + 1),
+                TotalFloat = entity.Arguments.Count == 12 ? null
+                    : entity.GetRaw(10) is { } rawFloat && rawFloat.TrimStart().StartsWith('\'')
+                        ? entity.GetString(10) is { } totalFloat ? IfcLagTime.ReadFixedDuration(totalFloat) : null
+                        // IFC2X3 gives the total float as a time measure in seconds
+                        : entity.GetReal(10) is double seconds && double.IsFinite(seconds) ? TimeSpan.FromSeconds(seconds) : null,
             };
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
@@ -271,7 +276,11 @@ public sealed partial class IfcModel
         entity.Type.Equals("IFCCOSTVALUE", StringComparison.OrdinalIgnoreCase);
 
     private static string ScheduleDate(DateTime? date) =>
-        date.HasValue ? StepWriter.Str(date.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)) : "$";
+        date.HasValue ? StepWriter.Str(Ifc4DateTime(date.Value)) : "$";
+
+    // A user-defined schedule names its type in ObjectType, as IFC4 requires
+    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostScheduleType type) =>
+        Ifc4CostScheduleType(type) == ".USERDEFINED." ? StepWriter.Str(type.ToString().ToUpperInvariant()) : "$";
 
     // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
     private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch
@@ -285,7 +294,7 @@ public sealed partial class IfcModel
     };
 
     // A cost value's amount, read as a unit rate when it is named or typed as one
-    private static void ApplyCostValue(Model.Cost.IfcCostItem item, StepEntity value)
+    private static void ApplyCostValue(Model.Cost.IfcCostItem item, StepEntity value, string currency)
     {
         string? name = value.GetString(0);
         string? description = value.GetString(1);
@@ -300,7 +309,7 @@ public sealed partial class IfcModel
         }
         else
         {
-            item.AddCostValue(amount, "USD", category, name);
+            item.AddCostValue(amount, currency, category, name);
         }
     }
 

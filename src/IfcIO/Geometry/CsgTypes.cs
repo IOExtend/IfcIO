@@ -189,6 +189,11 @@ public sealed class IfcBooleanResult
                 return baseMesh;
             }
 
+            // A verified empty child has no volume to clip. Do not confuse
+            // that result with an absent operand or report a failed bounded cut.
+            if (baseMesh.TriangleCount == 0 && FirstBoolean?.HasRequiredOperands() == true)
+                return baseMesh;
+
             var body = baseMesh.Vertices.Count == 0
                 ? null
                 : IfcHalfSpaceBody.Build(halfSpace, SecondBoundedHalfSpace, IfcBoundingBox.FromPoints(baseMesh.Vertices));

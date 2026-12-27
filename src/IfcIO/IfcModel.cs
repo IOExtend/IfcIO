@@ -869,7 +869,7 @@ public sealed partial class IfcModel
                     ? element.IfcType
                     : ClassifyElement(element.Name, element.Material?.Name);
 
-                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
+                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture), element);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
 
@@ -901,7 +901,7 @@ public sealed partial class IfcModel
                                 ? filling.IfcType
                                 : ClassifyElement(filling.Name, filling.Material?.Name);
 
-                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
+                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture), filling);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
 
@@ -2106,6 +2106,13 @@ public sealed partial class IfcModel
                 model.UnsupportedPlacementCount++;
             }
 
+            if (!isSpace && geometryScale == 1)
+            {
+                // Lengths among these attributes, such as a door's height, are kept only in the file's own unit
+                element.ImportedEntity = entity.Type.ToUpperInvariant();
+                element.ImportedSchema = schema;
+                element.ImportedTail = ImportedOccurrenceTail(entity, schema);
+            }
             allElementsMap[entity.Id] = element;
             if (isSpace)
             {
@@ -4941,10 +4948,18 @@ public sealed partial class IfcModel
         string name,
         int placementId,
         int shapeId,
-        string tag)
+        string tag,
+        IfcElement? element = null)
     {
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
+        string entityName = WrittenClass(ifcType.ToUpperInvariant(), element);
+        if (element is { ImportedTail: { } imported, ImportedEntity: { } importedEntity } && element.ImportedSchema == Schema &&
+            (importedEntity == entityName || importedEntity.StartsWith(entityName, StringComparison.Ordinal) &&
+             IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out string declared) &&
+             declared.Count(c => c == ',') == imported.Count(c => c == ',')))
+            return w.Add(entityName, commonArgs + imported);
+        ifcType = entityName;
 
         // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
         // has no IFCFLOWSEGMENT subtypes in IFC2X3.
@@ -4967,10 +4982,61 @@ public sealed partial class IfcModel
             // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
             "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
-            _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
-                ? $"{commonArgs},.NOTDEFINED."
-                : $"{commonArgs},.ELEMENT."),
+            _ => AddSchemaProduct(w, entityName, commonArgs),
         };
+    }
+
+    // A standard case requires the material usage that defines it, and an elemented case its parts: write one without
+    // them as its parent class, whose attributes after Tag are the same
+    private static string WrittenClass(string entity, IfcElement? element)
+    {
+        foreach (string suffix in (ReadOnlySpan<string>)["STANDARDCASE", "ELEMENTEDCASE"])
+        {
+            if (!entity.EndsWith(suffix, StringComparison.Ordinal) || entity.Length == suffix.Length + 3) continue;
+            string parent = entity[..^suffix.Length];
+            bool defined = suffix == "STANDARDCASE" && parent switch
+            {
+                "IFCWALL" or "IFCSLAB" or "IFCPLATE" => element?.MaterialLayerSet is not null,
+                "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER" => element?.MaterialProfileSet is not null,
+                _ => false,
+            };
+            return defined ? entity : parent;
+        }
+        return entity;
+    }
+
+    // Any other element class the schema declares, with its attributes after Tag; a class of the other schema as its
+    // nearest supertype that this schema declares; anything else as a building element proxy
+    private int AddSchemaProduct(StepWriter w, string entity, string commonArgs)
+    {
+        if (entity != "IFCBUILDINGELEMENTPROXY" && !IfcOccurrenceAttributes.TryGetTail(Schema, entity, out _) &&
+            IfcOccurrenceAttributes.Fallback(Schema, entity) is { } fallback)
+            entity = fallback;
+        if (entity != "IFCBUILDINGELEMENTPROXY" && IfcOccurrenceAttributes.TryGetTail(Schema, entity, out string tail))
+            return w.Add(entity, commonArgs + tail);
+        return w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4
+            ? $"{commonArgs},.NOTDEFINED."
+            : $"{commonArgs},.ELEMENT.");
+    }
+
+    // The attributes after an element's Tag, each preceded by a comma, when the schema declares that many, none of
+    // them refers to another entity and the predefined type is not user-defined, which needs the ObjectType that is
+    // not kept
+    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema)
+    {
+        if (!IfcOccurrenceAttributes.TryGetTail(schema, element.Type, out string declared) ||
+            declared.Count(c => c == ',') != element.Arguments.Count - 8)
+            return null;
+        var tail = new System.Text.StringBuilder();
+        for (int i = 8; i < element.Arguments.Count; i++)
+        {
+            string raw = element.Arguments[i].Trim();
+            // A string may hold a #; any other value with one refers to an entity
+            if (!raw.StartsWith('\'') && (raw.Contains('#') || raw.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase)))
+                return null;
+            tail.Append(',').Append(raw);
+        }
+        return tail.ToString();
     }
 
     public static string ClassifyElement(string name, string? materialName = null)

@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -124,7 +125,7 @@ public class ProductOccurrenceTests
         Assert.Equal("IFCACTUATOR", product.IfcType);
         Assert.Null(product.Mesh);
         var step = StepReader.Read(new StringReader(IfcModel.Open(new StringReader(ifc)).ToStepString()));
-        Assert.Null(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).GetRef(6));
+        Assert.Null(Assert.Single(step.OfType("IFCACTUATOR")).GetRef(6));
         Assert.Empty(step.OfType("IFCPRODUCTDEFINITIONSHAPE"));
     }
 
@@ -180,22 +181,60 @@ public class ProductOccurrenceTests
         Assert.NotNull(opening.Mesh);
     }
 
+    // A class without a dedicated writer is written as itself, with the attributes its schema declares after Tag,
+    // and those attributes are kept as read when the file is saved again in its schema. A standard case without its
+    // material usage is written as its parent class, with the same attributes.
     [Theory]
-    [InlineData("IFC2X3", "IFCCURTAINWALL", "", ".ELEMENT.")]
-    [InlineData("IFC4", "IFCFURNITURE", ",$", ".NOTDEFINED.")]
-    public void SaveAndOpen_ProductsWithoutDedicatedWriter_UseTheSchemaProxyKind(
-        string schema, string type, string tail, string expectedProxyKind)
+    [InlineData("IFC2X3", "IFCCURTAINWALL", "", null)]
+    [InlineData("IFC4", "IFCFURNITURE", ",$", null)]
+    [InlineData("IFC4", "IFCFURNITURE", ",.CHAIR.", null)]
+    [InlineData("IFC2X3", "IFCWALLSTANDARDCASE", "", "IFCWALL")]
+    [InlineData("IFC4", "IFCWALLSTANDARDCASE", ",.PARTITIONING.", "IFCWALL")]
+    [InlineData("IFC4", "IFCMEMBERSTANDARDCASE", ",.MULLION.", "IFCMEMBER")]
+    [InlineData("IFC4", "IFCMEMBER", ",.MULLION.", null)]
+    [InlineData("IFC4", "IFCSLAB", ",.ROOF.", null)]
+    [InlineData("IFC4", "IFCWALL", ",.SOLIDWALL.", null)]
+    [InlineData("IFC4", "IFCDOOR", ",2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", null)]
+    public void SaveAndOpen_ProductsWithoutDedicatedWriter_KeepTheirClass(string schema, string type, string tail, string? writtenAs)
     {
         string ifc = BuildIfc(schema, $"#20={type}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#6,#14,'P-01'{tail});");
         var model = IfcModel.Open(new StringReader(ifc));
         var original = Assert.Single(model.AllElements);
         string saved = model.ToStepString();
         var step = StepReader.Read(new StringReader(saved));
-        Assert.Equal(expectedProxyKind, Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).GetRaw(8));
-        var proxy = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
-        Assert.Equal(original.GlobalId, proxy.GlobalId);
-        Assert.Equal(original.Tag, proxy.Tag);
-        Assert.Equal(original.Mesh!.BoundingBox, proxy.Mesh!.BoundingBox);
+        var written = Assert.Single(step.OfType(writtenAs ?? type));
+        Assert.Equal(tail, string.Concat(written.Arguments.Skip(8).Select(a => "," + a)));
+        Assert.Empty(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal((writtenAs ?? type, original.GlobalId, original.Tag), (reopened.IfcType, reopened.GlobalId, reopened.Tag));
+        Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+    }
+
+    [Fact]
+    public void Save_WallStandardCaseWithItsLayerSetUsage_StaysAStandardCase()
+    {
+        var model = IfcModel.Create("Walls", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALLSTANDARDCASE");
+        var layers = model.AddMaterialLayerSet("Wall layers");
+        layers.AddLayer(new IfcIO.Model.IfcMaterial { Name = "Concrete" }, 200);
+        wall.MaterialLayerSet = new IfcIO.Model.IfcMaterialLayerSetUsage(layers);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Equal(9, Assert.Single(step.OfType("IFCWALLSTANDARDCASE")).Arguments.Count);
+    }
+
+    // A class the target schema lacks is written as its nearest supertype there, one neither schema has as a proxy
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCFURNITURE", "IFCFURNISHINGELEMENT", 8)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCAIRTERMINAL", "IFCFLOWTERMINAL", 8)]
+    [InlineData(IfcSchema.Ifc4, "IFCELECTRICALELEMENT", "IFCBUILDINGELEMENTPROXY", 9)]
+    [InlineData(IfcSchema.Ifc4, "IFCNOSUCHELEMENT", "IFCBUILDINGELEMENTPROXY", 9)]
+    [InlineData(IfcSchema.Ifc4, "IFCCOVERING", "IFCCOVERING", 9)]
+    public void Save_ClassOfAnotherSchema_IsWrittenAsItsNearestSupertype(IfcSchema schema, string type, string written, int attributes)
+    {
+        var model = IfcModel.Create("Classes", schema);
+        model.AddExtrudedRectangle("Product", 500, 500, 500, ifcType: type);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Equal(attributes, Assert.Single(step.OfType(written)).Arguments.Count);
     }
 
     [Fact]

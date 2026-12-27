@@ -3490,12 +3490,14 @@ public sealed partial class IfcModel
             if (removedSeams && booleanMesh.TriangleCount > 0 && (!localSolid ||
                 IfcMeshTopology.GetParts(booleanMesh.Vertices.Count, booleanMesh.Indices).Any(part => !part.Closed)))
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result after removing the tapered seam is not a closed solid");
+            bool repairedSlivers = false;
             if (localSolid && !SweepSurvivesPlacement(placedBoolean, null))
             {
-                if (!removedSeams ||
+                if (!evaluationPath.HasRebasedTaper ||
                     RetriangulatePlacedBooleanSlivers(booleanMesh, placedBoolean, remaining.Origin) is not { } repaired)
                     return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
                 placedBoolean = repaired;
+                repairedSlivers = true;
             }
             if (evaluationPath.HasRebasedTaper && localSolid &&
                 !BooleanPlacementPreservesVolume(booleanMesh, placedBoolean, referenceWinding, remaining.Origin))
@@ -3505,9 +3507,10 @@ public sealed partial class IfcModel
                 return RejectGeometryItem(ctx, itemEnt, "the Boolean result lost separation between components after placement");
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
-            // Boolean trees parametric, but write the evaluated mesh for a reduced tree.
+            // Boolean trees parametric, but write the evaluated mesh for a reduced tree
+            // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
-                WriteBooleanAsMesh: removedSeams || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+                WriteBooleanAsMesh: removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
             return placedBoolean;
         }
 

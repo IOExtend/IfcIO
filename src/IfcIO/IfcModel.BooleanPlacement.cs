@@ -236,7 +236,7 @@ public sealed partial class IfcModel
     }
 
     // The evaluated cut can contain narrow BSP triangulation slivers that turn
-    // exactly collinear only after placing the result. If the original cap seam
+    // exactly collinear only after placing the result. If any collapsed taper seam
     // has already been excluded, retriangulate a bounded number of those faces
     // without moving vertices or leaving open edges. Do not repair lost solid
     // features: only roundoff-scale faces and a preserved closed volume qualify.
@@ -338,21 +338,35 @@ public sealed partial class IfcModel
             var actual = actualParts[i].Indices;
             var origin = local.Vertices[reference[0]];
             var placedOrigin = placed.Vertices[reference[0]];
-            double expectedVolume = Volume(reference, j => placement.ApplyVector(local.Vertices[j] - origin));
-            double actualVolume = Volume(actual, j => placed.Vertices[j] - placedOrigin);
+            double expectedVolume = Volume(reference, j => placement.ApplyVector(local.Vertices[j] - origin), out double areaTwice);
+            double actualVolume = Volume(actual, j => placed.Vertices[j] - placedOrigin, out _);
+            double spacing = 0;
+            foreach (int j in reference)
+            {
+                double coordinate = AbsMax(placed.Vertices[j]);
+                spacing = Math.Max(spacing, Math.BitIncrement(coordinate) - coordinate);
+            }
+            // Coordinate rounding perturbs volume on the scale of surface area
+            // times coordinate spacing. The cap still rejects material distortion
+            // if a feature is too small to represent at its site coordinates.
+            double tolerance = Math.Max(1e-8, Math.Min(1e-5, (spacing * areaTwice / Math.Abs(expectedVolume)) * 3));
             if (!double.IsFinite(expectedVolume) || expectedVolume == 0 || !double.IsFinite(actualVolume) ||
-                Math.Abs(actualVolume - expectedVolume) > Math.Abs(expectedVolume) * 1e-8)
+                !double.IsFinite(tolerance) || Math.Abs(actualVolume - expectedVolume) > Math.Abs(expectedVolume) * tolerance)
                 return false;
         }
         return true;
 
-        static double Volume(IReadOnlyList<int> indices, Func<int, IfcVector3> relative)
+        static double Volume(IReadOnlyList<int> indices, Func<int, IfcVector3> relative, out double areaTwice)
         {
             double volume = 0, error = 0;
+            areaTwice = 0;
             for (int i = 0; i < indices.Count; i += 3)
             {
-                double term = IfcVector3.Dot(relative(indices[i]),
-                    IfcVector3.Cross(relative(indices[i + 1]), relative(indices[i + 2])));
+                var a = relative(indices[i]);
+                var b = relative(indices[i + 1]);
+                var c = relative(indices[i + 2]);
+                double term = IfcVector3.Dot(a, IfcVector3.Cross(b, c));
+                areaTwice += IfcVector3.Cross(b - a, c - a).Length;
                 double y = term - error;
                 double sum = volume + y;
                 error = (sum - volume) - y;
@@ -387,7 +401,18 @@ public sealed partial class IfcModel
             bounds[i] = (expected, actual);
         }
 
-        return PreservesIntervals(p => p.X) && PreservesIntervals(p => p.Y) && PreservesIntervals(p => p.Z);
+        if (!PreservesIntervals(p => p.X) || !PreservesIntervals(p => p.Y) || !PreservesIntervals(p => p.Z))
+            return false;
+
+        // An oblique separating plane need not separate any world-coordinate
+        // interval. Test only potentially contacting cross-component faces.
+        // Exact common translation cannot create a new contact.
+        var residual = IfcExtrudedAreaSolid.TranslationRoundoff(placement.ApplyVector(local.Vertices[0]),
+            placement.Origin, placed.Vertices[0]);
+        if (placement.IsExactTranslation && Enumerable.Range(0, local.Vertices.Count).All(i =>
+            IfcExtrudedAreaSolid.TranslationRoundoff(placement.ApplyVector(local.Vertices[i]),
+                placement.Origin, placed.Vertices[i]) == residual)) return true;
+        return BooleanPlacementPreservesFaceSeparation(local, placed, placement);
 
         bool PreservesIntervals(Func<IfcVector3, double> axis)
         {
@@ -409,6 +434,112 @@ public sealed partial class IfcModel
                 if (last >= axis(current.Actual.Min)) return false;
             }
             return true;
+        }
+    }
+
+    private readonly record struct BooleanFace(int A, int B, int C, IfcBoundingBox Bounds);
+
+    private static bool BooleanPlacementPreservesFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
+    {
+        var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
+        var bounds = parts.Select(p => Bounds(p.Indices)).ToArray();
+        var order = Enumerable.Range(0, parts.Count).OrderBy(i => bounds[i].Min.X).ToArray();
+        var faces = new Dictionary<int, BooleanFace[]>();
+        // Bound the work of a conservative proof for very complex overlapping
+        // shells; do not silently return a potentially damaged Boolean.
+        int budget = 1_000_000;
+        for (int i = 0; i < order.Length; i++)
+        {
+            int a = order[i];
+            for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[a].Max.X; j++)
+            {
+                if (--budget < 0) return false;
+                int b = order[j];
+                if (Disjoint(bounds[a], bounds[b])) continue;
+                var second = Faces(b);
+                foreach (var f in Faces(a))
+                    foreach (var g in second)
+                    {
+                        if (g.Bounds.Min.X > f.Bounds.Max.X) break;
+                        if (--budget < 0) return false;
+                        if (Disjoint(f.Bounds, g.Bounds)) continue;
+                        var origin = placed.Vertices[f.A];
+                        if (Separated(f, g, k => placed.Vertices[k] - origin)) continue;
+                        // Retriangulation only changes connectivity inside a
+                        // component. Compare the same vertex sets before placing.
+                        var localOrigin = local.Vertices[f.A];
+                        if (Separated(f, g, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
+                            return false;
+                    }
+            }
+        }
+        return true;
+
+        IfcBoundingBox Bounds(IReadOnlyList<int> indices)
+        {
+            var result = IfcBoundingBox.Empty;
+            foreach (int index in indices)
+            {
+                var p = placed.Vertices[index];
+                result = result.IsEmpty ? new(p, p) : EncloseBoth(result, new(p, p));
+            }
+            return result;
+        }
+
+        BooleanFace[] Faces(int part)
+        {
+            if (faces.TryGetValue(part, out var cached)) return cached;
+            var indices = parts[part].Indices;
+            var result = new BooleanFace[indices.Count / 3];
+            for (int i = 0; i < result.Length; i++)
+            {
+                int a = indices[i * 3], b = indices[i * 3 + 1], c = indices[i * 3 + 2];
+                var box = EncloseBoth(new(placed.Vertices[a], placed.Vertices[a]),
+                    new(placed.Vertices[b], placed.Vertices[b]));
+                result[i] = new(a, b, c, EncloseBoth(box, new(placed.Vertices[c], placed.Vertices[c])));
+            }
+            Array.Sort(result, (a, b) => a.Bounds.Min.X.CompareTo(b.Bounds.Min.X));
+            return faces[part] = result;
+        }
+
+        static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
+            a.Max.X < b.Min.X || b.Max.X < a.Min.X || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y ||
+            a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
+
+        static bool Separated(BooleanFace f, BooleanFace g, Func<int, IfcVector3> point)
+        {
+            var a = point(f.A); var b = point(f.B); var c = point(f.C);
+            var d = point(g.A); var e = point(g.B); var h = point(g.C);
+            var ab = b - a; var bc = c - b; var ca = a - c;
+            var de = e - d; var eh = h - e; var hd = d - h;
+            var n = IfcVector3.Cross(ab, bc);
+            var m = IfcVector3.Cross(de, eh);
+            if (Gap(n) || Gap(m)) return true;
+            // Face normals and edge-cross-edge axes cover noncoplanar
+            // triangles. The in-plane edge normals also cover coplanar ones.
+            ReadOnlySpan<IfcVector3> firstEdges = [ab, bc, ca];
+            ReadOnlySpan<IfcVector3> secondEdges = [de, eh, hd];
+            foreach (var u in firstEdges)
+            {
+                if (Gap(IfcVector3.Cross(n, u))) return true;
+                foreach (var v in secondEdges)
+                    if (Gap(IfcVector3.Cross(u, v))) return true;
+            }
+            return Gap(IfcVector3.Cross(m, de)) || Gap(IfcVector3.Cross(m, eh)) || Gap(IfcVector3.Cross(m, hd));
+
+            bool Gap(IfcVector3 axis)
+            {
+                double magnitude = AbsMax(axis);
+                if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+                axis = axis * (1 / magnitude);
+                double p = IfcVector3.Dot(a, axis), q = IfcVector3.Dot(b, axis), r = IfcVector3.Dot(c, axis);
+                double x = IfcVector3.Dot(d, axis), y = IfcVector3.Dot(e, axis), z = IfcVector3.Dot(h, axis);
+                double minA = Math.Min(p, Math.Min(q, r)), maxA = Math.Max(p, Math.Max(q, r));
+                double minB = Math.Min(x, Math.Min(y, z)), maxB = Math.Max(x, Math.Max(y, z));
+                double margin = Math.ScaleB(Math.Max(Math.Max(AbsMax(a), AbsMax(b)), Math.Max(AbsMax(c),
+                    Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
+                return minB - maxA > margin || minA - maxB > margin;
+            }
         }
     }
 

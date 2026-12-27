@@ -1325,11 +1325,36 @@ public sealed partial class IfcModel
         }
 
         foreach (var material in Materials) WriteMaterial(material);
+        var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         foreach (var (element, id) in elementEntityMap)
         {
-            if (element.AssignedMaterial is not { } material || element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
+            if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
+            int matId;
+            if (element.MaterialConstituentSet is { Constituents.Count: > 0 } set)
+            {
+                if (!constituentSetMap.TryGetValue(set, out matId))
+                {
+                    // IFC2X3 has a plain list of the materials
+                    if (Schema == IfcSchema.Ifc2x3)
+                    {
+                        matId = w.Add("IFCMATERIALLIST",
+                            StepWriter.List(set.Constituents.Select(c => StepWriter.Ref(WriteMaterial(c.Material)))));
+                    }
+                    else
+                    {
+                        var constituentIds = set.Constituents.Select(c => w.Add("IFCMATERIALCONSTITUENT",
+                            $"{StepWriter.Str(c.Name)},$,{StepWriter.Ref(WriteMaterial(c.Material))}," +
+                            $"{(c.Fraction is double fraction ? StepWriter.RealRoundTrip(fraction) : "$")},{StepWriter.Str(c.Category)}")).ToList();
+                        matId = w.Add("IFCMATERIALCONSTITUENTSET",
+                            $"{StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{StepWriter.List(constituentIds.Select(StepWriter.Ref))}");
+                    }
+                    constituentSetMap[set] = matId;
+                }
+            }
+            else if (element.AssignedMaterial is { } material)
+                matId = WriteMaterial(material);
+            else
                 continue;
-            int matId = WriteMaterial(material);
             w.Add("IFCRELASSOCIATESMATERIAL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
         }
@@ -2496,6 +2521,37 @@ public sealed partial class IfcModel
         }
 
         // 12. Parse Material Associations (IFCRELASSOCIATESMATERIAL)
+        // Several materials of one element: IFC4 constituent sets, and the material lists of both schemas
+        var constituentSetMap = new Dictionary<int, IfcMaterialConstituentSet>();
+        foreach (var setEnt in step.IndexedOfType("IFCMATERIALCONSTITUENTSET"))
+        {
+            var set = new IfcMaterialConstituentSet { Name = setEnt.GetString(0), Description = setEnt.GetString(1) };
+            foreach (int constituentId in setEnt.GetRefList(2))
+            {
+                if (step.Find(constituentId) is { } constituent &&
+                    constituent.Type.Equals("IFCMATERIALCONSTITUENT", StringComparison.OrdinalIgnoreCase) &&
+                    constituent.GetRef(2) is int materialId && materialMap.TryGetValue(materialId, out var material))
+                {
+                    set.Constituents.Add(new IfcMaterialConstituent
+                    {
+                        Name = constituent.GetString(0),
+                        Material = material,
+                        Fraction = constituent.GetReal(3),
+                        Category = constituent.GetString(4),
+                    });
+                }
+            }
+            constituentSetMap[setEnt.Id] = set;
+        }
+        foreach (var listEnt in step.IndexedOfType("IFCMATERIALLIST"))
+        {
+            var set = new IfcMaterialConstituentSet();
+            foreach (int materialId in listEnt.GetRefList(0))
+                if (materialMap.TryGetValue(materialId, out var material))
+                    set.Constituents.Add(new IfcMaterialConstituent { Material = material });
+            constituentSetMap[listEnt.Id] = set;
+        }
+
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
         {
             var elemIds = relMat.GetRefList(4);
@@ -2525,6 +2581,10 @@ public sealed partial class IfcModel
                     else if (materialMap.TryGetValue(matRelId.Value, out var directMat))
                     {
                         elem.Material = directMat;
+                    }
+                    else if (constituentSetMap.TryGetValue(matRelId.Value, out var constituents))
+                    {
+                        elem.MaterialConstituentSet = constituents;
                     }
                 }
             }

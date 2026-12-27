@@ -387,6 +387,8 @@ public class IfcElement
     internal IfcMaterial? AssignedMaterial => _material;
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
+    /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>
+    public IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];

@@ -157,3 +157,28 @@ public sealed class IfcMaterialProfileSetUsage
         CardinalPoint = cardinalPoint;
     }
 }
+
+/// <summary>
+/// One material of a constituent set, with the share of the element it makes up. Conforms to buildingSMART standard
+/// IFCMATERIALCONSTITUENT.
+/// </summary>
+public sealed class IfcMaterialConstituent
+{
+    public string? Name { get; set; }
+    public required IfcMaterial Material { get; set; }
+    /// <summary>The share of the element made of this material, from 0 to 1.</summary>
+    public double? Fraction { get; set; }
+    /// <summary>The part of the element the material is used for, such as <c>Frame</c> or <c>Glazing</c>.</summary>
+    public string? Category { get; set; }
+}
+
+/// <summary>
+/// The materials of an element made of several, such as a window's frame and glazing. Conforms to buildingSMART
+/// standard IFCMATERIALCONSTITUENTSET, and is written as IFCMATERIALLIST in IFC2X3.
+/// </summary>
+public sealed class IfcMaterialConstituentSet
+{
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public List<IfcMaterialConstituent> Constituents { get; } = [];
+}

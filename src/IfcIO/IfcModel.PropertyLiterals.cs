@@ -16,6 +16,8 @@ public sealed partial class IfcModel
     {
         if (tail.IsEmpty || tail[^1] != ')') return null;
         var literal = StepWriter.TrimSeparators(tail[..^1]);
+        // The written form of the literal; a complex number or binary drops the print controls between its tokens
+        string canonical = literal.ToString();
         bool ifc4 = schema != IfcSchema.Ifc2x3;
         bool isString = type is "IFCLABEL" or "IFCIDENTIFIER" or "IFCTEXT" or "IFCDESCRIPTIVEMEASURE"
             or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";
@@ -25,14 +27,14 @@ public sealed partial class IfcModel
                 && (!ifc4 || value.Length <= 255 || value.EnumerateRunes().Count() <= 255),
             "IFCTEXT" or "IFCDESCRIPTIVEMEASURE" => IsPropertyString(literal),
             "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME" => ifc4 && IsPropertyString(literal) && IsIfc4Temporal(type, value),
-            "IFCBINARY" => ifc4 && IsPropertyBinary(literal),
+            "IFCBINARY" => ifc4 && TryReadPropertyBinary(literal, out canonical),
             "IFCBOOLEAN" => literal is ".T." or ".F.",
             "IFCLOGICAL" => literal is ".T." or ".F." or ".U.",
             "IFCINTEGER" or "IFCTIMESTAMP" => IsPropertyInteger(literal),
             "IFCPOSITIVEINTEGER" => ifc4 && IsPropertyInteger(literal)
                 && literal[0] != '-' && UnsignedPropertyNumber(literal).IndexOfAnyExcept('0') >= 0,
             "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE" => IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _),
-            "IFCCOMPLEXNUMBER" => IsPropertyComplexNumber(literal),
+            "IFCCOMPLEXNUMBER" => TryReadPropertyComplexNumber(literal, out canonical),
             "IFCREAL" or "IFCPARAMETERVALUE" or "IFCRATIOMEASURE" => TryReadPropertyReal(literal, out _),
             "IFCPOSITIVERATIOMEASURE" => TryReadPropertyReal(literal, out double positive) && positive > 0,
             "IFCNORMALISEDRATIOMEASURE" => TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1
@@ -42,7 +44,7 @@ public sealed partial class IfcModel
         if (!valid) return null;
         // A string is written again from its decoded value, so that the file holds only the escapes the writer uses: a
         // raw non-ASCII character or a legacy surrogate pair in \X2\ is not kept as it was read
-        return isString ? $"{type}({StepWriter.Str(value)})" : $"{type}({literal})";
+        return isString ? $"{type}({StepWriter.Str(value)})" : $"{type}({canonical})";
     }
 
     // The caller has already checked the syntax. Locate the first nonzero digit relative to the
@@ -144,12 +146,37 @@ public sealed partial class IfcModel
         return false;
     }
 
-    // STEP binary: the count of unused bits, then hex digits; the unused bits, at the left of the first digit, are zero
-    private static bool IsPropertyBinary(ReadOnlySpan<char> literal) =>
-        literal.Length >= 3 && literal[0] == '"' && literal[^1] == '"' && literal[1] is >= '0' and <= '3'
-        && (literal.Length > 3 || literal[1] == '0')
-        && literal[2..^1].IndexOfAnyExcept(PropertyHexDigits) < 0
-        && (literal.Length == 3 || HexValue(literal[2]) < 16 >> (literal[1] - '0'));
+    // STEP binary: the count of unused bits, then hex digits; the unused bits, at the left of the first digit, are zero.
+    // Print control directives between the digits contribute no bits, so they are removed before the check.
+    private static bool TryReadPropertyBinary(ReadOnlySpan<char> literal, out string canonical)
+    {
+        canonical = literal.ToString();
+        if (literal.Length < 2 || literal[0] != '"' || literal[^1] != '"') return false;
+        var content = RemovePrintControls(literal[1..^1]);
+        if (content.Length == 0 || content[0] is < '0' or > '3') return false;
+        var hex = content.AsSpan(1);
+        bool valid = hex.IndexOfAnyExcept(PropertyHexDigits) < 0
+            && (!hex.IsEmpty || content[0] == '0')
+            && (hex.IsEmpty || HexValue(hex[0]) < 16 >> (content[0] - '0'));
+        if (!valid) return false;
+        canonical = '"' + content + '"';
+        return true;
+    }
+
+    // Print control directives are removed wherever they occur; a valid binary has no other backslash
+    private static string RemovePrintControls(ReadOnlySpan<char> text)
+    {
+        var sb = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\\' && (text[i..].StartsWith("\\N\\", StringComparison.Ordinal)
+                || text[i..].StartsWith("\\F\\", StringComparison.Ordinal)))
+                i += 2;
+            else
+                sb.Append(text[i]);
+        }
+        return sb.ToString();
+    }
 
     private static int HexValue(char digit) => digit <= '9' ? digit - '0' : digit - 'A' + 10;
 
@@ -188,12 +215,19 @@ public sealed partial class IfcModel
         return fraction.IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
-    private static bool IsPropertyComplexNumber(ReadOnlySpan<char> literal)
+    // Print control directives may separate the parentheses and each token of the pair. They are trimmed from the
+    // ends of each token only, so a separator inside a numeric token still makes the literal invalid.
+    private static bool TryReadPropertyComplexNumber(ReadOnlySpan<char> literal, out string canonical)
     {
+        canonical = literal.ToString();
         if (literal.Length < 2 || literal[0] != '(' || literal[^1] != ')') return false;
-        var pair = literal[1..^1];
+        var pair = StepWriter.TrimSeparators(literal[1..^1]);
         int comma = pair.IndexOf(',');
-        return comma >= 0 && TryReadPropertyReal(pair[..comma].Trim(), out _)
-            && TryReadPropertyReal(pair[(comma + 1)..].Trim(), out _);
+        if (comma < 0) return false;
+        var real = StepWriter.TrimSeparators(pair[..comma]);
+        var imaginary = StepWriter.TrimSeparators(pair[(comma + 1)..]);
+        if (!TryReadPropertyReal(real, out _) || !TryReadPropertyReal(imaginary, out _)) return false;
+        canonical = $"({real.ToString()},{imaginary.ToString()})";
+        return true;
     }
 }

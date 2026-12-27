@@ -96,6 +96,9 @@ public class PropertyTypeRoundTripTests
     [InlineData(IfcSchema.Ifc4, "IFCREAL(1.E+)")]
     [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((1.,2.,))")]
     [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((1.,'2'))")]
+    [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((1.\\N\\5,2.))")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"1\\N\\F\")")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"0F\\N\\G\")")]
     [InlineData(IfcSchema.Ifc4, "IFCLENGTHMEASURE(3.5,4.5)")]
     [InlineData(IfcSchema.Ifc2x3, "IFCPOSITIVEINTEGER(3)")]
     [InlineData(IfcSchema.Ifc4, "IFCPOSITIVEINTEGER(0)")]
@@ -401,6 +404,11 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "'scaled'", true)]
     [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001,$)", "'scaled'", false)]
     [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "$", false)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "123", false)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "'a' 'b'", false)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.\\N\\),#9001)", "'scaled'", true)]
+    [InlineData("IFCMEASUREWITHUNIT(\\N\\IFCLENGTHMEASURE(2.),#9001)", "'scaled'", true)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.\\N\\5),#9001)", "'scaled'", false)]
     public void Save_UsesAConversionFactorOnlyFromWellFormedRecords(string measure, string name, bool kept)
     {
         const string nominal = "IFCLENGTHMEASURE(3.5)";
@@ -414,6 +422,38 @@ public class PropertyTypeRoundTripTests
             if (kept) Assert.Equal(7, ReadLengthInMetres(source.ToStepString()), 12);
             else Assert.Equal("IFCTEXT('3.5')", SavedNominal(source));
         }
+    }
+
+    // Print control directives between the tokens of a complex number or a binary contribute nothing, so the value keeps its type
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCCOMPLEXNUMBER((\\F\\1.\\N\\,\\F\\2.\\N\\))", "IFCCOMPLEXNUMBER((1.,2.))")]
+    [InlineData(IfcSchema.Ifc4, "IFCCOMPLEXNUMBER((\\F\\1.\\N\\,\\F\\2.\\N\\))", "IFCCOMPLEXNUMBER((1.,2.))")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"0F\\N\\F\")", "IFCBINARY(\"0FF\")")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"\\N\\0\\F\\FF\")", "IFCBINARY(\"0FF\")")]
+    public void Save_KeepsTheTypeOfAValueWithPrintControlsBetweenItsTokens(IfcSchema schema, string nominal, string saved)
+    {
+        var model = Opened(nominal, schema);
+        Assert.Contains($",$,{saved},$);", model.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // An omitted or non-unit member of the project's unit assignment leaves no default, with or without print controls
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "$")]
+    [InlineData(IfcSchema.Ifc4, "$")]
+    [InlineData(IfcSchema.Ifc2x3, "#9998")]
+    [InlineData(IfcSchema.Ifc4, "#9998")]
+    public void Save_FallsBackToTextWhenAProjectUnitAssignmentHasANonUnitMember(IfcSchema schema, string member)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        var source = Opened(nominal, schema, edit: step =>
+        {
+            using var reader = new StringReader(step);
+            string units = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT")).RawArgs;
+            var replaced = step.Replace($"IFCUNITASSIGNMENT({units})", $"IFCUNITASSIGNMENT({units[..^1]},\\N\\{member}))", StringComparison.Ordinal);
+            return replaced.Insert(replaced.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9998=IFCCARTESIANPOINT((0.,0.,0.));\n");
+        });
+        Assert.Equal("IFCTEXT('3.5')", SavedNominal(source));
     }
 
     // IfcMeasureWithUnit takes any IfcValue, so a degree may give its factor as a ratio; a rounded degree factor is read

@@ -152,6 +152,37 @@ public class IfcModelTests
         Assert.NotEqual(id1, id3);
     }
 
+    [Theory]
+    [InlineData("\U0001F600", @"\X4\0001F600\X0\")]
+    [InlineData("a\U0001D11E\u00DFb", @"a\X4\0001D11E\X0\\X\DFb")]
+    [InlineData("\u0416\U0001F600\U0001F638\u0416", @"\X2\0416\X0\\X4\0001F6000001F638\X0\\X2\0416\X0\")]
+    public void StepWriter_EscapesCharactersOutsideTheBasicPlaneAsX4(string text, string expected)
+    {
+        // \X2\ holds 16-bit characters: IfcOpenShell dropped an emoji written there as a surrogate pair
+        string escaped = StepWriter.Escape(text);
+        Assert.Equal(expected, escaped);
+        Assert.Equal(text, StepWriter.Unescape(escaped));
+    }
+
+    [Fact]
+    public void StepWriter_ReplacesIsolatedSurrogatesWithReplacementCharacter()
+    {
+        // Built here rather than in InlineData: test-data serialization mangles lone surrogates.
+        string high = ((char)0xD83D).ToString();
+        string low = ((char)0xDE00).ToString();
+
+        Assert.Equal(@"a\X2\FFFD\X0\", StepWriter.Escape("a" + high));
+        Assert.Equal(@"a\X2\FFFD\X0\", StepWriter.Escape("a" + low));
+        Assert.Equal(@"\X2\FFFD\X0\b", StepWriter.Escape(high + "b"));
+        Assert.Equal(@"a\X4\0001F600\X0\\X2\FFFD\X0\b", StepWriter.Escape("a" + char.ConvertFromUtf32(0x1F600) + low + "b"));
+    }
+
+    [Fact]
+    public void StepWriter_ReadsLegacyX2SurrogatePairs()
+    {
+        Assert.Equal("\U0001F600", StepWriter.Unescape(@"\X2\D83DDE00\X0\"));
+    }
+
     [Fact]
     public void StepWriter_EscapesUnicodeCyrillicCorrectly()
     {

@@ -133,6 +133,12 @@ also supports polygonal profiles with voids, sharp rectangular hollow profiles, 
 outer and inner walls are connected to the corresponding scaled edges. Circular hollow profiles use at least
 64 segments, as for ordinary hollow circle extrusions.
 
+`IfcRevolvedAreaSolidTapered` (IFC4 and later) supports partial positive turns with rectangular AREA
+profiles that share the same orientation and remain strictly on one side of a coplanar rotation axis.
+The matching corners are interpolated in cylindrical coordinates over 24 angular intervals, capped,
+and placed in the model; the writable IFC4 round trip saves the mesh, not the original parametric solid.
+Other profile types, axis-touching profiles and full turns are diagnosed rather than approximated.
+
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not
 unselected alternatives or individual faces within a usable mesh. Extraction and merge retain the warnings as

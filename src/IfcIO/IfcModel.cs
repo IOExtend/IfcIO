@@ -3040,7 +3040,7 @@ public sealed partial class IfcModel
         return w.Add("IFCDIRECTION", StepWriter.List(Real(direction.X), Real(direction.Y), Real(direction.Z)));
     }
 
-    private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
+    internal static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
 
     private static bool CanWriteClipping(IfcBooleanResult result) =>
@@ -3560,6 +3560,7 @@ public sealed partial class IfcModel
                 unevaluated = true;
                 ctx.BooleanWarnings.Add(warning);
             });
+            boolRes.EvaluatedOnImport = !unevaluated && !incomplete && boolRes.HasRequiredOperands();
             // Only the evaluated local mesh can prove an end seam was removed.
             // A bounding-box separation is conservative, including the side faces
             // incident on the two original caps. Do not serialize an unsafe operand.

@@ -241,6 +241,7 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Their parametric bodies (extrusions,
     /// revolutions and Boolean results) are converted as triangulated meshes, as when a file in a length unit that IfcIO
     /// cannot keep is opened; curved extrusions and revolutions are triangulated with 64 segments around a full turn.
+    /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -409,9 +410,16 @@ public static class IfcPatch
     // are in square and cubic metres whatever the length unit
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
     {
+        if (source.HasUnwritableBooleanBody && source.BooleanResult is null)
+            throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
+
+        // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
+        var revolution = source.RevolvedSolid;
+        var body = source.Solid?.ToMesh(64)
+            ?? (revolution is not null && IfcModel.CanWriteRevolution(revolution) ? revolution.ToMesh(64, 64) : null)
+            ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
+            ?? source.Mesh ?? revolution?.ToMesh(64, 64);
         var clone = CloneElement(source, newId, globalIds, replacements);
-        // Curved profiles and revolutions are triangulated finer than for display, so that areas and volumes stay close
-        var body = source.Mesh ?? source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64);
         if (body is not null)
         {
             clone.Mesh = IfcMesh.Create(newId, body.Name, body.Vertices.Select(v => v * scale).ToList(), new List<int>(body.Indices));
@@ -422,6 +430,21 @@ public static class IfcPatch
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;
         return clone;
+    }
+
+    private static IfcMesh GetBooleanMeshForConversion(IfcElement source, IfcBooleanResult boolean)
+    {
+        InvalidDataException CannotConvert() =>
+            new($"Element '{source.Name}' has a Boolean body that cannot be converted because the operation could not be evaluated.");
+
+        if (boolean.EvaluatedOnImport == false || !boolean.HasRequiredOperands())
+            throw CannotConvert();
+        if (boolean.EvaluatedOnImport == true && source.Mesh is { } evaluated)
+            return evaluated;
+
+        bool unevaluated = false;
+        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true);
+        return unevaluated ? throw CannotConvert() : mesh;
     }
 
     /// <summary>

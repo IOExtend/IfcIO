@@ -339,24 +339,86 @@ public class PatchTests
         Assert.Equal(unit == IfcLengthUnit.Millimetre, copy.Solid is not null);
     }
 
-    // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
-    [Fact]
-    public void Merge_KeepsTheVolumeOfAConvertedCylinder()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.0005)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 0.0005)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    public void Merge_DoesNotExportAnUncutBooleanOperand(IfcSchema schema, double slotWidth)
     {
-        var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
-        var second = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        var first = IfcModel.Create("Millimetres", schema);
+        var second = IfcModel.Create("Metres", schema);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.Storeys[0].Elements.Add(new IfcElement
+        {
+            Id = 1,
+            Name = "Slotted box",
+            IfcType = "IfcBuildingElementProxy",
+            BooleanResult = new IfcBooleanResult
+            {
+                FirstSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(10_000, 2), 2),
+                SecondSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(slotWidth, 4), 4)
+                {
+                    Position = new IfcVector3(0, 0, -1),
+                },
+            },
+        });
+        second = Reopen(second);
+        var box = Assert.Single(second.AllElements);
+        Assert.NotNull(box.BooleanResult);
+        Assert.NotNull(box.Mesh);
+
+        if (slotWidth < 1)
+        {
+            Assert.Contains("not evaluated", Assert.Single(second.BooleanImportWarnings), StringComparison.Ordinal);
+            var failure = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([first, second]));
+            Assert.Contains("Slotted box", failure.Message, StringComparison.Ordinal);
+            Assert.Contains("Boolean", failure.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(second.BooleanImportWarnings);
+            var merged = Reopen(IfcPatch.Merge([first, second]));
+            var mesh = Assert.Single(merged.AllElements).GetEffectiveMesh()!;
+            Assert.Equal((10_000 - slotWidth) * 4, Math.Abs(SignedVolume(mesh)) / 1e9, 6);
+            Assert.Equal(-500, mesh.Vertices.Where(v => v.X < 0).Max(v => v.X), 6);
+            Assert.Equal(500, mesh.Vertices.Where(v => v.X > 0).Min(v => v.X), 6);
+        }
+    }
+
+    // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_KeepsTheVolumeOfAConvertedCylinder(IfcSchema schema, bool editDepth)
+    {
+        var first = IfcModel.Create("Millimetres", schema);
+        var second = IfcModel.Create("Metres", schema);
         second.LengthUnit = IfcLengthUnit.Metre;
         second.AddExtrudedCircle("Cylinder", 0.5, 2);
+        second = Reopen(second);
+        var cylinder = Assert.Single(second.AllElements);
+        Assert.NotNull(cylinder.Mesh);
+        Assert.NotNull(cylinder.Solid);
+        if (editDepth) cylinder.Solid.Depth = 3;
 
-        var merged = IfcPatch.Merge([first, second]);
+        var merged = Reopen(IfcPatch.Merge([first, second]));
         var mesh = Assert.Single(merged.AllElements, e => e.Name == "Cylinder").GetEffectiveMesh()!;
+        Assert.Equal(cylinder.Solid.Depth * 1000, mesh.BoundingBox.Max.Z - mesh.BoundingBox.Min.Z, 6);
+        double exact = Math.PI * 500 * 500 * cylinder.Solid.Depth * 1000;
+        Assert.InRange(Math.Abs(SignedVolume(mesh)) / exact, 0.998, 1.0);
+    }
+
+    private static double SignedVolume(IfcMesh mesh)
+    {
         double volume = 0;
         for (int i = 0; i < mesh.Indices.Count; i += 3)
         {
             var (a, b, c) = (mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]);
             volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
         }
-        double exact = Math.PI * 500 * 500 * 2000;
-        Assert.InRange(Math.Abs(volume) / exact, 0.998, 1.0);
+        return volume;
     }
 }

@@ -141,6 +141,7 @@ Other profile types, axis-touching profiles and full turns are diagnosed rather 
 If placement collapses the gap between a taper's caps, a Boolean may still be imported when
 its evaluated result is empty or provably separated from both original end wedges. The IFC4
 writer retains the evaluated mesh, not an operand whose caps would overlap after placement.
+Every nonempty recovered result must retain its transformed volume after placement.
 Roundoff-scale collinear Boolean triangles may be retriangulated without changing vertices,
 provided the repaired result remains closed and retains its volume.
 

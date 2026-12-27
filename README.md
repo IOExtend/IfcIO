@@ -174,6 +174,8 @@ its milestone flag is kept rather than inferred from its dates. Saving rejects i
 a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
+The IFC2x3 time control also retains actual and remaining duration, floats, critical status, and status time
+for re-export.
 On import, schedule time measures in an unconvertible project unit are omitted and reported in
 `ScheduleImportWarnings`, not interpreted as seconds. IFC2x3 time-only schedule dates are saved without
 inventing a calendar day; they are not exposed as dated values for scheduling calculations.

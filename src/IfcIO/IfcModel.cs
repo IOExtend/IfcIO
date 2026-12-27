@@ -1138,12 +1138,16 @@ public sealed partial class IfcModel
         int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time, TimeSpan? duration)
         {
             string Date(DateTime? value, int index) => dates.ScheduleRef(value, time.Ifc2x3LocalDates, index);
+            static string Measure(double? seconds) => seconds is double value ? StepWriter.RealRoundTrip(value) : "$";
+            var status = time.Ifc2x3Status;
+            string critical = status?.IsCritical is bool flag ? (flag ? ".T." : ".F.") : "$";
             string completion = time.Completion is > 0 and var ratio && double.IsFinite(ratio) ? StepWriter.RealRoundTrip(ratio) : "$";
             return w.Add("IFCSCHEDULETIMECONTROL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(time.Name)},$,$," +
                 $"{Date(time.ActualStartDate, 5)},{Date(time.EarlyStartDate, 6)},{Date(time.LateStartDate, 7)},{Date(time.PlannedStartDate, 8)}," +
                 $"{Date(time.ActualFinishDate, 9)},{Date(time.EarlyFinishDate, 10)},{Date(time.LateFinishDate, 11)},{Date(time.PlannedFinishDate, 12)}," +
-                $"{Seconds(duration)},$,$,$,$,$,$,$,$,{completion}");
+                $"{Seconds(duration)},{Measure(status?.ActualDuration)},{Measure(status?.RemainingTime)},{Measure(status?.FreeFloat)},{Measure(status?.TotalFloat)}," +
+                $"{critical},{dates.SelectRef(status?.StatusTime)},{Measure(status?.StartFloat)},{Measure(status?.FinishFloat)},{completion}");
         }
         foreach (var ws in WorkSchedules)
         {

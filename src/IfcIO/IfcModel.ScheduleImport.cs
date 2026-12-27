@@ -8,6 +8,8 @@ namespace IfcIO;
 
 // An IFC2X3 date select, including its original precision and time-zone attributes.
 internal sealed record Ifc2x3DateSelect(string Type, string[] Arguments, Ifc2x3DateSelect? Date = null, Ifc2x3DateSelect? TimeOrZone = null);
+internal sealed record Ifc2x3TaskStatus(double? ActualDuration, double? RemainingTime, double? FreeFloat, double? TotalFloat,
+    bool? IsCritical, Ifc2x3DateSelect? StatusTime, double? StartFloat, double? FinishFloat);
 
 public sealed partial class IfcModel
 {
@@ -18,7 +20,7 @@ public sealed partial class IfcModel
         // Only a missing project time unit defaults to seconds.
         double? secondsPerTimeUnit = ParseProjectUnitFactor(step, unitAssignment, ".TIMEUNIT.", out var timeUnit);
         // A time the model cannot hold is not read, and the entity that gives it is named
-        TimeSpan? Ifc2x3Time(StepEntity owner, double? value)
+        double? Ifc2x3Seconds(StepEntity owner, double? value)
         {
             if (value is not double v) return null;
             if (timeUnit is not null && secondsPerTimeUnit is null)
@@ -29,14 +31,23 @@ public sealed partial class IfcModel
                 return null;
             }
             double seconds = v * (secondsPerTimeUnit ?? 1.0);
+            if (double.IsFinite(seconds) && (seconds != 0 || v == 0)) return seconds;
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{owner.Type} #{owner.Id}: a time of {v} is out of range and not imported."));
+            return null;
+        }
+
+        TimeSpan? Ifc2x3Time(StepEntity owner, double? value)
+        {
+            if (Ifc2x3Seconds(owner, value) is not double seconds) return null;
             // To the tick, up to the longest time span, which its seconds written back give
-            if (double.IsFinite(seconds) && Math.Abs(seconds) <= TimeSpan.MaxValue.TotalSeconds)
+            if (Math.Abs(seconds) <= TimeSpan.MaxValue.TotalSeconds)
             {
                 double ticks = Math.Round(seconds * TimeSpan.TicksPerSecond);
                 return ticks >= long.MaxValue ? TimeSpan.MaxValue : ticks <= long.MinValue ? TimeSpan.MinValue : TimeSpan.FromTicks((long)ticks);
             }
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{owner.Type} #{owner.Id}: a time of {v} is out of range and not imported."));
+                $"{owner.Type} #{owner.Id}: a time of {value} is out of range and not imported."));
             return null;
         }
 
@@ -145,7 +156,7 @@ public sealed partial class IfcModel
                     continue;
                 }
                 timeOf.Add(taskId, time.Id);
-                task.Time = ReadScheduleTimeControl(step, time, value => Ifc2x3Time(time, value));
+                task.Time = ReadScheduleTimeControl(step, time, value => Ifc2x3Time(time, value), value => Ifc2x3Seconds(time, value), warnings);
             }
         }
 
@@ -344,7 +355,8 @@ public sealed partial class IfcModel
         }
     }
 
-    private static IfcTaskTime ReadScheduleTimeControl(StepFile step, StepEntity entity, Func<double?, TimeSpan?> time)
+    private static IfcTaskTime ReadScheduleTimeControl(StepFile step, StepEntity entity, Func<double?, TimeSpan?> time,
+        Func<double?, double?> seconds, List<string> warnings)
     {
         var result = new IfcTaskTime(ReadScheduleDate(step, entity, 8), ReadScheduleDate(step, entity, 12), entity.GetReal(22))
         {
@@ -362,6 +374,15 @@ public sealed partial class IfcModel
         {
             result.Duration = time(duration);
             result.Ifc2x3DurationNotImported = result.Duration is null;
+        }
+        if (entity.Arguments.Skip(14).Take(8).Any(arg => arg != "$"))
+        {
+            var statusTime = ReadIfc2x3DateSelect(step, entity.GetRef(19));
+            if (statusTime is null && entity.GetRaw(19) is not null)
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{entity.Type} #{entity.Id}: its StatusTime could not be retained."));
+            result.Ifc2x3Status = new(seconds(entity.GetReal(14)), seconds(entity.GetReal(15)), seconds(entity.GetReal(16)),
+                seconds(entity.GetReal(17)), entity.GetBool(18), statusTime, seconds(entity.GetReal(20)), seconds(entity.GetReal(21)));
         }
         return result;
     }

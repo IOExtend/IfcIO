@@ -1657,4 +1657,40 @@ public class Ifc2x3ScheduleAndCostWriterTests
         foreach (var schedule in model.CostSchedules) schedule.UpdateDate = BuildStart;
         Assert.All(Open(model.ToStepString()).CostSchedules, schedule => Assert.Equal(BuildStart, schedule.UpdateDate));
     }
+
+    [Fact]
+    public void SaveAndOpen_KeepIfc2x3TaskStatusAndConvertAdditionalTimeMeasuresToSeconds()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCCONVERSIONBASEDUNIT(#4,.TIMEUNIT.,'minute',#5);
+            #4=IFCDIMENSIONALEXPONENTS(0,0,1,0,0,0,0);
+            #5=IFCMEASUREWITHUNIT(IFCTIMEMEASURE(60.),#6);
+            #6=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);
+            #7=IFCCALENDARDATE(2,4,2050);
+            #8=IFCLOCALTIME(9,30,0.,$,$);
+            #9=IFCDATEANDTIME(#7,#8);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Work',$,$,'W',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'B',$,$,.F.,$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,$,$,$,$,$,60.,60.,30.,0.,120.,.F.,#9,-5.,10.,0.5);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Empty(model.ScheduleImportWarnings);
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var time = Assert.Single(step.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL");
+            var unit = Assert.Single(step.Entities.Values, e => e.Type == "IFCSIUNIT" && e.GetRaw(1) == ".TIMEUNIT.");
+            Assert.Equal(".SECOND.", unit.GetRaw(3));
+            Assert.Equal([3600d, 3600d, 1800d, 0d, 7200d], Enumerable.Range(13, 5).Select(time.GetReal));
+            Assert.False(time.GetBool(18));
+            var status = Assert.IsType<StepEntity>(step.Find(time.GetRef(19)));
+            Assert.Equal("IFCDATEANDTIME", status.Type);
+            Assert.Equal(["2", "4", "2050"], step.Find(status.GetRef(0))!.Arguments);
+            Assert.Equal(["9", "30", "0.", "$", "$"], step.Find(status.GetRef(1))!.Arguments);
+            Assert.Equal((-300d, 600d, 0.5), (time.GetReal(20), time.GetReal(21), time.GetReal(22)));
+            model = Open(saved);
+        }
+    }
 }

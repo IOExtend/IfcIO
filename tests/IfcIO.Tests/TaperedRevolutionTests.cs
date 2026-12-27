@@ -917,6 +917,65 @@ public sealed class TaperedRevolutionTests
         Assert.True(corner[2] > corner[1]);
     }
 
+    [Theory]
+    [InlineData(500, 0)]
+    [InlineData(1000, 0)]
+    [InlineData(1000, 2e-15)]
+    public void Open_TaperUnionPreservesFinelyDividedShells(int strips, double gap)
+    {
+        var body = new StepBody();
+        int taper = ConstantHeightTaper(body);
+        var vertices = new List<IfcVector3>();
+        var faces = new List<string>();
+        void AddBox(double y0, double y1)
+        {
+            int start = vertices.Count + 1;
+            for (int i = 0; i <= strips; i++)
+            {
+                double x = -24.0 + 16.0 * i / strips;
+                vertices.AddRange([new(x, y0, 0), new(x, y1, 0), new(x, y1, 0.5), new(x, y0, 0.5)]);
+            }
+            void Triangle(int a, int b, int c) => faces.Add($"({a},{b},{c})");
+            Triangle(start, start + 2, start + 1);
+            Triangle(start, start + 3, start + 2);
+            for (int i = 0; i < strips; i++)
+                for (int k = 0; k < 4; k++)
+                {
+                    int a = start + 4 * i + k, b = start + 4 * i + (k + 1) % 4;
+                    Triangle(a, b, b + 4); Triangle(a, b + 4, a + 4);
+                }
+            int end = start + 4 * strips;
+            Triangle(end, end + 1, end + 2);
+            Triangle(end, end + 2, end + 3);
+        }
+        AddBox(-0.5, 0);
+        AddBox(gap, 0.5 + gap);
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({string.Join(",", vertices.Select(p =>
+            $"({StepBody.Real(p.X)},{StepBody.Real(p.Y)},{StepBody.Real(p.Z)})"))}))");
+        int boxes = body.Add($"IFCTRIANGULATEDFACESET(#{coordinates},$,.T.,({string.Join(",", faces)}),$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{taper},#{boxes})");
+        // For the nonzero-gap control translate X and Z only, so the tiny
+        // original Y separation is representable after placement.
+        var origin = new IfcVector3(120.5, gap == 0 ? 85.25 : 0, 3.1);
+        var model = OpenPlaced("IFC4", body, "CSG", body.Axis(origin, IfcVector3.UnitZ), union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(196 + 2 * (strips * 8 + 4), mesh.TriangleCount);
+        AssertClosed(mesh);
+        AssertNondegenerate(mesh);
+        Assert.InRange(RelativeVolume(mesh), 26.8360, 26.8362);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = IfcModel.Open(new StringReader(output.ToString()));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        var result = Assert.IsType<IfcMesh>(Mesh(reopened));
+        Assert.Equal(mesh.TriangleCount, result.TriangleCount);
+        Assert.Equal(RelativeVolume(mesh), RelativeVolume(result), 7);
+        AssertClosed(result);
+        AssertNondegenerate(result);
+    }
+
     private static double RelativeVolume(IfcMesh mesh)
     {
         var origin = mesh.Vertices[0];

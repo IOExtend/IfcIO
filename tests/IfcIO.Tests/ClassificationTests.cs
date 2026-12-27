@@ -442,6 +442,41 @@ public class ClassificationTests
         Assert.Equal(["EF_25_10", "Pr_20_93"], again.Classifications.Select(c => c.Identification).Order());
     }
 
+    // Types that share a GlobalId are written as one entity only when they agree, classifications and material included
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 2)]
+    [InlineData(false, true, 2)]
+    public void Save_WritesTypesThatShareAGlobalIdOnceOnlyWhenTheirClassificationAndMaterialAgree(
+        bool otherClassification, bool otherMaterial, int written)
+    {
+        var model = IfcModel.Create("Shared types", IfcSchema.Ifc4);
+        var walls = new IfcClassificationReference { Identification = "EF_25_10", Classification = new IfcClassification { Name = "Uniclass" } };
+        var brick = new IfcMaterial { Name = "Brick" };
+        IfcTypeProduct Type(bool other, bool otherMat)
+        {
+            var type = new IfcTypeProduct { Name = "Solid 200", IfcType = "IFCWALLTYPE", GlobalId = "2O2Fr$t4X7Zf8NOew3FLOH",
+                Material = otherMat ? new IfcMaterial { Name = "Stone" } : brick };
+            if (!other) type.Classifications.Add(walls);
+            model.TypeProducts.Add(type);
+            model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL").TypeProduct = type;
+            return type;
+        }
+        Type(false, false);
+        Type(otherClassification, otherMaterial);
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var types = step.OfType("IFCWALLTYPE").ToList();
+        Assert.Equal(written, types.Count);
+        foreach (var type in types)
+        {
+            Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(type.Id));
+            Assert.True(step.OfType("IFCRELASSOCIATESCLASSIFICATION").Count(r => r.GetRefList(4).Contains(type.Id)) <= 1);
+        }
+        int classified = types.Count(t => step.OfType("IFCRELASSOCIATESCLASSIFICATION").Any(r => r.GetRefList(4).Contains(t.Id)));
+        Assert.Equal(otherClassification ? 1 : written, classified);
+    }
+
     [Fact]
     public void Open_ReadsTheClassificationOfAnElementType()
     {

@@ -798,7 +798,7 @@ public class TypeProductRoundTripTests
     [InlineData(true, false, "")]
     [InlineData(true, true, " \\N\\ ")]
     [InlineData(false, true, "")]
-    public void Save_ReportsOmittedTypeMaterialButKeepsOccurrenceMaterial(bool typeMaterial, bool occurrenceMaterial, string separator)
+    public void Save_KeepsTheTypeMaterialAndTheOccurrenceMaterial(bool typeMaterial, bool occurrenceMaterial, string separator)
     {
         string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Masonry type',$,$,$,$,$,$,.SOLIDWALL.);",
             $"""
@@ -812,21 +812,12 @@ public class TypeProductRoundTripTests
         var wall = Assert.Single(step.OfType("IFCWALL"));
         var type = Assert.Single(step.OfType("IFCWALLTYPE"));
         Assert.Equal(type.Id, Assert.Single(step.OfType("IFCRELDEFINESBYTYPE")).GetRef(5));
-        if (typeMaterial)
-        {
-            var warning = Assert.Single(model.TypeProductWriteWarnings);
-            Assert.Contains("Masonry type", warning, StringComparison.Ordinal);
-            Assert.Contains("material association", warning, StringComparison.Ordinal);
-        }
-        else Assert.Empty(model.TypeProductWriteWarnings);
+        Assert.Empty(model.TypeProductWriteWarnings);
 
-        if (occurrenceMaterial)
-        {
-            var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
-            Assert.Equal(wall.Id, Assert.Single(relation.GetRefList(4)));
-            Assert.Equal("Stone", step.Find(relation.GetRef(5))!.GetString(0));
-        }
-        else Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+        string? Material(int id) => step.OfType("IFCRELASSOCIATESMATERIAL").SingleOrDefault(r => r.GetRefList(4).Contains(id)) is { } relation
+            ? step.Find(relation.GetRef(5))!.GetString(0) : null;
+        Assert.Equal(typeMaterial ? "Brick" : null, Material(type.Id));
+        Assert.Equal(occurrenceMaterial ? "Stone" : null, Material(wall.Id));
     }
 
     [Fact]

@@ -40,8 +40,9 @@ compatible nominal datatypes are retained with unit conversion where supported; 
 No empty property set is written. IFC4 requires unique names among a type's property sets: same-named sets with matching descriptions and
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
-Material and classification associations on a type are not exported, and their omission is reported;
-supported occurrence associations are handled separately.
+A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
+or material profile set; an association with any other material definition is not exported, and its omission is
+reported. Types that share a `GlobalId` are written as one entity only when these agree too.
 
 IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
 even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and

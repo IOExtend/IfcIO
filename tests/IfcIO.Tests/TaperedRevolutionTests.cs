@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
 
@@ -67,6 +68,35 @@ public sealed class TaperedRevolutionTests
             Assert.Equal(mesh.TriangleCount, reopened.TriangleCount);
             Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
             AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max, 1e-7);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void Open_DegreeTaperMatchesRadianControl(string schema)
+    {
+        var radianBody = new StepBody();
+        var degreeBody = new StepBody();
+        var radian = Open(schema, radianBody, "AdvancedSweptSolid", Taper(radianBody));
+        var degrees = OpenWithDegreeUnit(schema, degreeBody, "AdvancedSweptSolid", Taper(degreeBody, angle: 90));
+        Assert.Equal(IfcPlaneAngleUnit.Degree, degrees.AngleUnit);
+        Assert.Empty(degrees.SkippedRepresentationItems);
+        var expected = Mesh(radian);
+        var actual = Mesh(degrees);
+        Assert.NotNull(expected);
+        Assert.NotNull(actual);
+        AssertClosed(actual);
+        Assert.Equal(expected.Indices, actual.Indices);
+        Assert.Equal(expected.Vertices.Count, actual.Vertices.Count);
+        Assert.All(expected.Vertices.Zip(actual.Vertices), pair => Assert.True((pair.First - pair.Second).Length < 1e-9));
+        Assert.Equal(SignedVolume(expected), SignedVolume(actual), 9);
+        if (schema == "IFC4")
+        {
+            var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(degrees))));
+            Assert.NotNull(reopened);
+            Assert.Equal(SignedVolume(actual), SignedVolume(reopened), 7);
+            AssertBox(reopened, actual.BoundingBox.Min, actual.BoundingBox.Max, 1e-7);
         }
     }
 
@@ -1383,6 +1413,56 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(agreement ? 196 : 0, Mesh(model)?.TriangleCount ?? 0);
         string saved = SaveText(model);
         Assert.NotNull(IfcModel.Open(new StringReader(saved)));
+    }
+
+    [Theory]
+    [InlineData("DIFFERENCE", true)]
+    [InlineData("INTERSECTION", true)]
+    [InlineData("DIFFERENCE", false)]
+    [InlineData("INTERSECTION", false)]
+    public void Open_BoundedClipOfEmptyTaperDoesNotDiscardDisjointUnion(string operation, bool tessellation)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, new IfcVector3(0, 0, 0), IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.{operation}.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        AssertBox(mesh, new IfcVector3(9.75, -0.25, 0), new IfcVector3(10.25, 0.25, 0.5));
+        model.UseTessellationInIfc4 = tessellation;
+        var reopened = IfcModel.Open(new StringReader(SaveText(model)));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var reopenedMesh = Mesh(reopened);
+        Assert.NotNull(reopenedMesh);
+        Assert.Equal(0.125, SignedVolume(reopenedMesh), 9);
+        AssertBox(reopenedMesh, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    [Fact]
+    public void BoundedClipOfMissingNestedOperandStillReportsUnevaluated()
+    {
+        var incomplete = new IfcBooleanResult { Operator = IfcBooleanOperator.Difference,
+            FirstMesh = IfcMesh.Create(0, "Empty", [], []) };
+        var clip = new IfcBooleanResult
+        {
+            FirstBoolean = incomplete,
+            SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(new IfcHalfSpaceSolid(),
+                IfcTransform.Identity, [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)]),
+        };
+        var warnings = new List<string>();
+        Assert.False(incomplete.HasRequiredOperands());
+        Assert.Empty(clip.ToMesh("Incomplete", null, warnings.Add).Indices);
+        Assert.Contains("polygonal bounded half-space", Assert.Single(warnings), StringComparison.Ordinal);
     }
 
     [Fact]

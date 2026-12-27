@@ -1,5 +1,7 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -89,5 +91,57 @@ public sealed class MepPortTests
 
         Assert.Equal(portB, portA.ConnectedPort);
         Assert.Equal(portA, portB.ConnectedPort);
+    }
+
+    // A port's placement is absolute, as its position is in world coordinates, and gives a reference direction with
+    // its axis, as IfcAxis2Placement3D requires
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0, 0, 1)]
+    [InlineData(IfcSchema.Ifc4, 0, 0, -1)]
+    [InlineData(IfcSchema.Ifc4, 1, 0, 0)]
+    [InlineData(IfcSchema.Ifc2x3, -1, 0, 0)]
+    [InlineData(IfcSchema.Ifc4, 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, 0.6, 0, 0.8)]
+    public void SaveAndOpen_WritesAPortPlacementThatTheSchemaAccepts(IfcSchema schema, double x, double y, double z)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var storey = model.AddStorey("Level 2", 3000);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, new IfcVector3(500, 400, 0), storey: storey);
+        var position = new IfcVector3(500, 400, 5000);
+        var direction = new IfcVector3(x, y, z);
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, position, direction);
+
+        string saved = model.ToStepString();
+        using (var reader = new StringReader(saved))
+        {
+            var step = StepReader.Read(reader);
+            var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+            var placement = step.Find(port.GetRef(5))!;
+            Assert.Equal("IFCLOCALPLACEMENT", placement.Type);
+            Assert.Null(placement.GetRaw(0));
+            var frame = step.Find(placement.GetRef(1))!;
+            Assert.Equal("IFCAXIS2PLACEMENT3D", frame.Type);
+            var axis = Direction(step, frame.GetRef(1));
+            var reference = Direction(step, frame.GetRef(2));
+            Assert.Equal(direction, axis);
+            Assert.Equal(0, IfcVector3.Dot(axis, reference), 12);
+            Assert.Equal(1, reference.Length, 12);
+        }
+
+        using var reopened = new StringReader(saved);
+        var loaded = Assert.Single(Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct").Ports);
+        Assert.Equal(position, loaded.Position);
+        Assert.Equal(direction.X, loaded.Direction.X, 12);
+        Assert.Equal(direction.Y, loaded.Direction.Y, 12);
+        Assert.Equal(direction.Z, loaded.Direction.Z, 12);
+    }
+
+    private static IfcVector3 Direction(StepFile step, int? id)
+    {
+        var entity = step.Find(id);
+        Assert.NotNull(entity);
+        Assert.Equal("IFCDIRECTION", entity.Type);
+        var ratios = entity.GetRaw(0)!.Trim('(', ')').Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        return new IfcVector3(ratios[0], ratios[1], ratios[2]);
     }
 }

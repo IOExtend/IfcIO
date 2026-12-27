@@ -1435,9 +1435,16 @@ public sealed partial class IfcModel
                 foreach (var port in elem.Ports)
                 {
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
-                    int dirId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(port.Direction.X), StepWriter.Real(port.Direction.Y), StepWriter.Real(port.Direction.Z)));
-                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{StepWriter.Ref(dirId)},$");
-                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(worldPlacement3dId)},{StepWriter.Ref(pl3dId)}");
+                    // A port's position and direction are in world coordinates, so its placement is absolute. An axis needs a
+                    // reference direction beside it (IfcAxis2Placement3D): the one a reader derives when it is omitted
+                    string axis = "$", refDirection = "$";
+                    if (port.Direction != IfcVector3.Zero)
+                    {
+                        axis = StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(port.Direction.X), StepWriter.Real(port.Direction.Y), StepWriter.Real(port.Direction.Z))));
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(port.Direction.Normalized(), null)));
+                    }
+                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
+                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(pl3dId)}");
 
                     string flowDir = port.FlowDirection switch
                     {

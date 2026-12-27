@@ -2738,29 +2738,9 @@ public sealed partial class IfcModel
         if (At(1, "S\\") && start + 3 < raw.Length && raw[start + 3] is >= ' ' and <= '~') return 4;
         if (At(1, "P") && start + 3 < raw.Length && raw[start + 2] is >= 'A' and <= 'I' && raw[start + 3] == '\\') return 4;
         if (At(1, "X\\") && Hex(3, 2) is not null) return 5;
-        if (At(1, "X2\\"))
-        {
-            int index = 4;
-            bool highPending = false;
-            while (Hex(index, 4) is long unit)
-            {
-                bool high = unit is >= 0xD800 and <= 0xDBFF, low = unit is >= 0xDC00 and <= 0xDFFF;
-                if (highPending != low) return 0;
-                highPending = high;
-                index += 4;
-            }
-            return index > 4 && !highPending && At(index, "\\X0\\") ? index + 4 : 0;
-        }
-        if (At(1, "X4\\"))
-        {
-            int index = 4;
-            while (Hex(index, 8) is long scalar)
-            {
-                if (scalar is > 0x10FFFF or (>= 0xD800 and <= 0xDFFF)) return 0;
-                index += 8;
-            }
-            return index > 4 && At(index, "\\X0\\") ? index + 4 : 0;
-        }
+        if ((At(1, "X2\\") || At(1, "X4\\")) &&
+            StepWriter.ReadExtended(raw.AsSpan(start), requireValidScalars: true, output: null, out int length))
+            return length;
         return 0;
     }
 

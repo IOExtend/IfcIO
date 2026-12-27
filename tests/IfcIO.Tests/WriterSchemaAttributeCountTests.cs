@@ -339,6 +339,13 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'Lab' \N\", "Lab")]
     [InlineData(@"'Lab'\F\ ", "Lab")]
     [InlineData(@"'\X2\00E9\X0\'", "\u00E9")]
+    [InlineData(@"'\X2\00E9\N\0062\X0\'", "\u00E9b")]
+    [InlineData(@"'\X2\D83D\F\DE00\X0\'", "\U0001F600")]
+    [InlineData(@"'\X4\0001\N\F600\F\00000062\X0\'", "\U0001F600b")]
+    [InlineData(@"'\X2\00E9\N\00ZZ\X0\'", null)]
+    [InlineData(@"'\X2\00E9\F\062\X0\'", null)]
+    [InlineData(@"'\X2\\N\\X0\'", null)]
+    [InlineData(@"'\X4\0001F600\N\000D800\X0\'", null)]
     [InlineData(@"'\X2\FFFD\X0\'", "\uFFFD")] // a genuine replacement character
     [InlineData(@"'\X2\D83DDE00\X0\'", "\U0001F600")] // a surrogate pair, as earlier writers gave it
     [InlineData(@"'\X4\0001F600\X0\'", "\U0001F600")]

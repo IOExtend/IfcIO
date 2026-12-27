@@ -255,23 +255,19 @@ public sealed class StepWriter
                 }
                 else if (suffix.Length >= 4 && suffix[1] == 'X' && suffix[2] is '2' or '4' && suffix[3] == '\\')
                 {
-                    int end = suffix[4..].IndexOf('\\');
-                    if (end >= 0 && suffix[(end + 4)..].StartsWith("\\X0\\", StringComparison.Ordinal))
-                    {
-                        int length = end + 8;
-                        int checkpoint = sb.Length;
-                        if (!AppendExtended(suffix.Slice(4, end), suffix[2] == '2' ? 4 : 8, sb))
-                        {
-                            if (requireValidEscapes) return null;
-                            sb.Length = checkpoint;
-                            sb.Append(suffix[..length]);
-                        }
+                    int checkpoint = sb.Length;
+                    if (ReadExtended(suffix, requireValidEscapes, sb, out int length))
                         i += length - 1;
-                    }
                     else
                     {
                         if (requireValidEscapes) return null;
-                        sb.Append(c);
+                        sb.Length = checkpoint;
+                        if (length > 0)
+                        {
+                            sb.Append(suffix[..length]);
+                            i += length - 1;
+                        }
+                        else sb.Append(c);
                     }
                 }
                 else
@@ -316,26 +312,54 @@ public sealed class StepWriter
         return decoded[0] is >= '\uE000' and <= '\uF8FF' ? null : decoded[0];
     }
 
-    private static bool AppendExtended(ReadOnlySpan<char> hex, int digits, StringBuilder output)
+    // Read an X2 or X4 directive, including its X0 terminator. A null output validates without appending;
+    // length also identifies a terminated but invalid run so tolerant decoding can keep it as written.
+    internal static bool ReadExtended(ReadOnlySpan<char> directive, bool requireValidScalars, StringBuilder? output, out int length)
     {
-        if (hex.IsEmpty || hex.Length % digits != 0) return false;
+        length = 0;
+        int digits = directive[2] == '2' ? 4 : 8;
+        int count = 0, value = 0;
+        bool hasGroup = false, valid = true, highPending = false;
         Span<char> scalar = stackalloc char[2];
-        for (int i = 0; i < hex.Length; i += digits)
+        for (int i = 4; i < directive.Length; i++)
         {
-            if (!int.TryParse(hex.Slice(i, digits), NumberStyles.AllowHexSpecifier,
-                CultureInfo.InvariantCulture, out int value)) return false;
+            char digit = directive[i];
+            if (digit == '\\')
+            {
+                var suffix = directive[i..];
+                if (suffix.StartsWith(@"\N\", StringComparison.Ordinal) || suffix.StartsWith(@"\F\", StringComparison.Ordinal))
+                {
+                    i += 2;
+                    continue;
+                }
+                if (!suffix.StartsWith(@"\X0\", StringComparison.Ordinal)) return false;
+                length = i + 4;
+                return valid && hasGroup && count == 0 && !highPending;
+            }
+            if (!valid) continue;
+            if (!char.IsAsciiHexDigit(digit)) { valid = false; continue; }
+            value = unchecked((value << 4) | (char.IsAsciiDigit(digit) ? digit - '0' : (digit | 0x20) - 'a' + 10));
+            if (++count != digits) continue;
+            hasGroup = true;
             if (digits == 4)
             {
                 // Some STEP writers, IfcIO up to 0.13 among them, use X2 for UTF-16 surrogate pairs.
-                output.Append((char)value);
+                char unit = (char)value;
+                if (requireValidScalars)
+                {
+                    valid = highPending == char.IsLowSurrogate(unit);
+                    highPending = char.IsHighSurrogate(unit);
+                }
+                output?.Append(unit);
             }
             else if (Rune.TryCreate(value, out Rune rune))
             {
-                int written = rune.EncodeToUtf16(scalar);
-                output.Append(scalar[..written]);
+                if (output is not null)
+                    output.Append(scalar[..rune.EncodeToUtf16(scalar)]);
             }
-            else return false;
+            else valid = false;
+            count = value = 0;
         }
-        return true;
+        return false;
     }
 }

@@ -982,7 +982,7 @@ canvas#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
                     {
                         if (!string.IsNullOrEmpty(prop.Name))
                         {
-                            writer.WriteString(prop.Name, prop.Value);
+                            writer.WriteString(prop.Name, prop.ToString());
                         }
                     }
                     writer.WriteEndObject();

@@ -214,7 +214,7 @@ public static class IfcSceneReader
         foreach (var pset in element.PropertySets)
         {
             sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name,
-                pset.Properties.Select(p => (p.Name, SceneValue.FromText(p.Value)))));
+                pset.Properties.SelectMany(p => PropertyValues(p.Name, p))));
         }
         foreach (var qset in element.QuantitySets)
         {
@@ -258,6 +258,12 @@ public static class IfcSceneReader
         doc.Instances.Add(instance);
         return null;
     }
+
+    // A complex property gives one scene property per nested property, named "complex.nested"; other kinds keep their text
+    private static IEnumerable<(string Name, SceneValue Value)> PropertyValues(string name, IfcProperty property) =>
+        property is IfcComplexProperty complex
+            ? complex.Properties.SelectMany(p => PropertyValues($"{name}.{p.Name}", p))
+            : [(name, SceneValue.FromText(property.ToString()))];
 
     private static SceneDiagnostic Issue(SceneSeverity severity, string code, string reason, IfcElement element) =>
         new(severity, code, $"{reason}; element #{element.Id} '{element.Name}' ({element.IfcType}) has no geometry in the scene.", element.GlobalId);

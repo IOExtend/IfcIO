@@ -251,6 +251,32 @@ public class IfcSceneReaderTests
     }
 
     [Fact]
+    public void Read_PropertiesOfOtherKinds_KeepTheirTextAndNameNestedPropertiesAfterTheirComplexProperty()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], new IfcMaterial { Name = "Brick" }, model.AddStorey("Level 1", 0), "IFCWALL");
+        var pset = wall.GetOrCreatePropertySet("Pset_Kinds");
+        pset.Properties.Add(new IfcPropertyListValue { Name = "Sizes", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } });
+        pset.Properties.Add(new IfcComplexProperty
+        {
+            Name = "Glazing",
+            UsageName = "Glazing",
+            Properties = { IfcPropertySingleValue.FromText("Gas", "Argon"), new IfcComplexProperty { Name = "Pane", UsageName = "Pane", Properties = { IfcPropertySingleValue.FromInt("Count", 2) } } },
+        });
+        var opened = SaveAndOpen(model);
+
+        var doc = Valid(Read(opened)).Document;
+        var set = Assert.Single(doc.PropertySets, s => s.Name == "Pset_Kinds");
+        Assert.Equal(
+            [
+                ("ifc:Pset_Kinds.Sizes", SceneValue.FromText("1; 2")),
+                ("ifc:Pset_Kinds.Glazing.Gas", SceneValue.FromText("Argon")),
+                ("ifc:Pset_Kinds.Glazing.Pane.Count", SceneValue.FromText("2")),
+            ],
+            set.Properties.Select(p => (p.Key!, p.Value)));
+    }
+
+    [Fact]
     public void Read_SavedModel_KeepsPropertiesQuantitiesGlobalIdsAndReportsElementsWithoutGeometry()
     {
         var model = IfcModel.Create("Properties");

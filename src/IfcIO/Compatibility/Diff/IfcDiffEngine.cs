@@ -277,12 +277,23 @@ public static class IfcDiffEngine
         foreach (var pset in elem.PropertySets)
         {
             foreach (var prop in pset.Properties)
-            {
-                string key = $"{pset.Name}.{prop.Name}";
-                dict[key] = prop.Value;
-            }
+                FlattenProperty(dict, $"{pset.Name}.{prop.Name}", prop);
         }
         return dict;
+    }
+
+    // A complex property gives one key per nested property; other kinds compare by their text
+    private static void FlattenProperty(Dictionary<string, string> dict, string key, IfcProperty prop)
+    {
+        if (prop is IfcComplexProperty complex)
+        {
+            foreach (var nested in complex.Properties)
+                FlattenProperty(dict, $"{key}.{nested.Name}", nested);
+        }
+        else
+        {
+            dict[key] = prop.ToString();
+        }
     }
 
     private static Dictionary<string, double> FlattenQuantities(IfcElement elem)

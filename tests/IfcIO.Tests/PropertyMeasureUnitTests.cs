@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using IfcIO.Core;
+using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
@@ -167,7 +168,7 @@ public class PropertyMeasureUnitTests
     {
         // The thermal transmittance unit and the mass units are in the file, but only those listed are used
         var model = Opened(schema, nominal, unit, projectUnits, ThermalTransmittanceUnit + MassUnits + records);
-        string decoded = Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value;
+        string decoded = Assert.IsType<IfcPropertySingleValue>(Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties)).Value;
         var property = SavedProperty(Read(model.ToStepString()));
         Assert.Equal($"IFCTEXT({StepWriter.Str(decoded)})", property.GetRaw(2));
         Assert.True(property.IsNullParameter(3));
@@ -196,7 +197,7 @@ public class PropertyMeasureUnitTests
     public void Save_WritesAnEditedMeasureAsTextWithoutItsUnit()
     {
         var model = Opened(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", projectUnits: "#9010", records: MassUnits);
-        Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value = "13";
+        Assert.IsType<IfcPropertySingleValue>(Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties)).Value = "13";
         var property = SavedProperty(Read(model.ToStepString()));
         Assert.Equal("IFCTEXT('13')", property.GetRaw(2));
         Assert.True(property.IsNullParameter(3));

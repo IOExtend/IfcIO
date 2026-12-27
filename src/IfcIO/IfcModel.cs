@@ -1559,24 +1559,6 @@ public sealed partial class IfcModel
         _ => null,
     };
 
-    private string? WriteImportedPropertyValue(IfcPropertySingleValue prop)
-    {
-        if (prop.ImportedStepValue is not { } literal || prop.ImportedSchema != Schema
-            || !string.Equals(prop.Value, prop.ImportedValue, StringComparison.Ordinal)) return null;
-
-        if (WrittenPropertyUnitFactor(PropertyUnitType(prop.ImportedNominalType)) is not { } targetFactor) return literal;
-        if (prop.ImportedUnitFactor is not { } sourceFactor) return null;
-        var token = literal.AsSpan((literal.IndexOf('(') + 1)..^1);
-        if (sourceFactor == targetFactor) return TryReadPropertyReal(token, out _) ? literal : null;
-
-        // The property is written without a unit override. Convert its magnitude to the written project unit.
-        if (PropertyDecimal.Parse(token) is not { } nominal || nominal.Multiply(sourceFactor).DivideAndRound(targetFactor) is not double value)
-            return null;
-        // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
-        string converted = double.IsSubnormal(value) ? StepReal(value.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(value);
-        return $"{prop.ImportedNominalType}({converted})";
-    }
-
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
         // Property sets
@@ -1587,20 +1569,10 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    string? imported = WriteImportedPropertyValue(prop);
-                    string unit = imported is not null && prop.ImportedUnit is { } ownUnit ? WriteImportedPropertyUnit(w, ownUnit) : "$";
-                    string typeWrapper = imported ?? prop.Type switch
-                    {
-                        "IfcInteger" => $"IFCINTEGER({prop.Value})",
-                        "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
-                        "IfcBoolean" => $"IFCBOOLEAN({prop.Value})",
-                        _ => $"IFCTEXT({StepWriter.Str(prop.Value)})",
-                    };
-
-                    int pValId = w.Add("IFCPROPERTYSINGLEVALUE",
-                        $"{StepWriter.Str(prop.Name)},$,{typeWrapper},{unit}");
-                    propIds.Add(pValId);
+                    if (WriteProperty(w, prop, []) is int propId) propIds.Add(propId);
                 }
+                // A property set has at least one property
+                if (propIds.Count == 0) continue;
 
                 int psetId = w.Add("IFCPROPERTYSET",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
@@ -1834,69 +1806,155 @@ public sealed partial class IfcModel
         // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy
         var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
         var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
+        // A value as read with the unit attribute that applies to it: a property's or a table column's own Unit, the
+        // Unit of the enumeration that an enumerated value refers to, or "$" for the project unit
+        IfcValue ReadPropertyValue(string? rawItem, ReadOnlySpan<char> unitToken)
+        {
+            // StepReader has already replaced comments with separators; print control directives around the
+            // value and its literal separate tokens too
+            string? rawVal = rawItem is null || rawItem is "$" or "*" ? null : StepWriter.TrimSeparators(rawItem).ToString();
+            int typeEnd = rawVal?.IndexOf('(') ?? -1;
+            string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
+            string value = ExtractNominalValue(rawVal);
+            PropertyDecimal? unitFactor = null;
+            bool hasExplicitUnit = !unitToken.SequenceEqual("$");
+            int? unitId = StepEntity.ParseRef(unitToken);
+            bool canKeepUnit = !hasExplicitUnit;
+            ImportedPropertyUnit? ownUnit = null;
+            if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
+            {
+                if (hasExplicitUnit)
+                {
+                    if (!explicitOtherUnits.TryGetValue((unitId, otherUnitType), out ownUnit))
+                        explicitOtherUnits[(unitId, otherUnitType)] = ownUnit = ReadImportedPropertyUnit(step, unitId, otherUnitType, schema);
+                    canKeepUnit = ownUnit is not null;
+                }
+                else
+                {
+                    if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
+                        projectOtherUnits[otherUnitType] = projectUnit = ReadProjectOtherUnit(step, projectAssignment, otherUnitType, schema);
+                    ownUnit = projectUnit.Unit;
+                    canKeepUnit = projectUnit.Found;
+                }
+            }
+            else if (PropertyUnitType(nominalType) is { } unitType)
+            {
+                unitFactor = hasExplicitUnit
+                    ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
+                    : projectPropertyUnits[unitType];
+                if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
+                    unitFactor = ReadAsDegree(unitFactor);
+                canKeepUnit = unitFactor.HasValue;
+            }
+            return new IfcValue
+            {
+                Value = value,
+                ImportedNominalType = nominalType,
+                ImportedStepValue = canKeepUnit && nominalType is not null
+                    ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema) : null,
+                ImportedValue = value,
+                ImportedSchema = schema,
+                ImportedUnitFactor = unitFactor,
+                ImportedUnit = ownUnit,
+            };
+        }
+
+        void ReadPropertyValues(List<IfcValue> target, StepEntity entity, int index, ReadOnlySpan<char> unitToken)
+        {
+            if (entity.GetRawList(index) is not { } items) return;
+            foreach (string item in items) target.Add(ReadPropertyValue(item, unitToken));
+        }
+
+        // Enumerations are read once each, so that the properties that refer to one share it
+        var enumerations = new Dictionary<int, IfcPropertyEnumeration>();
+        IfcPropertyEnumeration ReadEnumeration(StepEntity entity)
+        {
+            if (enumerations.TryGetValue(entity.Id, out var enumeration)) return enumeration;
+            enumeration = new IfcPropertyEnumeration { Name = entity.GetString(0) ?? string.Empty };
+            ReadPropertyValues(enumeration.Values, entity, 1, entity.GetToken(2));
+            return enumerations[entity.Id] = enumeration;
+        }
+
+        // A property of any kind but a reference value. A complex property nests at most MaxComplexPropertyDepth deep
+        // and never contains itself
+        var openComplexProperties = new HashSet<int>();
+        IfcProperty? ReadProperty(StepEntity? entity, int depth)
+        {
+            if (entity is null) return null;
+            string name = entity.GetString(0) ?? "Property";
+            string? description = entity.GetString(1);
+            switch (entity.Type.ToUpperInvariant())
+            {
+                case "IFCPROPERTYSINGLEVALUE":
+                    return IfcPropertySingleValue.FromNominal(name, description, ReadPropertyValue(entity.GetRaw(2), entity.GetToken(3)));
+                case "IFCPROPERTYENUMERATEDVALUE":
+                {
+                    var reference = step.Find(entity.GetRef(3)) is { } found
+                        && found.Type.Equals("IFCPROPERTYENUMERATION", StringComparison.OrdinalIgnoreCase) ? found : null;
+                    var enumerated = new IfcPropertyEnumeratedValue
+                    {
+                        Name = name,
+                        Description = description,
+                        Enumeration = reference is null ? null : ReadEnumeration(reference),
+                    };
+                    ReadPropertyValues(enumerated.Values, entity, 2, reference is null ? "$" : reference.GetToken(2));
+                    return enumerated;
+                }
+                case "IFCPROPERTYLISTVALUE":
+                {
+                    var list = new IfcPropertyListValue { Name = name, Description = description };
+                    ReadPropertyValues(list.Values, entity, 2, entity.GetToken(3));
+                    return list;
+                }
+                case "IFCPROPERTYBOUNDEDVALUE":
+                {
+                    var unit = entity.GetToken(4);
+                    return new IfcPropertyBoundedValue
+                    {
+                        Name = name,
+                        Description = description,
+                        UpperBound = entity.GetRaw(2) is { } upper ? ReadPropertyValue(upper, unit) : null,
+                        LowerBound = entity.GetRaw(3) is { } lower ? ReadPropertyValue(lower, unit) : null,
+                        SetPoint = schema != IfcSchema.Ifc2x3 && entity.GetRaw(5) is { } setPoint ? ReadPropertyValue(setPoint, unit) : null,
+                    };
+                }
+                case "IFCPROPERTYTABLEVALUE":
+                {
+                    var table = new IfcPropertyTableValue
+                    {
+                        Name = name,
+                        Description = description,
+                        Expression = entity.GetString(4),
+                        CurveInterpolation = schema == IfcSchema.Ifc2x3 ? null : ReadEnumerationName(entity.GetToken(7)),
+                    };
+                    ReadPropertyValues(table.DefiningValues, entity, 2, entity.GetToken(5));
+                    ReadPropertyValues(table.DefinedValues, entity, 3, entity.GetToken(6));
+                    return table;
+                }
+                case "IFCCOMPLEXPROPERTY":
+                {
+                    if (depth >= MaxComplexPropertyDepth || !openComplexProperties.Add(entity.Id)) return null;
+                    var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetString(2) ?? string.Empty };
+                    foreach (int nestedId in entity.GetRefList(3))
+                    {
+                        if (ReadProperty(step.Find(nestedId), depth + 1) is { } nested) complex.Properties.Add(nested);
+                    }
+                    openComplexProperties.Remove(entity.Id);
+                    return complex;
+                }
+                default:
+                    return null;
+            }
+        }
+
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
             string psetName = psetEnt.GetString(2) ?? "PropertySet";
             var pset = new IfcPropertySet(psetName);
-            var propIds = psetEnt.GetRefList(4);
-
-            foreach (int pId in propIds)
+            foreach (int pId in psetEnt.GetRefList(4))
             {
-                var pValEnt = step.Find(pId);
-                if (pValEnt is not null && pValEnt.Type.Equals("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase))
-                {
-                    string propName = pValEnt.GetString(0) ?? "Property";
-                    // StepReader has already replaced comments with separators; print control directives around the
-                    // value and its literal separate tokens too
-                    string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
-                    int typeEnd = rawVal?.IndexOf('(') ?? -1;
-                    string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
-                    string value = ExtractNominalValue(rawVal);
-                    PropertyDecimal? unitFactor = null;
-                    var unitToken = pValEnt.GetToken(3);
-                    bool hasExplicitUnit = !unitToken.SequenceEqual("$");
-                    int? unitId = StepEntity.ParseRef(unitToken);
-                    bool canKeepUnit = !hasExplicitUnit;
-                    ImportedPropertyUnit? ownUnit = null;
-                    if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
-                    {
-                        if (hasExplicitUnit)
-                        {
-                            if (!explicitOtherUnits.TryGetValue((unitId, otherUnitType), out ownUnit))
-                                explicitOtherUnits[(unitId, otherUnitType)] = ownUnit = ReadImportedPropertyUnit(step, unitId, otherUnitType, schema);
-                            canKeepUnit = ownUnit is not null;
-                        }
-                        else
-                        {
-                            if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
-                                projectOtherUnits[otherUnitType] = projectUnit = ReadProjectOtherUnit(step, projectAssignment, otherUnitType, schema);
-                            ownUnit = projectUnit.Unit;
-                            canKeepUnit = projectUnit.Found;
-                        }
-                    }
-                    else if (PropertyUnitType(nominalType) is { } unitType)
-                    {
-                        unitFactor = hasExplicitUnit
-                            ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
-                            : projectPropertyUnits[unitType];
-                        if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
-                            unitFactor = ReadAsDegree(unitFactor);
-                        canKeepUnit = unitFactor.HasValue;
-                    }
-                    pset.Properties.Add(new IfcPropertySingleValue
-                    {
-                        Name = propName,
-                        Value = value,
-                        ImportedNominalType = nominalType,
-                        ImportedStepValue = canKeepUnit && nominalType is not null
-                            ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema) : null,
-                        ImportedValue = value,
-                        ImportedSchema = schema,
-                        ImportedUnitFactor = unitFactor,
-                        ImportedUnit = ownUnit,
-                    });
-                }
+                if (ReadProperty(step.Find(pId), 0) is { } property) pset.Properties.Add(property);
             }
             psetMap[psetEnt.Id] = pset;
         }

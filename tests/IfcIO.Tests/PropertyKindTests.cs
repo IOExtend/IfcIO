@@ -1,0 +1,472 @@
+using IfcIO.Diff;
+using IfcIO.Core;
+using IfcIO.Model;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+// Enumerated, list, bounded, table and complex properties are read, kept on re-save with their value types, units,
+// nesting and order, and can be edited and created through the API
+public class PropertyKindTests
+{
+    private const string Units =
+        "#9001=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n" +
+        "#9002=IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.);\n" +
+        "#9003=IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.);\n" +
+        "#9004=IFCSIUNIT(*,.PRESSUREUNIT.,.KILO.,.PASCAL.);\n";
+
+    private const string Finish = "#9010=IFCPROPERTYENUMERATION('Finish',(IFCLABEL('Matte'),IFCLABEL('Gloss'),IFCLABEL('Satin')),$);\n";
+
+    // An opened model whose one element has one property set holding the given property records, in order, by id.
+    // The records are added to the file with the units and the Finish enumeration
+    private static IfcModel Opened(IfcSchema schema, string records, params int[] ids)
+    {
+        using var reader = new StringReader(Source(schema, records, ids));
+        return IfcModel.Open(reader);
+    }
+
+    private static string Source(IfcSchema schema, string records, int[] ids)
+    {
+        var model = IfcModel.Create("Kinds", schema);
+        var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        string step = model.ToStepString();
+        var file = Read(step);
+        var placeholder = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
+        string list = "(" + string.Join(",", ids.Select(id => $"#{id}")) + ")";
+        step = step.Replace($"({StepWriter.Ref(placeholder.Id)}));", $"{list});", StringComparison.Ordinal);
+        Assert.Contains(list, step, StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        return step[..end] + Units + Finish + records + step[end..];
+    }
+
+    private static StepFile Read(string step)
+    {
+        using var reader = new StringReader(step);
+        return StepReader.Read(reader);
+    }
+
+    private static IfcModel Reopened(IfcModel model)
+    {
+        using var reader = new StringReader(model.ToStepString());
+        return IfcModel.Open(reader);
+    }
+
+    private static List<IfcProperty> Properties(IfcModel model) =>
+        Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties;
+
+    private static string Raw(StepFile file, string type, int index = 0) => Assert.Single(file.OfType(type)).GetRaw(index) ?? "$";
+
+    private static IfcPropertySet NewSet(IfcModel model) =>
+        model.AddExtrudedRectangle("New", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY").GetOrCreatePropertySet("Pset_New");
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Open_ReadsEveryKindWithItsValues(IfcSchema schema)
+    {
+        string setPoint = schema == IfcSchema.Ifc4 ? ",IFCTHERMODYNAMICTEMPERATUREMEASURE(293.)" : "";
+        string interpolation = schema == IfcSchema.Ifc4 ? ",.LOG_LINEAR." : "";
+        var model = Opened(schema,
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Finish','chosen',(IFCLABEL('Gloss')),#9010);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Layers',$,(IFCLENGTHMEASURE(0.1),IFCLENGTHMEASURE(0.05)),#9001);\n" +
+            $"#9103=IFCPROPERTYBOUNDEDVALUE('Temp',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(303.),IFCTHERMODYNAMICTEMPERATUREMEASURE(263.),#9003{setPoint});\n" +
+            $"#9104=IFCPROPERTYTABLEVALUE('Curve',$,(IFCREAL(1.),IFCREAL(2.)),(IFCPRESSUREMEASURE(1.),IFCPRESSUREMEASURE(2.5)),'p(x)',$,#9004{interpolation});\n" +
+            "#9105=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n" +
+            "#9106=IFCCOMPLEXPROPERTY('Glazing','unit','Glazing',(#9105,#9107));\n" +
+            "#9107=IFCPROPERTYENUMERATEDVALUE('PaneFinish',$,(IFCLABEL('Matte')),#9010);\n",
+            9101, 9102, 9103, 9104, 9106);
+
+        var properties = Properties(model);
+        Assert.Equal(["Finish", "Layers", "Temp", "Curve", "Glazing"], properties.Select(p => p.Name));
+
+        var finish = Assert.IsType<IfcPropertyEnumeratedValue>(properties[0]);
+        Assert.Equal("chosen", finish.Description);
+        Assert.Equal("Gloss", Assert.Single(finish.Values).Value);
+        Assert.Equal("Finish", finish.Enumeration?.Name);
+        Assert.Equal(["Matte", "Gloss", "Satin"], finish.Enumeration!.Values.Select(v => v.Value));
+
+        var layers = Assert.IsType<IfcPropertyListValue>(properties[1]);
+        Assert.Equal(["0.1", "0.05"], layers.Values.Select(v => v.Value));
+
+        var temp = Assert.IsType<IfcPropertyBoundedValue>(properties[2]);
+        Assert.Equal("303.", temp.UpperBound?.Value);
+        Assert.Equal("263.", temp.LowerBound?.Value);
+        Assert.Equal(schema == IfcSchema.Ifc4 ? "293." : null, temp.SetPoint?.Value);
+
+        var curve = Assert.IsType<IfcPropertyTableValue>(properties[3]);
+        Assert.Equal(["1.", "2."], curve.DefiningValues.Select(v => v.Value));
+        Assert.Equal(["1.", "2.5"], curve.DefinedValues.Select(v => v.Value));
+        Assert.Equal("p(x)", curve.Expression);
+        Assert.Equal(schema == IfcSchema.Ifc4 ? "LOG_LINEAR" : null, curve.CurveInterpolation);
+        Assert.Equal("1.: 1.; 2.: 2.5", curve.ToString());
+
+        var glazing = Assert.IsType<IfcComplexProperty>(properties[4]);
+        Assert.Equal("Glazing", glazing.UsageName);
+        Assert.Equal("unit", glazing.Description);
+        Assert.Equal(["Panes", "PaneFinish"], glazing.Properties.Select(p => p.Name));
+        // Both enumerated values refer to one enumeration
+        Assert.Same(finish.Enumeration, Assert.IsType<IfcPropertyEnumeratedValue>(glazing.Properties[1]).Enumeration);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsEveryKindAsRead(IfcSchema schema)
+    {
+        string setPoint = schema == IfcSchema.Ifc4 ? ",IFCTHERMODYNAMICTEMPERATUREMEASURE(293.)" : "";
+        string interpolation = schema == IfcSchema.Ifc4 ? ",.LINEAR." : "";
+        var model = Opened(schema,
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Finish','chosen',(IFCLABEL('Gloss')),#9010);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Counts',$,(IFCINTEGER(1),IFCINTEGER(2),IFCINTEGER(3)),$);\n" +
+            $"#9103=IFCPROPERTYBOUNDEDVALUE('Temp','range',IFCTHERMODYNAMICTEMPERATUREMEASURE(303.),IFCTHERMODYNAMICTEMPERATUREMEASURE(263.),#9003{setPoint});\n" +
+            $"#9104=IFCPROPERTYTABLEVALUE('Curve',$,(IFCREAL(1.),IFCREAL(2.)),(IFCPRESSUREMEASURE(1.),IFCPRESSUREMEASURE(2.5)),'p(x)',$,#9004{interpolation});\n" +
+            "#9105=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n" +
+            "#9106=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9105,#9107));\n" +
+            "#9107=IFCCOMPLEXPROPERTY('Pane',$,'Pane',(#9108));\n" +
+            "#9108=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Matte')),#9010);\n",
+            9101, 9102, 9103, 9104, 9106);
+
+        // Saved twice: the second round trip writes the same records
+        for (int round = 0; round < 2; round++)
+        {
+            var file = Read(model.ToStepString());
+            var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal("'Finish',(IFCLABEL('Matte'),IFCLABEL('Gloss'),IFCLABEL('Satin')),$", enumeration.RawArgs);
+            var enumerated = file.OfType("IFCPROPERTYENUMERATEDVALUE").ToList();
+            Assert.Equal(2, enumerated.Count);
+            Assert.All(enumerated, e => Assert.Equal(enumeration.Id, e.GetRef(3)));
+            Assert.Contains(enumerated, e => e.RawArgs == $"'Finish','chosen',(IFCLABEL('Gloss')),#{enumeration.Id}");
+
+            Assert.Equal("'Counts',$,(IFCINTEGER(1),IFCINTEGER(2),IFCINTEGER(3)),$", Assert.Single(file.OfType("IFCPROPERTYLISTVALUE")).RawArgs);
+
+            var temp = Assert.Single(file.OfType("IFCPROPERTYBOUNDEDVALUE"));
+            Assert.Equal("'range'", temp.GetRaw(1));
+            Assert.Equal("IFCTHERMODYNAMICTEMPERATUREMEASURE(303.)", temp.GetRaw(2));
+            Assert.Equal("IFCTHERMODYNAMICTEMPERATUREMEASURE(263.)", temp.GetRaw(3));
+            Assert.Equal("IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.)", Describe(file, temp.GetRef(4)));
+            if (schema == IfcSchema.Ifc4) Assert.Equal("IFCTHERMODYNAMICTEMPERATUREMEASURE(293.)", temp.GetRaw(5));
+            Assert.Equal(schema == IfcSchema.Ifc4 ? 6 : 5, temp.Arguments.Count);
+
+            var curve = Assert.Single(file.OfType("IFCPROPERTYTABLEVALUE"));
+            Assert.Equal("(IFCREAL(1.),IFCREAL(2.))", curve.GetRaw(2));
+            Assert.Equal("(IFCPRESSUREMEASURE(1.),IFCPRESSUREMEASURE(2.5))", curve.GetRaw(3));
+            Assert.Equal("'p(x)'", curve.GetRaw(4));
+            Assert.True(curve.IsNullParameter(5));
+            Assert.Equal("IFCSIUNIT(*,.PRESSUREUNIT.,.KILO.,.PASCAL.)", Describe(file, curve.GetRef(6)));
+            if (schema == IfcSchema.Ifc4) Assert.Equal(".LINEAR.", curve.GetRaw(7));
+            Assert.Equal(schema == IfcSchema.Ifc4 ? 8 : 7, curve.Arguments.Count);
+
+            var complexes = file.OfType("IFCCOMPLEXPROPERTY").ToList();
+            var glazing = Assert.Single(complexes, c => c.GetString(0) == "Glazing");
+            var nested = glazing.GetRefList(3).Select(id => file.Find(id)!).ToList();
+            Assert.Equal(["IFCPROPERTYSINGLEVALUE", "IFCCOMPLEXPROPERTY"], nested.Select(n => n.Type));
+            Assert.Equal("IFCCOUNTMEASURE(3)", nested[0].GetRaw(2));
+            Assert.Equal("IFCPROPERTYENUMERATEDVALUE", file.Find(Assert.Single(nested[1].GetRefList(3)))!.Type);
+
+            var pset = Assert.Single(file.OfType("IFCPROPERTYSET"));
+            Assert.Equal(["IFCPROPERTYENUMERATEDVALUE", "IFCPROPERTYLISTVALUE", "IFCPROPERTYBOUNDEDVALUE", "IFCPROPERTYTABLEVALUE", "IFCCOMPLEXPROPERTY"],
+                pset.GetRefList(4).Select(id => file.Find(id)!.Type));
+            model = Reopened(model);
+        }
+    }
+
+    // The written unit with every record it refers to, as "TYPE(args)" with references replaced by those records
+    private static string Describe(StepFile file, int? id)
+    {
+        var entity = file.Find(id) ?? throw new Xunit.Sdk.XunitException($"#{id} is missing");
+        var arguments = entity.Arguments.Select(argument =>
+            argument.StartsWith('#') ? Describe(file, StepEntity.ParseRef(argument)) : argument);
+        return $"{entity.Type}({string.Join(",", arguments)})";
+    }
+
+    [Fact]
+    public void Save_ConvertsLengthsOfAListToTheWrittenProjectUnit()
+    {
+        // The list's own unit is the metre; the model is written in millimetres, with no unit of its own
+        var model = Opened(IfcSchema.Ifc4, "#9101=IFCPROPERTYLISTVALUE('Layers',$,(IFCLENGTHMEASURE(0.1),IFCLENGTHMEASURE(0.05)),#9001);\n", 9101);
+        Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+
+        var file = Read(model.ToStepString());
+        Assert.Equal("'Layers',$,(IFCLENGTHMEASURE(100.),IFCLENGTHMEASURE(50.)),$", Assert.Single(file.OfType("IFCPROPERTYLISTVALUE")).RawArgs);
+    }
+
+    [Fact]
+    public void Save_KeepsTheUnitOfAnEnumerationWithItsValues()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9011=IFCPROPERTYENUMERATION('Power',(IFCPOWERMEASURE(1.5),IFCPOWERMEASURE(3.)),#9002);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Rated',$,(IFCPOWERMEASURE(3.)),#9011);\n", 9101);
+
+        var file = Read(model.ToStepString());
+        var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+        Assert.Equal("(IFCPOWERMEASURE(1.5),IFCPOWERMEASURE(3.))", enumeration.GetRaw(1));
+        Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, enumeration.GetRef(2)));
+        Assert.Equal($"'Rated',$,(IFCPOWERMEASURE(3.)),#{enumeration.Id}", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+    }
+
+    [Fact]
+    public void Save_DropsTheReferenceWhenAValueIsNotInTheEnumeration()
+    {
+        var model = Opened(IfcSchema.Ifc4, "#9101=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Gloss')),#9010);\n", 9101);
+        var finish = Assert.IsType<IfcPropertyEnumeratedValue>(Assert.Single(Properties(model)));
+
+        // Another member keeps the reference and takes the member's type
+        finish.Values[0] = IfcValue.FromText("Satin");
+        var file = Read(model.ToStepString());
+        int enumerationId = Assert.Single(file.OfType("IFCPROPERTYENUMERATION")).Id;
+        Assert.Equal($"'Finish',$,(IFCLABEL('Satin')),#{enumerationId}", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+
+        // A value that is not a member drops it, and the enumeration is no longer written
+        finish.Values.Add(IfcValue.FromText("Chrome"));
+        file = Read(model.ToStepString());
+        Assert.Empty(file.OfType("IFCPROPERTYENUMERATION"));
+        Assert.Equal("'Finish',$,(IFCTEXT('Satin'),IFCTEXT('Chrome')),$", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+    }
+
+    [Fact]
+    public void Save_WritesValuesOfOneListWithOneType()
+    {
+        var model = Opened(IfcSchema.Ifc4, "#9101=IFCPROPERTYLISTVALUE('Counts',$,(IFCINTEGER(1),IFCINTEGER(2)),$);\n", 9101);
+        var counts = Assert.IsType<IfcPropertyListValue>(Assert.Single(Properties(model)));
+
+        // A changed value is written by its Type, so the others are too
+        counts.Values[1].Value = "5";
+        counts.Values[1].Type = "IfcInteger";
+        counts.Values[0].Type = "IfcInteger";
+        Assert.Equal("(IFCINTEGER(1),IFCINTEGER(5))", Raw(Read(model.ToStepString()), "IFCPROPERTYLISTVALUE", 2));
+
+        // Values whose Types differ are all written as text
+        counts.Values.Add(IfcValue.FromReal(2.5));
+        Assert.Equal("(IFCTEXT('1'),IFCTEXT('5'),IFCTEXT('2.5'))", Raw(Read(model.ToStepString()), "IFCPROPERTYLISTVALUE", 2));
+    }
+
+    [Fact]
+    public void Save_WritesAValueThatLostItsUnitAsTextWithTheOthers()
+    {
+        // The list and an added value without a unit cannot share the kilopascal, so the list is written as text
+        var model = Opened(IfcSchema.Ifc4, "#9101=IFCPROPERTYLISTVALUE('Pressures',$,(IFCPRESSUREMEASURE(1.),IFCPRESSUREMEASURE(2.)),#9004);\n", 9101);
+        var list = Assert.IsType<IfcPropertyListValue>(Assert.Single(Properties(model)));
+        Assert.Equal("IFCSIUNIT(*,.PRESSUREUNIT.,.KILO.,.PASCAL.)", Describe(Read(model.ToStepString()), Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE")).GetRef(3)));
+
+        list.Values.Add(IfcValue.FromText("3"));
+        var saved = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE"));
+        Assert.Equal("'Pressures',$,(IFCTEXT('1.'),IFCTEXT('2.'),IFCTEXT('3')),$", saved.RawArgs);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_WritesNewPropertiesOfEveryKind(IfcSchema schema)
+    {
+        var model = IfcModel.Create("New", schema);
+        var pset = NewSet(model);
+        var enumeration = new IfcPropertyEnumeration { Name = "Grade", Values = { IfcValue.FromText("A"), IfcValue.FromText("B") } };
+        var grade = new IfcPropertyEnumeratedValue { Name = "Grade", Enumeration = enumeration, Values = { IfcValue.FromText("B") } };
+        var sizes = new IfcPropertyListValue { Name = "Sizes", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } };
+        var range = new IfcPropertyBoundedValue { Name = "Range", Description = "limits", LowerBound = IfcValue.FromReal(1), UpperBound = IfcValue.FromReal(4), SetPoint = IfcValue.FromReal(2) };
+        var table = new IfcPropertyTableValue
+        {
+            Name = "Table",
+            DefiningValues = { IfcValue.FromInt(1), IfcValue.FromInt(2) },
+            DefinedValues = { IfcValue.FromText("one"), IfcValue.FromText("two") },
+            CurveInterpolation = "linear",
+        };
+        var complex = new IfcComplexProperty { Name = "Group", UsageName = "Usage", Properties = { IfcPropertySingleValue.FromBool("Flag", true), grade } };
+        pset.Properties.AddRange([sizes, range, table, complex]);
+
+        var file = Read(model.ToStepString());
+        int enumerationId = Assert.Single(file.OfType("IFCPROPERTYENUMERATION")).Id;
+        Assert.Equal("'Grade',(IFCTEXT('A'),IFCTEXT('B')),$", file.Find(enumerationId)!.RawArgs);
+        Assert.Equal($"'Grade',$,(IFCTEXT('B')),#{enumerationId}", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+        Assert.Equal("'Sizes',$,(IFCINTEGER(1),IFCINTEGER(2)),$", Assert.Single(file.OfType("IFCPROPERTYLISTVALUE")).RawArgs);
+        Assert.Equal(schema == IfcSchema.Ifc4 ? "'Range','limits',IFCREAL(4.),IFCREAL(1.),$,IFCREAL(2.)" : "'Range','limits',IFCREAL(4.),IFCREAL(1.),$",
+            Assert.Single(file.OfType("IFCPROPERTYBOUNDEDVALUE")).RawArgs);
+        Assert.Equal("'Table',$,(IFCINTEGER(1),IFCINTEGER(2)),(IFCTEXT('one'),IFCTEXT('two')),$,$,$" + (schema == IfcSchema.Ifc4 ? ",.LINEAR." : ""),
+            Assert.Single(file.OfType("IFCPROPERTYTABLEVALUE")).RawArgs);
+        var group = Assert.Single(file.OfType("IFCCOMPLEXPROPERTY"));
+        Assert.Equal("'Usage'", group.GetRaw(2));
+        Assert.Equal(["IFCPROPERTYSINGLEVALUE", "IFCPROPERTYENUMERATEDVALUE"], group.GetRefList(3).Select(id => file.Find(id)!.Type));
+
+        // Read back as written
+        var reopened = Reopened(model);
+        var properties = reopened.AllElements.Single(e => e.Name == "New").PropertySets.Single().Properties;
+        Assert.Equal(["Sizes", "Range", "Table", "Group"], properties.Select(p => p.Name));
+        var readRange = Assert.IsType<IfcPropertyBoundedValue>(properties[1]);
+        Assert.Equal(("1.", "4.", schema == IfcSchema.Ifc4 ? "2." : null), (readRange.LowerBound?.Value, readRange.UpperBound?.Value, readRange.SetPoint?.Value));
+        Assert.Equal("Grade", Assert.IsType<IfcPropertyEnumeratedValue>(Assert.IsType<IfcComplexProperty>(properties[3]).Properties[1]).Enumeration?.Name);
+    }
+
+    [Fact]
+    public void Save_LeavesOutWhatIfc2x3CannotHold()
+    {
+        var model = IfcModel.Create("Empty", IfcSchema.Ifc2x3);
+        var pset = NewSet(model);
+        pset.Properties.AddRange([
+            new IfcPropertyListValue { Name = "NoValues" },
+            new IfcPropertyEnumeratedValue { Name = "NoChoice" },
+            new IfcPropertyBoundedValue { Name = "OnlySetPoint", SetPoint = IfcValue.FromReal(2) },
+            new IfcPropertyTableValue { Name = "NoRows" },
+            new IfcComplexProperty { Name = "NoMembers", UsageName = "Empty" },
+        ]);
+
+        // No property is left, so neither is the set
+        var file = Read(model.ToStepString());
+        Assert.Empty(file.OfType("IFCPROPERTYSET"));
+        Assert.Empty(file.OfType("IFCPROPERTYLISTVALUE"));
+        Assert.Empty(file.OfType("IFCPROPERTYBOUNDEDVALUE"));
+
+        // IFC4 holds all of them but the empty complex property
+        model.Schema = IfcSchema.Ifc4;
+        file = Read(model.ToStepString());
+        Assert.Equal("'NoValues',$,$,$", Assert.Single(file.OfType("IFCPROPERTYLISTVALUE")).RawArgs);
+        Assert.Equal("'NoChoice',$,$,$", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+        Assert.Equal("'OnlySetPoint',$,$,$,$,IFCREAL(2.)", Assert.Single(file.OfType("IFCPROPERTYBOUNDEDVALUE")).RawArgs);
+        Assert.Equal("'NoRows',$,$,$,$,$,$,$", Assert.Single(file.OfType("IFCPROPERTYTABLEVALUE")).RawArgs);
+        Assert.Empty(file.OfType("IFCCOMPLEXPROPERTY"));
+        Assert.Equal(4, Assert.Single(file.OfType("IFCPROPERTYSET")).GetRefList(4).Count);
+    }
+
+    [Fact]
+    public void Save_WritesTablePairsWithUniqueDefiningValues()
+    {
+        var model = IfcModel.Create("Table", IfcSchema.Ifc4);
+        NewSet(model).Properties.Add(new IfcPropertyTableValue
+        {
+            Name = "Pairs",
+            // The third defining value has no defined value; the second repeats the first
+            DefiningValues = { IfcValue.FromInt(1), IfcValue.FromInt(1), IfcValue.FromInt(3) },
+            DefinedValues = { IfcValue.FromText("a"), IfcValue.FromText("b") },
+        });
+
+        var table = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYTABLEVALUE"));
+        Assert.Equal("(IFCINTEGER(1))", table.GetRaw(2));
+        Assert.Equal("(IFCTEXT('a'))", table.GetRaw(3));
+    }
+
+    [Fact]
+    public void Save_WritesEnumerationsWithUniqueNames()
+    {
+        var model = IfcModel.Create("Names", IfcSchema.Ifc4);
+        var pset = NewSet(model);
+        var first = new IfcPropertyEnumeration { Name = "Finish", Values = { IfcValue.FromText("A") } };
+        var same = new IfcPropertyEnumeration { Name = "Finish", Values = { IfcValue.FromText("A") } };
+        var other = new IfcPropertyEnumeration { Name = "Finish", Values = { IfcValue.FromText("B") } };
+        pset.Properties.AddRange([
+            new IfcPropertyEnumeratedValue { Name = "One", Enumeration = first, Values = { IfcValue.FromText("A") } },
+            new IfcPropertyEnumeratedValue { Name = "Two", Enumeration = same, Values = { IfcValue.FromText("A") } },
+            new IfcPropertyEnumeratedValue { Name = "Three", Enumeration = other, Values = { IfcValue.FromText("B") } },
+        ]);
+
+        // An enumeration with the same values is written once; one with other values takes another name
+        var file = Read(model.ToStepString());
+        var enumerations = file.OfType("IFCPROPERTYENUMERATION").ToList();
+        Assert.Equal(["Finish", "Finish (2)"], enumerations.Select(e => e.GetString(0)));
+        var references = file.OfType("IFCPROPERTYENUMERATEDVALUE").Select(e => e.GetRef(3)).ToList();
+        Assert.Equal([enumerations[0].Id, enumerations[0].Id, enumerations[1].Id], references);
+    }
+
+    [Fact]
+    public void Save_WritesAComplexPropertyThatContainsItselfOnce()
+    {
+        var model = IfcModel.Create("Cycle", IfcSchema.Ifc4);
+        var complex = new IfcComplexProperty { Name = "Loop", UsageName = "Loop", Properties = { IfcPropertySingleValue.FromInt("Count", 1) } };
+        complex.Properties.Add(complex);
+        NewSet(model).Properties.Add(complex);
+
+        var written = Assert.Single(Read(model.ToStepString()).OfType("IFCCOMPLEXPROPERTY"));
+        Assert.Single(written.GetRefList(3));
+    }
+
+    [Fact]
+    public void Open_StopsAtAComplexPropertyThatContainsItself()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9101=IFCCOMPLEXPROPERTY('Outer',$,'Loop',(#9102,#9103));\n" +
+            "#9102=IFCPROPERTYSINGLEVALUE('Count',$,IFCINTEGER(1),$);\n" +
+            "#9103=IFCCOMPLEXPROPERTY('Inner',$,'Loop',(#9101));\n", 9101);
+
+        var outer = Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(model)));
+        var inner = Assert.IsType<IfcComplexProperty>(outer.Properties[1]);
+        Assert.Empty(inner.Properties);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void MergeAndExtract_KeepEveryKind(IfcSchema schema)
+    {
+        var model = Opened(schema,
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Gloss')),#9010);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Layers',$,(IFCLENGTHMEASURE(0.1),IFCLENGTHMEASURE(0.05)),#9001);\n" +
+            "#9103=IFCPROPERTYBOUNDEDVALUE('Temp',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(303.),$,#9003" + (schema == IfcSchema.Ifc4 ? ",$" : "") + ");\n" +
+            "#9104=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9105));\n" +
+            "#9105=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n", 9101, 9102, 9103, 9104);
+        string expected = OwnRecords(Read(model.ToStepString()));
+
+        var extracted = IfcPatch.Extract(model, _ => true);
+        Assert.Equal(expected, OwnRecords(Read(extracted.ToStepString())));
+
+        // The copies do not share values with the source
+        var copy = Assert.IsType<IfcPropertyListValue>(Properties(extracted)[1]);
+        copy.Values[0].Value = "9";
+        Assert.Equal("0.1", Assert.IsType<IfcPropertyListValue>(Properties(model)[1]).Values[0].Value);
+        copy.Values[0].Value = "0.1";
+
+        var merged = IfcPatch.Merge([extracted, model]);
+        var file = Read(merged.ToStepString());
+        Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+        Assert.Equal(2, file.OfType("IFCPROPERTYSET").Count());
+        Assert.All(file.OfType("IFCPROPERTYLISTVALUE"), list => Assert.Equal("'Layers',$,(IFCLENGTHMEASURE(100.),IFCLENGTHMEASURE(50.)),$", list.RawArgs));
+        Assert.Equal(2, file.OfType("IFCCOMPLEXPROPERTY").Count());
+    }
+
+    // The property records of the file and the units they refer to, without entity numbers
+    private static string OwnRecords(StepFile file) => string.Join("\n", PropertyTypes.SelectMany(file.OfType).Select(e => Describe(file, e.Id)));
+
+    private static readonly string[] PropertyTypes =
+        ["IFCPROPERTYENUMERATION", "IFCPROPERTYENUMERATEDVALUE", "IFCPROPERTYLISTVALUE", "IFCPROPERTYBOUNDEDVALUE", "IFCCOMPLEXPROPERTY", "IFCPROPERTYSINGLEVALUE"];
+
+    [Fact]
+    public void Diff_ComparesNestedPropertiesOfAComplexProperty()
+    {
+        string source = Source(IfcSchema.Ifc4,
+            "#9101=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9102));\n#9102=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n", [9101]);
+        using var beforeReader = new StringReader(source);
+        using var afterReader = new StringReader(source.Replace("IFCCOUNTMEASURE(3)", "IFCCOUNTMEASURE(2)", StringComparison.Ordinal));
+
+        var report = IfcDiffEngine.Compare(IfcModel.Open(beforeReader), IfcModel.Open(afterReader));
+        var change = Assert.Single(Assert.Single(report.Modified).PropertyChanges);
+        Assert.Equal(("Pset_Test", "Glazing.Panes", "3", "2"), (change.PropertySet, change.PropertyName, change.OldValue, change.NewValue));
+    }
+
+    [Fact]
+    public void ImportCsv_ReplacesAPropertyOfAnotherKindInPlace()
+    {
+        var model = IfcModel.Create("Csv", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        element.GlobalId = "0123456789abcdefghijkl";
+        var pset = element.GetOrCreatePropertySet("Pset_Test");
+        pset.Properties.Add(new IfcPropertyListValue { Name = "Layers", Values = { IfcValue.FromInt(1) } });
+        pset.Add("After", "kept");
+
+        using var csv = new StringReader("GlobalId;Pset_Test.Layers\n0123456789abcdefghijkl;flat\n");
+        model.ImportCsv(csv, ";");
+
+        Assert.Equal(["Layers", "After"], pset.Properties.Select(p => p.Name));
+        Assert.Equal("flat", pset.GetValue("Layers"));
+        Assert.Equal("kept", pset.GetValue("After"));
+    }
+
+    [Fact]
+    public void SetProperty_ReplacesAPropertyOfAnotherKindWithTheText()
+    {
+        var model = Opened(IfcSchema.Ifc4, "#9101=IFCPROPERTYLISTVALUE('Layers',$,(IFCINTEGER(1)),$);\n", 9101);
+        IfcPatch.SetProperties(model, "IfcBuildingElementProxy", "Pset_Test", "Layers", "flat");
+
+        var single = Assert.IsType<IfcPropertySingleValue>(Assert.Single(Properties(model)));
+        Assert.Equal("flat", single.Value);
+    }
+}

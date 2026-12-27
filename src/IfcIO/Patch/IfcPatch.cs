@@ -327,21 +327,7 @@ public static class IfcPatch
         foreach (var pset in source.PropertySets)
         {
             var psetClone = new IfcPropertySet(pset.Name);
-            foreach (var p in pset.Properties)
-            {
-                psetClone.Properties.Add(new IfcPropertySingleValue
-                {
-                    Name = p.Name,
-                    Value = p.Value,
-                    Type = p.Type,
-                    ImportedNominalType = p.ImportedNominalType,
-                    ImportedStepValue = p.ImportedStepValue,
-                    ImportedValue = p.ImportedValue,
-                    ImportedSchema = p.ImportedSchema,
-                    ImportedUnitFactor = p.ImportedUnitFactor,
-                    ImportedUnit = p.ImportedUnit,
-                });
-            }
+            psetClone.Properties.AddRange(pset.Properties.Select(p => p.Clone()));
             clone.PropertySets.Add(psetClone);
         }
 
@@ -436,15 +422,7 @@ public static class IfcPatch
                 var pset = element.GetOrCreatePropertySet(psetName);
                 foreach (var (k, v) in properties)
                 {
-                    var prop = pset.Properties.Find(p => p.Name.Equals(k, StringComparison.OrdinalIgnoreCase));
-                    if (prop is not null)
-                    {
-                        prop.Value = v;
-                    }
-                    else
-                    {
-                        pset.Add(k, v);
-                    }
+                    pset.SetText(k, v);
                 }
                 updated++;
             }
@@ -471,16 +449,7 @@ public static class IfcPatch
         {
             if (selector.Matches(element, model))
             {
-                var pset = element.GetOrCreatePropertySet(psetName);
-                var prop = pset.Properties.Find(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
-                if (prop is not null)
-                {
-                    prop.Value = value;
-                }
-                else
-                {
-                    pset.Add(propName, value);
-                }
+                element.GetOrCreatePropertySet(psetName).SetText(propName, value);
                 updated++;
             }
         }

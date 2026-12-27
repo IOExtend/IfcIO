@@ -15,6 +15,9 @@ public sealed class StepWriter
     // Model objects already written to this file, so that one shared by several entities is written once
     internal Dictionary<object, int> WrittenObjects { get; } = new(ReferenceEqualityComparer.Instance);
 
+    // Property enumerations written so far by name, with the attributes after the name, as their names are unique in a file
+    internal Dictionary<string, List<(string Attributes, int Id)>> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
+
     public int NextId() => _nextId++;
 
     /// <summary>Adds an entity and returns its assigned #ID.</summary>

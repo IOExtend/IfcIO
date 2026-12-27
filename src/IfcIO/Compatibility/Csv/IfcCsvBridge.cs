@@ -291,13 +291,19 @@ public static class IfcCsvBridge
             element.PropertySets.Add(pset);
         }
 
-        var prop = pset.Properties.FirstOrDefault(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
-        if (prop is null)
+        int index = pset.Properties.FindIndex(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 || pset.Properties[index] is not IfcPropertySingleValue prop)
         {
-            if (value is int intVal) pset.Add(propName, intVal);
-            else if (value is double dVal) pset.Add(propName, dVal);
-            else if (value is bool bVal) pset.Add(propName, bVal);
-            else pset.Add(propName, value.ToString() ?? string.Empty);
+            var created = value switch
+            {
+                int intVal => IfcPropertySingleValue.FromInt(propName, intVal),
+                double dVal => IfcPropertySingleValue.FromReal(propName, dVal),
+                bool bVal => IfcPropertySingleValue.FromBool(propName, bVal),
+                _ => IfcPropertySingleValue.FromText(propName, value.ToString() ?? string.Empty),
+            };
+            // A CSV cell holds one value: a property of another kind with this name is replaced in place
+            if (index < 0) pset.Properties.Add(created);
+            else pset.Properties[index] = created;
         }
         else
         {

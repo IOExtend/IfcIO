@@ -23,7 +23,7 @@ public class PropertyTypeRoundTripTests
     }
 
     private static IfcPropertySingleValue Property(IfcModel model) =>
-        Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties);
+        Assert.IsType<IfcPropertySingleValue>(Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties));
 
     [Theory]
     [InlineData("IFCLABEL('Fire')")]

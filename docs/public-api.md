@@ -225,6 +225,30 @@ For an `IfcEllipseProfileDef`, `IfcQuantityCalculator.ComputeProfilePerimeter` e
 complete elliptic integral with normalized semi-axes rather than using mesh segments. Area remains analytic; perimeter
 and ordinary perpendicular extrusion surface quantities are independent of the profile placement.
 
+## Properties
+
+| Type | Description |
+|---|---|
+| `IfcPropertySet` | A named set of properties of an element. `Properties` holds properties of every kind below, in file order. `GetValue` and the `Add` overloads work with single values; `Find` returns a property of any kind by name. |
+| `IfcProperty` | Base type of the property kinds, with `Name` and `Description`. `ToString` gives the property's value as text. |
+| `IfcPropertySingleValue` | One value with its IFC type. |
+| `IfcPropertyEnumeratedValue` | Values chosen from an `IfcPropertyEnumeration`, which lists the allowed values and can be shared by several properties. |
+| `IfcPropertyListValue` | An ordered list of values of one type. |
+| `IfcPropertyBoundedValue` | An upper bound, a lower bound and a set point. IFC2X3 has no set point. |
+| `IfcPropertyTableValue` | Pairs of defining and defined values, with an expression and, in IFC4, a curve interpolation. |
+| `IfcComplexProperty` | Nested properties of any kind, with a `UsageName`. |
+| `IfcValue` | One value of a property: `Type`, such as `IfcLabel` or `IfcLengthMeasure`, and `Value` as text. |
+
+An unchanged imported value keeps its IFC type and unit when the model is saved in the schema it was read from;
+lengths, areas, volumes and plane angles are converted to the written project unit. Values that are created or
+changed are written by `Type` as `IfcInteger`, `IfcReal`, `IfcBoolean` or `IfcText`. The values of one list, range,
+table column or enumeration share a type and a unit in IFC, so when one of them is changed, all of them are written by
+`Type`, and as `IfcText` when their Types differ. An enumerated value refers to its enumeration only while each of its
+values is one of the enumeration's values. A table is written up to its shorter column, and a pair whose defining value
+repeats an earlier one is left out. In IFC2X3, an empty list, enumerated value or table and a range without a bound are
+not written; neither is an empty complex property in either schema, nor a property set that is left with no property.
+`IfcPropertyReferenceValue` is not read.
+
 ## Import & Export
 
 | Type | Description |

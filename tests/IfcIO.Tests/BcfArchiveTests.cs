@@ -414,12 +414,99 @@ public class BcfArchiveTests
         Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
     }
 
-    [Fact]
-    public void Open_ReadsAnArchiveWhoseVersionMemberIsOverTheLimit()
+    [Theory]
+    [InlineData("<Version VersionId=\"2.1\"><!--{0}--></Version>")]
+    [InlineData("<Version><!--{0}--></Version>")]
+    [InlineData("<Metadata VersionId=\"3.0\"><!--{0}--></Metadata>")]
+    public void Open_ReadsAnArchiveWhoseVersionMemberIsOverTheLimit(string format)
     {
-        using var stream = ArchiveWithVersion($"<Version VersionId=\"3.0\"><!--{new string('a', 70_000)}--></Version>");
+        using var stream = ArchiveWithVersion(string.Format(System.Globalization.CultureInfo.InvariantCulture, format, new string('a', 70_000)));
         var topic = Assert.Single(BcfArchive.Open(stream).Topics);
         Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
+
+    // The member names 3.0 before it reaches the limit, at the limit or one character past it
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5_000)]
+    public void Open_RejectsAnUnsupportedVersionWhoseMemberGoesOnPastTheLimit(int pastLimit)
+    {
+        const string start = "<Version VersionId=\"3.0\"><!--";
+        const string end = "--></Version>";
+        string versionXml = start + new string('a', 64 * 1024 - start.Length - end.Length + pastLimit) + end;
+        Assert.Equal(64 * 1024 + pastLimit, versionXml.Length);
+        using var stream = ArchiveWithVersion(versionXml);
+        Assert.Contains("'3.0'", Assert.Throws<NotSupportedException>(() => BcfArchive.Open(stream)).Message);
+    }
+
+    [Fact]
+    public void Open_ShowsAVersionWithLineBreaksOnOneLine()
+    {
+        using var stream = ArchiveWithVersion("<Version VersionId=\"3.0&#10;preview&#9;x\" />");
+        string message = Assert.Throws<NotSupportedException>(() => BcfArchive.Open(stream)).Message;
+        Assert.Contains("'3.0\\u000Apreview\\u0009x'", message);
+        Assert.DoesNotContain('\n', message);
+        Assert.DoesNotContain('\t', message);
+    }
+
+    // A stream over the archive that fails when a read starts in the data of one member, as reading that member does
+    private sealed class FailingMemberStream(byte[] data, string member) : MemoryStream(data, writable: false)
+    {
+        private readonly (long Start, long End) _range = MemberData(data, member);
+
+        private static (long, long) MemberData(byte[] zip, string name)
+        {
+            byte[] nameBytes = Encoding.ASCII.GetBytes(name);
+            for (int i = 0; i + 30 < zip.Length; i++)
+            {
+                if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(zip.AsSpan(i)) != 0x04034b50) continue;
+                int nameLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(zip.AsSpan(i + 26));
+                if (!zip.AsSpan(i + 30, nameLength).SequenceEqual(nameBytes)) continue;
+                int extraLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(zip.AsSpan(i + 28));
+                uint size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(zip.AsSpan(i + 18));
+                long start = i + 30 + nameLength + extraLength;
+                return (start, start + Math.Max(size, 1));
+            }
+            throw new InvalidOperationException($"{name} is not in the archive");
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            Fail();
+            return base.Read(buffer, offset, count);
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Fail();
+            return base.Read(buffer);
+        }
+
+        private void Fail()
+        {
+            if (Position >= _range.Start && Position < _range.End) throw new IOException($"Cannot read {member}.");
+        }
+    }
+
+    [Fact]
+    public void Open_ReadsAnArchiveWhoseVersionMemberCannotBeRead()
+    {
+        using var written = ArchiveWithVersion("<Version VersionId=\"3.0\" />");
+        using var stream = new FailingMemberStream(written.ToArray(), "bcf.version");
+        var topic = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal("Move the duct.", Assert.Single(topic.Comments).Comment);
+    }
+
+    [Fact]
+    public void Open_StillFailsWhenATopicCannotBeRead()
+    {
+        using var written = ArchiveWithVersion("<Version VersionId=\"2.1\" />");
+        string markup;
+        using (var archive = new System.IO.Compression.ZipArchive(new MemoryStream(written.ToArray()), System.IO.Compression.ZipArchiveMode.Read))
+            markup = archive.Entries.Single(e => e.Name == "markup.bcf").FullName;
+        using var stream = new FailingMemberStream(written.ToArray(), markup);
+        Assert.Throws<IOException>(() => BcfArchive.Open(stream));
     }
 
     [Theory]

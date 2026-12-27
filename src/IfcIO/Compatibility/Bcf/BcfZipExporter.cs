@@ -221,43 +221,101 @@ public static class BcfZipExporter
     /// <summary>The <c>VersionId</c> values of <c>bcf.version</c> whose markup this reader reads.</summary>
     private static readonly string[] SupportedVersions = ["2.0", "2.1"];
 
-    // A real bcf.version holds a few hundred characters; the limit, which also counts expanded DTD entities, keeps a
-    // large one from being read into memory. DTDs are parsed as they are in markup.
+    // A real bcf.version holds a few hundred characters; the limits keep a large one from being read into memory: the
+    // member's bytes, and the characters of expanded DTD entities. DTDs are parsed as they are in markup.
+    private const int VersionMemberLimit = 64 * 1024;
+
     private static readonly XmlReaderSettings VersionXmlSettings = new()
     {
         DtdProcessing = DtdProcessing.Parse,
-        MaxCharactersInDocument = 64 * 1024,
+        MaxCharactersFromEntities = VersionMemberLimit,
     };
 
     // BCF 3.0 keeps the comments under the topic and moves the project and extension data to files of their own, so
     // reading it as 2.1 dropped them without a word. An archive without bcf.version, or with one that does not declare a
     // version (no unqualified Version root element, or a member that cannot be read or decoded or is over the limit), is
-    // read as 2.1 as before. 2.0 markup is read as far as it matches 2.1.
+    // read as 2.1 as before. 2.0 markup is read as far as it matches 2.1. A member over the limit after it has named an
+    // unsupported version still names it.
     private static void RejectUnsupportedVersion(ZipArchive archive)
     {
         var entry = archive.GetEntry("bcf.version");
         if (entry is null) return;
 
-        string? versionId;
+        string? versionId = null;
         try
         {
-            using var s = entry.Open();
+            using var s = new VersionMemberStream(entry.Open());
             using var xml = XmlReader.Create(s, VersionXmlSettings);
             if (xml.MoveToContent() != XmlNodeType.Element || xml.LocalName != "Version" || xml.NamespaceURI.Length != 0) return;
-            versionId = xml.GetAttribute("VersionId");
+            versionId = xml.GetAttribute("VersionId")?.Trim();
             while (xml.Read()) { } // a member that turns out to be malformed declares nothing
         }
-        catch (Exception ex) when (ex is XmlException or InvalidDataException)
+        catch (VersionMemberTooLargeException) when (IsUnsupported(versionId))
         {
-            // The reader never needed this member before: a damaged one or a compression method that cannot be read
-            // leaves the archive to be read as 2.1, and the topics still report their own errors
+            throw Unsupported(versionId!);
+        }
+        catch (Exception ex) when (ex is XmlException or InvalidDataException or IOException or VersionMemberTooLargeException)
+        {
+            // The reader never needed this member before: a damaged or unreadable one, a compression method that cannot
+            // be read, or one over the limit before it names a version leaves the archive to be read as 2.1, and the
+            // topics still report their own errors
             return;
         }
 
-        versionId = versionId?.Trim();
-        if (string.IsNullOrEmpty(versionId) || SupportedVersions.Contains(versionId, StringComparer.Ordinal)) return;
-        string shown = versionId.Length > 16 ? versionId[..16] + "..." : versionId;
-        throw new NotSupportedException($"BCF version '{shown}' is not supported; IfcIO reads BCF 2.1 archives, and 2.0 ones as far as they match 2.1.");
+        if (IsUnsupported(versionId)) throw Unsupported(versionId!);
+    }
+
+    private static bool IsUnsupported(string? versionId) =>
+        !string.IsNullOrEmpty(versionId) && !SupportedVersions.Contains(versionId, StringComparer.Ordinal);
+
+    // The identifier as the message shows it: at most 16 characters, with control characters escaped so that the message
+    // stays on one line; the comparison uses the identifier as written
+    private static NotSupportedException Unsupported(string versionId)
+    {
+        var shown = new StringBuilder();
+        foreach (char c in versionId.Length > 16 ? versionId[..16] : versionId)
+        {
+            if (char.IsControl(c)) shown.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:X4}");
+            else shown.Append(c);
+        }
+        if (versionId.Length > 16) shown.Append("...");
+        return new NotSupportedException($"BCF version '{shown}' is not supported; IfcIO reads BCF 2.1 archives, and 2.0 ones as far as they match 2.1.");
+    }
+
+    private sealed class VersionMemberTooLargeException : Exception
+    {
+    }
+
+    // Reads the member and stops once it is over the limit, which no real bcf.version reaches
+    private sealed class VersionMemberStream(Stream inner) : Stream
+    {
+        private long _read;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _read; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = inner.Read(buffer[..(int)Math.Min(buffer.Length, VersionMemberLimit + 1 - _read)]);
+            _read += n;
+            if (_read > VersionMemberLimit) throw new VersionMemberTooLargeException();
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static void WriteMarkupXml(XmlWriter xml, BcfTopic topic, string projectName)

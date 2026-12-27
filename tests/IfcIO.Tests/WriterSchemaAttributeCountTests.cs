@@ -277,9 +277,20 @@ public class WriterSchemaAttributeCountTests
     {
         var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", written);
         var space = Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces));
-        space.InteriorOrExteriorSpace = IfcInternalOrExternal.External;
         space.InteriorOrExteriorSpace = value;
         Assert.Contains($",.ELEMENT.,{saved},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_WritesTheClassificationAfterItIsChangedAndSetBack()
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", ".GFA.");
+        var space = Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces));
+        space.InteriorOrExteriorSpace = IfcInternalOrExternal.External;
+        Assert.Contains(",.ELEMENT.,.EXTERNAL.,", reopened.ToStepString(), StringComparison.Ordinal);
+
+        space.InteriorOrExteriorSpace = IfcInternalOrExternal.NotDefined;
+        Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", reopened.ToStepString(), StringComparison.Ordinal);
     }
 
     // A value IfcSpaceTypeEnum does not declare, or a reference, is not written again
@@ -312,6 +323,39 @@ public class WriterSchemaAttributeCountTests
         string saved = reopened.ToStepString();
         Assert.Contains(",'Laboratory',", saved, StringComparison.Ordinal);
         Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
+    }
+
+    // A user-defined space type keeps an ObjectType that is a STEP string, empty or not; a reference or number is not a label
+    [Theory]
+    [InlineData("''", true)]
+    [InlineData("'#24'", true)]
+    [InlineData("#24", false)]
+    [InlineData("42", false)]
+    public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, bool kept)
+    {
+        var model = IfcModel.Create("Spaces", IfcSchema.Ifc4);
+        model.AddSpace("Lab");
+        string text = model.ToStepString();
+        int start = text.IndexOf("=IFCSPACE(", StringComparison.Ordinal);
+        string line = text[start..text.IndexOf('\n', start)];
+        var args = line.Split(',');
+        args[4] = objectType;
+        string edited = text.Replace(line, string.Join(',', args).Replace(",.ELEMENT.,.INTERNAL.,", ",.ELEMENT.,.USERDEFINED.,", StringComparison.Ordinal), StringComparison.Ordinal);
+        using var reader = new StringReader(edited);
+        var reopened = IfcModel.Open(reader);
+        string saved = reopened.ToStepString();
+        if (kept)
+        {
+            Assert.Contains($",{objectType},", saved, StringComparison.Ordinal);
+            Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain(".USERDEFINED.", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("'#24'", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("'42'", saved, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

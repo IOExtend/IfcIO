@@ -1964,10 +1964,10 @@ public sealed partial class IfcModel
                     SpaceNumber = spaceNum,
                     InteriorOrExteriorSpace = classification,
                     // Only a declared IfcSpaceTypeEnum value, or an omitted one, is kept; a user-defined type only with
-                    // the ObjectType that names it
+                    // an ObjectType that is a STEP string (empty included), so a reference or number is not a label
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && entity.GetString(4) is { Length: > 0 })
+                            || classificationToken == ".USERDEFINED." && IsStepString(entity.GetRaw(4)))
                         ? (classificationToken, classificationToken == ".USERDEFINED." ? entity.GetString(4) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
@@ -2592,6 +2592,10 @@ public sealed partial class IfcModel
         if (IsIfc4x3Identifier(step.Schema)) return IfcSchema.Ifc4x3;
         throw new NotSupportedException($"IFC schema '{step.Schema}' is not supported.");
     }
+
+    // A STEP string literal, quoted with apostrophes, so a reference such as #24 or a number is not read as a label
+    private static bool IsStepString(string? raw) =>
+        raw is { Length: >= 2 } && raw[0] == '\'' && raw[^1] == '\'';
 
     private static bool IsIfc4x3Identifier(string? identifier) =>
         identifier is not null && SchemaName(identifier)?.ToUpperInvariant() is "IFC4X3" or "IFC4X3_ADD1" or "IFC4X3_ADD2";

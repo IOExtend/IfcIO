@@ -273,10 +273,10 @@ public static class IfcPatch
         {
             foreach (var storey in model.Storeys)
             {
-                // Find matching storey by name or elevation within 50mm tolerance
+                // Find matching storey by name or elevation within 50mm tolerance, in the merged model's length unit
                 var targetStorey = merged.Storeys.FirstOrDefault(s =>
                     s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - storey.Elevation) < 0.05);
+                    Math.Abs(s.Elevation - storey.Elevation) < 0.05 / merged.LengthUnit.MetresPerUnit());
 
                 if (targetStorey is null)
                 {

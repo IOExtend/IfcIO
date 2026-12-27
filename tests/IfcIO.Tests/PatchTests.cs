@@ -199,4 +199,28 @@ public class PatchTests
         Assert.Equal("Acme Corp", pset.GetValue("Manufacturer"));
         Assert.Null(col.PropertySets.FirstOrDefault(p => p.Name == "Pset_Custom"));
     }
+
+    // Storeys of other names are one storey when their elevations are within 50 mm, in the model's length unit
+    [Theory]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3020, true)]
+    [InlineData(IfcLengthUnit.Millimetre, 3000, 3060, false)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.02, true)]
+    [InlineData(IfcLengthUnit.Metre, 3.0, 3.06, false)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.1, true)]
+    [InlineData(IfcLengthUnit.Foot, 10.0, 10.2, false)]
+    public void Merge_ReconcilesStoreysWithin50MillimetresInTheModelUnit(IfcLengthUnit unit, double first, double second, bool reconciled)
+    {
+        IfcModel Model(string name, string storey, double elevation)
+        {
+            var model = IfcModel.Create(name, IfcSchema.Ifc4);
+            model.LengthUnit = unit;
+            model.Storeys.Clear();
+            model.AddStorey(storey, elevation).Elements.Add(new IfcElement { Id = 1, Name = name, IfcType = "IfcWall" });
+            return model;
+        }
+
+        var merged = IfcPatch.Merge([Model("Architecture", "Level 2", first), Model("Structure", "Floor 2", second)]);
+        Assert.Equal(reconciled ? 1 : 2, merged.Storeys.Count);
+        Assert.Equal(2, merged.AllElements.Count());
+    }
 }

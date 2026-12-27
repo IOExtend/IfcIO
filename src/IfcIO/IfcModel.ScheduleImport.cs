@@ -8,8 +8,16 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private void ReadWorkSchedules(StepFile step, Dictionary<int, IfcElement> elements)
+    private void ReadWorkSchedules(StepFile step, Dictionary<int, IfcElement> elements, StepEntity? unitAssignment)
     {
+        var warnings = new List<string>();
+        ScheduleImportWarnings = warnings;
+        // IFC2X3 time measures are in the project's time unit, seconds unless it names another
+        double secondsPerTimeUnit = ParseProjectUnitFactor(step, unitAssignment, ".TIMEUNIT.", out _) ?? 1.0;
+        TimeSpan? Ifc2x3Time(double? value) =>
+            value is double v && double.IsFinite(v * secondsPerTimeUnit) && Math.Abs(v * secondsPerTimeUnit) < TimeSpan.MaxValue.TotalSeconds
+                ? TimeSpan.FromSeconds(v * secondsPerTimeUnit) : null;
+
         var schedules = new Dictionary<int, IfcWorkSchedule>();
         foreach (var entity in step.IndexedOfType("IFCWORKSCHEDULE"))
         {
@@ -23,9 +31,10 @@ public sealed partial class IfcModel
                 TotalFloat = entity.Arguments.Count == 12 ? null
                     : entity.GetRaw(10) is { } rawFloat && rawFloat.TrimStart().StartsWith('\'')
                         ? entity.GetString(10) is { } totalFloat ? IfcLagTime.ReadFixedDuration(totalFloat) : null
-                        // IFC2X3 gives the total float as a time measure in seconds
-                        : entity.GetReal(10) is double seconds && double.IsFinite(seconds) ? TimeSpan.FromSeconds(seconds) : null,
+                        // IFC2X3 gives the total float as a time measure
+                        : Ifc2x3Time(entity.GetReal(10)),
             };
+            if (ReadScheduleDate(step, entity, 6) is { } created) schedule.CreationDate = created;
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
         }
@@ -70,12 +79,25 @@ public sealed partial class IfcModel
             tasks.Add(entity.Id, task);
         }
 
-        // IFC2X3 gives a task its time through the relation that assigns it to the schedule
-        foreach (var relation in step.IndexedOfType("IFCRELASSIGNSTASKS"))
+        // IFC2X3 gives a task its time through the relation that assigns it to a schedule. The model holds one time a
+        // task: with another time in a second schedule, the first is kept and the other reported.
+        var timeOf = new Dictionary<int, int>();
+        foreach (var relation in step.IndexedOfType("IFCRELASSIGNSTASKS").OrderBy(r => r.Id))
         {
             if (step.Find(relation.GetRef(7)) is not { Type: "IFCSCHEDULETIMECONTROL" } time) continue;
             foreach (int taskId in relation.GetRefList(4))
-                if (tasks.TryGetValue(taskId, out var task)) task.Time ??= ReadScheduleTimeControl(step, time);
+            {
+                if (!tasks.TryGetValue(taskId, out var task)) continue;
+                if (timeOf.TryGetValue(taskId, out int kept))
+                {
+                    if (kept != time.Id)
+                        warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"IFCTASK #{taskId}: its time #{time.Id} in IFCRELASSIGNSTASKS #{relation.Id} not imported, the task keeps its time #{kept} from another schedule."));
+                    continue;
+                }
+                timeOf.Add(taskId, time.Id);
+                task.Time = ReadScheduleTimeControl(step, time, Ifc2x3Time);
+            }
         }
 
         var parents = new Dictionary<int, int>();
@@ -129,10 +151,9 @@ public sealed partial class IfcModel
             if (Schema != IfcSchema.Ifc2x3 && step.Find(relation.GetRef(6)) is { } lag &&
                 lag.Type.Equals("IFCLAGTIME", StringComparison.OrdinalIgnoreCase))
                 link.Lag = ReadIfcLagTime(lag);
-            // IFC2X3 gives the lag as a time measure in seconds
-            else if (Schema == IfcSchema.Ifc2x3 && relation.GetReal(6) is double seconds && seconds != 0 &&
-                     double.IsFinite(seconds) && Math.Abs(seconds) < TimeSpan.MaxValue.TotalSeconds)
-                link.TimeLag = TimeSpan.FromSeconds(seconds);
+            // IFC2X3 gives the lag as a time measure
+            else if (Schema == IfcSchema.Ifc2x3 && Ifc2x3Time(relation.GetReal(6)) is { } lagTime && lagTime != TimeSpan.Zero)
+                link.TimeLag = lagTime;
         }
 
         var assignments = step.IndexedOfType("IFCRELASSIGNSTOCONTROL").Concat(step.IndexedOfType("IFCRELASSIGNSTASKS"))
@@ -247,9 +268,9 @@ public sealed partial class IfcModel
         }
     }
 
-    private static IfcTaskTime ReadScheduleTimeControl(StepFile step, StepEntity entity)
+    private static IfcTaskTime ReadScheduleTimeControl(StepFile step, StepEntity entity, Func<double?, TimeSpan?> time)
     {
-        var time = new IfcTaskTime(ReadScheduleDate(step, entity, 8), ReadScheduleDate(step, entity, 12), entity.GetReal(22))
+        var result = new IfcTaskTime(ReadScheduleDate(step, entity, 8), ReadScheduleDate(step, entity, 12), entity.GetReal(22))
         {
             Name = entity.GetString(2),
             ActualStartDate = ReadScheduleDate(step, entity, 5),
@@ -259,9 +280,8 @@ public sealed partial class IfcModel
             EarlyFinishDate = ReadScheduleDate(step, entity, 10),
             LateFinishDate = ReadScheduleDate(step, entity, 11),
         };
-        if (entity.GetReal(13) is double seconds && double.IsFinite(seconds) && Math.Abs(seconds) < TimeSpan.MaxValue.TotalSeconds)
-            time.Duration = TimeSpan.FromSeconds(seconds);
-        return time;
+        result.Duration = time(entity.GetReal(13));
+        return result;
     }
 
     private static DateTime? ReadScheduleDate(StepEntity entity, int index)
@@ -293,32 +313,123 @@ public sealed partial class IfcModel
         _ => ".USERDEFINED.",
     };
 
-    // A cost value's amount, read as a unit rate when it is named or typed as one
-    private static void ApplyCostValue(Model.Cost.IfcCostItem item, StepEntity value, string currency)
+    /// <summary>Reads the values and quantities of an IFC2X3 cost item, or of one from an earlier IfcIO export, once
+    /// every relation that gives them is known. A value named <c>UnitRate</c>, as IfcIO writes it, is the item's rate;
+    /// another value with a unit basis is a rate too, priced for the item's quantity; any other value is a total.
+    /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
+    /// is, with a warning.</summary>
+    private static void ReadCostItemValues(StepFile step, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
+        List<StepEntity> quantities, string currency, List<string> warnings)
     {
-        string? name = value.GetString(0);
-        string? description = value.GetString(1);
-        string? category = value.GetString(6);
-        if (!double.TryParse(ExtractNominalValue(value.GetRaw(2)), NumberStyles.Float, CultureInfo.InvariantCulture, out double amount))
-            return;
-        if (string.Equals(name, "UnitRate", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(category, "UnitRate", StringComparison.OrdinalIgnoreCase))
+        var read = new List<(StepEntity Value, double Amount, string Currency, bool IsRate)>();
+        foreach (var value in values)
         {
-            item.UnitRate = amount;
-            if (!string.IsNullOrEmpty(description)) item.UnitBasis = description;
+            if (!TryReadAppliedValue(step, value, currency, 0, out double amount, out string valueCurrency, out string? problem))
+            {
+                warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{itemId}: cost value #{value.Id} not imported, {problem}."));
+                continue;
+            }
+            read.Add((value, amount, valueCurrency, IsUnitRateValue(value) || step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" }));
         }
-        else
+
+        // The kind of quantity a rate is priced by, from its basis measure or its unit label
+        string? rateKind = null;
+        foreach (var (value, _, _, isRate) in read.Where(v => v.IsRate))
         {
-            item.AddCostValue(amount, currency, category, name);
+            rateKind ??= step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } basis
+                ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
+        }
+
+        var kinds = quantities.Where(q => q.Type.StartsWith("IFCQUANTITY", StringComparison.OrdinalIgnoreCase) && q.GetReal(3) is double v && double.IsFinite(v))
+            .GroupBy(q => q.Type.ToUpperInvariant()).ToList();
+        var used = kinds.Count switch
+        {
+            0 => null,
+            1 => kinds[0],
+            _ => kinds.FirstOrDefault(k => k.Key == rateKind),
+        };
+        if (kinds.Count > 1 && used is null)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used."));
+        if (used is not null)
+        {
+            item.Quantity = used.Sum(q => q.GetReal(3)!.Value);
+            if (used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d)) is { } label) item.UnitBasis = label;
+        }
+
+        foreach (var (value, amount, valueCurrency, isRate) in read)
+        {
+            if (IsUnitRateValue(value))
+            {
+                item.UnitRate = amount;
+                if (value.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+            }
+            else
+            {
+                item.AddCostValue(isRate && item.Quantity is double quantity ? amount * quantity : amount, valueCurrency, value.GetString(6), value.GetString(0));
+            }
         }
     }
 
-    private static void ApplyCostQuantity(Model.Cost.IfcCostItem item, StepEntity quantity)
+    private static string? QuantityKindOfMeasure(string? measure) => measure?.TrimStart().Split('(')[0].Trim().ToUpperInvariant() switch
     {
-        if (!quantity.Type.StartsWith("IFCQUANTITY", StringComparison.OrdinalIgnoreCase) || quantity.GetReal(3) is not double value)
-            return;
-        item.Quantity = value;
-        if (quantity.GetString(1) is { Length: > 0 } basis) item.UnitBasis = basis;
+        "IFCLENGTHMEASURE" or "IFCPOSITIVELENGTHMEASURE" => "IFCQUANTITYLENGTH",
+        "IFCAREAMEASURE" => "IFCQUANTITYAREA",
+        "IFCVOLUMEMEASURE" => "IFCQUANTITYVOLUME",
+        "IFCCOUNTMEASURE" => "IFCQUANTITYCOUNT",
+        "IFCMASSMEASURE" => "IFCQUANTITYWEIGHT",
+        "IFCTIMEMEASURE" => "IFCQUANTITYTIME",
+        _ => null,
+    };
+
+    private static string? QuantityKindOfLabel(string? label) => label?.Trim().ToLowerInvariant() switch
+    {
+        "m" or "lm" => "IFCQUANTITYLENGTH",
+        "m2" or "sqm" => "IFCQUANTITYAREA",
+        "m3" or "cum" => "IFCQUANTITYVOLUME",
+        "kg" => "IFCQUANTITYWEIGHT",
+        _ => null,
+    };
+
+    private static readonly HashSet<string> Ifc2x3Currencies = new(StringComparer.Ordinal)
+    {
+        "AED", "AES", "ATS", "AUD", "BBD", "BEG", "BGL", "BHD", "BMD", "BND", "BRL", "BSD", "BWP", "BZD", "CAD", "CBD", "CHF",
+        "CLP", "CNY", "CYS", "CZK", "DDP", "DEM", "DKK", "EGL", "EST", "EUR", "FAK", "FIM", "FJD", "FKP", "FRF", "GBP", "GIP",
+        "GMD", "GRX", "HKD", "HUF", "ICK", "IDR", "ILS", "INR", "IRP", "ITL", "JMD", "JOD", "JPY", "KES", "KRW", "KWD", "KYD",
+        "LKR", "LUF", "MTL", "MUR", "MXN", "MYR", "NLG", "NZD", "OMR", "PGK", "PHP", "PKR", "PLN", "PTN", "QAR", "RUR", "SAR",
+        "SCR", "SEK", "SGD", "SKP", "THB", "TRL", "TTD", "TWD", "USD", "VEB", "VND", "XEU", "ZAR", "ZWD", "NOK",
+    };
+
+    // ObjectType names a user-defined IFC2X3 schedule type; a currency that IfcCurrencyEnum lacks, which the file then
+    // has no monetary unit for, is kept there as earlier IfcIO versions wrote it
+    private static string Ifc2x3CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule, bool currencyIsUnit) =>
+        Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED." ? StepWriter.Str(schedule.ScheduleType.ToString().ToUpperInvariant())
+        : currencyIsUnit || string.IsNullOrWhiteSpace(schedule.Currency) ? "$" : StepWriter.Str(schedule.Currency);
+
+    // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
+    // in work time, or one whose length cannot be told, has none, and the reason says why.
+    private static TimeSpan? Ifc2x3Lag(IfcTask predecessor, IfcTaskRelationship link, out string? unwritable)
+    {
+        unwritable = null;
+        if (link.Lag is not { } lag) return null;
+        if (lag.DurationType == IfcLagDurationType.WorkTime)
+        {
+            unwritable = "IFC2X3 has no lag in work time";
+            return null;
+        }
+        if (lag.Duration is { } text)
+        {
+            if (IfcLagTime.ReadFixedDuration(text) is { } fixedLag) return fixedLag;
+            unwritable = $"its duration {text} has calendar months or years";
+            return null;
+        }
+        var time = predecessor.Time;
+        TimeSpan? duration = time?.Duration ?? (time is { PlannedStartDate: { } start, PlannedFinishDate: { } finish } ? Instant(finish) - Instant(start) : null);
+        if (duration is { } known && double.IsFinite(lag.Ratio!.Value * known.TotalSeconds) &&
+            Math.Abs(lag.Ratio.Value * known.TotalSeconds) < TimeSpan.MaxValue.TotalSeconds)
+            return TimeSpan.FromSeconds(lag.Ratio.Value * known.TotalSeconds);
+        unwritable = "it is a ratio of a predecessor without a duration";
+        return null;
     }
 
     // An IFC2X3 time measure, in seconds

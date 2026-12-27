@@ -163,7 +163,8 @@ public sealed partial class IfcModel
     private static string? MonetaryCurrency(StepEntity? unit)
     {
         if (unit is null || !unit.Type.Equals("IFCMONETARYUNIT", StringComparison.OrdinalIgnoreCase)) return null;
-        string? currency = unit.GetString(0) ?? unit.GetRaw(0)?.Trim().Trim('.');
+        string? raw = unit.GetRaw(0)?.Trim();
+        string? currency = raw is not null && raw.StartsWith('.') ? raw.Trim('.') : unit.GetString(0);
         return string.IsNullOrWhiteSpace(currency) || currency == "$" ? null : currency;
     }
 

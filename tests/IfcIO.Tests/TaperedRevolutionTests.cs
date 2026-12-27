@@ -468,6 +468,54 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(gap, projections[2] - projections[1], 8);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Open_ConcentricTaperUnionKeepsSeparateShellsAtSiteCoordinates(bool reverse, bool separatedAlongY)
+    {
+        var control = Read(IfcVector3.Zero);
+        var shift = new IfcVector3(120.5, 85.25, 3.1);
+        var placed = Read(shift);
+        Assert.Equal(control.TriangleCount, placed.TriangleCount);
+        AssertBox(placed, control.BoundingBox.Min + shift, control.BoundingBox.Max + shift, 1e-8);
+        Assert.Equal(RelativeVolume(control), RelativeVolume(placed), 7);
+        AssertClosed(placed);
+        AssertNondegenerate(placed);
+        var inner = placed.Vertices.Where(p => Math.Sqrt(Math.Pow(p.X - shift.X, 2) + Math.Pow(p.Z - shift.Z, 2)) < 6).ToArray();
+        var outer = placed.Vertices.Except(inner).ToArray();
+        Assert.NotEmpty(inner);
+        Assert.NotEmpty(outer);
+        double Radius(IfcVector3 p) => Math.Sqrt(Math.Pow(p.X - shift.X, 2) + Math.Pow(p.Z - shift.Z, 2));
+        Assert.InRange(outer.Min(Radius) - inner.Max(Radius), 1.99, 2.01);
+
+        IfcMesh Read(IfcVector3 origin)
+        {
+            var body = new StepBody();
+            int BuildTaper(double radius, double offset)
+            {
+                int start = Rectangle(body, radius, 2, 1, y: offset);
+                int end = Rectangle(body, radius, 1, 0.5, y: offset - 4);
+                int axis = body.Add($"IFCAXIS1PLACEMENT(#5,#{body.Direction(0, 1, 0)})");
+                return body.Add($"IFCREVOLVEDAREASOLIDTAPERED(#{start},#6,#{axis},{StepBody.Real(Math.PI / 2)},#{end})");
+            }
+            int a = BuildTaper(4, 0), b = BuildTaper(8, separatedAlongY ? 8 : 0);
+            int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(reverse ? b : a)},#{(reverse ? a : b)})");
+            var model = OpenPlaced("IFC4", body, "CSG", body.Axis(origin, IfcVector3.UnitZ), union);
+            Assert.Empty(model.SkippedRepresentationItems);
+            Assert.Empty(model.BooleanImportWarnings);
+            using var output = new StringWriter();
+            model.Save(output);
+            var reopened = IfcModel.Open(new StringReader(output.ToString()));
+            Assert.Empty(reopened.SkippedRepresentationItems);
+            Assert.Empty(reopened.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Mesh(reopened));
+            Assert.Equal(Assert.IsType<IfcMesh>(Mesh(model)).TriangleCount, mesh.TriangleCount);
+            return mesh;
+        }
+    }
+
     private static double RelativeVolume(IfcMesh mesh)
     {
         var origin = mesh.Vertices[0];

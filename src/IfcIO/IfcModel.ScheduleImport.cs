@@ -477,7 +477,12 @@ public sealed partial class IfcModel
                 continue;
             }
             bool isRate = basis is not null || legacyRates.Contains(value.Id);
-            string? kind = !isRate ? null : basis is not null ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
+            string? kind = basis is not null ? QuantityKindOfBasis(step, basis) : isRate ? QuantityKindOfLabel(value.GetString(1)) : null;
+            if (basis is not null && kind is null)
+            {
+                NotImported(value, "its unit basis does not name a supported quantity kind");
+                continue;
+            }
             read.Add((value, amount, valueCurrency, isRate, basis, kind));
         }
 
@@ -741,7 +746,8 @@ public sealed partial class IfcModel
         first.Arguments.Count == second.Arguments.Count &&
         first.Arguments.Skip(1).SequenceEqual(second.Arguments.Skip(1), StringComparer.Ordinal);
 
-    private static string? QuantityKindOfMeasure(string? measure) => measure?.TrimStart().Split('(')[0].Trim().ToUpperInvariant() switch
+    private static string? QuantityKindOfBasis(StepFile step, StepEntity basis) =>
+        basis.GetRaw(0)?.TrimStart().Split('(')[0].Trim().ToUpperInvariant() switch
     {
         "IFCLENGTHMEASURE" or "IFCPOSITIVELENGTHMEASURE" => "IFCQUANTITYLENGTH",
         "IFCAREAMEASURE" => "IFCQUANTITYAREA",
@@ -749,6 +755,16 @@ public sealed partial class IfcModel
         "IFCCOUNTMEASURE" => "IFCQUANTITYCOUNT",
         "IFCMASSMEASURE" => "IFCQUANTITYWEIGHT",
         "IFCTIMEMEASURE" => "IFCQUANTITYTIME",
+        // Generic numeric values do not carry dimensions; the referenced unit identifies the quantity kind.
+        "IFCREAL" or "IFCINTEGER" or "IFCNUMERICMEASURE" => step.Find(basis.GetRef(1))?.GetRaw(1)?.Trim().ToUpperInvariant() switch
+        {
+            ".LENGTHUNIT." => "IFCQUANTITYLENGTH",
+            ".AREAUNIT." => "IFCQUANTITYAREA",
+            ".VOLUMEUNIT." => "IFCQUANTITYVOLUME",
+            ".MASSUNIT." => "IFCQUANTITYWEIGHT",
+            ".TIMEUNIT." => "IFCQUANTITYTIME",
+            _ => null,
+        },
         _ => null,
     };
 

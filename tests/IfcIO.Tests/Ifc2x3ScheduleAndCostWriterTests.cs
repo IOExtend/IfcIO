@@ -269,23 +269,58 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("#34,#35")]
-    [InlineData("#35,#34")]
-    public void Open_PricesARateByTheQuantityOfItsBasis(string order)
+    [InlineData("#34,#35", "IFCLENGTHMEASURE(1.)")]
+    [InlineData("#35,#34", "IFCLENGTHMEASURE(1.)")]
+    [InlineData("#34,#35", "IFCREAL(1.)")]
+    [InlineData("#35,#34", "IFCINTEGER(1)")]
+    [InlineData("#35,#34", "IFCNUMERICMEASURE(1.)")]
+    public void SaveAndOpen_PricesARateByTheQuantityOfItsBasis(string order, string measure)
     {
         var model = Open(File(CostSchedule + $"""
-            #2=IFCUNITASSIGNMENT((#3));
+            #2=IFCUNITASSIGNMENT((#3,#4,#5));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
             #30=IFCCOSTVALUE('Rate',$,IFCMONETARYMEASURE(100.),#32,$,$,'Rate',$);
-            #32=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.),#3);
+            #32=IFCMEASUREWITHUNIT({measure},#3);
             #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
             #34=IFCQUANTITYLENGTH('Length',$,$,5.);
             #35=IFCQUANTITYAREA('Area',$,$,12.);
             #36=IFCELEMENTQUANTITY('0000000000000000000036',$,'Quantity',$,$,({order}));
             #37=IFCRELDEFINESBYPROPERTIES('0000000000000000000037',$,$,$,(#21),#36);
             """));
-        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
-        Assert.Equal((5.0, 500.0), (item.Quantity!.Value, item.TotalCost));
+        foreach (var opened in new[] { model, Open(model.ToStepString()) })
+        {
+            var item = Assert.Single(Assert.Single(opened.CostSchedules).RootCostItems);
+            Assert.Equal((5.0, "m", 500.0), (item.Quantity, item.UnitBasis, item.TotalCost));
+            Assert.Equal("EUR", Assert.Single(item.CostValues).Currency);
+            Assert.Empty(opened.CostImportWarnings);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFCREAL(1.)", "#4")]
+    [InlineData("IFCPLANEANGLEMEASURE(1.)", "#3")]
+    public void SaveAndOpen_DoNotBillARateWhoseBasisKindIsUnknown(string measure, string unit)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+            #30=IFCCOSTVALUE('Rate',$,IFCMONETARYMEASURE(100.),#32,$,$,'Rate',$);
+            #32=IFCMEASUREWITHUNIT({measure},{unit});
+            #33=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000033',$,$,$,(#21),#30);
+            #34=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #36=IFCELEMENTQUANTITY('0000000000000000000036',$,'Quantity',$,$,(#34));
+            #37=IFCRELDEFINESBYPROPERTIES('0000000000000000000037',$,$,$,(#21),#36);
+            """));
+        foreach (var opened in new[] { model, Open(model.ToStepString()) })
+        {
+            var item = Assert.Single(Assert.Single(opened.CostSchedules).RootCostItems);
+            Assert.Equal((5.0, "m", 0.0), (item.Quantity, item.UnitBasis, item.TotalCost));
+            Assert.Empty(item.CostValues);
+        }
+        Assert.Contains("unit basis does not name a supported quantity kind", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
     }
 
     [Fact]

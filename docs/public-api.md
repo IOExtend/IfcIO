@@ -12,7 +12,7 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 |---|---|
 | `IfcModel` | Model container with project and building names, storeys, materials, and type products. `AllElements` enumerates elements across storeys. `Open`, `Save`, and `SaveZip` handle `.ifc` and `.ifczip`. |
 | `IfcElement` | Base BIM product element representing walls, slabs, columns, beams, doors, windows, pipes, ducts, and generic components. |
-| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects. |
+| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
 `IfcModel.SourceSchemaIdentifier` preserves the file's `FILE_SCHEMA` identifier, including any appended numeric

@@ -203,6 +203,7 @@ public static class IfcPatch
             RepresentationImportSummary = source.RepresentationImportSummary,
         };
         target.Storeys.Clear();
+        CopySiteAndBuilding(source, target);
 
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -277,6 +278,7 @@ public static class IfcPatch
             RepresentationImportSummary = IfcRepresentationImportSummary.Combine(modelList.Select(m => m.RepresentationImportSummary)),
         };
         merged.Storeys.Clear();
+        CopySiteAndBuilding(baseModel, merged);
 
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -313,6 +315,24 @@ public static class IfcPatch
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
+    }
+
+    // The new project of an extract or merge keeps the source's site and building, by their GlobalIds too
+    private static void CopySiteAndBuilding(IfcModel source, IfcModel target)
+    {
+        target.SiteName = source.SiteName;
+        target.SiteGlobalId = source.SiteGlobalId;
+        target.SiteDescription = source.SiteDescription;
+        target.SiteLongName = source.SiteLongName;
+        target.SiteRefLatitude = source.SiteRefLatitude;
+        target.SiteRefLongitude = source.SiteRefLongitude;
+        target.SiteRefElevation = source.SiteRefElevation;
+        target.SiteLandTitleNumber = source.SiteLandTitleNumber;
+        target.BuildingGlobalId = source.BuildingGlobalId;
+        target.BuildingDescription = source.BuildingDescription;
+        target.BuildingLongName = source.BuildingLongName;
+        target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
+        target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)

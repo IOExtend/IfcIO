@@ -125,8 +125,20 @@ public sealed class MepPortTests
             Assert.Equal("IFCLOCALPLACEMENT", placement.Type);
 
             // PlacementRelTo is the host's own placement
-            var relation = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
-            var host = step.Find(relation.GetRef(5))!;
+            // IFC4 nests the port in its element; IFC2X3 connects it
+            StepEntity host;
+            if (schema == IfcSchema.Ifc4)
+            {
+                Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+                var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
+                Assert.Equal([port.Id], nesting.GetRefList(5));
+                host = step.Find(nesting.GetRef(4))!;
+            }
+            else
+            {
+                Assert.Empty(step.OfType("IFCRELNESTS"));
+                host = step.Find(Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT")).GetRef(5))!;
+            }
             Assert.NotNull(placement.GetRef(0));
             Assert.Equal(host.GetRef(5), placement.GetRef(0));
 
@@ -193,5 +205,54 @@ public sealed class MepPortTests
         Assert.Equal("IFCDIRECTION", entity.Type);
         var ratios = entity.GetRaw(0)!.Trim('(', ')').Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         return new IfcVector3(ratios[0], ratios[1], ratios[2]);
+    }
+
+    // IFC4 nests ports in their element, which need not be a distribution element; a file that connects them, as
+    // IFC2X3 and earlier IfcIO versions did, still reads, and one element's ports keep their order
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IfcBuildingElementProxy")]
+    [InlineData(IfcSchema.Ifc4, "IfcDuctSegment")]
+    [InlineData(IfcSchema.Ifc2x3, "IfcBuildingElementProxy")]
+    public void SaveAndOpen_KeepPortsOfAnyElementInTheirOrder(IfcSchema schema, string ifcType)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var host = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: ifcType);
+        IfcModel.AddDistributionPort(host, "In", IfcFlowDirection.Sink, new IfcVector3(0, 0, 0), -IfcVector3.UnitZ);
+        IfcModel.AddDistributionPort(host, "Out", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+
+        using var reader = new StringReader(model.ToStepString());
+        var loaded = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Host");
+        Assert.Equal(["In", "Out"], loaded.Ports.Select(p => p.Name));
+        Assert.All(loaded.Ports, p => Assert.Same(loaded, p.HostElement));
+    }
+
+    // An IFC4 file may nest a port in its element, as IfcOpenShell and recent exporters do, or connect it, as IFC2X3 and
+    // earlier IfcIO versions did; both read
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_ReadsIfc4PortsNestedInOrConnectedToTheirElement(bool nested)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Host", 250, 150, 2000);
+        IfcModel.AddDistributionPort(host, "End", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+        string saved = model.ToStepString();
+        int hostId, portId;
+        using (var reader = new StringReader(saved))
+        {
+            var step = StepReader.Read(reader);
+            portId = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT")).Id;
+            hostId = Assert.Single(step.Entities.Values, e => e.Arguments.Count > 5 && e.GetString(2) == "Host").Id;
+        }
+        // Replace whichever relation the writer used with the one under test
+        var relation = System.Text.RegularExpressions.Regex.Match(saved, @"#(\d+)=IFCREL(NESTS|CONNECTSPORTTOELEMENT)\([^\n]*\);");
+        Assert.True(relation.Success);
+        string replacement = nested
+            ? $"#{relation.Groups[1].Value}=IFCRELNESTS('3p1DSAuKb3CB0b5Egt5PN_',$,$,$,#{hostId},(#{portId}));"
+            : $"#{relation.Groups[1].Value}=IFCRELCONNECTSPORTTOELEMENT('3p1DSAuKb3CB0b5Egt5PN_',$,$,$,#{portId},#{hostId});";
+
+        using var edited = new StringReader(saved.Replace(relation.Value, replacement, StringComparison.Ordinal));
+        var loaded = Assert.Single(IfcModel.Open(edited).AllElements, e => e.Name == "Host");
+        Assert.Same(loaded, Assert.Single(loaded.Ports).HostElement);
     }
 }

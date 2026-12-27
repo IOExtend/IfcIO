@@ -530,7 +530,8 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Adds an MEP distribution port (terminal) to an element for flow network connectivity.
-    /// Conforms to buildingSMART IFCDISTRIBUTIONPORT and IFCRELCONNECTSPORTTOELEMENT.
+    /// Conforms to buildingSMART IFCDISTRIBUTIONPORT, nested in its element by IFCRELNESTS in IFC4 and connected to it
+    /// by IFCRELCONNECTSPORTTOELEMENT in IFC2X3.
     /// </summary>
     public static IfcDistributionPort AddDistributionPort(
         IfcElement hostElement,
@@ -1432,6 +1433,7 @@ public sealed partial class IfcModel
 
         // 10. MEP Distribution Ports & Network Connectivity
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
+        var nestedPortIds = new List<int>();
         foreach (var elem in AllElements)
         {
             if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
@@ -1465,10 +1467,17 @@ public sealed partial class IfcModel
                     int portId = w.Add("IFCDISTRIBUTIONPORT",
                         $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(port.SystemType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}");
                     portEntityMap[port] = portId;
+                    nestedPortIds.Add(portId);
 
-                    w.Add("IFCRELCONNECTSPORTTOELEMENT",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
+                    // IFC4 nests a port in its element, which need not be a distribution element; IFC2X3 connects it
+                    if (Schema != IfcSchema.Ifc4)
+                        w.Add("IFCRELCONNECTSPORTTOELEMENT",
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
                 }
+                if (Schema == IfcSchema.Ifc4)
+                    w.Add("IFCRELNESTS",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(hostElemId)},{StepWriter.List(nestedPortIds.Select(StepWriter.Ref))}");
+                nestedPortIds.Clear();
             }
         }
 
@@ -2592,6 +2601,18 @@ public sealed partial class IfcModel
                 {
                     hostElem.Ports.Add(port);
                 }
+            }
+        }
+
+        // IFC4 nests ports in their element instead; a port that is already on an element stays there
+        foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
+        {
+            if (nesting.GetRef(4) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem)) continue;
+            foreach (int portId in nesting.GetRefList(5))
+            {
+                if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
+                port.HostElement = hostElem;
+                hostElem.Ports.Add(port);
             }
         }
 

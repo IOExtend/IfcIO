@@ -199,6 +199,8 @@ public sealed partial class IfcModel
         };
         if (time.ScheduleDuration is { } duration)
             time.Duration = IfcLagTime.ReadFixedDuration(duration);
+        else
+            time.Ifc4InferredDuration = time.Duration;
         return time;
     }
 

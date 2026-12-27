@@ -68,6 +68,7 @@ public sealed class IfcTaskTime
     /// <summary>The original or explicit IFC duration lexeme. Saving IFC4 rejects invalid duration strings.</summary>
     public string? ScheduleDuration { get; set; }
     internal string? Ifc4DurationType { get; set; }
+    internal TimeSpan? Ifc4InferredDuration { get; set; }
     public DateTime? EarlyStartDate { get; set; }
     public DateTime? EarlyFinishDate { get; set; }
     public DateTime? LateStartDate { get; set; }

@@ -1131,9 +1131,14 @@ public sealed partial class IfcModel
                 if (explicitDuration is not null && !Model.Sequence.IfcLagTime.IsValidDuration(explicitDuration))
                     throw new InvalidOperationException($"Task '{task.Name}' has an invalid ScheduleDuration. Expected an IFC duration, such as PT2H or P1M.");
                 TimeSpan? fixedDuration = task.Time?.Duration;
+                // Do not turn inferred dates into a stored duration that could override an imported flag on reopen.
                 if (Schema == IfcSchema.Ifc4 && explicitDuration is null)
-                    fixedDuration ??= Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
-                // A task whose time gives no duration keeps the milestone flag it was read with
+                {
+                    if (task.Ifc4IsMilestone is null)
+                        fixedDuration ??= Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
+                    else if (fixedDuration == task.Time?.Ifc4InferredDuration)
+                        fixedDuration = null;
+                }
                 bool isMilestone = explicitDuration is not null ? Model.Sequence.IfcLagTime.IsZeroDuration(explicitDuration)
                     : fixedDuration is null ? task.Ifc4IsMilestone ?? false : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";

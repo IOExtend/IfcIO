@@ -1042,6 +1042,28 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(flag, Assert.Single(Step(model.ToStepString()).OfType("IFCTASK")).GetRaw(9));
     }
 
+    [Theory]
+    [InlineData(".F.", "2026-04-02T08:00:00")]
+    [InlineData(".T.", "2026-04-02T08:00:00")]
+    [InlineData(".F.", "2026-04-03T08:00:00")]
+    public void SaveOpenSave_KeepsTheMilestoneFlagWithoutAStoredDuration(string flag, string finish)
+    {
+        var model = Open(File($"""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00',$,.PLANNED.);
+            #11=IFCTASK('0000000000000000000011',$,'Gate',$,$,'A',$,$,$,{flag},$,#13,.CONSTRUCTION.);
+            #12=IFCRELASSIGNSTOCONTROL('0000000000000000000012',$,$,$,(#11),$,#10);
+            #13=IFCTASKTIME($,$,$,.ELAPSEDTIME.,$,'2026-04-02T08:00:00','{finish}',$,$,$,$,$,$,$,$,$,$,$,$,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            string text = model.ToStepString();
+            var step = Step(text);
+            Assert.Equal(flag, Assert.Single(step.OfType("IFCTASK")).GetRaw(9));
+            Assert.Null(Assert.Single(step.OfType("IFCTASKTIME")).GetString(4));
+            model = Open(text);
+        }
+    }
+
     // Earlier IfcIO exports gave a schedule's currency in ObjectType and amounts without a unit when the project named
     // no monetary unit; those amounts are in the schedule's currency
     [Theory]

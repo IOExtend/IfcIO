@@ -112,6 +112,88 @@ public sealed class TaperedRevolutionTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Open_IntersectionCanRemoveTaperCapsBeforePlacement(bool reverse, bool widerGap)
+    {
+        var control = Read(0, reverse, widerGap);
+        var shifted = Read(4096, reverse, widerGap);
+        Assert.NotNull(control.Mesh);
+        Assert.NotNull(shifted.Mesh);
+        Assert.InRange(SignedVolume(control.Mesh), 12.78, 12.80);
+        var min = control.Mesh.BoundingBox.Min + new IfcVector3(0, 0, 4096);
+        var max = control.Mesh.BoundingBox.Max + new IfcVector3(0, 0, 4096);
+        AssertBox(shifted.Mesh, min, max, 1e-7);
+        Assert.Equal(SignedVolume(control.Mesh), SignedVolume(shifted.Mesh), 7);
+        if (!widerGap)
+        {
+            Assert.Equal(control.Mesh.TriangleCount, shifted.Mesh.TriangleCount);
+            AssertClosed(shifted.Mesh);
+            for (int i = 0; i < shifted.Mesh.Indices.Count; i += 3)
+            {
+                var a = shifted.Mesh.Vertices[shifted.Mesh.Indices[i]];
+                var b = shifted.Mesh.Vertices[shifted.Mesh.Indices[i + 1]];
+                var c = shifted.Mesh.Vertices[shifted.Mesh.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+            Assert.DoesNotContain("IFCBOOLEANRESULT(", shifted.Step);
+            Assert.Contains("IFCTRIANGULATEDFACESET(", shifted.Step);
+        }
+
+        static (IfcMesh? Mesh, string Step) Read(double shift, bool reverse, bool widerGap)
+        {
+            var model = OpenTaperIntersection(shift, reverse, widerGap, -4, 2);
+            Assert.Empty(model.SkippedRepresentationItems);
+            Assert.Empty(model.BooleanImportWarnings);
+            using var output = new StringWriter();
+            model.Save(output);
+            var reopened = IfcModel.Open(new StringReader(output.ToString()));
+            Assert.Empty(reopened.SkippedRepresentationItems);
+            return (Mesh(reopened), output.ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_DisjointTaperIntersectionIsEmptyWithoutCollapseDiagnostic(bool reverse)
+    {
+        var model = OpenTaperIntersection(4096, reverse, widerGap: false, 20, 2);
+        Assert.True(Mesh(model) is not { TriangleCount: > 0 });
+        Assert.DoesNotContain(model.SkippedRepresentationItems, warning => warning.Reason.Contains("collapsed", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(model.BooleanImportWarnings);
+        using var output = new StringWriter();
+        model.Save(output);
+        Assert.True(Mesh(IfcModel.Open(new StringReader(output.ToString()))) is not { TriangleCount: > 0 });
+        Assert.DoesNotContain("IFCBOOLEANRESULT(", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_TaperIntersectionRetainingSeamStillRejectsCollapse(bool reverse)
+    {
+        var model = OpenTaperIntersection(4096, reverse, widerGap: false, 4, 4);
+        Assert.True(Mesh(model) is not { TriangleCount: > 0 });
+        Assert.Contains(model.SkippedRepresentationItems, warning => warning.Reason.Contains("collapsed", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static IfcModel OpenTaperIntersection(double shift, bool reverse, bool widerGap, double center, double width)
+    {
+        var body = new StepBody();
+        double gap = widerGap ? 1e-5 : 16 * (Math.BitIncrement(Math.Tau) - Math.Tau);
+        int taper = Taper(body, angle: Math.Tau - gap);
+        int section = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{StepBody.Real(width)},4.)");
+        int extrusionFrame = body.Axis(new(center, 0, -6), IfcVector3.UnitZ);
+        int extrusion = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{extrusionFrame},#{body.Direction(0, 0, 1)},12.)");
+        int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{(reverse ? extrusion : taper)},#{(reverse ? taper : extrusion)})");
+        int product = body.Axis(new(0, 0, shift), IfcVector3.UnitZ);
+        return OpenPlaced("IFC4", body, "CSG", product, intersection);
+    }
+
+    [Theory]
     [InlineData(4503599627370496.0)]
     [InlineData(9007199254740992.0)]
     public void Open_DiagonalAxisWithCancellingProfileAndProductOrigins(double offset)

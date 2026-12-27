@@ -250,6 +250,83 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void SaveOpenSave_KeepsSmallCostQuantities()
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        var schedule = model.AddCostSchedule("Costs", "EUR");
+        schedule.AddCostItem("Small volume", unitRate: 100_000_000, quantity: 0.0000004, unitBasis: "m3");
+        schedule.AddCostItem("Control volume", unitRate: 100_000_000, quantity: 0.001, unitBasis: "m3");
+        string first = model.ToStepString();
+        Assert.Equal([40.0, 100_000.0], Ifc4Totals(first).Values);
+        var reopened = Open(first);
+        Assert.Equal([0.0000004, 0.001], reopened.CostSchedules[0].RootCostItems.Select(i => i.Quantity!.Value));
+        Assert.Equal(Ifc4Totals(first), Ifc4Totals(reopened.ToStepString()));
+    }
+
+    [Theory]
+    [InlineData("IFCLENGTHMEASURE(1.),#5")]
+    [InlineData("IFCLENGTHMEASURE(1000.),#4")]
+    public void Open_ConvertsEachQuantityToTheCostBasisUnit(string basis)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCMONETARYUNIT('EUR');
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #5=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Cable',$,$,$,$,(#23),(#24,#25));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#26,$,$,$,$,$,$);
+            #24=IFCQUANTITYLENGTH('Project default',$,$,4000.,$);
+            #25=IFCQUANTITYLENGTH('Explicit override',$,#5,1.,$);
+            #26=IFCMEASUREWITHUNIT({basis});
+            """));
+        Assert.Empty(model.CostImportWarnings);
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal((5.0, "m", 100.0), (item.Quantity!.Value, item.UnitBasis, item.UnitRate!.Value));
+        Assert.Equal(500, item.TotalCost);
+        Assert.Equal(500, Ifc4Totals(model.ToStepString())["Cable"]);
+        Assert.Equal(500, Open(model.ToStepString()).CostSchedules[0].GetTotalCost());
+    }
+
+    [Theory]
+    [InlineData("AREA", "SQUARE_METRE", 2_000_000, 20.0)]
+    [InlineData("VOLUME", "CUBIC_METRE", 2_000_000_000, 20.0)]
+    public void Open_RaisesTheSiPrefixToThePowerOfTheCostDimension(string type, string unit, int amount, double total)
+    {
+        var model = Open(File(FormattableString.Invariant($"""
+            #2=IFCUNITASSIGNMENT((#4));
+            #4=IFCSIUNIT(*,.{type}UNIT.,.MILLI.,.{unit}.);
+            #5=IFCSIUNIT(*,.{type}UNIT.,$,.{unit}.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Item',$,$,$,$,(#23),(#24));
+            #23=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(10.),#26,$,$,$,$,$,$);
+            #24=IFCQUANTITY{type}('Quantity',$,$,{amount}.,$);
+            #26=IFCMEASUREWITHUNIT(IFC{type}MEASURE(1.),#5);
+            """)));
+        Assert.Empty(model.CostImportWarnings);
+        Assert.Equal(total, Assert.Single(model.CostSchedules).GetTotalCost(), 10);
+        Assert.Equal(total, Ifc4Totals(model.ToStepString())["Item"], 10);
+    }
+
+    [Theory]
+    [InlineData("#5", "IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)")]
+    [InlineData("#5", "IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'roll')")]
+    [InlineData("$", "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)")]
+    public void Open_DiagnosesAQuantityWithNoConvertibleUnit(string quantityUnit, string unit)
+    {
+        var model = Open(File($"""
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5={unit};
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Cable',$,$,$,$,(#23),(#24));
+            #23=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(100.),#26,$,$,$,$,$,$);
+            #24=IFCQUANTITYLENGTH('Cable length',$,{quantityUnit},5000.,$);
+            #26=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.),#4);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Empty(item.CostValues);
+        Assert.Contains("unit", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Open_ReadsCostValuesGivenAsMeasuresWithAMonetaryUnit()
     {
         var model = Open(File("""

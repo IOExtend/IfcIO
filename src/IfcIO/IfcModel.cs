@@ -1238,6 +1238,8 @@ public sealed partial class IfcModel
 
         // 5D Cost Schedules & Cost Items (IFCCOSTSCHEDULE, IFCCOSTITEM, IFCCOSTVALUE, IFCRELASSIGNSTOCONTROL, IFCRELNESTS)
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
+        int? costKilogramId = null;
+        int? costSecondId = null;
         foreach (var cs in CostSchedules)
         {
             string csGuid = cs.GlobalId ?? IfcGuid.NewGuid();
@@ -1298,12 +1300,20 @@ public sealed partial class IfcModel
                         "m2" or "sqm" => "IFCQUANTITYAREA",
                         "m3" or "cum" => "IFCQUANTITYVOLUME",
                         "m" or "lm" => "IFCQUANTITYLENGTH",
+                        "kg" when ifc4 => "IFCQUANTITYWEIGHT",
+                        "s" when ifc4 => "IFCQUANTITYTIME",
                         _ => "IFCQUANTITYCOUNT"
                     };
-                    string unit = qtyType == "IFCQUANTITYLENGTH"
-                        ? StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)) : "$";
+                    string unit = qtyType switch
+                    {
+                        "IFCQUANTITYLENGTH" => StepWriter.Ref(costMetreId ??= WriteLengthUnit(w, IfcLengthUnit.Metre)),
+                        "IFCQUANTITYWEIGHT" => StepWriter.Ref(costKilogramId ??= w.Add("IFCSIUNIT", "*,.MASSUNIT.,.KILO.,.GRAM.")),
+                        "IFCQUANTITYTIME" => StepWriter.Ref(costSecondId ??= w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")),
+                        _ => "$",
+                    };
                     string formula = ifc4 ? ",$" : "";
-                    int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(item.UnitBasis)},{unit},{StepWriter.Real(item.Quantity.Value)}{formula}");
+                    string quantity = ifc4 ? StepWriter.RealRoundTrip(item.Quantity.Value) : StepWriter.Real(item.Quantity.Value);
+                    int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(item.UnitBasis)},{unit},{quantity}{formula}");
                     if (!ifc4 || rateTimesQuantity) qtyValIds.Add(qId);
                     else definedQuantityId = qId;
                 }
@@ -2283,7 +2293,7 @@ public sealed partial class IfcModel
 
             if (model.Schema == IfcSchema.Ifc4 && ciEnt.Arguments.Count == 9)
             {
-                ReadIfc4CostItemValues(step, ciEnt, ci, projectCurrency, costWarnings);
+                ReadIfc4CostItemValues(step, ciEnt, ci, assignment, projectCurrency, costWarnings);
                 costItemMap[ciEnt.Id] = ci;
                 continue;
             }
@@ -4023,7 +4033,7 @@ public sealed partial class IfcModel
     private static double? PositiveUnitFactor(StepFile step, StepEntity? unit, string unitType) =>
         ParseUnitFactor(step, unit, unitType, 0) is double value && double.IsFinite(value) && value > 0 ? value : null;
 
-    /// <summary>Factor of a named unit relative to its SI base unit.</summary>
+    /// <summary>Factor of a named unit relative to metres, square/cubic metres, kilograms, seconds or radians.</summary>
     private static double? ParseUnitFactor(StepFile step, StepEntity? unit, string unitType, int depth)
     {
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
@@ -4031,9 +4041,18 @@ public sealed partial class IfcModel
 
         if (unit.Type.Equals("IFCSIUNIT", StringComparison.OrdinalIgnoreCase))
         {
-            string baseUnit = unitType == ".LENGTHUNIT." ? ".METRE." : ".RADIAN.";
-            if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-            return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
+            string? baseUnit = unitType switch
+            {
+                ".LENGTHUNIT." => ".METRE.",
+                ".AREAUNIT." => ".SQUARE_METRE.",
+                ".VOLUMEUNIT." => ".CUBIC_METRE.",
+                ".MASSUNIT." => ".GRAM.",
+                ".TIMEUNIT." => ".SECOND.",
+                ".PLANEANGLEUNIT." => ".RADIAN.",
+                _ => null,
+            };
+            if (baseUnit is null || !string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
+            double? prefix = unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
             {
                 null => 1.0,
                 "EXA" => 1e18,
@@ -4053,6 +4072,13 @@ public sealed partial class IfcModel
                 "FEMTO" => 1e-15,
                 "ATTO" => 1e-18,
                 _ => null,
+            };
+            return unitType switch
+            {
+                ".AREAUNIT." => prefix * prefix,
+                ".VOLUMEUNIT." => prefix * prefix * prefix,
+                ".MASSUNIT." => prefix * 0.001,
+                _ => prefix,
             };
         }
 

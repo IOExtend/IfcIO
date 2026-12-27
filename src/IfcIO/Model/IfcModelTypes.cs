@@ -408,6 +408,8 @@ public class IfcElement
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
+    /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
 
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.

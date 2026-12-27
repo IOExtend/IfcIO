@@ -1014,6 +1014,8 @@ public sealed partial class IfcModel
             }
         }
 
+        WriteClassifications(w, elementEntityMap, ownerHistoryId);
+
         if (storeyIds.Count > 0)
         {
             w.Add("IFCRELAGGREGATES",
@@ -1666,6 +1668,87 @@ public sealed partial class IfcModel
 
         return w.Add("IFCPROPERTYSET",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
+    // One IFCRELASSOCIATESCLASSIFICATION per classification reference, relating every product that refers to it
+    private void WriteClassifications(StepWriter w, Dictionary<IfcElement, int> entities, int ownerHistoryId)
+    {
+        var related = new Dictionary<IfcClassificationReference, List<int>>();
+        foreach (var (element, entityId) in entities)
+        {
+            foreach (var reference in element.Classifications)
+            {
+                if (!related.TryGetValue(reference, out var ids)) related[reference] = ids = [];
+                if (!ids.Contains(entityId)) ids.Add(entityId);
+            }
+        }
+
+        bool ifc4 = Schema == IfcSchema.Ifc4;
+        var systems = new Dictionary<IfcClassification, int>();
+        foreach (var (reference, ids) in related)
+        {
+            string source = "$";
+            if (reference.Classification is { } system)
+            {
+                if (!systems.TryGetValue(system, out int systemId))
+                {
+                    // IFC2X3 requires the source and the edition
+                    systemId = ifc4
+                        ? w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source)},{StepWriter.Str(system.Edition)},$,{StepWriter.Str(system.Name)},$,$,$")
+                        : w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source ?? string.Empty)},{StepWriter.Str(system.Edition ?? string.Empty)},$,{StepWriter.Str(system.Name)}");
+                    systems[system] = systemId;
+                }
+                source = StepWriter.Ref(systemId);
+            }
+            string common = $"{StepWriter.Str(reference.Location)},{StepWriter.Str(reference.Identification)},{StepWriter.Str(reference.Name)},{source}";
+            int referenceId = w.Add("IFCCLASSIFICATIONREFERENCE",
+                ifc4 ? $"{common},{StepWriter.Str(reference.Description)},$" : common);
+            w.Add("IFCRELASSOCIATESCLASSIFICATION",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(ids.Select(StepWriter.Ref))},{StepWriter.Ref(referenceId)}");
+        }
+    }
+
+    // A classification reference with the system its source chain leads to; a classification associated directly, as
+    // IFC4 allows, as a reference to the system without an item
+    private static IfcClassificationReference? ReadClassificationReference(StepFile step, StepEntity? entity, IfcSchema schema,
+        Dictionary<int, IfcClassification> systems)
+    {
+        if (entity is null) return null;
+        if (entity.Type.Equals("IFCCLASSIFICATION", StringComparison.OrdinalIgnoreCase))
+            return new IfcClassificationReference { Classification = ReadClassification(entity, systems) };
+        if (!entity.Type.Equals("IFCCLASSIFICATIONREFERENCE", StringComparison.OrdinalIgnoreCase)) return null;
+
+        var reference = new IfcClassificationReference
+        {
+            Location = entity.GetString(0),
+            Identification = entity.GetString(1),
+            Name = entity.GetString(2),
+            Description = schema == IfcSchema.Ifc2x3 ? null : entity.GetString(4),
+        };
+        // IFC4 lets a reference refer to a broader reference; follow the chain to its system
+        var source = step.Find(entity.GetRef(3));
+        for (int depth = 0; source is not null && depth < 64; depth++)
+        {
+            if (source.Type.Equals("IFCCLASSIFICATION", StringComparison.OrdinalIgnoreCase))
+            {
+                reference.Classification = ReadClassification(source, systems);
+                break;
+            }
+            source = source.Type.Equals("IFCCLASSIFICATIONREFERENCE", StringComparison.OrdinalIgnoreCase)
+                ? step.Find(source.GetRef(3)) : null;
+        }
+        return reference;
+    }
+
+    private static IfcClassification ReadClassification(StepEntity entity, Dictionary<int, IfcClassification> systems)
+    {
+        if (systems.TryGetValue(entity.Id, out var system)) return system;
+        system = new IfcClassification
+        {
+            Name = entity.GetString(3) ?? string.Empty,
+            Source = entity.GetString(0),
+            Edition = entity.GetString(1),
+        };
+        systems[entity.Id] = system;
+        return system;
     }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
@@ -2258,6 +2341,21 @@ public sealed partial class IfcModel
             {
                 opening.Filling = fillElem;
             }
+        }
+
+        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements and spaces
+        var classificationSystems = new Dictionary<int, IfcClassification>();
+        var classificationReferences = new Dictionary<int, IfcClassificationReference?>();
+        foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
+        {
+            if (relClass.GetRef(5) is not int referenceId) continue;
+            if (!classificationReferences.TryGetValue(referenceId, out var reference))
+                classificationReferences[referenceId] = reference =
+                    ReadClassificationReference(step, step.Find(referenceId), schema, classificationSystems);
+            if (reference is null) continue;
+            foreach (int objectId in relClass.GetRefList(4))
+                if (allElementsMap.TryGetValue(objectId, out var classified) && !classified.Classifications.Contains(reference))
+                    classified.Classifications.Add(reference);
         }
 
         // 8. Parse Space Boundaries (IFCRELSPACEBOUNDARY)

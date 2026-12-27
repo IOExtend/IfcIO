@@ -2419,6 +2419,10 @@ public sealed partial class IfcModel
 
         // 9c. Parse 5D Cost Schedules & Cost Items (IFCCOSTSCHEDULE, IFCCOSTITEM, IFCAPPLIEDVALUE, IFCRELASSIGNSTOCONTROL, IFCRELNESTING)
         var costItemMap = new Dictionary<int, Model.Cost.IfcCostItem>();
+        // Earlier IfcIO exports gave amounts in their schedule's currency when the project named none; those amounts
+        // take it once the schedules are read
+        bool noProjectCurrency = ProjectCurrency(step, assignment) is null;
+        var legacyAmounts = new List<(int ItemId, Model.Cost.IfcCostValue Value)>();
         var costWarnings = new List<string>();
         string projectCurrency = ProjectCurrency(step, assignment) ?? "USD";
         foreach (var ciEnt in step.IndexedOfType("IFCCOSTITEM"))
@@ -2465,6 +2469,7 @@ public sealed partial class IfcModel
                         else
                         {
                             ci.AddCostValue(amt, projectCurrency, vCat, vName);
+                            if (noProjectCurrency) legacyAmounts.Add((ciEnt.Id, ci.CostValues[^1]));
                         }
                     }
                 }
@@ -2626,6 +2631,7 @@ public sealed partial class IfcModel
             }
         }
 
+        ResolveLegacyCostCurrencies(model.CostSchedules, costItemMap, legacyAmounts, costWarnings);
         if (model.Schema == IfcSchema.Ifc4) ReportMixedCostCurrencies(model.CostSchedules, costItemMap, costWarnings);
 
         // 10. Parse Materials & Composite Systems (IFCMATERIAL, IFCMATERIALLAYER, IFCMATERIALLAYERSET, IFCMATERIALLAYERSETUSAGE)

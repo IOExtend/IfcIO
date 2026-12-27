@@ -1042,6 +1042,42 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(flag, Assert.Single(Step(model.ToStepString()).OfType("IFCTASK")).GetRaw(9));
     }
 
+    // Earlier IfcIO exports gave a schedule's currency in ObjectType and amounts without a unit when the project named
+    // no monetary unit; those amounts are in the schedule's currency
+    [Theory]
+    [InlineData("EUR")]
+    [InlineData("USD")]
+    public void Open_ReadsAmountsOfEarlierIfcIOExportsInTheirScheduleCurrency(string currency)
+    {
+        string text = $"""
+            ISO-10303-21;
+            HEADER;
+            FILE_DESCRIPTION((''),'2;1');
+            FILE_NAME('','',(''),(''),'','','');
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,$);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'{currency}',$,$,$,$,$,'2026-12-27T12:51:19Z',$,.BUDGET.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Rebar',$,$,'C1',(#23),$);
+            #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21,#25),$,#20);
+            #23=IFCAPPLIEDVALUE('Steel',$,IFCMONETARYMEASURE(120.),$,$,$,'Material',$,$,$);
+            #25=IFCCOSTITEM('0000000000000000000025',$,'Concrete',$,$,'C2',(#26),(#27));
+            #26=IFCAPPLIEDVALUE('UnitRate','m3',IFCMONETARYMEASURE(100.),$,$,$,'UnitRate',$,$,$);
+            #27=IFCQUANTITYVOLUME('Quantity','m3',$,5.,$);
+            ENDSEC;
+            END-ISO-10303-21;
+            """;
+        var model = Open(text);
+        var schedule = Assert.Single(model.CostSchedules);
+        Assert.Equal(currency, schedule.Currency);
+        Assert.Equal(currency, Assert.Single(schedule.RootCostItems[0].CostValues).Currency);
+        Assert.Equal(620, schedule.GetTotalCost());
+        Assert.Empty(model.CostImportWarnings);
+        var reopened = Assert.Single(Open(model.ToStepString()).CostSchedules);
+        Assert.Equal((620.0, currency), (reopened.GetTotalCost(), reopened.RootCostItems[0].CostValues[0].Currency));
+    }
+
     private static StepFile Step(string text)
     {
         using var reader = new StringReader(text);

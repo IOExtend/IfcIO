@@ -106,6 +106,28 @@ public sealed partial class IfcModel
         string.Equals(value.GetString(0), "UnitRate", StringComparison.Ordinal) &&
         string.Equals(value.GetString(6), "UnitRate", StringComparison.Ordinal);
 
+    // An amount of an earlier IfcIO export with no project currency is in its item's schedule currency; an item in
+    // schedules of different currencies, or in none, has no known currency for it, which is reported
+    private static void ResolveLegacyCostCurrencies(List<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items,
+        List<(int ItemId, IfcCostValue Value)> amounts, List<string> warnings)
+    {
+        if (amounts.Count == 0) return;
+        var currencies = new Dictionary<IfcCostItem, HashSet<string>>();
+        foreach (var schedule in schedules)
+            foreach (var item in schedule.AllCostItems)
+            {
+                if (!currencies.TryGetValue(item, out var set)) currencies.Add(item, set = new(StringComparer.OrdinalIgnoreCase));
+                set.Add(schedule.Currency);
+            }
+        foreach (var (itemId, value) in amounts)
+        {
+            if (currencies.TryGetValue(items[itemId], out var set) && set.Count == 1) value.Currency = set.First();
+            else
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{itemId}: an amount of {value.Amount} has no currency of its own, and the item is in {(set is null ? "no cost schedule" : "schedules of different currencies")}; it is read in {value.Currency}."));
+        }
+    }
+
     private static void ReportMixedCostCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
     {
         var ids = items.ToDictionary(pair => pair.Value, pair => pair.Key);

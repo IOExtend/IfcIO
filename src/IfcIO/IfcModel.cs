@@ -1967,8 +1967,8 @@ public sealed partial class IfcModel
                     // an ObjectType that is a valid IfcLabel (empty included)
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && IsStepLabel(entity.GetRaw(4)))
-                        ? (classificationToken, classificationToken == ".USERDEFINED." ? entity.GetString(4) : null) : null,
+                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4)) is not null)
+                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4)) : null) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,
@@ -2594,13 +2594,18 @@ public sealed partial class IfcModel
     }
 
     // IfcLabel is STRING(255): one STEP string literal, so a reference, a number or two strings are not a label
-    private static bool IsStepLabel(string? raw)
+    // The decoded text of a raw attribute that is one STEP string literal, with only token separators (spaces and the
+    // print control directives \N\ and \F\) around it, every directive inside complete and every character it
+    // encodes a Unicode scalar value, and at most 255 characters as IfcLabel allows; otherwise null
+    private static string? DecodeStepLabel(string? raw)
     {
-        if (raw is not ['\'', ..]) return false;
-        int i = 1;
+        if (raw is null) return null;
+        int start = SkipStepSeparators(raw, 0);
+        if (start >= raw.Length || raw[start] != '\'') return null;
+        int i = start + 1;
         while (true)
         {
-            if (i >= raw.Length) return false;
+            if (i >= raw.Length) return null;
             char c = raw[i];
             if (c == '\'')
             {
@@ -2612,40 +2617,73 @@ public sealed partial class IfcModel
             {
                 // Every backslash starts a complete directive, so a malformed one is not a label
                 int length = StepDirectiveLength(raw, i);
-                if (length == 0) return false;
+                if (length == 0) return null;
                 i += length;
                 continue;
             }
             i++;
         }
-        // After the literal only print control directives may follow, which separate tokens like spaces
-        for (int j = i + 1; j < raw.Length; j += 3)
-            if (string.CompareOrdinal(raw, j, @"\N\", 0, 3) != 0 && string.CompareOrdinal(raw, j, @"\F\", 0, 3) != 0) return false;
-        return StepEntity.DecodeString(raw.AsSpan(0, i + 1))!.EnumerateRunes().Count() <= 255;
+        if (SkipStepSeparators(raw, i + 1) != raw.Length) return null;
+        string label = StepEntity.DecodeString(raw.AsSpan(start, i + 1 - start))!;
+        return label.EnumerateRunes().Count() <= 255 ? label : null;
     }
 
-    // The length of a STEP string directive that starts at a backslash, or 0 when it is not complete: \\, \S\c,
-    // \Pc\, \X\hh, \X2\ and \X4\ with whole groups of hexadecimal digits up to \X0\, and \N\ or \F\
+    private static int SkipStepSeparators(string raw, int index)
+    {
+        while (index < raw.Length)
+        {
+            if (raw[index] is ' ' or '\t' or '\r' or '\n') index++;
+            else if (string.CompareOrdinal(raw, index, @"\N\", 0, 3) == 0 || string.CompareOrdinal(raw, index, @"\F\", 0, 3) == 0) index += 3;
+            else break;
+        }
+        return index;
+    }
+
+    // The length of a STEP string directive that starts at a backslash, or 0 when it is not complete or encodes no
+    // Unicode scalar value: \\, \S\c, \Pc\, \X\hh, \X2\ with whole groups of four hexadecimal digits forming
+    // well-paired UTF-16, \X4\ with whole groups of eight up to U+10FFFF outside the surrogates, each ended by \X0\,
+    // and \N\ or \F\
     private static int StepDirectiveLength(string raw, int start)
     {
         bool At(int index, string text) => string.CompareOrdinal(raw, start + index, text, 0, text.Length) == 0;
-        bool Hex(int index, int count)
+        long? Hex(int index, int count)
         {
-            if (start + index + count > raw.Length) return false;
+            if (start + index + count > raw.Length) return null;
+            long value = 0;
             for (int k = 0; k < count; k++)
-                if (!char.IsAsciiHexDigit(raw[start + index + k])) return false;
-            return true;
+            {
+                char digit = raw[start + index + k];
+                if (!char.IsAsciiHexDigit(digit)) return null;
+                value = value * 16 + (char.IsAsciiDigit(digit) ? digit - '0' : (digit | 0x20) - 'a' + 10);
+            }
+            return value;
         }
         if (At(1, "\\")) return 2;
         if (At(1, "N\\") || At(1, "F\\")) return 3;
         if (At(1, "S\\") && start + 3 < raw.Length && raw[start + 3] is >= ' ' and <= '~') return 4;
         if (At(1, "P") && start + 3 < raw.Length && raw[start + 2] is >= 'A' and <= 'I' && raw[start + 3] == '\\') return 4;
-        if (At(1, "X\\") && Hex(3, 2)) return 5;
-        foreach (var (prefix, digits) in new[] { ("X2\\", 4), ("X4\\", 8) })
+        if (At(1, "X\\") && Hex(3, 2) is not null) return 5;
+        if (At(1, "X2\\"))
         {
-            if (!At(1, prefix)) continue;
             int index = 4;
-            while (Hex(index, digits)) index += digits;
+            bool highPending = false;
+            while (Hex(index, 4) is long unit)
+            {
+                bool high = unit is >= 0xD800 and <= 0xDBFF, low = unit is >= 0xDC00 and <= 0xDFFF;
+                if (highPending != low) return 0;
+                highPending = high;
+                index += 4;
+            }
+            return index > 4 && !highPending && At(index, "\\X0\\") ? index + 4 : 0;
+        }
+        if (At(1, "X4\\"))
+        {
+            int index = 4;
+            while (Hex(index, 8) is long scalar)
+            {
+                if (scalar is > 0x10FFFF or (>= 0xD800 and <= 0xDFFF)) return 0;
+                index += 8;
+            }
             return index > 4 && At(index, "\\X0\\") ? index + 4 : 0;
         }
         return 0;

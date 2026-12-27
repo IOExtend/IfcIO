@@ -325,39 +325,46 @@ public class WriterSchemaAttributeCountTests
         Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
     }
 
-    // A user-defined space type keeps an ObjectType that is one STEP string, empty or not; a reference, a number or
-    // two strings are not a label
+    // A user-defined space type keeps an ObjectType that is one STEP string, empty or not, with only token separators
+    // around it and every escape decoding to Unicode; a reference, a number or two strings are not a label
     [Theory]
-    [InlineData("''", "''")]
-    [InlineData("'#24'", "'#24'")]
-    [InlineData("'Lab''s Office'", "'Lab''s Office'")]
-    [InlineData(@"'\S\' 4'", @"'\X\A7 4'")] // the apostrophe after \S\ does not end the string
+    [InlineData("''", "")]
+    [InlineData("'#24'", "#24")]
+    [InlineData("'Lab''s Office'", "Lab's Office")]
+    [InlineData(@"'\S\' 4'", "\u00A7 4")] // the apostrophe after \S\ does not end the string
     [InlineData("#24", null)]
     [InlineData("42", null)]
     [InlineData("'Lab' 'Office'", null)]
-    [InlineData(@"'Lab'\N\", "'Lab'")] // a print control directive after the literal separates tokens
-    [InlineData(@"'\X2\00E9\X0\'", @"'\X\E9'")]
+    [InlineData(@"'Lab'\N\", "Lab")] // print control directives and spaces after the literal separate tokens
+    [InlineData(@"'Lab' \N\", "Lab")]
+    [InlineData(@"'Lab'\F\ ", "Lab")]
+    [InlineData(@"'\X2\00E9\X0\'", "\u00E9")]
+    [InlineData(@"'\X2\FFFD\X0\'", "\uFFFD")] // a genuine replacement character
+    [InlineData(@"'\X2\D83DDE00\X0\'", "\U0001F600")] // a surrogate pair, as earlier writers gave it
+    [InlineData(@"'\X4\0001F600\X0\'", "\U0001F600")]
+    [InlineData(@"'a\\b'", @"a\b")]
     [InlineData(@"'\X2\00ZZ\X0\'", null)] // not hexadecimal digits
     [InlineData(@"'\X2\00E\X0\'", null)] // not a whole group of four
+    [InlineData(@"'\X2\D800\X0\'", null)] // a lone surrogate
+    [InlineData(@"'\X4\00110000\X0\'", null)] // above U+10FFFF
     [InlineData(@"'\X\G1'", null)]
     [InlineData(@"'Lab\Office'", null)] // a backslash that starts no directive
     public void SaveAndOpen_KeepAUserDefinedIfc4SpaceTypeOnlyWithAStringLabel(string objectType, string? label)
     {
         string saved = SaveUserDefinedSpace(objectType);
+        using var reader = new StringReader(saved);
+        var space = Assert.Single(StepReader.Read(reader).Entities.Values, e => e.Type == "IFCSPACE");
         if (label is not null)
         {
-            Assert.Contains($",{label},", saved, StringComparison.Ordinal);
-            Assert.Contains(",.ELEMENT.,.USERDEFINED.,", saved, StringComparison.Ordinal);
+            Assert.Equal(label, space.GetString(4));
+            Assert.Equal(".USERDEFINED.", space.Arguments[9]);
         }
         else
         {
-            Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain(".USERDEFINED.", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("'#24'", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("'42'", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("Office", saved, StringComparison.Ordinal);
+            Assert.Equal(("$", ".NOTDEFINED."), (space.Arguments[4], space.Arguments[9]));
         }
     }
+
 
     // IfcLabel is STRING(255), counted in characters rather than in escape sequences or UTF-16 units
     [Theory]

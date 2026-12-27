@@ -1,5 +1,6 @@
 using IfcIO.Geometry;
 using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -85,6 +86,35 @@ public class QuantitySetTests
 
         var colQto = Assert.Single(column.QuantitySets, q => q.Name == "Qto_ColumnBaseQuantities");
         Assert.NotNull(colQto.GetVolume("GrossVolume"));
+    }
+
+    // A model writes areas in square metres and volumes in cubic metres, whatever its length unit, so the calculated
+    // quantities are converted to those; lengths stay in the model's unit
+    [Theory]
+    [InlineData(IfcLengthUnit.Millimetre, 1000, 6, 22)]
+    [InlineData(IfcLengthUnit.Metre, 1, 6, 22)]
+    [InlineData(IfcLengthUnit.Foot, 1, 6 * 0.028316846592, 22 * 0.09290304)]
+    public void Model_CalculateAllBaseQuantities_GivesAreasAndVolumesInSquareAndCubicMetres(IfcLengthUnit unit, double side, double volume, double area)
+    {
+        var model = IfcModel.Create("Units", IfcSchema.Ifc4);
+        model.LengthUnit = unit;
+        model.AddExtrudedRectangle("Box", side, 2 * side, 3 * side);
+        model.CalculateAllBaseQuantities();
+
+        // The writer gives quantities to six decimal places
+        foreach (var (version, digits) in new[] { (model, 9), (Reopen(model), 6) })
+        {
+            var qto = Assert.Single(Assert.Single(version.AllElements, e => e.Name == "Box").QuantitySets);
+            Assert.Equal(volume, qto.GetVolume("GrossVolume")!.Value, digits);
+            Assert.Equal(area, qto.GetArea("TotalSurfaceArea")!.Value, digits);
+            Assert.Equal(3 * side, qto.Quantities.OfType<IfcQuantityLength>().Single(q => q.Name == "Height").LengthValue, digits);
+        }
+    }
+
+    private static IfcModel Reopen(IfcModel model)
+    {
+        using var reader = new StringReader(model.ToStepString());
+        return IfcModel.Open(reader);
     }
 
     [Fact]

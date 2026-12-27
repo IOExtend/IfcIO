@@ -80,6 +80,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.
 
+- `IfcModel.CalculateAllBaseQuantities` gives areas in square metres and volumes in cubic metres in a model whose length unit is not the metre, as the model writes and reads them. In a millimetre model, the default, a 1 m cube was saved with a volume of 1,000,000,000 cubic metres. Lengths stay in the model's unit, and `IfcQuantityCalculator.CalculateBaseQuantities` still works in it.
 - Preserve lipped C-channel bend radii, placement, analytic area and perimeter in IFC2x3 and IFC4.
   IFC4 distinguishes an explicit zero internal radius from an omitted radius.
 

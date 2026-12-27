@@ -325,6 +325,8 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Computes buildingSMART standard Base Quantities (QTO) for all elements in the model based on their 3D geometry.
+    /// Lengths are in the model's <see cref="LengthUnit"/>, areas in square metres and volumes in cubic metres, the
+    /// units the model writes and reads them in.
     /// </summary>
     /// <param name="overwriteExisting">Whether to replace existing Qto_* sets if already present.</param>
     public void CalculateAllBaseQuantities(bool overwriteExisting = false)
@@ -337,6 +339,17 @@ public sealed partial class IfcModel
             }
 
             var baseQto = IfcQuantityCalculator.CalculateBaseQuantities(element);
+            // The calculator works in the model's length unit; a model keeps areas and volumes in square and cubic
+            // metres, the units it writes them in, as it reads them
+            double metres = LengthUnit.MetresPerUnit();
+            if (metres != 1)
+            {
+                foreach (var quantity in baseQto.Quantities)
+                {
+                    if (quantity is IfcQuantityArea area) area.AreaValue *= metres * metres;
+                    else if (quantity is IfcQuantityVolume volume) volume.VolumeValue *= metres * metres * metres;
+                }
+            }
             if (overwriteExisting)
             {
                 element.QuantitySets.RemoveAll(q => q.Name.Equals(baseQto.Name, StringComparison.OrdinalIgnoreCase));

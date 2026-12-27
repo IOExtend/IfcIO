@@ -3009,6 +3009,7 @@ public sealed partial class IfcModel
         public IfcTransform Target { get; } = target;
         public GeometryPlacementPath? Enclosing { get; } = enclosing;
         public GeometryPlacementPath? BooleanResultPlacement { get; init; }
+        public List<IfcBoundingBox> DeferredTaperSeams { get; } = [];
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
             ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
@@ -3227,7 +3228,8 @@ public sealed partial class IfcModel
         if ((selected ?? incompleteBody) is not { } chosen) return null;
         if (elementLog is not null) elementLog.ImportedItems += (selectedLog ?? incompleteBodyLog)?.ImportedItems ?? 0;
         material = chosen.Material;
-        booleanResult = chosen.Parametric?.Boolean is { HasReducedOperands: false } completeBoolean ? completeBoolean : null;
+        booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
+            ? completeBoolean : null;
         unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
@@ -3451,7 +3453,10 @@ public sealed partial class IfcModel
             var evaluationPath = rebase is null ? remaining :
                 new GeometryPlacementPath(IfcTransform.Identity, IfcTransform.Identity, null) { BooleanResultPlacement = remaining };
             int previousRejections = evaluationPath.PlacementRejections;
+            int previousSeams = evaluationPath.DeferredTaperSeams.Count;
             var boolRes = ParseBooleanResult(ctx, itemEnt, [], evaluationPath, rebase?.Translation, ref incomplete);
+            var deferredSeams = evaluationPath.DeferredTaperSeams.Skip(previousSeams).ToArray();
+            evaluationPath.DeferredTaperSeams.RemoveRange(previousSeams, deferredSeams.Length);
             if (evaluationPath.PlacementRejections != previousRejections)
             {
                 // A collapsed operand makes the Boolean unsupported. It is not an empty cutter.
@@ -3468,17 +3473,33 @@ public sealed partial class IfcModel
                 unevaluated = true;
                 ctx.BooleanWarnings.Add(warning);
             });
+            // Only the evaluated local mesh can prove an end seam was removed.
+            // A bounding-box separation is conservative, including the side faces
+            // incident on the two original caps. Do not serialize an unsafe operand.
+            bool removedSeams = deferredSeams.Length != 0 && !unevaluated && !incomplete && boolRes.HasRequiredOperands() &&
+                (booleanMesh.TriangleCount == 0 || deferredSeams.All(seam =>
+                    AreSeparated(seam, booleanMesh.BoundingBox, IfcVector3.Zero)));
+            if (deferredSeams.Length != 0 && !removedSeams)
+                return RejectGeometryItem(ctx, itemEnt, "the tapered revolution operand seam collapsed or could not be separated from the Boolean result after placement");
             var placedBoolean = rebase is null ? booleanMesh : remaining.Origin.ApplyTo(booleanMesh);
             // Boolean tessellation can introduce tiny edges at cut/facet intersections.
             // Their relative roundoff at site coordinates is not evidence of a lost solid.
-            if (rebase is not null && SweepSurvivesPlacement(booleanMesh, null) &&
-                !SweepSurvivesPlacement(placedBoolean, null))
-                return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
+            bool localSolid = rebase is not null && SweepSurvivesPlacement(booleanMesh, null);
+            if (removedSeams && booleanMesh.TriangleCount > 0 && (!localSolid ||
+                IfcMeshTopology.GetParts(booleanMesh.Vertices.Count, booleanMesh.Indices).Any(part => !part.Closed)))
+                return RejectGeometryItem(ctx, itemEnt, "the Boolean result after removing the tapered seam is not a closed solid");
+            if (localSolid && !SweepSurvivesPlacement(placedBoolean, null))
+            {
+                if (!removedSeams ||
+                    RetriangulatePlacedBooleanSlivers(booleanMesh, placedBoolean, remaining.Origin) is not { } repaired)
+                    return RejectGeometryItem(ctx, itemEnt, "the Boolean result collapsed or lost precision after placement");
+                placedBoolean = repaired;
+            }
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
-                WriteBooleanAsMesh: boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands());
+                WriteBooleanAsMesh: removedSeams || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
             return placedBoolean;
         }
 

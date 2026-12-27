@@ -13,7 +13,7 @@ public sealed partial class IfcModel
     // Interpolate their radial and axial coordinates, then rotate each section about Axis.
     // Restrict this first reader to partial turns wholly on one side of the axis.
     private static IfcMesh? ParseTaperedRevolution(GeometryReadContext ctx, StepEntity item, string meshName,
-        GeometryPlacementPath enclosing, bool composePlacement = false, IfcTransform? rebase = null)
+        GeometryPlacementPath enclosing, bool composePlacement = false, IfcTransform? rebase = null, bool deferPlacedCaps = false)
     {
         var step = ctx.Step;
         if (ctx.Schema == IfcSchema.Ifc2x3)
@@ -112,9 +112,11 @@ public sealed partial class IfcModel
         var mesh = transform.ApplyTo(IfcMesh.Create(item.Id, meshName, vertices, indices));
         enclosing.MarkInstanceDependent();
         var capPlacement = composePlacement ? null : enclosing.BooleanResultPlacement ?? (rebase is null ? enclosing : null);
+        bool checkCaps = Math.Cos(angle) > 0;
+        bool capsCollapseAfterPlacement = checkCaps && capPlacement is not null && !CapsRemainSeparated(mesh, k, capPlacement);
         if (!SweepSurvivesPlacement(mesh, composePlacement || rebase is not null ? null : enclosing) ||
-            (Math.Cos(angle) > 0 && (!CapsRemainSeparated(mesh, k, null) ||
-                (capPlacement is not null && !CapsRemainSeparated(mesh, k, capPlacement)))) ||
+            (checkCaps && !CapsRemainSeparated(mesh, k, null)) ||
+            (capsCollapseAfterPlacement && !deferPlacedCaps) ||
             !IfcExtrudedAreaSolid.TranslationPreservesEdges(mesh.Vertices, mesh.Indices, i => transform.ApplyVector(vertices[i]), origin: transform.Origin) ||
             !IfcExtrudedAreaSolid.PreservesTranslationOffset(mesh,
                 IfcExtrudedAreaSolid.TranslationRoundoff(frame.Frame.Origin, frame.OriginError, transform.Origin)))
@@ -122,6 +124,14 @@ public sealed partial class IfcModel
             ctx.ChargeVertices(vertexCount);
             enclosing.RejectPlacedOperand(item.Id, "tapered revolution");
             return RejectGeometryItem(ctx, item, "the tapered revolution collapsed after placement (degenerate triangles or no finite volume)");
+        }
+        if (capsCollapseAfterPlacement)
+        {
+            // A Boolean can remove the seam before the final placement. Retain the
+            // end wedges' bounds in its evaluation frame; only release the guard if
+            // the complete evaluated result is provably outside this region.
+            enclosing.DeferredTaperSeams.Add(IfcBoundingBox.FromPoints(
+                mesh.Vertices.Take(2 * corners).Concat(mesh.Vertices.TakeLast(2 * corners)).ToArray()));
         }
         return mesh;
 

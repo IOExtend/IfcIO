@@ -235,6 +235,101 @@ public sealed partial class IfcModel
         return new(IfcTransform.Translation(-anchor), new GeometryPlacementPath(remaining, IfcTransform.Identity, null));
     }
 
+    // The evaluated cut can contain narrow BSP triangulation slivers that turn
+    // exactly collinear only after placing the result. If the original cap seam
+    // has already been excluded, retriangulate a bounded number of those faces
+    // without moving vertices or leaving open edges. Do not repair lost solid
+    // features: only roundoff-scale faces and a preserved closed volume qualify.
+    private static IfcMesh? RetriangulatePlacedBooleanSlivers(IfcMesh local, IfcMesh placed, IfcTransform placement)
+    {
+        var triangles = placed.Indices.ToArray();
+        var points = placed.Vertices;
+        double extent = placed.BoundingBox.Size.Length;
+        double areaLimit = Math.ScaleB(extent * extent, -40);
+        if (!double.IsFinite(areaLimit) || areaLimit <= 0) return null;
+        var edges = new Dictionary<(int, int), int>();
+        var pending = new List<int>();
+        for (int i = 0; i < triangles.Length; i += 3)
+        {
+            var (a, b, c) = Face(i);
+            if (!AddEdges(i, a, b, c)) return null;
+            if (Normal(a, b, c) != IfcVector3.Zero) continue;
+            var x = placement.ApplyVector(local.Vertices[b] - local.Vertices[a]);
+            var y = placement.ApplyVector(local.Vertices[c] - local.Vertices[a]);
+            if (!(IfcVector3.Cross(x, y).Length <= areaLimit) || pending.Count == 64) return null;
+            pending.Add(i);
+        }
+        if (pending.Count == 0 || edges.Keys.Any(e => !edges.ContainsKey((e.Item2, e.Item1)))) return null;
+
+        while (pending.Count != 0)
+        {
+            int before = pending.Count;
+            for (int p = pending.Count - 1; p >= 0; p--)
+            {
+                int i = pending[p];
+                var (a, b, c) = Face(i);
+                double ab = (points[b] - points[a]).Length;
+                double bc = (points[c] - points[b]).Length;
+                double ca = (points[a] - points[c]).Length;
+                if (bc > ab && bc >= ca) (a, b, c) = (b, c, a);
+                else if (ca > ab && ca > bc) (a, b, c) = (c, a, b);
+                if (points[a] == points[b] || points[c] == points[a] || points[c] == points[b] ||
+                    IfcVector3.Dot(points[c] - points[a], points[c] - points[b]) >= 0)
+                    return null;
+                if (!edges.TryGetValue((b, a), out int j) || j == i) return null;
+                var (d1, d2, d3) = Face(j);
+                int d = d1 != a && d1 != b ? d1 : d2 != a && d2 != b ? d2 : d3;
+                var normal = Normal(d1, d2, d3);
+                if (normal == IfcVector3.Zero) continue; // A neighbouring sliver may be repaired first.
+                if (d == c || edges.ContainsKey((c, d)) || edges.ContainsKey((d, c)) ||
+                    !(IfcVector3.Dot(Normal(b, c, d), normal) > 0) ||
+                    !(IfcVector3.Dot(Normal(c, a, d), normal) > 0)) return null;
+
+                RemoveEdges(a, b, c);
+                RemoveEdges(d1, d2, d3);
+                SetFace(i, b, c, d);
+                SetFace(j, c, a, d);
+                if (!AddEdges(i, b, c, d) || !AddEdges(j, c, a, d)) return null;
+                pending.RemoveAt(p);
+            }
+            if (pending.Count == before) return null;
+        }
+
+        var repaired = IfcMesh.Create(placed.Id, placed.Name, points, triangles);
+        if (!SweepSurvivesPlacement(repaired, null) ||
+            IfcMeshTopology.GetParts(points.Count, triangles).Any(part => !part.Closed)) return null;
+
+        double expected = Volume(local.Indices, i => placement.ApplyVector(local.Vertices[i] - local.Vertices[0]));
+        double actual = Volume(triangles, i => points[i] - points[0]);
+        return double.IsFinite(expected) && expected != 0 && double.IsFinite(actual) &&
+            Math.Abs(actual - expected) <= Math.Abs(expected) * 1e-8 ? repaired : null;
+
+        (int A, int B, int C) Face(int i) => (triangles[i], triangles[i + 1], triangles[i + 2]);
+        IfcVector3 Normal(int a, int b, int c) => IfcVector3.Cross(points[b] - points[a], points[c] - points[a]);
+        bool AddEdges(int i, int a, int b, int c) =>
+            edges.TryAdd((a, b), i) && edges.TryAdd((b, c), i) && edges.TryAdd((c, a), i);
+        void RemoveEdges(int a, int b, int c)
+        {
+            edges.Remove((a, b));
+            edges.Remove((b, c));
+            edges.Remove((c, a));
+        }
+        void SetFace(int i, int a, int b, int c)
+        {
+            triangles[i] = a;
+            triangles[i + 1] = b;
+            triangles[i + 2] = c;
+        }
+        static double Volume(IReadOnlyList<int> indices, Func<int, IfcVector3> relative)
+        {
+            double volume = 0;
+            for (int i = 0; i < indices.Count; i += 3)
+                volume += IfcVector3.Dot(relative(indices[i]),
+                    IfcVector3.Cross(relative(indices[i + 1]), relative(indices[i + 2])));
+            return volume;
+        }
+    }
+
     private static (IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved, IfcMesh? Mesh, IfcMesh? EvaluationMesh, IfcBoundingBox Bounds) ReadBooleanOperand(
         GeometryReadContext ctx, StepEntity item, GeometryPlacementPath path, IfcTransform? rebase,
         bool keepRevolvedMesh, ref bool incomplete, bool cacheRevolvedSource = false)
@@ -243,7 +338,7 @@ public sealed partial class IfcModel
         {
             // Compose the temporary Boolean translation before materialising the
             // taper vertices. The common frame retains the axes and model units.
-            var taper = ParseTaperedRevolution(ctx, item, "Mesh", path, rebase: rebase);
+            var taper = ParseTaperedRevolution(ctx, item, "Mesh", path, rebase: rebase, deferPlacedCaps: !cacheRevolvedSource && rebase is not null);
             if (taper is not null) ctx.ChargeVertices(taper.Vertices.Count);
             return (null, null, taper, null, taper?.BoundingBox ?? IfcBoundingBox.Empty);
         }

@@ -338,22 +338,6 @@ public static class StepReader
         if (open <= 0 || !statement.EndsWith(')')) return;
         var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1]);
         string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index], file.Revision) : null;
-        // The implementation level is a plain string. Print and control directives around it, and the quotes, are separators.
-        string? ImplementationLevelArgument(int index)
-        {
-            if (index >= arguments.Count) return null;
-            string level = arguments[index].Trim();
-            while (true)
-            {
-                if (level.StartsWith(@"\N\", StringComparison.Ordinal) || level.StartsWith(@"\F\", StringComparison.Ordinal))
-                    level = level[3..].TrimStart();
-                else if (level.EndsWith(@"\N\", StringComparison.Ordinal) || level.EndsWith(@"\F\", StringComparison.Ordinal))
-                    level = level[..^3].TrimEnd();
-                else break;
-            }
-            if (level.Length >= 2 && level[0] == '\'' && level[^1] == '\'') level = level[1..^1];
-            return level is "" or "$" or "*" ? null : level;
-        }
         IEnumerable<string> Strings(int index)
         {
             if (index < arguments.Count && arguments[index] is { Length: >= 2 } list
@@ -392,7 +376,10 @@ public static class StepReader
                 file.Schema = identifiers[0];
                 break;
             case "FILE_DESCRIPTION":
-                file.ImplementationLevel = ImplementationLevelArgument(index: 1);
+                // Print control directives around the level only separate tokens; inside it they and encoded
+                // characters are decoded as in any string. The level selects the tables for the strings after it.
+                file.ImplementationLevel = arguments.Count > 1
+                    ? StepEntity.DecodeString(StepWriter.TrimSeparators(arguments[1])) : null;
                 file.Descriptions = Strings(0).ToArray();
                 file.Description = file.Descriptions.Count == 0 ? null : file.Descriptions[0];
                 break;

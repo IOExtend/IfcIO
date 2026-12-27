@@ -363,6 +363,7 @@ public class WriterSchemaAttributeCountTests
     [InlineData(@"'\PH\\S\/'", "\u203E")]
     [InlineData(@"'\PG\\S\$'", null)]
     [InlineData(@"'\PG\\S\$'", null, "3;1")]
+    [InlineData(@"'\PG\\S\$'", null, @"3;\F\1")] // the level is 3;1 once decoded
     [InlineData(@"'A\PH\\S\}B'", "A\u200EB", "3;1")] // ISO 8859-8:1999 gives byte FD U+200E
     [InlineData(@"'\PH\\S\/'", "\u00AF", "3;1")]
     [InlineData(@"'\PG\\S\!\S\""'", "\u2018\u2019", "3;1")] // the corrected 1987 Greek table for A1 and A2
@@ -397,6 +398,10 @@ public class WriterSchemaAttributeCountTests
     [InlineData(IfcSchema.Ifc4, "4;1", "\\X\\AF", "A\u00AFB")]
     [InlineData(IfcSchema.Ifc4, "3;1", "\\X\\AF", "A\u00AFB")]
     [InlineData(IfcSchema.Ifc2x3, "3;1", "\\X\\AF", "A\u00AFB")]
+    [InlineData(IfcSchema.Ifc2x3, @"2;\N\1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc4, @"2;\N\1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc2x3, @"\X\32;1", "\\X2\\203E\\X0\\", "A\u203EB")]
+    [InlineData(IfcSchema.Ifc4, @"\X\32;1", "\\X2\\203E\\X0\\", "A\u203EB")]
     public void SaveAndOpen_DecodesWallNamesUsingTheDeclaredStepEdition(IfcSchema schema, string level, string unicode, string expected)
     {
         var model = IfcModel.Create("Walls", schema);

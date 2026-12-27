@@ -127,7 +127,11 @@ public class StepReaderTests
     [InlineData("\\F\\'2;1'", "2;1", "\u203E")]
     [InlineData("'3;1'\\N\\", "3;1", "\u00AF")]
     [InlineData("'4;1'", "4;1", "\u00AF")]
-    public void Read_IgnoresPrintDirectivesAroundTheImplementationLevel(string levelArgument, string level, string expected)
+    [InlineData(@"'2;\N\1'", "2;1", "\u203E")]
+    [InlineData(@"'\X\32;1'", "2;1", "\u203E")]
+    [InlineData(@"'\F\3;\F\1' \N\", "3;1", "\u00AF")]
+    [InlineData(@"'\X2\0032\X0\;1'", "2;1", "\u203E")]
+    public void Read_DecodesTheImplementationLevel(string levelArgument, string level, string expected)
     {
         string name = @"\PH\\S\/";
         using var reader = new StringReader("HEADER; FILE_DESCRIPTION(('" + name + "')," + levelArgument + "); FILE_NAME('" + name + "', '', (), (), '', '', ''); ENDSEC;");

@@ -39,7 +39,8 @@ public sealed partial class IfcModel
             "IFCPOSITIVERATIOMEASURE" => TryReadPropertyReal(literal, out double positive) && positive > 0,
             "IFCNORMALISEDRATIOMEASURE" => TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1
                 && (ratio < 1 || IsPropertyRealAtMostOne(literal)),
-            _ => PropertyUnitType(type) is not null && IsPropertyMeasure(literal, type, schema),
+            _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
+                : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
         };
         if (!valid) return null;
         // A string is written again from its decoded value, so that the file holds only the escapes the writer uses: a

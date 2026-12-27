@@ -1587,7 +1587,9 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    string typeWrapper = WriteImportedPropertyValue(prop) ?? prop.Type switch
+                    string? imported = WriteImportedPropertyValue(prop);
+                    string unit = imported is not null && prop.ImportedUnit is { } ownUnit ? WriteImportedPropertyUnit(w, ownUnit) : "$";
+                    string typeWrapper = imported ?? prop.Type switch
                     {
                         "IfcInteger" => $"IFCINTEGER({prop.Value})",
                         "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
@@ -1596,7 +1598,7 @@ public sealed partial class IfcModel
                     };
 
                     int pValId = w.Add("IFCPROPERTYSINGLEVALUE",
-                        $"{StepWriter.Str(prop.Name)},$,{typeWrapper},$");
+                        $"{StepWriter.Str(prop.Name)},$,{typeWrapper},{unit}");
                     propIds.Add(pValId);
                 }
 
@@ -1829,6 +1831,9 @@ public sealed partial class IfcModel
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
         projectPropertyUnits[".PLANEANGLEUNIT."] = ReadAsDegree(projectPropertyUnits[".PLANEANGLEUNIT."]);
+        // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy
+        var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
+        var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1853,7 +1858,24 @@ public sealed partial class IfcModel
                     bool hasExplicitUnit = !unitToken.SequenceEqual("$");
                     int? unitId = StepEntity.ParseRef(unitToken);
                     bool canKeepUnit = !hasExplicitUnit;
-                    if (PropertyUnitType(nominalType) is { } unitType)
+                    ImportedPropertyUnit? ownUnit = null;
+                    if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
+                    {
+                        if (hasExplicitUnit)
+                        {
+                            if (!explicitOtherUnits.TryGetValue((unitId, otherUnitType), out ownUnit))
+                                explicitOtherUnits[(unitId, otherUnitType)] = ownUnit = ReadImportedPropertyUnit(step, unitId, otherUnitType, schema);
+                            canKeepUnit = ownUnit is not null;
+                        }
+                        else
+                        {
+                            if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
+                                projectOtherUnits[otherUnitType] = projectUnit = ReadProjectOtherUnit(step, projectAssignment, otherUnitType, schema);
+                            ownUnit = projectUnit.Unit;
+                            canKeepUnit = projectUnit.Found;
+                        }
+                    }
+                    else if (PropertyUnitType(nominalType) is { } unitType)
                     {
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
@@ -1872,6 +1894,7 @@ public sealed partial class IfcModel
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
+                        ImportedUnit = ownUnit,
                     });
                 }
             }

@@ -322,8 +322,8 @@ public class PropertyTypeRoundTripTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "$", "0.24")]
-    [InlineData(IfcSchema.Ifc4, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "$", "0.24")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCPHMEASURE(7.)", "$", "7.")]
+    [InlineData(IfcSchema.Ifc4, "IFCPHMEASURE(7.)", "$", "7.")]
     [InlineData(IfcSchema.Ifc2x3, "IFCLENGTHMEASURE(3.5)", "#9999", "3.5")]
     [InlineData(IfcSchema.Ifc4, "IFCLENGTHMEASURE(3.5)", "#9999", "3.5")]
     public void Save_FallsBackToTextForAnUnsupportedUnit(IfcSchema schema, string nominal, string unit, string text)

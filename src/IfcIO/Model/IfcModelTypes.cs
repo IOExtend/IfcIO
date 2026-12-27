@@ -45,6 +45,8 @@ public sealed class IfcPropertySingleValue
     internal string? ImportedValue { get; set; }
     internal IfcSchema ImportedSchema { get; set; }
     internal PropertyDecimal? ImportedUnitFactor { get; set; }
+    // The unit of a measure kept with its own unit, written as the property's Unit; null when it was read without one
+    internal ImportedPropertyUnit? ImportedUnit { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };

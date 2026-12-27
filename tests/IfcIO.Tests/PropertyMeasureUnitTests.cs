@@ -1,0 +1,204 @@
+using System.Text.RegularExpressions;
+using IfcIO.Core;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+// Measures of kinds that IfcIO declares no project unit for keep their type and the unit they were read with
+public class PropertyMeasureUnitTests
+{
+    private const string ThermalTransmittanceUnit =
+        "#9001=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n" +
+        "#9002=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n" +
+        "#9003=IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.);\n" +
+        "#9004=IFCDERIVEDUNITELEMENT(#9001,1);\n" +
+        "#9005=IFCDERIVEDUNITELEMENT(#9002,-2);\n" +
+        "#9006=IFCDERIVEDUNITELEMENT(#9003,-1);\n" +
+        "#9007=IFCDERIVEDUNIT((#9004,#9005,#9006),.THERMALTRANSMITTANCEUNIT.,$);\n";
+
+    private const string MassUnits =
+        "#9010=IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.);\n" +
+        "#9011=IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0);\n" +
+        "#9012=IFCMEASUREWITHUNIT(IFCMASSMEASURE(0.45359237),#9010);\n" +
+        "#9013=IFCCONVERSIONBASEDUNIT(#9011,.MASSUNIT.,'pound',#9012);\n" +
+        "#9014=IFCSIUNIT(*,.TIMEUNIT.,.MILLI.,.SECOND.);\n" +
+        "#9015=IFCSIUNIT(*,.MASSUNIT.,$,.GRAM.);\n";
+
+    // An opened model whose one property holds the nominal value with the given unit. The project's unit assignment
+    // also lists projectUnits, and records are added to the file
+    private static IfcModel Opened(IfcSchema schema, string nominal, string unit = "$", string projectUnits = "", string records = "")
+    {
+        using var reader = new StringReader(Source(schema, nominal, unit, projectUnits, records));
+        return IfcModel.Open(reader);
+    }
+
+    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records)
+    {
+        var model = IfcModel.Create("Units", schema);
+        var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},{unit});", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        if (projectUnits.Length > 0)
+            step = Regex.Replace(step, @"IFCUNITASSIGNMENT\(\((.*?)\)\)", m => $"IFCUNITASSIGNMENT(({m.Groups[1].Value},{projectUnits}))");
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        return step[..end] + records + step[end..];
+    }
+
+    private static StepFile Read(string step)
+    {
+        using var reader = new StringReader(step);
+        return StepReader.Read(reader);
+    }
+
+    private static StepEntity SavedProperty(StepFile file) => Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
+
+    // The written unit with every record it refers to, as "TYPE(args)" with references replaced by those records
+    private static string Describe(StepFile file, int? id)
+    {
+        var entity = file.Find(id) ?? throw new Xunit.Sdk.XunitException($"#{id} is missing");
+        var arguments = entity.Arguments.Select(argument =>
+            argument.StartsWith('#') ? Describe(file, StepEntity.ParseRef(argument))
+            : argument.StartsWith('(') ? "(" + string.Join(",", StepEntity.ParseArguments(argument[1..^1]).Select(a => Describe(file, StepEntity.ParseRef(a)))) + ")"
+            : argument);
+        return $"{entity.Type}({string.Join(",", arguments)})";
+    }
+
+    private static void AssertKeeps(IfcModel model, string nominal, string? unit)
+    {
+        // Saved twice: the unit survives a second round trip too
+        for (int round = 0; round < 2; round++)
+        {
+            string saved = model.ToStepString();
+            var property = SavedProperty(Read(saved));
+            Assert.Equal(nominal, property.GetRaw(2));
+            if (unit is null) Assert.True(property.IsNullParameter(3));
+            else Assert.Equal(unit, Describe(Read(saved), property.GetRef(3)));
+            using var reader = new StringReader(saved);
+            model = IfcModel.Open(reader);
+        }
+    }
+
+    private const string DescribedThermalTransmittanceUnit =
+        "IFCDERIVEDUNIT((IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.POWERUNIT.,$,.WATT.),1)," +
+        "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.),-2)," +
+        "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.),-1)),.THERMALTRANSMITTANCEUNIT.,$)";
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_WritesAProjectDerivedUnitAsThePropertyUnit(IfcSchema schema)
+    {
+        var model = Opened(schema, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", projectUnits: "#9007", records: ThermalTransmittanceUnit);
+        AssertKeeps(model, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", DescribedThermalTransmittanceUnit);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMASSMEASURE(12.5)", "#9010", "$", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9010", "$", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(3.)", "#9010", "#9013",
+        "IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT(IFCMASSMEASURE(0.45359237),IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCTIMEMEASURE(250.)", "#9010", "#9014", "IFCSIUNIT(*,.TIMEUNIT.,.MILLI.,.SECOND.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "#9010", "#9007", DescribedThermalTransmittanceUnit)]
+    [InlineData(IfcSchema.Ifc4, "IFCINTEGERCOUNTRATEMEASURE(4)", "#9010", "$", null)]
+    [InlineData(IfcSchema.Ifc4, "IFCPOWERMEASURE(1500.)", "#9010", "$", null)]
+    [InlineData(IfcSchema.Ifc4, "IFCHEATINGVALUEMEASURE(42.)", "#9010", "$", null)]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPOWERLEVELMEASURE(-3.)", "#9010", "$", null)]
+    public void Save_KeepsTheMeasureWithItsUnit(IfcSchema schema, string nominal, string projectUnits, string unit, string? written)
+    {
+        var model = Opened(schema, nominal, unit, projectUnits, ThermalTransmittanceUnit + MassUnits);
+        AssertKeeps(model, nominal, written);
+    }
+
+    // IfcMonetaryUnit names its currency with an IfcLabel in IFC4 and an IfcCurrencyEnum in IFC2X3
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ".EUR.")]
+    [InlineData(IfcSchema.Ifc4, "'EUR'")]
+    public void Save_WritesTheProjectCurrencyAsTheUnitOfAMonetaryMeasure(IfcSchema schema, string currency)
+    {
+        var model = Opened(schema, "IFCMONETARYMEASURE(99.5)", projectUnits: "#9020", records: $"#9020=IFCMONETARYUNIT({currency});\n");
+        AssertKeeps(model, "IFCMONETARYMEASURE(99.5)", $"IFCMONETARYUNIT({currency})");
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExtractAndMerge_KeepTheUnitAndWriteItOnce(IfcSchema schema)
+    {
+        var model = Opened(schema, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", projectUnits: "#9007", records: ThermalTransmittanceUnit);
+        var extracted = IfcPatch.Extract(model, _ => true);
+        var merged = IfcPatch.Merge([extracted, model]);
+
+        var file = Read(merged.ToStepString());
+        var properties = file.OfType("IFCPROPERTYSINGLEVALUE").ToList();
+        Assert.Equal(2, properties.Count);
+        Assert.All(properties, p => Assert.Equal(DescribedThermalTransmittanceUnit, Describe(file, p.GetRef(3))));
+        Assert.Single(file.OfType("IFCDERIVEDUNIT"));
+    }
+
+    // A unit that cannot be told or copied leaves the value as text, as before
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9010,#9015", "")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9014", "", "")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9999", "", "")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9999", "")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
+        "#9030=IFCCONVERSIONBASEDUNIT(#9011,.MASSUNIT.,'pound',$);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
+        "#9030=IFCCONVERSIONBASEDUNIT(#9011,.MASSUNIT.,'loop',#9031);\n#9031=IFCMEASUREWITHUNIT(IFCMASSMEASURE(1.),#9030);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
+        "#9030=IFCSIUNIT(*,.MASSUNIT.,.KILO.);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
+        "#9030=IFCSIUNIT(*,.MASSUNIT.,.kilo.,.GRAM.);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "$", "#9030",
+        "#9030=IFCDERIVEDUNIT((#9004,#9998),.THERMALTRANSMITTANCEUNIT.,$);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "$", "#9030",
+        "#9030=IFCDERIVEDUNIT((#9031),.THERMALTRANSMITTANCEUNIT.,$);\n#9031=IFCDERIVEDUNITELEMENT(#9007,1);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "$", "#9030",
+        "#9030=IFCDERIVEDUNIT((),.THERMALTRANSMITTANCEUNIT.,$);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCHEATINGVALUEMEASURE(0.)", "$", "", "")]
+    [InlineData(IfcSchema.Ifc4, "IFCINTEGERCOUNTRATEMEASURE(4.)", "$", "", "")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERLEVELMEASURE(-3.)", "$", "", "")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "$", "#9030", "#9030=IFCMONETARYUNIT('EUR');\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCPHMEASURE(7.)", "$", "", "")]
+    public void Save_WritesTheMeasureAsTextWhenItsUnitIsUnclear(IfcSchema schema, string nominal, string unit, string projectUnits, string records)
+    {
+        // The thermal transmittance unit and the mass units are in the file, but only those listed are used
+        var model = Opened(schema, nominal, unit, projectUnits, ThermalTransmittanceUnit + MassUnits + records);
+        string decoded = Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value;
+        var property = SavedProperty(Read(model.ToStepString()));
+        Assert.Equal($"IFCTEXT({StepWriter.Str(decoded)})", property.GetRaw(2));
+        Assert.True(property.IsNullParameter(3));
+    }
+
+    // Properties that share a unit, their own or the project's, share one copy of it
+    [Fact]
+    public void Save_WritesASharedUnitOnce()
+    {
+        string records = MassUnits +
+            "#9100=IFCPROPERTYSINGLEVALUE('Net',$,IFCMASSMEASURE(2.),#9013);\n" +
+            "#9101=IFCPROPERTYSINGLEVALUE('Load',$,IFCMASSMEASURE(7.),$);\n";
+        string step = Source(IfcSchema.Ifc4, "IFCMASSMEASURE(3.)", "#9013", "#9010", records);
+        step = Regex.Replace(step, @"(IFCPROPERTYSET\([^;]*,\(#\d+)\)\);", "$1,#9100,#9101));");
+        using var reader = new StringReader(step);
+        var file = Read(IfcModel.Open(reader).ToStepString());
+
+        var units = file.OfType("IFCPROPERTYSINGLEVALUE").ToDictionary(p => p.GetString(0)!, p => p.GetRef(3));
+        Assert.Equal(3, units.Count);
+        Assert.Equal(units["Value"], units["Net"]);
+        Assert.Equal("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)", Describe(file, units["Load"]));
+        Assert.Single(file.OfType("IFCCONVERSIONBASEDUNIT"), u => u.GetString(2) == "pound");
+    }
+
+    [Fact]
+    public void Save_WritesAnEditedMeasureAsTextWithoutItsUnit()
+    {
+        var model = Opened(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", projectUnits: "#9010", records: MassUnits);
+        Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value = "13";
+        var property = SavedProperty(Read(model.ToStepString()));
+        Assert.Equal("IFCTEXT('13')", property.GetRaw(2));
+        Assert.True(property.IsNullParameter(3));
+    }
+}

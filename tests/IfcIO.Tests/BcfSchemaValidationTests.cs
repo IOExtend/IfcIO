@@ -195,7 +195,8 @@ public class BcfSchemaValidationTests
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void Open_UsesLegacyFallbackOnlyWithoutAnyUsableSnapshotReference(bool keepSecondReference, bool leaveBrokenReference)
+    [InlineData(true, false)]
+    public void OpenAndSave_PreserveAnUnclaimedLegacySnapshot(bool keepSecondReference, bool leaveBrokenReference)
     {
         var topic = Topic(true, false, false, false, true);
         using var stream = new MemoryStream();
@@ -217,11 +218,16 @@ public class BcfSchemaValidationTests
         }
         stream.Position = 0;
 
-        var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
-        var first = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[0].ViewpointGuid);
-        var second = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid);
-        Assert.Equal(keepSecondReference ? null : topic.Viewpoints[0].SnapshotData, first.SnapshotData);
-        Assert.Equal(keepSecondReference ? topic.Viewpoints[1].SnapshotData : null, second.SnapshotData);
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        if (keepSecondReference && leaveBrokenReference) topic.Viewpoints[0].SnapshotData = null;
+        if (!keepSecondReference) topic.Viewpoints[1].SnapshotData = null;
+        foreach (var expected in topic.Viewpoints)
+            Assert.Equal(expected.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid).SnapshotData);
+
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        AssertSnapshotLinks(saved, topic);
     }
 
     [Theory]

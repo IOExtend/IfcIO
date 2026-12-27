@@ -358,15 +358,19 @@ public static class BcfZipExporter
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints)
     {
 
+        var firstViewpointGuid = viewpoints.Count > 0 ? (Guid?)viewpoints[0].ViewpointGuid : null;
+        bool firstHasSnapshotReference = false;
         var snapshots = new Dictionary<Guid, ZipArchiveEntry>();
         var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
         foreach (var reference in markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase)))
         {
             if (!Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) ||
-                reference.ChildValue("Snapshot") is not { Length: > 0 } name || name.AsSpan().IndexOfAny('/', '\\') >= 0)
+                reference.ChildValue("Snapshot") is not { Length: > 0 } name)
             {
                 continue;
             }
+            if (guid == firstViewpointGuid) firstHasSnapshotReference = true;
+            if (name.AsSpan().IndexOfAny('/', '\\') >= 0) continue;
             if (archive.GetEntry($"{folder}/{name}") is { Length: > 0 } entry && snapshots.TryAdd(guid, entry) && !parsed.Contains(guid))
             {
                 // BCF 2.1 makes the viewpoint file optional: a reference with a snapshot alone is a viewpoint too
@@ -375,18 +379,24 @@ public static class BcfZipExporter
             }
         }
 
-        bool linked = false;
         foreach (var viewpoint in viewpoints.Where(v => snapshots.ContainsKey(v.ViewpointGuid)))
         {
             ReadSnapshot(viewpoint, snapshots[viewpoint.ViewpointGuid]);
-            linked = true;
         }
-        if (linked) return;
+        if (viewpoints.Count == 0) return;
 
-        // Older archives may not link their topic snapshot to a viewpoint in markup.
-        var fallback = archive.GetEntry($"{folder}/snapshot.png") ??
-                       archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-        if (fallback is not null && viewpoints.Count > 0) ReadSnapshot(viewpoints[0], fallback);
+        // An unclaimed topic snapshot belongs to the first viewpoint unless that view declares its own image.
+        // When no links resolve, retain the older fallback for archives with missing or broken references.
+        var fallback = archive.GetEntry($"{folder}/snapshot.png");
+        if (snapshots.Count == 0)
+        {
+            fallback ??= archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+        }
+        else if (firstHasSnapshotReference || (fallback is not null && snapshots.ContainsValue(fallback)))
+        {
+            return;
+        }
+        if (fallback is not null) ReadSnapshot(viewpoints[0], fallback);
     }
 
     private static void ReadSnapshot(BcfViewpoint viewpoint, ZipArchiveEntry entry)

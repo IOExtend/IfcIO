@@ -254,9 +254,11 @@ of circular hollow profiles as unsupported.
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
 
-BCF snapshots are read by viewpoint GUID using the markup references. If no reference resolves,
-the legacy topic snapshot is assigned to the first viewpoint. On save, the first nonempty image
-in each topic is named `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
+BCF snapshots are read by viewpoint GUID using the markup references. An unclaimed legacy
+`snapshot.png` is assigned to the first viewpoint if it does not declare a snapshot, even when
+another viewpoint links to a different image. If no reference resolves, the legacy fallback still
+applies. On save, the first nonempty image in each topic is named `snapshot.png`; saving does not
+change `BcfViewpoint.SnapshotFileName`.
 
 BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
 inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be

@@ -1373,6 +1373,33 @@ public class Ifc2x3ScheduleAndCostWriterTests
         var item = Assert.Single(Assert.Single(Open(text).CostSchedules).RootCostItems);
         Assert.Equal((20.0, 30.0, basis, 600.0), (item.UnitRate!.Value, item.Quantity!.Value, item.UnitBasis, item.TotalCost));
     }
+
+    // A value read without a quantity of its kind is billed as its amount, also once the item gets such a quantity
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_KeepTheTotalOfAnUnpricedValueOnceItsItemGetsAQuantityOfItsKind(bool hasLength)
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#4,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Quoted',$,IFCMONETARYMEASURE(100.),#31,$,$,'Quoted',$);
+            #31=IFCMEASUREWITHUNIT(IFCAREAMEASURE(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            """ + (hasLength ? """
+            #36=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """ : "")));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        (item.Quantity, item.UnitBasis) = (5, "m2");
+        Assert.Equal(100, item.TotalCost);
+        var reopened = Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems);
+        Assert.Equal((5d, "m2", 100d), (reopened.Quantity, reopened.UnitBasis, reopened.TotalCost));
+    }
+
     [Theory]
     [InlineData("none")]
     [InlineData("quantity")]

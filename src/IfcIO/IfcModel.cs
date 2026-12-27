@@ -1463,11 +1463,13 @@ public sealed partial class IfcModel
                         appliedValIds.Add(w.Add("IFCCOSTVALUE", $"{StepWriter.Str(name)},{StepWriter.Str(description)},$,$,{StepWriter.Str(applicableDate)},{StepWriter.Str(fixedUntilDate)},{StepWriter.Str(category)},{StepWriter.Str(condition)},$,$"));
                 if (!aggregate)
                 {
+                    bool pricedAsRead = item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis);
                     foreach (var cv in item.CostValues)
                     {
                         string category = ifc4 ? StepWriter.Str(cv.Category) : StepWriter.Str(cv.Category ?? cv.Currency);
                         string basis = "$";
-                        if (cv.Ifc4BasisQuantity is double basisQuantity)
+                        // IFC2X3 would price the item's quantity by a kept basis of its kind, which the model does not
+                        if (cv.Ifc4BasisQuantity is double basisQuantity && (ifc4 || cv.IsCatalogueRate || item.Quantity is null || pricedAsRead))
                         {
                             if (cv.Ifc4ContextCountBasis && cv.UnitBasis is { Length: > 0 } name)
                                 basis = ContextBasis(basisQuantity, ContextCountUnit(name));
@@ -1476,7 +1478,7 @@ public sealed partial class IfcModel
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
                         if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label &&
-                            item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis) &&
+                            pricedAsRead &&
                             (source.PhysicalMeasure is null || physicalContextUnit.HasValue && item.Quantity.HasValue))
                         {
                             amount = source.Amount;

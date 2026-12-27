@@ -15,7 +15,7 @@ namespace IfcIO;
 /// </summary>
 public sealed partial class IfcModel
 {
-    private const string DegreeInRadians = "0.017453292519943278";
+    private const double DegreeInRadians = 0.017453292519943278;
 
     // Some STEP readers require the exchange marker at byte zero.
     private static readonly Encoding StepOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
@@ -1542,12 +1542,39 @@ public sealed partial class IfcModel
         return new string(buffer[..length]);
     }
 
-    // An imported property is written as the file had it while its value and type are unchanged and the model is saved
-    // in the schema it was read in, since a type of one schema may not exist in the other.
-    private bool KeepsImportedValue(IfcPropertySingleValue prop) =>
-        prop.ImportedStepValue is not null
-        && prop.ImportedSchema == Schema
-        && string.Equals(prop.Value, prop.ImportedValue, StringComparison.Ordinal);
+    private static string? PropertyUnitType(string? nominalType) => nominalType?.ToUpperInvariant() switch
+    {
+        "IFCLENGTHMEASURE" or "IFCPOSITIVELENGTHMEASURE" or "IFCNONNEGATIVELENGTHMEASURE" => ".LENGTHUNIT.",
+        "IFCAREAMEASURE" => ".AREAUNIT.",
+        "IFCVOLUMEMEASURE" => ".VOLUMEUNIT.",
+        "IFCPLANEANGLEMEASURE" or "IFCPOSITIVEPLANEANGLEMEASURE" => ".PLANEANGLEUNIT.",
+        _ => null,
+    };
+
+    private string? WriteImportedPropertyValue(IfcPropertySingleValue prop)
+    {
+        if (prop.ImportedStepValue is not { } literal || prop.ImportedSchema != Schema
+            || !string.Equals(prop.Value, prop.ImportedValue, StringComparison.Ordinal)) return null;
+
+        double? targetFactor = PropertyUnitType(prop.ImportedNominalType) switch
+        {
+            ".LENGTHUNIT." => LengthUnit.MetresPerUnit(),
+            ".AREAUNIT." or ".VOLUMEUNIT." => 1.0, // The writer assigns square and cubic metres.
+            ".PLANEANGLEUNIT." => AngleUnit == IfcPlaneAngleUnit.Degree ? DegreeInRadians : 1.0,
+            _ => null,
+        };
+        if (!targetFactor.HasValue) return literal;
+        if (prop.ImportedUnitFactor is not double sourceFactor) return null;
+        if (sourceFactor == targetFactor.Value) return literal;
+
+        // The property is written without a unit override. Convert its magnitude to the written project unit.
+        if (!double.TryParse(prop.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sourceValue)) return null;
+        double ratio = sourceFactor / targetFactor.Value;
+        double value = sourceValue * ratio;
+        if (!double.IsFinite(value) || (sourceValue != 0 && (value == 0
+            || Math.Abs((value / ratio) / sourceValue - 1) > 1e-15))) return null;
+        return $"{prop.ImportedNominalType}({StepWriter.RealRoundTrip(value)})";
+    }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
@@ -1559,7 +1586,7 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    string typeWrapper = KeepsImportedValue(prop) ? prop.ImportedStepValue! : prop.Type switch
+                    string typeWrapper = WriteImportedPropertyValue(prop) ?? prop.Type switch
                     {
                         "IfcInteger" => $"IFCINTEGER({prop.Value})",
                         "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
@@ -1732,7 +1759,8 @@ public sealed partial class IfcModel
 
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.
-        var assignment = step.Find(projectEntity?.GetRef(8)) ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
+        var projectAssignment = step.Find(projectEntity?.GetRef(8));
+        var assignment = projectAssignment ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
         double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.", out _);
         double geometryScale = 1.0;
         if (fileMetresPerUnit.HasValue)
@@ -1791,6 +1819,13 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
+        var projectPropertyUnits = new Dictionary<string, double?>
+        {
+            [".LENGTHUNIT."] = projectAssignment is not null ? fileMetresPerUnit : null,
+            [".AREAUNIT."] = ParseProjectUnitFactor(step, projectAssignment, ".AREAUNIT.", out _),
+            [".VOLUMEUNIT."] = ParseProjectUnitFactor(step, projectAssignment, ".VOLUMEUNIT.", out _),
+            [".PLANEANGLEUNIT."] = ParseProjectUnitFactor(step, projectAssignment, ".PLANEANGLEUNIT.", out _),
+        };
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1806,15 +1841,35 @@ public sealed partial class IfcModel
                     string propName = pValEnt.GetString(0) ?? "Property";
                     string? rawVal = pValEnt.GetRaw(2);
                     int typeEnd = rawVal?.IndexOf('(') ?? -1;
+                    string? nominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null;
                     string value = ExtractNominalValue(rawVal);
+                    double? unitFactor = null;
+                    bool hasExplicitUnit = !pValEnt.IsNullParameter(3);
+                    bool canKeepUnit;
+                    if (PropertyUnitType(nominalType) is { } unitType)
+                    {
+                        unitFactor = hasExplicitUnit
+                            ? PositiveUnitFactor(step, step.Find(pValEnt.GetRef(3)), unitType)
+                            : projectPropertyUnits[unitType];
+                        canKeepUnit = unitFactor.HasValue;
+                    }
+                    else
+                    {
+                        // A measure can acquire different semantics if its source unit is discarded.
+                        canKeepUnit = !hasExplicitUnit && (nominalType is null
+                            || !nominalType.EndsWith("MEASURE", StringComparison.OrdinalIgnoreCase)
+                            || nominalType.ToUpperInvariant() is "IFCCOUNTMEASURE" or "IFCRATIOMEASURE"
+                                or "IFCPOSITIVERATIOMEASURE" or "IFCNORMALISEDRATIOMEASURE");
+                    }
                     pset.Properties.Add(new IfcPropertySingleValue
                     {
                         Name = propName,
                         Value = value,
-                        ImportedNominalType = typeEnd > 0 ? rawVal![..typeEnd].Trim() : null,
-                        ImportedStepValue = IsTypedStepValue(rawVal) ? rawVal!.Trim() : null,
+                        ImportedNominalType = nominalType,
+                        ImportedStepValue = canKeepUnit && IsTypedStepValue(rawVal) ? rawVal!.Trim() : null,
                         ImportedValue = value,
                         ImportedSchema = schema,
+                        ImportedUnitFactor = unitFactor,
                     });
                 }
             }
@@ -3899,7 +3954,7 @@ public sealed partial class IfcModel
         if (unit != IfcPlaneAngleUnit.Degree)
             throw new ArgumentOutOfRangeException(nameof(unit), unit, "Unsupported IFC plane angle unit.");
         int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", "0,0,0,0,0,0,0");
-        int factor = w.Add("IFCMEASUREWITHUNIT", $"IFCPLANEANGLEMEASURE({DegreeInRadians}),{StepWriter.Ref(radianId)}");
+        int factor = w.Add("IFCMEASUREWITHUNIT", $"IFCPLANEANGLEMEASURE({StepWriter.RealRoundTrip(DegreeInRadians)}),{StepWriter.Ref(radianId)}");
         return w.Add("IFCCONVERSIONBASEDUNIT", $"{StepWriter.Ref(dimensions)},.PLANEANGLEUNIT.,'DEGREE',{StepWriter.Ref(factor)}");
     }
 
@@ -3923,9 +3978,15 @@ public sealed partial class IfcModel
 
         if (unit.Type.Equals("IFCSIUNIT", StringComparison.OrdinalIgnoreCase))
         {
-            string baseUnit = unitType == ".LENGTHUNIT." ? ".METRE." : ".RADIAN.";
+            string baseUnit = unitType switch
+            {
+                ".LENGTHUNIT." => ".METRE.",
+                ".AREAUNIT." => ".SQUARE_METRE.",
+                ".VOLUMEUNIT." => ".CUBIC_METRE.",
+                _ => ".RADIAN.",
+            };
             if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-            return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
+            double? factor = unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
             {
                 null => 1.0,
                 "EXA" => 1e18,
@@ -3945,6 +4006,12 @@ public sealed partial class IfcModel
                 "FEMTO" => 1e-15,
                 "ATTO" => 1e-18,
                 _ => null,
+            };
+            return unitType switch
+            {
+                ".AREAUNIT." => factor * factor,
+                ".VOLUMEUNIT." => factor * factor * factor,
+                _ => factor,
             };
         }
 

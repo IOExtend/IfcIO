@@ -39,12 +39,12 @@ public sealed class IfcPropertySingleValue
     // Keep the STEP nominal type for comparisons without changing the existing export representation.
     internal string? ImportedNominalType { get; set; }
 
-    // The typed value as the file wrote it, such as IFCLENGTHMEASURE(3.5), with the value it was read as and the schema
-    // of that file. Saving a model in the same schema writes it back while Value and Type are unchanged, instead of
-    // turning every imported property into IFCTEXT.
+    // The supported typed literal, decoded value and schema as read. A supported dimensional measure also
+    // keeps the source unit's factor to SI so a different project unit need not change its physical value.
     internal string? ImportedStepValue { get; set; }
     internal string? ImportedValue { get; set; }
     internal IfcSchema ImportedSchema { get; set; }
+    internal double? ImportedUnitFactor { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };

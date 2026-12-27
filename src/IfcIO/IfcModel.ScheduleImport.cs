@@ -578,11 +578,11 @@ public sealed partial class IfcModel
         "SCR", "SEK", "SGD", "SKP", "THB", "TRL", "TTD", "TWD", "USD", "VEB", "VND", "XEU", "ZAR", "ZWD", "NOK",
     };
 
-    // The older exporter left the identifier unset or wrote the schedule's GlobalId into it.
-    private static bool HasLegacyCostScheduleIdentifier(StepEntity schedule) =>
-        schedule.GetString(11) is not { Length: > 0 } id || id == schedule.GetString(0);
-
-    private static bool IsCurrencyLabel(string? label) => label is not null && Ifc2x3Currencies.Contains(label.Trim());
+    // The old writer used the same 13 attributes for both schemas and wrote UpdateDate as a string.
+    // A native IFC2X3 schedule uses a reference (or $), not a string, even if its ID equals its GlobalId.
+    private static bool HasLegacyCostScheduleLayout(StepEntity schedule, IfcSchema schema) =>
+        schedule.Arguments.Count == 13 && (schema != IfcSchema.Ifc2x3 ||
+            schedule.GetRaw(10) is { Length: > 0 } raw && raw[0] == '\'' && ReadScheduleDate(schedule, 10) is not null);
 
     // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
     // in work time, or one whose length cannot be told, has none, and the reason says why.

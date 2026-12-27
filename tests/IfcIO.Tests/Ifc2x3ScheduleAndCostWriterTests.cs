@@ -760,7 +760,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
         model.ToStepString();
         string warning = Assert.Single(model.SaveWarnings);
         Assert.Contains("RUB", warning, StringComparison.Ordinal);
-        Assert.Contains("USD", warning, StringComparison.Ordinal);
+        Assert.Contains("schedule's currency property", warning, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -851,16 +851,20 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("$")]
     [InlineData("'0000000000000000000020'")]
-    public void Open_ReadsAKnownCurrencyFromAnEarlierSchedule(string identifier)
+    [InlineData("'EST-041'")]
+    public void Open_DoesNotTreatANativeScheduleLabelAsItsCurrency(string identifier)
     {
-        var schedule = Assert.Single(Open(File($"""
+        var model = Open(File($"""
             #2=IFCUNITASSIGNMENT((#5));
             #5=IFCMONETARYUNIT(.EUR.);
             #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'GBP',$,$,$,$,$,$,{identifier},.ESTIMATE.);
-            """)).CostSchedules);
-        Assert.Equal(("GBP", null), (schedule.Currency, schedule.ObjectType));
+            """));
+        foreach (var version in new[] { model, Open(model.ToStepString()) })
+        {
+            var schedule = Assert.Single(version.CostSchedules);
+            Assert.Equal(("EUR", "GBP"), (schedule.Currency, schedule.ObjectType));
+        }
     }
 
     [Fact]
@@ -960,6 +964,38 @@ public class Ifc2x3ScheduleAndCostWriterTests
                 Assert.Equal((unit.Id, 5d), (quantity.GetRef(2)!.Value, quantity.GetReal(3)!.Value));
             }
         }
+    }
+
+    [Theory]
+    [InlineData("RUB", false)]
+    [InlineData("GBP", true)]
+    public void Open_ReadsLegacyCurrencyTextRegardlessOfIfc2x3MonetaryEnum(string currency, bool writable)
+    {
+        var model = Open(File($"""
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'{currency}',$,$,$,$,$,'2050-04-02T00:00:00Z',$,.ESTIMATE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Concrete',$,$,'C1');
+            #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21),$,#20);
+            #30=IFCAPPLIEDVALUE('UnitRate','m',IFCMONETARYMEASURE(50.),$,$,$,'UnitRate',$,$,$);
+            #31=IFCQUANTITYLENGTH('Quantity','m',$,5.);
+            #32=IFCRELASSIGNSTOCONTROL('0000000000000000000032',$,$,$,(#30,#31),$,#21);
+            """));
+        var schedule = Assert.Single(model.CostSchedules);
+        Assert.Equal((currency, 250d), (schedule.Currency, schedule.GetTotalCost()));
+        Assert.Null(schedule.ObjectType);
+        string saved = model.ToStepString();
+        var units = Step(saved).Entities.Values.Where(e => e.Type == "IFCMONETARYUNIT");
+        if (writable)
+        {
+            Assert.Equal($".{currency}.", Assert.Single(units).GetRaw(0));
+            Assert.Empty(model.SaveWarnings);
+        }
+        else
+        {
+            Assert.Empty(units);
+            Assert.Contains(model.SaveWarnings, warning => warning.Contains(currency, StringComparison.Ordinal));
+        }
+        var reopened = Assert.Single(Open(saved).CostSchedules);
+        Assert.Equal((currency, 250d), (reopened.Currency, reopened.GetTotalCost()));
     }
 
     [Theory]

@@ -1335,13 +1335,11 @@ public sealed partial class IfcModel
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
                 : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{dates.Ref(cs.UpdateDate)},{StepWriter.Str(csIdentifier)},{Ifc4CostScheduleType(cs.ScheduleType)}");
 
-            // Neither schema has a schedule currency attribute. The explicit property also disambiguates IFC2X3
-            // object type labels that look like a known currency in the old IfcIO encoding.
+            // Neither schema has a schedule currency attribute.
             string? scheduleCurrency = string.IsNullOrWhiteSpace(cs.Currency) ? projectCurrency : cs.Currency;
-            bool ambiguousLabel = Schema == IfcSchema.Ifc2x3 && Ifc4CostScheduleType(cs.ScheduleType) != ".USERDEFINED." && IsCurrencyLabel(cs.ObjectType);
-            if (ambiguousLabel || scheduleCurrency is not null && scheduleCurrency != projectCurrency)
+            if (scheduleCurrency is not null && scheduleCurrency != projectCurrency)
             {
-                int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(scheduleCurrency ?? "USD")}),$");
+                int property = w.Add("IFCPROPERTYSINGLEVALUE", $"'Currency',$,IFCLABEL({StepWriter.Str(scheduleCurrency)}),$");
                 int set = w.Add("IFCPROPERTYSET",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(CostSchedulePropertySetName)},$,({StepWriter.Ref(property)})");
                 w.Add("IFCRELDEFINESBYPROPERTIES",
@@ -1381,11 +1379,16 @@ public sealed partial class IfcModel
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
                 string Money(double amount, string? currency)
                 {
-                    // Without a project monetary unit, a bare amount reads back in IfcIO's default currency
+                    // With no project monetary unit, IfcIO can recover a bare amount's currency from its schedule.
                     if (!string.IsNullOrWhiteSpace(currency) && !IsMonetaryUnit(currency) &&
                         !currency.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string fallback = projectCurrency is null && currency.Equals(scheduleCurrency, StringComparison.OrdinalIgnoreCase)
+                            ? "IfcIO records it only in the schedule's currency property"
+                            : $"it may read back in {projectCurrency ?? "USD"}";
                         saveWarnings.Add(string.Create(CultureInfo.InvariantCulture,
-                            $"An amount of {amount} {currency} of cost item '{item.Name}' is written without its currency, which IFC2X3 has no monetary unit for, so it reads back in {projectCurrency ?? "USD"}."));
+                            $"An amount of {amount} {currency} of cost item '{item.Name}' is written without a monetary unit, which IFC2X3 does not define for this currency; {fallback}."));
+                    }
                     return !IsMonetaryUnit(currency) || currency!.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase)
                         ? $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)})"
                         : StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"IFCMONETARYMEASURE({StepWriter.RealRoundTrip(amount)}),{StepWriter.Ref(MonetaryUnit(currency))}"));
@@ -2574,13 +2577,11 @@ public sealed partial class IfcModel
             string? objectType = csEnt.GetString(4);
             // IFC2X3 has 13 attributes, as did earlier IfcIO IFC4 exports.
             bool thirteen = csEnt.Arguments.Count >= 13;
-            bool legacy = thirteen && model.Schema != IfcSchema.Ifc2x3;
-            bool userDefined = string.Equals(csEnt.GetRaw(thirteen ? 12 : 6)?.Trim(), ".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
-            // Only a known currency in an older layout is interpreted this way, and an explicit property wins.
-            string? explicitCurrency = legacy ? null : scheduleCurrencies.GetValueOrDefault(csEnt.Id);
-            bool currencyInObjectType = explicitCurrency is null && IsCurrencyLabel(objectType) &&
-                (legacy || model.Schema == IfcSchema.Ifc2x3 && !userDefined && HasLegacyCostScheduleIdentifier(csEnt));
-            string csCurrency = explicitCurrency ?? (currencyInObjectType ? objectType!.Trim().ToUpperInvariant() : projectCurrency);
+            bool legacy = HasLegacyCostScheduleLayout(csEnt, model.Schema);
+            // The legacy currency was text, independent of the currencies IFC2X3 can write as monetary units.
+            string? explicitCurrency = scheduleCurrencies.GetValueOrDefault(csEnt.Id);
+            bool currencyInObjectType = legacy && !string.IsNullOrWhiteSpace(objectType);
+            string csCurrency = explicitCurrency ?? (currencyInObjectType ? objectType!.Trim() : projectCurrency);
             var cs = new Model.Cost.IfcCostSchedule(csName, csCurrency)
             {
                 GlobalId = csGuid,

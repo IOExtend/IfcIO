@@ -264,6 +264,8 @@ BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView
 inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
+Clash and diff reports keep their topics and cameras when an element has no representable IFC GlobalId;
+only the component selection link is omitted.
 
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 

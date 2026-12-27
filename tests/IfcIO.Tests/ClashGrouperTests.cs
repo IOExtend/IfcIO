@@ -1,3 +1,4 @@
+using IfcIO.Bcf;
 using IfcIO.Clash;
 using IfcIO.Geometry;
 using IfcIO.Model;
@@ -154,6 +155,42 @@ public sealed class ClashGrouperTests
         Assert.Equal(4, dissolved);
         Assert.Empty(report.Groups);
         Assert.Equal(5, report.Clashes.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveBcf_KeepsClashesWhenOneElementCannotBeLinked(bool grouped)
+    {
+        var report = CreateSampleReport(out _);
+        report.Clashes[0].ElementA.GlobalId = "short";
+        if (grouped) report.GroupByProximity(clusterDistance: 1.0);
+
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            report.SaveBcf(path);
+            var topics = BcfZipExporter.Open(path);
+            Assert.Equal(grouped ? 3 : 5, topics.Count);
+            Assert.All(topics, topic =>
+            {
+                Assert.Contains("Pipe", topic.Description, StringComparison.Ordinal);
+                Assert.NotNull(Assert.Single(topic.Viewpoints).CameraPosition);
+            });
+            var standalone = Assert.Single(topics, t => t.Title == "[Clash] Pipe 100mm vs Beam W14x30");
+            Assert.Equal("0SmpUN0000000000000004", Assert.Single(Assert.Single(standalone.Viewpoints).SelectedElementGuids));
+            if (grouped)
+            {
+                var affected = Assert.Single(topics, t => t.Title.StartsWith("[Group]", StringComparison.Ordinal) &&
+                    t.Description!.Contains("Pipe 100mm", StringComparison.Ordinal));
+                Assert.Equal(["0SmpUN0000000000000002", "0SmpUN0000000000000002"], Assert.Single(affected.Viewpoints).SelectedElementGuids);
+            }
+            Assert.Contains(topics, t => Assert.Single(t.Viewpoints).SelectedElementGuids.Contains("0SmpUN0000000000000003"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

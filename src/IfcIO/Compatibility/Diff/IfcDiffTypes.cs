@@ -224,7 +224,7 @@ public sealed class IfcDiffReport
                 CreationAuthor = "IfcDiffEngine",
             };
 
-            topic.Viewpoints.Add(CreateFramingViewpoint(center, item.GlobalId));
+            topic.Viewpoints.Add(CreateFramingViewpoint(center, elem.GlobalId));
             topics.Add(topic);
         }
 
@@ -245,7 +245,7 @@ public sealed class IfcDiffReport
                 CreationAuthor = "IfcDiffEngine",
             };
 
-            topic.Viewpoints.Add(CreateFramingViewpoint(center, item.GlobalId));
+            topic.Viewpoints.Add(CreateFramingViewpoint(center, elem.GlobalId));
             topics.Add(topic);
         }
 
@@ -289,14 +289,14 @@ public sealed class IfcDiffReport
                 CreationAuthor = "IfcDiffEngine",
             };
 
-            topic.Viewpoints.Add(CreateFramingViewpoint(center, item.GlobalId));
+            topic.Viewpoints.Add(CreateFramingViewpoint(center, elem.GlobalId));
             topics.Add(topic);
         }
 
         BcfZipExporter.Save(path, topics, projectName: $"{BaselineName} vs {RevisionName}");
     }
 
-    private static BcfViewpoint CreateFramingViewpoint(IfcVector3 target, string globalId)
+    private static BcfViewpoint CreateFramingViewpoint(IfcVector3 target, string? globalId)
     {
         var offset = new IfcVector3(6.0, -6.0, 4.0);
         var eye = target + offset;
@@ -309,7 +309,7 @@ public sealed class IfcDiffReport
             CameraUpVector = new IfcVector3(0, 0, 1),
             FieldOfView = 60.0,
         };
-        if (!string.IsNullOrEmpty(globalId))
+        if (BcfZipExporter.IsBcfComponentId(globalId))
         {
             vp.SelectedElementGuids.Add(globalId);
         }

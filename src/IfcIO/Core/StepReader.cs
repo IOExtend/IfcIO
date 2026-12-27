@@ -11,6 +11,7 @@ public sealed class StepEntity
     public required int Id { get; init; }
     public required string Type { get; init; }
     public required string RawArgs { get; init; }
+    internal bool UsesLegacyIso8859 { get; init; }
 
     private List<string>? _arguments;
     private List<Range>? _argumentRanges;
@@ -51,18 +52,18 @@ public sealed class StepEntity
         return true;
     }
 
-    public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg) : null;
+    public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg, UsesLegacyIso8859) : null;
 
-    internal static string? DecodeString(ReadOnlySpan<char> arg)
+    internal static string? DecodeString(ReadOnlySpan<char> arg, bool legacyIso8859 = false)
     {
         if (Omitted(arg)) return null;
         if (arg.Length >= 2 && arg[0] == '\'' && arg[^1] == '\'') arg = arg[1..^1];
-        return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg.ToString());
+        return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg, requireValidEscapes: false, legacyIso8859);
     }
 
     public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
 
-    private static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
+    internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;
 
     public List<int> GetRefList(int index)
@@ -107,6 +108,10 @@ public sealed class StepEntity
 
     internal bool IsNullParameter(int index) =>
         TryGetArgument(index, out var arg) && arg.Length == 1 && arg[0] == '$';
+
+    // The argument without the spaces and print control directives around it, '$' included; empty when there is none
+    internal ReadOnlySpan<char> GetToken(int index) =>
+        TryGetArgument(index, out var arg) ? StepWriter.TrimSeparators(arg) : default;
 
     public static List<string> ParseArguments(string args)
     {
@@ -170,6 +175,7 @@ public sealed class StepFile
     /// <summary>All entries in the FILE_DESCRIPTION list, in their original order.</summary>
     public IReadOnlyList<string> Descriptions { get; internal set; } = [];
     public string? ImplementationLevel { get; set; }
+    internal bool UsesLegacyIso8859 => ImplementationLevel is "1;1" or "1;2" or "2;1" or "2;2" or "3;1" or "3;2";
     public string? FileName { get; set; }
     public string? TimeStamp { get; set; }
     public string? Author { get; set; }
@@ -326,13 +332,13 @@ public static class StepReader
         int open = statement.IndexOf('(');
         if (open <= 0 || !statement.EndsWith(')')) return;
         var arguments = StepEntity.ParseArguments(statement[(open + 1)..^1]);
-        string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index]) : null;
+        string? Scalar(int index) => index < arguments.Count ? StepEntity.DecodeString(arguments[index], file.UsesLegacyIso8859) : null;
         IEnumerable<string> Strings(int index)
         {
             if (index < arguments.Count && arguments[index] is { Length: >= 2 } list
                 && list[0] == '(' && list[^1] == ')')
                 foreach (string item in StepEntity.ParseArguments(list[1..^1]))
-                    if (StepEntity.DecodeString(item) is { } decoded)
+                    if (StepEntity.DecodeString(item, file.UsesLegacyIso8859) is { } decoded)
                         yield return decoded;
         }
         string? Names(int index)
@@ -365,9 +371,9 @@ public static class StepReader
                 file.Schema = identifiers[0];
                 break;
             case "FILE_DESCRIPTION":
+                file.ImplementationLevel = Scalar(1);
                 file.Descriptions = Strings(0).ToArray();
                 file.Description = file.Descriptions.Count == 0 ? null : file.Descriptions[0];
-                file.ImplementationLevel = Scalar(1);
                 break;
             case "FILE_NAME":
                 file.FileName = Scalar(0);
@@ -407,6 +413,7 @@ public static class StepReader
             Id = id,
             Type = type,
             RawArgs = rawArgs,
+            UsesLegacyIso8859 = file.UsesLegacyIso8859,
         });
     }
 

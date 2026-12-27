@@ -187,11 +187,11 @@ public sealed class StepWriter
     /// </summary>
     public static string? Unescape(string escaped) => Unescape(escaped.AsSpan(), requireValidEscapes: false);
 
-    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content) =>
-        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true) is not null;
+    internal static bool HasValidStringEscapes(ReadOnlySpan<char> content, bool legacyIso8859) =>
+        content.IndexOf('\\') < 0 || Unescape(content, requireValidEscapes: true, legacyIso8859) is not null;
 
     // The reader tolerates malformed escapes for inspection; preserving a typed literal verbatim does not.
-    private static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes)
+    internal static string? Unescape(ReadOnlySpan<char> escaped, bool requireValidEscapes, bool legacyIso8859 = false)
     {
         if (escaped.IsEmpty) return string.Empty;
 
@@ -234,7 +234,7 @@ public sealed class StepWriter
                 else if (suffix.StartsWith("\\S\\", StringComparison.Ordinal) && suffix.Length >= 4
                     && suffix[3] is >= ' ' and <= '~')
                 {
-                    if (Iso8859Character(page, (byte)(suffix[3] + 128)) is char shifted) sb.Append(shifted);
+                    if (Iso8859Character(page, (byte)(suffix[3] + 128), legacyIso8859) is char shifted) sb.Append(shifted);
                     else if (requireValidEscapes) return null;
                     else sb.Append(suffix[..4]);
                     i += 3;
@@ -255,23 +255,19 @@ public sealed class StepWriter
                 }
                 else if (suffix.Length >= 4 && suffix[1] == 'X' && suffix[2] is '2' or '4' && suffix[3] == '\\')
                 {
-                    int end = suffix[4..].IndexOf('\\');
-                    if (end >= 0 && suffix[(end + 4)..].StartsWith("\\X0\\", StringComparison.Ordinal))
-                    {
-                        int length = end + 8;
-                        int checkpoint = sb.Length;
-                        if (!AppendExtended(suffix.Slice(4, end), suffix[2] == '2' ? 4 : 8, sb))
-                        {
-                            if (requireValidEscapes) return null;
-                            sb.Length = checkpoint;
-                            sb.Append(suffix[..length]);
-                        }
+                    int checkpoint = sb.Length;
+                    if (ReadExtended(suffix, requireValidEscapes, sb, out int length))
                         i += length - 1;
-                    }
                     else
                     {
                         if (requireValidEscapes) return null;
-                        sb.Append(c);
+                        sb.Length = checkpoint;
+                        if (length > 0)
+                        {
+                            sb.Append(suffix[..length]);
+                            i += length - 1;
+                        }
+                        else sb.Append(c);
                     }
                 }
                 else
@@ -293,47 +289,93 @@ public sealed class StepWriter
     private static readonly Encoding[] Iso8859CodePages =
         [Encoding.Latin1, .. Enumerable.Range(28592, 8).Select(static id => CodePagesEncodingProvider.Instance.GetEncoding(id)!)];
 
-    // The character of byte 0xA0 to 0xFE in the current edition of the ISO 8859 part that the page letter selects, or
-    // null when the part leaves the byte unassigned. The runtime's code pages follow earlier editions of parts 7 and 8
-    // and give unassigned bytes private-use characters.
-    internal static char? Iso8859Character(char page, byte value)
+    // The runtime's code pages follow the earlier editions of ISO 8859 parts 7 and 8, and give
+    // unassigned bytes private-use characters. Only apply the newer mappings for current STEP editions.
+    internal static char? Iso8859Character(char page, byte value, bool legacyIso8859)
     {
-        switch (page, value)
+        if (!legacyIso8859)
         {
-            case ('G', 0xA1): return '\u2018';
-            case ('G', 0xA2): return '\u2019';
-            case ('G', 0xA4): return '\u20AC';
-            case ('G', 0xA5): return '\u20AF';
-            case ('G', 0xAA): return '\u037A';
-            case ('H', 0xAF): return '\u00AF';
-            case ('H', 0xFD): return '\u200E';
-            case ('H', 0xFE): return '\u200F';
+            switch (page, value)
+            {
+                case ('G', 0xA1): return '\u2018';
+                case ('G', 0xA2): return '\u2019';
+                case ('G', 0xA4): return '\u20AC';
+                case ('G', 0xA5): return '\u20AF';
+                case ('G', 0xAA): return '\u037A';
+                case ('H', 0xAF): return '\u00AF';
+                case ('H', 0xFD): return '\u200E';
+                case ('H', 0xFE): return '\u200F';
+            }
         }
         Span<char> decoded = stackalloc char[1];
         Iso8859CodePages[page - 'A'].GetChars([value], decoded);
         return decoded[0] is >= '\uE000' and <= '\uF8FF' ? null : decoded[0];
     }
 
-    private static bool AppendExtended(ReadOnlySpan<char> hex, int digits, StringBuilder output)
+    // Read an X2 or X4 directive, including its X0 terminator. A null output validates without appending;
+    // length also identifies a terminated but invalid run so tolerant decoding can keep it as written.
+    internal static bool ReadExtended(ReadOnlySpan<char> directive, bool requireValidScalars, StringBuilder? output, out int length)
     {
-        if (hex.IsEmpty || hex.Length % digits != 0) return false;
+        length = 0;
+        int digits = directive[2] == '2' ? 4 : 8;
+        int count = 0, value = 0;
+        bool hasGroup = false, valid = true, highPending = false;
         Span<char> scalar = stackalloc char[2];
-        for (int i = 0; i < hex.Length; i += digits)
+        for (int i = 4; i < directive.Length; i++)
         {
-            if (!int.TryParse(hex.Slice(i, digits), NumberStyles.AllowHexSpecifier,
-                CultureInfo.InvariantCulture, out int value)) return false;
+            char digit = directive[i];
+            if (digit == '\\')
+            {
+                var suffix = directive[i..];
+                if (suffix.StartsWith(@"\N\", StringComparison.Ordinal) || suffix.StartsWith(@"\F\", StringComparison.Ordinal))
+                {
+                    i += 2;
+                    continue;
+                }
+                if (!suffix.StartsWith(@"\X0\", StringComparison.Ordinal)) return false;
+                length = i + 4;
+                return valid && hasGroup && count == 0 && !highPending;
+            }
+            if (!valid) continue;
+            if (!char.IsAsciiHexDigit(digit)) { valid = false; continue; }
+            value = unchecked((value << 4) | (char.IsAsciiDigit(digit) ? digit - '0' : (digit | 0x20) - 'a' + 10));
+            if (++count != digits) continue;
+            hasGroup = true;
             if (digits == 4)
             {
                 // Some STEP writers, IfcIO up to 0.13 among them, use X2 for UTF-16 surrogate pairs.
-                output.Append((char)value);
+                char unit = (char)value;
+                if (requireValidScalars)
+                {
+                    valid = highPending == char.IsLowSurrogate(unit);
+                    highPending = char.IsHighSurrogate(unit);
+                }
+                output?.Append(unit);
             }
             else if (Rune.TryCreate(value, out Rune rune))
             {
-                int written = rune.EncodeToUtf16(scalar);
-                output.Append(scalar[..written]);
+                if (output is not null)
+                    output.Append(scalar[..rune.EncodeToUtf16(scalar)]);
             }
-            else return false;
+            else valid = false;
+            count = value = 0;
         }
-        return true;
+        return false;
+    }
+
+    // A raw STEP attribute without the spaces and print control directives (\N\, \F\) that separate it from its
+    // neighbours: they are token separators outside a string literal
+    internal static ReadOnlySpan<char> TrimSeparators(ReadOnlySpan<char> raw)
+    {
+        while (true)
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.StartsWith("\\N\\", StringComparison.Ordinal) || trimmed.StartsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[3..];
+            else if (trimmed.EndsWith("\\N\\", StringComparison.Ordinal) || trimmed.EndsWith("\\F\\", StringComparison.Ordinal))
+                trimmed = trimmed[..^3];
+            if (trimmed.Length == raw.Length) return raw;
+            raw = trimmed;
+        }
     }
 }

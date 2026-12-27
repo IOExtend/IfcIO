@@ -93,6 +93,8 @@ public class StepReaderTests
     [InlineData(@"\PE\\S\0\X\C4\PA\\S\D", "\u0410\u00C4\u00C4")]
     [InlineData(@"\X4\0001F6000001F638\X0\", "\U0001F600\U0001F638")]
     [InlineData(@"\X2\03C0\X0\\X4\0001F600\X0\", "\u03C0\U0001F600")]
+    [InlineData(@"\X2\00E9\N\0062\X0\", "\u00E9b")]
+    [InlineData(@"\X4\0001\N\F600\F\00000062\X0\", "\U0001F600b")]
     [InlineData(@"\X4\00110000\X0\", @"\X4\00110000\X0\")]
     [InlineData(@"\X4\0000D800\X0\", @"\X4\0000D800\X0\")]
     [InlineData(@"\X4\123\X0\", @"\X4\123\X0\")]
@@ -106,6 +108,18 @@ public class StepReaderTests
     public void Unescape_DecodesStepPageAndUnicodeDirectives(string source, string expected)
     {
         Assert.Equal(expected, StepWriter.Unescape(source));
+    }
+
+    [Theory]
+    [InlineData("2;1", "\u203E")]
+    [InlineData("4;1", "\u00AF")]
+    public void Read_UsesTheDeclaredStepEditionInHeaderStrings(string level, string expected)
+    {
+        using var reader = new StringReader($@"HEADER; FILE_DESCRIPTION(('\PH\\S\/'),'{level}');
+            FILE_NAME('\PH\\S\/', '', (), (), '', '', ''); ENDSEC;");
+        var file = StepReader.Read(reader);
+        Assert.Equal(expected, file.Description);
+        Assert.Equal(expected, file.FileName);
     }
 
     [Fact]

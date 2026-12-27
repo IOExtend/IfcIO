@@ -645,8 +645,9 @@ public sealed partial class IfcModel
     private static (Model.Cost.Ifc2x3PhysicalContextUnit Unit, double Denominator)? ReadIfc2x3PhysicalContextUnit(
         StepFile step, string kind, CostQuantityUnits quantities, StepEntity basis)
     {
-        if (quantities.CanonicalLabel is null || quantities.Type is not { } unitType || basis.GetRef(1) != quantities.CommonUnit ||
+        if (quantities.CanonicalLabel is null || quantities.Type is not { } unitType ||
             step.Find(quantities.CommonUnit) is not { Type: "IFCCONTEXTDEPENDENTUNIT" } unit || unit.GetString(2) is not { } name ||
+            !EquivalentContextUnits(step, unit, step.Find(basis.GetRef(1))) ||
             step.Find(unit.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions ||
             basis.GetRaw(0) is not { } token || token.IndexOf('(') is not (> 0 and var open) ||
             !TryReadNumber(token, out double denominator) || denominator <= 0)

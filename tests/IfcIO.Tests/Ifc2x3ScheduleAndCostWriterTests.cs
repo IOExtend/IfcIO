@@ -1134,9 +1134,11 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("UnitRate", true, "IFCLENGTHMEASURE")]
-    [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE")]
-    public void SaveAndOpen_KeepTheDimensionedContextBasisAndQuantity(string name, bool explicitUnit, string measure)
+    [InlineData("UnitRate", true, "IFCLENGTHMEASURE", false)]
+    [InlineData("UnitRate", true, "IFCLENGTHMEASURE", true)]
+    [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE", false)]
+    [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE", true)]
+    public void SaveAndOpen_KeepTheDimensionedContextBasisAndQuantity(string name, bool explicitUnit, string measure, bool separateUnits)
     {
         var model = Open(File(CostSchedule + $"""
             #2=IFCUNITASSIGNMENT((#4,#5));
@@ -1144,7 +1146,9 @@ public class Ifc2x3ScheduleAndCostWriterTests
             #5=IFCMONETARYUNIT(.EUR.);
             #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
             #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
-            #31=IFCMEASUREWITHUNIT({measure}(2.),#4);
+            #7=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #8=IFCCONTEXTDEPENDENTUNIT(#7,.LENGTHUNIT.,'panel-length');
+            #31=IFCMEASUREWITHUNIT({measure}(2.),{(separateUnits ? "#8" : "#4")});
             #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
             #36=IFCQUANTITYLENGTH('Length',$,{(explicitUnit ? "#4" : "$")},5.);
             #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));

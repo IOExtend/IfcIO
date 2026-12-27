@@ -1,3 +1,4 @@
+using System.Numerics;
 using IfcIO.Core;
 using IfcIO.Geometry;
 
@@ -436,6 +437,7 @@ public sealed partial class IfcModel
         // never consume the expensive triangle-contact budget.
         int traversalBudget = 8_000_000;
         int contactBudget = 1_000_000;
+        int exactBudget = 50_000;
         for (int i = 0; i < order.Length; i++)
         {
             int a = order[i];
@@ -481,12 +483,22 @@ public sealed partial class IfcModel
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
                     if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
-                    if (originallyDisjoint) return BooleanSeparation.Lost;
-                    // Retriangulation only changes connectivity inside a
-                    // component. Compare the same vertex sets before placing.
+                    // The SAT margin can obscure a strict oblique gap. Use
+                    // exact binary64 coordinates in the original local frame:
+                    // an invertible affine placement cannot change separation.
                     var localOrigin = local.Vertices[a.A];
-                    if (Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
-                        return BooleanSeparation.Lost;
+                    bool originallySeparated = originallyDisjoint ||
+                        Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin));
+                    if (!originallySeparated)
+                    {
+                        if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                        originallySeparated = ExactlySeparated(a, b, local.Vertices);
+                    }
+                    if (!originallySeparated) continue;
+                    // Do not confuse the approximate placed SAT margin with
+                    // contact if the rounded coordinates still separate.
+                    if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                    if (!ExactlySeparated(a, b, placed.Vertices)) return BooleanSeparation.Lost;
                 }
             return BooleanSeparation.Preserved;
         }
@@ -580,6 +592,79 @@ public sealed partial class IfcModel
                     Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
                 return minB - maxA > margin || minA - maxB > margin;
             }
+        }
+    }
+
+    private readonly record struct ExactPoint(BigInteger X, BigInteger Y, BigInteger Z)
+    {
+        public static ExactPoint operator -(ExactPoint a, ExactPoint b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static ExactPoint Cross(ExactPoint a, ExactPoint b) =>
+            new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+        public static BigInteger Dot(ExactPoint a, ExactPoint b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    }
+
+    // Exact dyadic SAT for ambiguous pairs only. Every finite double is an
+    // integer times a power of two; use a common exponent for the six vertices
+    // and compare integer projections without normalisation or tolerance.
+    private static bool ExactlySeparated(BooleanFace f, BooleanFace g, IReadOnlyList<IfcVector3> points)
+    {
+        Span<double> coordinates = stackalloc double[18];
+        ReadOnlySpan<int> vertices = [f.A, f.B, f.C, g.A, g.B, g.C];
+        int exponent = int.MaxValue;
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            var point = points[vertices[i]];
+            coordinates[3 * i] = point.X;
+            coordinates[3 * i + 1] = point.Y;
+            coordinates[3 * i + 2] = point.Z;
+        }
+        foreach (double value in coordinates)
+        {
+            if (!double.IsFinite(value)) return false;
+            var (mantissa, power) = Decompose(value);
+            if (mantissa != 0) exponent = Math.Min(exponent, power);
+        }
+        if (exponent == int.MaxValue) return false;
+        ExactPoint Point(int index) => new(Integer(points[index].X), Integer(points[index].Y), Integer(points[index].Z));
+        BigInteger Integer(double value)
+        {
+            var (mantissa, power) = Decompose(value);
+            return mantissa == 0 ? BigInteger.Zero : new BigInteger(mantissa) << (power - exponent);
+        }
+        static (long Mantissa, int Power) Decompose(double value)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(value);
+            int encodedExponent = (int)((bits >> 52) & 0x7ff);
+            long mantissa = bits & 0x000fffffffffffffL;
+            if (encodedExponent != 0) mantissa |= 1L << 52;
+            return (bits < 0 ? -mantissa : mantissa, encodedExponent == 0 ? -1074 : encodedExponent - 1075);
+        }
+
+        var a = Point(f.A); var b = Point(f.B) - a; var c = Point(f.C) - a;
+        var d = Point(g.A) - a; var e = Point(g.B) - a; var h = Point(g.C) - a;
+        a = default;
+        var ab = b - a; var bc = c - b; var ca = a - c;
+        var de = e - d; var eh = h - e; var hd = d - h;
+        var n = ExactPoint.Cross(ab, bc);
+        var m = ExactPoint.Cross(de, eh);
+        if (Gap(n) || Gap(m)) return true;
+        ReadOnlySpan<ExactPoint> firstEdges = [ab, bc, ca];
+        ReadOnlySpan<ExactPoint> secondEdges = [de, eh, hd];
+        foreach (var u in firstEdges)
+        {
+            if (Gap(ExactPoint.Cross(n, u))) return true;
+            foreach (var v in secondEdges)
+                if (Gap(ExactPoint.Cross(u, v))) return true;
+        }
+        return Gap(ExactPoint.Cross(m, de)) || Gap(ExactPoint.Cross(m, eh)) || Gap(ExactPoint.Cross(m, hd));
+
+        bool Gap(ExactPoint axis)
+        {
+            if (axis == default) return false;
+            var p = ExactPoint.Dot(a, axis); var q = ExactPoint.Dot(b, axis); var r = ExactPoint.Dot(c, axis);
+            var x = ExactPoint.Dot(d, axis); var y = ExactPoint.Dot(e, axis); var z = ExactPoint.Dot(h, axis);
+            return BigInteger.Max(p, BigInteger.Max(q, r)) < BigInteger.Min(x, BigInteger.Min(y, z)) ||
+                BigInteger.Max(x, BigInteger.Max(y, z)) < BigInteger.Min(p, BigInteger.Min(q, r));
         }
     }
 
@@ -711,6 +796,26 @@ public sealed partial class IfcModel
             path.UnsafeTaperExportOperand = precisionLost || reconstructed.Vertices.Count != swept.Vertices.Count ||
                 !reconstructed.Indices.SequenceEqual(swept.Indices) || !SweepSurvivesPlacement(reconstructed, null) ||
                 !BooleanPlacementPreservesVolume(swept, reconstructed, reconstructed.Indices, finalFrame.Origin);
+        }
+        if (!cacheRevolvedSource && path.ValidateTaperExportOperands && !path.UnsafeTaperExportOperand &&
+            path.BooleanResultPlacement is { } finalRevolutionFrame && finalRevolutionFrame.Origin.IsExactTranslation &&
+            !finalRevolutionFrame.Origin.IsExactIdentity && revolved is not null && swept is not null)
+        {
+            ctx.CheckVertexBudget(swept.Vertices.Count);
+            var exportPlacement = finalRevolutionFrame.Origin;
+            var position = revolved.Position + exportPlacement.Origin;
+            var axisLocation = revolved.Axis.Location + exportPlacement.Origin;
+            // The writer stores the translated position and an axis relative
+            // to it. Reconstruct the same absolute axis as the reader does.
+            var axis = new IfcAxis1Placement(position + (axisLocation - position), revolved.Axis.Axis,
+                revolved.Axis.DirectionRatios);
+            var reconstructed = new IfcRevolvedAreaSolid(revolved.Profile, revolved.Angle, position, axis)
+                .ToMesh(16, 24, "BooleanOperand");
+            path.UnsafeTaperExportOperand = reconstructed.Vertices.Count != swept.Vertices.Count ||
+                !reconstructed.Indices.SequenceEqual(swept.Indices) || !SweepSurvivesPlacement(reconstructed, null) ||
+                !IfcExtrudedAreaSolid.TranslationPreservesEdges(reconstructed.Vertices, swept.Indices,
+                    i => swept.Vertices[i], origin: exportPlacement.Origin) ||
+                !BooleanPlacementPreservesVolume(swept, reconstructed, reconstructed.Indices, exportPlacement);
         }
         IfcMesh? evaluationMesh = reusedRevolution && mesh is null ? swept : null;
         if (rebase is not null && validateVolume)

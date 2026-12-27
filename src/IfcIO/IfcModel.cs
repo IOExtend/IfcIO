@@ -1569,11 +1569,19 @@ public sealed partial class IfcModel
 
         // The property is written without a unit override. Convert its magnitude to the written project unit.
         if (!TryReadPropertyReal(prop.Value, out double sourceValue)) return null;
-        double ratio = sourceFactor / targetFactor.Value;
-        double value = sourceValue * ratio;
+        double value = ConvertPropertyMagnitude(sourceValue, sourceFactor, targetFactor.Value);
         if (!double.IsFinite(value) || (sourceValue != 0 && (value == 0
-            || Math.Abs((value / ratio) / sourceValue - 1) > 1e-15))) return null;
+            || Math.Abs(ConvertPropertyMagnitude(value, targetFactor.Value, sourceFactor) / sourceValue - 1) > 1e-15))) return null;
         return $"{prop.ImportedNominalType}({StepWriter.RealRoundTrip(value)})";
+    }
+
+    // value × from ÷ to, in the order whose intermediate stays a normal double where the result is representable
+    private static double ConvertPropertyMagnitude(double value, double from, double to)
+    {
+        double ratio = from / to;
+        if (double.IsNormal(ratio) && double.IsNormal(value * ratio)) return value * ratio;
+        double scaled = value * from;
+        return double.IsNormal(scaled) ? scaled / to : value / to * from;
     }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)

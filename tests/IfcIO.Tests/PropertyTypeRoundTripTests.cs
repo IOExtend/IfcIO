@@ -36,7 +36,17 @@ public class PropertyTypeRoundTripTests
     [InlineData("IFCLENGTHMEASURE(3.5)")]
     [InlineData("IFCPOSITIVELENGTHMEASURE(1.E-3)")]
     [InlineData("IFCCOUNTMEASURE(12)")]
-    [InlineData("IFCLABEL('It''s \\X2\\00E9\\X0\\')")]
+    [InlineData("IFCLABEL('It''s \\X\\E9')")]
+    [InlineData("IFCLABEL('\\X4\\0001F600\\X0\\')")]
+    [InlineData("IFCDATE('2024-02-29')")]
+    [InlineData("IFCDATETIME('2026-01-01T10:00:00.5+02:00')")]
+    [InlineData("IFCTIME('23:59:59Z')")]
+    [InlineData("IFCDURATION('P1DT2H')")]
+    [InlineData("IFCBINARY(\"31\")")]
+    [InlineData("IFCBINARY(\"17\")")]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(1.)")]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(1.000000000000000000000)")]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(0.5)")]
     public void Save_KeepsTheTypeOfAnImportedProperty(string nominal)
     {
         var model = Opened(nominal);
@@ -53,8 +63,8 @@ public class PropertyTypeRoundTripTests
     [InlineData(IfcSchema.Ifc4, "IFCLABEL ('Fire')", "'Fire'", "Fire")]
     [InlineData(IfcSchema.Ifc2x3, "IFCLABEL/* separator ( */('Fire')", "'Fire'", "Fire")]
     [InlineData(IfcSchema.Ifc4, "IFCLABEL/* separator ( */('Fire')", "'Fire'", "Fire")]
-    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL('\\S\\'')", "'\\S\\''", "§")]
-    [InlineData(IfcSchema.Ifc4, "IFCLABEL('\\S\\'')", "'\\S\\''", "§")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL('\\S\\'')", "'\\X\\A7'", "§")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('\\S\\'')", "'\\X\\A7'", "§")]
     public void Save_KeepsLabelWithStepSeparatorsAndEscapes(IfcSchema schema, string nominal, string literal, string decoded)
     {
         var source = Opened(nominal, schema);
@@ -83,6 +93,16 @@ public class PropertyTypeRoundTripTests
     [InlineData(IfcSchema.Ifc2x3, "IFCPOSITIVEINTEGER(3)")]
     [InlineData(IfcSchema.Ifc4, "IFCPOSITIVEINTEGER(0)")]
     [InlineData(IfcSchema.Ifc4, "IFCUNKNOWNVALUE(1)")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATE('2026-02-31')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATE('2026-1-01')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDURATION('tomorrow')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTIME('25:00:00')")]
+    [InlineData(IfcSchema.Ifc4, "IFCDATETIME('2026-01-01 10:00:00')")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"3F\")")]
+    [InlineData(IfcSchema.Ifc4, "IFCBINARY(\"18\")")]
+    [InlineData(IfcSchema.Ifc4, "IFCNORMALISEDRATIOMEASURE(1.00000000000000001)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCNORMALISEDRATIOMEASURE(1.00000000000000001)")]
+    [InlineData(IfcSchema.Ifc4, "IFCNORMALISEDRATIOMEASURE(1.1)")]
     public void Save_WritesMalformedOrUnsupportedTypedValuesAsText(IfcSchema schema, string nominal)
     {
         var source = Opened(nominal, schema);
@@ -275,5 +295,41 @@ public class PropertyTypeRoundTripTests
         Assert.StartsWith($"{type}(", nominal, StringComparison.Ordinal);
         Assert.EndsWith(")", nominal, StringComparison.Ordinal);
         return double.Parse(nominal.AsSpan()[(type.Length + 1)..^1], CultureInfo.InvariantCulture);
+    }
+
+    // A string is written with the writer's escapes: a raw non-ASCII character, or a supplementary character as a
+    // legacy surrogate pair in \X2\, reads back the same in any reader
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCLABEL('Café')", "Café", "IFCLABEL('Caf\\X\\E9')")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('Café')", "Café", "IFCLABEL('Caf\\X\\E9')")]
+    [InlineData(IfcSchema.Ifc4, "IFCLABEL('It''s \\X2\\00E9\\X0\\')", "It's é", "IFCLABEL('It''s \\X\\E9')")]
+    [InlineData(IfcSchema.Ifc4, "IFCTEXT('\\X2\\D83DDE00\\X0\\')", "\U0001F600", "IFCTEXT('\\X4\\0001F600\\X0\\')")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCIDENTIFIER('\\X2\\D83DDE00\\X0\\')", "\U0001F600", "IFCIDENTIFIER('\\X4\\0001F600\\X0\\')")]
+    public void Save_WritesAnImportedStringWithTheWritersEscapes(IfcSchema schema, string nominal, string decoded, string written)
+    {
+        var source = Opened(nominal, schema);
+        Assert.Equal(decoded, Property(source).Value);
+        string saved = source.ToStepString();
+        Assert.Contains($",$,{written},$);", saved, StringComparison.Ordinal);
+        Assert.All(saved, c => Assert.True(c < 128, $"U+{(int)c:X4} written as it is"));
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        var property = Assert.Single(step.OfType("IFCPROPERTYSINGLEVALUE"));
+        string raw = property.GetRaw(2)!;
+        Assert.Equal(decoded, StepEntity.DecodeString(raw.AsSpan(raw.IndexOf('(', StringComparison.Ordinal) + 1, raw.Length - raw.IndexOf('(', StringComparison.Ordinal) - 2)));
+    }
+
+    // A conversion factor that overflows when divided by the project's still converts a representable length
+    [Theory]
+    [InlineData("1.E-305", "1.E+308")]
+    [InlineData("1.E-302", "1.E+305")]
+    public void Save_ConvertsALengthWithAnExtremeUnitFactor(string magnitude, string metresPerUnit)
+    {
+        var source = Opened($"IFCLENGTHMEASURE({magnitude})", IfcSchema.Ifc4, edit: step => step
+            .Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9997=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#9998=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(" + metresPerUnit + "),#9997);\n" +
+                "#9996=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9999=IFCCONVERSIONBASEDUNIT(#9996,.LENGTHUNIT.,'large',#9998);\n")
+            .Replace($",IFCLENGTHMEASURE({magnitude}),$);", $",IFCLENGTHMEASURE({magnitude}),#9999);", StringComparison.Ordinal));
+        Assert.Equal(1000, ReadLengthInMetres(source.ToStepString()), 9);
     }
 }

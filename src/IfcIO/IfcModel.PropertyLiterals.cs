@@ -17,12 +17,14 @@ public sealed partial class IfcModel
         if (tail.IsEmpty || tail[^1] != ')') return null;
         var literal = tail[..^1].Trim();
         bool ifc4 = schema != IfcSchema.Ifc2x3;
+        bool isString = type is "IFCLABEL" or "IFCIDENTIFIER" or "IFCTEXT" or "IFCDESCRIPTIVEMEASURE"
+            or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";
         bool valid = type switch
         {
             "IFCLABEL" or "IFCIDENTIFIER" => IsPropertyString(literal)
                 && (!ifc4 || value.Length <= 255 || value.EnumerateRunes().Count() <= 255),
             "IFCTEXT" or "IFCDESCRIPTIVEMEASURE" => IsPropertyString(literal),
-            "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME" => ifc4 && IsPropertyString(literal),
+            "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME" => ifc4 && IsPropertyString(literal) && IsIfc4Temporal(type, value),
             "IFCBINARY" => ifc4 && IsPropertyBinary(literal),
             "IFCBOOLEAN" => literal is ".T." or ".F.",
             "IFCLOGICAL" => literal is ".T." or ".F." or ".U.",
@@ -36,10 +38,69 @@ public sealed partial class IfcModel
             "IFCPOSITIVELENGTHMEASURE" or "IFCPOSITIVEPLANEANGLEMEASURE" or "IFCPOSITIVERATIOMEASURE" =>
                 TryReadPropertyReal(literal, out double positive) && positive > 0,
             "IFCNONNEGATIVELENGTHMEASURE" => ifc4 && TryReadPropertyReal(literal, out double length) && length >= 0,
-            "IFCNORMALISEDRATIOMEASURE" => TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1,
+            "IFCNORMALISEDRATIOMEASURE" => TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1
+                && (ratio < 1 || IsExactlyOne(literal)),
             _ => false,
         };
-        return valid ? $"{type}({literal})" : null;
+        if (!valid) return null;
+        // A string is written again from its decoded value, so that the file holds only the escapes the writer uses: a
+        // raw non-ASCII character or a legacy surrogate pair in \X2\ is not kept as it was read
+        return isString ? $"{type}({StepWriter.Str(value)})" : $"{type}({literal})";
+    }
+
+    // A decimal token that rounds to 1 as a double, checked against the bound exactly
+    private static bool IsExactlyOne(ReadOnlySpan<char> token) =>
+        decimal.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact) && exact == 1m;
+
+    // IFC4 temporal values in their lexical forms: IfcDate YYYY-MM-DD, IfcTime hh:mm:ss with an optional fraction and
+    // zone, IfcDateTime both joined by T, and IfcDuration in the XML Schema form; dates must exist in the calendar
+    private static readonly System.Text.RegularExpressions.Regex Ifc4DatePattern = new(
+        @"\A(?<y>-?[0-9]{4,})-(?<m>[0-9]{2})-(?<d>[0-9]{2})\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex Ifc4TimePattern = new(
+        @"\A(?<h>[0-9]{2}):(?<min>[0-9]{2}):(?<s>[0-9]{2})(?:\.[0-9]+)?(?:Z|[+-](?<zh>[0-9]{2}):(?<zm>[0-9]{2}))?\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static bool IsIfc4Temporal(string type, string value)
+    {
+        switch (type)
+        {
+            case "IFCDURATION":
+                return Model.Sequence.IfcLagTime.IsValidDuration(value);
+            case "IFCDATE":
+                return IsIfc4Date(value);
+            case "IFCTIME":
+                return IsIfc4Time(value);
+            default:
+                int t = value.IndexOf('T', StringComparison.Ordinal);
+                return t > 0 && IsIfc4Date(value[..t]) && IsIfc4Time(value[(t + 1)..]);
+        }
+    }
+
+    private static bool IsIfc4Date(string value)
+    {
+        var match = Ifc4DatePattern.Match(value);
+        if (!match.Success || !int.TryParse(match.Groups["y"].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int year))
+            return false;
+        int month = int.Parse(match.Groups["m"].Value, CultureInfo.InvariantCulture);
+        int day = int.Parse(match.Groups["d"].Value, CultureInfo.InvariantCulture);
+        if (month is < 1 or > 12 || day < 1) return false;
+        // Years outside DateTime's range follow the proleptic Gregorian leap rule
+        int days = month == 2 ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+            : month is 4 or 6 or 9 or 11 ? 30 : 31;
+        return year != 0 && day <= days;
+    }
+
+    private static bool IsIfc4Time(string value)
+    {
+        var match = Ifc4TimePattern.Match(value);
+        if (!match.Success) return false;
+        int hour = int.Parse(match.Groups["h"].Value, CultureInfo.InvariantCulture);
+        int minute = int.Parse(match.Groups["min"].Value, CultureInfo.InvariantCulture);
+        int second = int.Parse(match.Groups["s"].Value, CultureInfo.InvariantCulture);
+        if (hour > 23 || minute > 59 || second > 59) return false;
+        return !match.Groups["zh"].Success
+            || int.Parse(match.Groups["zh"].Value, CultureInfo.InvariantCulture) <= 14 && int.Parse(match.Groups["zm"].Value, CultureInfo.InvariantCulture) <= 59;
     }
 
     private static bool IsPropertyString(ReadOnlySpan<char> literal)
@@ -59,10 +120,14 @@ public sealed partial class IfcModel
         return false;
     }
 
+    // STEP binary: the count of unused bits, then hex digits; the unused bits, at the left of the first digit, are zero
     private static bool IsPropertyBinary(ReadOnlySpan<char> literal) =>
         literal.Length >= 3 && literal[0] == '"' && literal[^1] == '"' && literal[1] is >= '0' and <= '3'
         && (literal.Length > 3 || literal[1] == '0')
-        && literal[2..^1].IndexOfAnyExcept(PropertyHexDigits) < 0;
+        && literal[2..^1].IndexOfAnyExcept(PropertyHexDigits) < 0
+        && (literal.Length == 3 || HexValue(literal[2]) < 16 >> (literal[1] - '0'));
+
+    private static int HexValue(char digit) => digit <= '9' ? digit - '0' : digit - 'A' + 10;
 
     private static ReadOnlySpan<char> UnsignedPropertyNumber(ReadOnlySpan<char> token) =>
         !token.IsEmpty && token[0] is '+' or '-' ? token[1..] : token;

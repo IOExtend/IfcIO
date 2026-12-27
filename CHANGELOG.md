@@ -62,7 +62,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
-- Keep supported types of unchanged imported property values, including through `IfcPatch.Extract` and `IfcPatch.Merge`, when saving in the original schema. Length, area, volume and plane-angle properties with recognized source units are converted to the written project units. Malformed or unsupported typed values, including measures whose units cannot be preserved, fall back to `IFCTEXT`.
+- Keep supported types of unchanged imported property values, including through `IfcPatch.Extract` and `IfcPatch.Merge`, when saving in the original schema. Length, area, volume and plane-angle properties with recognized source units are converted to the written project units. Malformed or unsupported typed values, including measures whose units cannot be preserved, fall back to `IFCTEXT`. A kept string is written again with the writer's escapes, so a raw non-ASCII character or a surrogate pair in `\X2\` reads back the same elsewhere; IFC4 dates, times, date-times and durations, binary values with nonzero padding bits and normalised ratios past 1 fall back to text unless they are valid.
 - Write characters outside the Basic Multilingual Plane, such as emoji and musical symbols, in STEP strings as `\X4\` code points instead of as UTF-16 surrogate pairs inside `\X2\`, which holds 16-bit characters. IfcOpenShell dropped such characters from files that IfcIO wrote; IfcIO reads both forms. An isolated surrogate is not an ISO 10646 character and is now written as U+FFFD.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 

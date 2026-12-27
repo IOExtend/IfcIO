@@ -138,6 +138,18 @@ also supports polygonal profiles with voids, sharp rectangular hollow profiles, 
 outer and inner walls are connected to the corresponding scaled edges. Circular hollow profiles use at least
 64 segments, as for ordinary hollow circle extrusions.
 
+`IfcRevolvedAreaSolidTapered` (IFC4 and later) supports partial positive turns with rectangular AREA
+profiles that share the same orientation and remain strictly on one side of a coplanar rotation axis.
+The matching corners are interpolated in cylindrical coordinates over 24 angular intervals (refined up to 6144 if needed to certify non-crossing sections and keep volume within 1%), capped,
+and placed in the model; the writable IFC4 round trip saves the mesh, not the original parametric solid.
+Other profile types, axis-touching profiles and full turns are diagnosed rather than approximated.
+If placement collapses the gap between a taper's caps, a Boolean may still be imported when
+its evaluated result is empty or provably separated from both original end wedges. The IFC4
+writer retains the evaluated mesh, not an operand whose caps would overlap after placement.
+Every nonempty recovered result must retain its transformed volume after placement, even when a disjoint union needs no datum shift. If a tapered operand would collapse or materially change volume in the written product frame, a complete, closed evaluated result is written as mesh instead of retaining the damaged Boolean operand.
+Roundoff-scale collinear Boolean triangles may be retriangulated without changing vertices,
+provided the repaired result remains closed and retains its volume.
+
 `IfcModel.RepresentationImportWarnings` identifies missing representations or unreadable items by their original
 STEP IDs and item type when known. It includes failed items in a body that used `Body-FallBack`, but not
 unselected alternatives or individual faces within a usable mesh. Extraction and merge retain the warnings as
@@ -231,6 +243,9 @@ Model import builds a case-insensitive index for its type queries. Public `StepF
 `StepFile.Entities` dictionary, including edits during enumeration. Typed `StepEntity` accessors parse slices
 lazily; `Arguments` materializes the full string list on demand. Model import does not retain the temporary
 `StepFile` or stream model objects incrementally.
+
+STEP files select the ISO 8859 page mappings for string escapes from the `FILE_DESCRIPTION` implementation level.
+`StepWriter.Unescape(string)` and manually constructed `StepEntity` objects use the legacy .NET page mappings instead.
 
 `IfcArbitraryProfileDefWithVoids` supports `AREA` extrusions with closed 2D `IfcPolyline` rings in IFC2x3,
 IFC4 and IFC4.3. In IFC4 and IFC4.3, outer and inner rings can also use straight `IfcIndexedPolyCurve`

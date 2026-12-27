@@ -517,6 +517,12 @@ public sealed class IfcSpace : IfcElement
     public string? LongName { get; set; }
     public string? SpaceNumber { get; set; }
     public IfcInternalOrExternal InteriorOrExteriorSpace { get; set; } = IfcInternalOrExternal.Internal;
+
+    /// <summary>The IFC4 <c>PredefinedType</c> as an IFC4 file gave it, <c>$</c> included, and the value of
+    /// <see cref="InteriorOrExteriorSpace"/> read from it: saved as IFC4 with that value unchanged, the space keeps
+    /// the token, such as <c>.GFA.</c>, which the three values cannot express.</summary>
+    internal (string Token, IfcInternalOrExternal Value)? ImportedIfc4PredefinedType { get; set; }
+
     public double GrossFloorArea { get; set; }
     public double NetFloorArea { get; set; }
     public double GrossPerimeter { get; set; }

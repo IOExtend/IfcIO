@@ -939,13 +939,16 @@ public sealed partial class IfcModel
                 string spaceShapeRef = spaceShapeId > 0 ? StepWriter.Ref(spaceShapeId) : "$";
 
                 string spaceGuid = ProductGuid(space, "IfcIO-Space");
-                // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED
-                string intExt = space.InteriorOrExteriorSpace switch
-                {
-                    IfcInternalOrExternal.External => ".EXTERNAL.",
-                    IfcInternalOrExternal.NotDefined => ".NOTDEFINED.",
-                    _ => ".INTERNAL.",
-                };
+                // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED; an
+                // IFC4 space keeps the type it was read with unless its classification was changed
+                string intExt = Schema == IfcSchema.Ifc4 && space.ImportedIfc4PredefinedType is { } imported && imported.Value == space.InteriorOrExteriorSpace
+                    ? imported.Token
+                    : space.InteriorOrExteriorSpace switch
+                    {
+                        IfcInternalOrExternal.External => ".EXTERNAL.",
+                        IfcInternalOrExternal.NotDefined => ".NOTDEFINED.",
+                        _ => ".INTERNAL.",
+                    };
 
                 int spaceId = w.Add("IFCSPACE",
                     $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
@@ -1938,21 +1941,30 @@ public sealed partial class IfcModel
             {
                 string? spaceNum = entity.GetString(3);
                 string? longName = entity.GetString(7);
+                // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4. Earlier IfcIO versions
+                // wrote the classification at 8 and the composition at 9. Other IFC4 space types, and an omitted one,
+                // read as not defined.
+                string? compositionToken = entity.GetRaw(8)?.Trim().ToUpperInvariant();
+                string classificationToken = entity.GetRaw(9)?.Trim().ToUpperInvariant() ?? "$";
+                if (classificationToken is ".ELEMENT." or ".COMPLEX." or ".PARTIAL." &&
+                    compositionToken is ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED.")
+                    classificationToken = compositionToken;
+                var classification = classificationToken switch
+                {
+                    ".INTERNAL." => IfcInternalOrExternal.Internal,
+                    ".EXTERNAL." => IfcInternalOrExternal.External,
+                    _ => IfcInternalOrExternal.NotDefined,
+                };
                 var space = new IfcSpace
                 {
                     Id = entity.Id,
                     Name = name,
                     LongName = longName ?? name,
                     SpaceNumber = spaceNum,
-                    // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4; other IFC4 space
-                    // types have no model value and read as not defined.
-                    InteriorOrExteriorSpace = entity.GetRaw(9)?.Trim().ToUpperInvariant() switch
-                    {
-                        ".INTERNAL." => IfcInternalOrExternal.Internal,
-                        ".EXTERNAL." => IfcInternalOrExternal.External,
-                        null => IfcInternalOrExternal.Internal,
-                        _ => IfcInternalOrExternal.NotDefined,
-                    },
+                    InteriorOrExteriorSpace = classification,
+                    // A user-defined type is not kept: the writer does not keep the ObjectType that names it
+                    ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4 && classificationToken != ".USERDEFINED."
+                        ? (classificationToken, classification) : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,

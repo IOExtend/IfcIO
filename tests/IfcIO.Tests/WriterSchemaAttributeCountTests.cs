@@ -187,7 +187,8 @@ public class WriterSchemaAttributeCountTests
         string first = model.ToStepString();
         Assert.Contains($"={written}(", first, StringComparison.Ordinal);
 
-        var reopened = IfcModel.Open(new StringReader(first));
+        using var reader = new StringReader(first);
+        var reopened = IfcModel.Open(reader);
         string second = reopened.ToStepString();
         Assert.Contains($"={written}(", second, StringComparison.Ordinal);
         Assert.DoesNotContain("=IFCBUILDINGELEMENTPROXY(", second, StringComparison.Ordinal);
@@ -219,8 +220,59 @@ public class WriterSchemaAttributeCountTests
         string first = model.ToStepString();
         Assert.Contains($",.ELEMENT.,{written},", first, StringComparison.Ordinal);
 
-        var reopened = IfcModel.Open(new StringReader(first));
+        using var reader = new StringReader(first);
+        var reopened = IfcModel.Open(reader);
         Assert.Equal(value, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
         Assert.Contains($",.ELEMENT.,{written},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // A space saved with its composition and classification arguments given as the file has them
+    private static IfcModel OpenSpace(IfcSchema schema, string composition, string classification)
+    {
+        var model = IfcModel.Create("Spaces", schema);
+        model.AddSpace("Terrace");
+        string text = model.ToStepString();
+        Assert.Contains(",.ELEMENT.,.INTERNAL.,", text, StringComparison.Ordinal);
+        using var reader = new StringReader(text.Replace(",.ELEMENT.,.INTERNAL.,", $",{composition},{classification},", StringComparison.Ordinal));
+        return IfcModel.Open(reader);
+    }
+
+    // Earlier IfcIO versions wrote the classification before the composition
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ".INTERNAL.", IfcInternalOrExternal.Internal)]
+    [InlineData(IfcSchema.Ifc2x3, ".EXTERNAL.", IfcInternalOrExternal.External)]
+    [InlineData(IfcSchema.Ifc4, ".INTERNAL.", IfcInternalOrExternal.Internal)]
+    [InlineData(IfcSchema.Ifc4, ".EXTERNAL.", IfcInternalOrExternal.External)]
+    public void Open_ReadsTheClassificationOfSpacesFromEarlierIfcIOVersions(IfcSchema schema, string written, IfcInternalOrExternal value)
+    {
+        var reopened = OpenSpace(schema, written, ".ELEMENT.");
+        Assert.Equal(value, Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces)).InteriorOrExteriorSpace);
+        Assert.Contains($",.ELEMENT.,{written},", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    // An IFC4 space keeps a type the three classifications cannot express, an omitted one included, until it is changed
+    [Theory]
+    [InlineData("$", IfcInternalOrExternal.NotDefined)]
+    [InlineData(".GFA.", IfcInternalOrExternal.NotDefined)]
+    [InlineData(".PARKING.", IfcInternalOrExternal.NotDefined)]
+    [InlineData(".NOTDEFINED.", IfcInternalOrExternal.NotDefined)]
+    [InlineData(".EXTERNAL.", IfcInternalOrExternal.External)]
+    public void SaveAndOpen_KeepAnIfc4SpaceType(string written, IfcInternalOrExternal value)
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", written);
+        var space = Assert.Single(reopened.Storeys.SelectMany(s => s.Spaces));
+        Assert.Equal(value, space.InteriorOrExteriorSpace);
+        Assert.Contains($",.ELEMENT.,{written},", reopened.ToStepString(), StringComparison.Ordinal);
+
+        space.InteriorOrExteriorSpace = IfcInternalOrExternal.Internal;
+        Assert.Contains(",.ELEMENT.,.INTERNAL.,", reopened.ToStepString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_WritesAnIfc4SpaceTypeAsTheIfc2x3Classification()
+    {
+        var reopened = OpenSpace(IfcSchema.Ifc4, ".ELEMENT.", ".GFA.");
+        reopened.Schema = IfcSchema.Ifc2x3;
+        Assert.Contains(",.ELEMENT.,.NOTDEFINED.,", reopened.ToStepString(), StringComparison.Ordinal);
     }
 }

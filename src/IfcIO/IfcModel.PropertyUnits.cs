@@ -35,17 +35,13 @@ public sealed partial class IfcModel
 
     private static PropertyDecimal? ReadProjectPropertyUnitFactor(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
-        if (assignment is null) return null;
-        StepEntity? match = null;
-        foreach (int id in assignment.GetRefList(0))
-        {
-            if (step.Find(id) is not { } unit || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
-                continue;
-            // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
-            if (match is not null) return null;
-            match = unit;
-        }
-        return ReadPropertyUnitFactor(step, match, unitType, schema);
+        if (assignment is not { Type: "IFCUNITASSIGNMENT" }) return null;
+        var members = assignment.GetRefList(0).Select(id => step.Find(id)).ToList();
+        // A member that cannot be resolved may be another unit of the type, so no default is known
+        if (members.Count == 0 || members.Any(member => member is null)) return null;
+        // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
+        var matches = members.Where(unit => string.Equals(unit!.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null;
     }
 
     private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema, int depth = 0)
@@ -62,19 +58,22 @@ public sealed partial class IfcModel
             return new PropertyDecimal(1, power * prefix.Exponent);
         }
 
+        bool withOffset = unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET";
         if (unit.Type != "IFCCONVERSIONBASEDUNIT"
-            && !(schema != IfcSchema.Ifc2x3 && unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"
+            && !(schema != IfcSchema.Ifc2x3 && withOffset
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
+        // A conversion unit declares its dimensions, type, required name and factor, and an offset unit its offset too
+        if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetString(2) is null) return null;
         if (!HasPropertyUnitDimensions(step.Find(unit.GetRef(0)), unitType)) return null;
         var measure = step.Find(unit.GetRef(3));
-        if (measure?.Type != "IFCMEASUREWITHUNIT" || measure.GetRaw(0) is not { } raw) return null;
+        if (measure is not { Type: "IFCMEASUREWITHUNIT", Arguments.Count: 2 } || measure.GetRaw(0) is not { } raw) return null;
         int open = raw.IndexOf('(');
         if (open <= 0 || raw[^1] != ')') return null;
         string type = raw[..open].TrimEnd().ToUpperInvariant();
         var literal = raw.AsSpan(open + 1, raw.Length - open - 2).Trim();
         bool valid = type switch
         {
-            "IFCREAL" => IsPropertyReal(literal, out _),
+            "IFCREAL" or "IFCRATIOMEASURE" => IsPropertyReal(literal, out _),
             "IFCINTEGER" => IsPropertyInteger(literal),
             "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPropertyInteger(literal),
             "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),

@@ -15,7 +15,7 @@ public sealed partial class IfcModel
     private static string? ReadImportedPropertyLiteral(ReadOnlySpan<char> tail, string type, string value, IfcSchema schema)
     {
         if (tail.IsEmpty || tail[^1] != ')') return null;
-        var literal = tail[..^1].Trim();
+        var literal = StepWriter.TrimSeparators(tail[..^1]);
         bool ifc4 = schema != IfcSchema.Ifc2x3;
         bool isString = type is "IFCLABEL" or "IFCIDENTIFIER" or "IFCTEXT" or "IFCDESCRIPTIVEMEASURE"
             or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";

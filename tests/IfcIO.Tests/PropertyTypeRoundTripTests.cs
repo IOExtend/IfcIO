@@ -342,6 +342,96 @@ public class PropertyTypeRoundTripTests
         Assert.Equal(3.5, ReadLengthInMetres(merged.ToStepString()), 12);
     }
 
+    private static string SavedNominal(IfcModel model)
+    {
+        using var reader = new StringReader(model.ToStepString());
+        return Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE")).GetRaw(2)!;
+    }
+
+    // Spaces and the print control directives \N\ and \F\ separate tokens, around the literal and around the value
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, @"IFCLABEL('Fire'\N\)", "IFCLABEL('Fire')")]
+    [InlineData(IfcSchema.Ifc4, @"IFCLABEL('Fire'\N\)", "IFCLABEL('Fire')")]
+    [InlineData(IfcSchema.Ifc4, @"IFCLABEL(\F\ 'Fire' \N\)", "IFCLABEL('Fire')")]
+    [InlineData(IfcSchema.Ifc4, @"\N\IFCLABEL('Fire')\F\", "IFCLABEL('Fire')")]
+    [InlineData(IfcSchema.Ifc4, @"IFCLABEL('Fi\N\re')", "IFCLABEL('Fire')")]
+    [InlineData(IfcSchema.Ifc4, @"IFCBINARY(""0FF""\N\)", @"IFCBINARY(""0FF"")")]
+    [InlineData(IfcSchema.Ifc2x3, @"IFCLENGTHMEASURE(3.5\N\)", "IFCLENGTHMEASURE(3.5)")]
+    public void Save_KeepsTheTypeOfAValueWithPrintControlsAroundIt(IfcSchema schema, string nominal, string saved)
+    {
+        var source = Opened(nominal, schema);
+        Assert.Equal(saved, SavedNominal(source));
+    }
+
+    // A lone surrogate decodes to no character, so it is not kept as a typed string; a pair and U+FFFD are
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, @"\X2\D83D\X0\", false)]
+    [InlineData(IfcSchema.Ifc4, @"\X2\D83D\X0\", false)]
+    [InlineData(IfcSchema.Ifc4, @"\X2\DE00\X0\", false)]
+    [InlineData(IfcSchema.Ifc4, @"\X2\D83D0041\X0\", false)]
+    [InlineData(IfcSchema.Ifc2x3, @"\X2\D83DDE00\X0\", true)]
+    [InlineData(IfcSchema.Ifc4, @"\X2\D83DDE00\X0\", true)]
+    [InlineData(IfcSchema.Ifc4, @"\X2\FFFD\X0\", true)]
+    public void Save_KeepsAStringTypeOnlyWhenItsEscapesDecodeToUnicode(IfcSchema schema, string escapes, bool kept)
+    {
+        string saved = SavedNominal(Opened($"IFCLABEL('{escapes}')", schema));
+        Assert.StartsWith(kept ? "IFCLABEL(" : "IFCTEXT(", saved, StringComparison.Ordinal);
+    }
+
+    // A project assignment with a member that cannot be resolved may hold a second length unit, so the default is unknown
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_FallsBackToTextWhenAProjectUnitCannotBeResolved(IfcSchema schema)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        var source = Opened(nominal, schema, edit: step =>
+        {
+            using var reader = new StringReader(step);
+            string units = Assert.Single(StepReader.Read(reader).OfType("IFCUNITASSIGNMENT")).RawArgs;
+            return step.Replace($"IFCUNITASSIGNMENT({units})", $"IFCUNITASSIGNMENT({units[..^1]},#99999))", StringComparison.Ordinal);
+        });
+        Assert.Equal("IFCTEXT('3.5')", SavedNominal(source));
+        // The same project without the unresolved member keeps the measure
+        Assert.Equal(0.0035, ReadLengthInMetres(Opened(nominal, schema).ToStepString()), 12);
+    }
+
+    // A conversion factor is trusted only from records of the declared shape
+    [Theory]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "'scaled'", true)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001,$)", "'scaled'", false)]
+    [InlineData("IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9001)", "$", false)]
+    public void Save_UsesAConversionFactorOnlyFromWellFormedRecords(string measure, string name, bool kept)
+    {
+        const string nominal = "IFCLENGTHMEASURE(3.5)";
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+        {
+            var source = Opened(nominal, schema, edit: step => step
+                .Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                    $"#9000=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#9001=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n" +
+                    $"#9002={measure};\n#9003=IFCCONVERSIONBASEDUNIT(#9000,.LENGTHUNIT.,{name},#9002);\n")
+                .Replace($",{nominal},$);", $",{nominal},#9003);", StringComparison.Ordinal));
+            if (kept) Assert.Equal(7, ReadLengthInMetres(source.ToStepString()), 12);
+            else Assert.Equal("IFCTEXT('3.5')", SavedNominal(source));
+        }
+    }
+
+    // IfcMeasureWithUnit takes any IfcValue, so a degree may give its factor as a ratio; a rounded degree factor is read
+    // as the degree IfcIO writes, so an unedited angle keeps its number
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRATIOMEASURE(0.017453292519943278)")]
+    [InlineData(IfcSchema.Ifc4, "IFCRATIOMEASURE(0.017453292519943278)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCPLANEANGLEMEASURE(0.0174532925199433)")]
+    [InlineData(IfcSchema.Ifc4, "IFCPLANEANGLEMEASURE(0.0174532925199433)")]
+    [InlineData(IfcSchema.Ifc4, "IFCPLANEANGLEMEASURE(0.01745329252)")]
+    public void Save_KeepsAnAngleInADegreeProject(IfcSchema schema, string factor)
+    {
+        var source = Opened("IFCPLANEANGLEMEASURE(90.)", schema, edit: step => System.Text.RegularExpressions.Regex.Replace(step,
+            @"IFCMEASUREWITHUNIT\(IFCPLANEANGLEMEASURE\([^)]*\),", $"IFCMEASUREWITHUNIT({factor},"));
+        Assert.Equal(IfcPlaneAngleUnit.Degree, source.AngleUnit);
+        Assert.Equal("IFCPLANEANGLEMEASURE(90.)", SavedNominal(source));
+    }
+
     private static double ReadLengthInMetres(string saved)
     {
         using var reader = new StringReader(saved);

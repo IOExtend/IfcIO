@@ -1446,7 +1446,10 @@ public sealed partial class IfcModel
                     if (NormalizeDirection(port.Direction) is { } unitAxis)
                     {
                         axis = StepWriter.Ref(WriteDirection(w, unitAxis));
-                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(unitAxis, null)));
+                        // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
+                        // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
+                        var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, null)));
                     }
                     int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
                     // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
@@ -3032,6 +3035,10 @@ public sealed partial class IfcModel
 
     private static int WriteDirection(StepWriter w, IfcVector3 direction) =>
         w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealExact(direction.X), StepWriter.RealExact(direction.Y), StepWriter.RealExact(direction.Z)));
+
+    // The value a reader gets back for a component written by WriteDirection.
+    private static double AsWritten(double component) =>
+        double.Parse(StepWriter.RealExact(component), CultureInfo.InvariantCulture);
 
     private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;

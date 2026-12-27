@@ -3302,6 +3302,7 @@ public sealed partial class IfcModel
                 if (staticItems is not null && !placed && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
+                    !IsTaperedRevolution(itemEnt) &&
                     !IsAsymmetricExtrusion(ctx.Step, itemEnt) && !IsMirroredProfileExtrusion(ctx.Step, itemEnt) &&
                     !IsPlacementDependentCompositeExtrusion(ctx.Step, itemEnt) &&
                     !IsSweptDiskEntity(itemEnt) && !IsBooleanEntity(itemEnt))
@@ -3986,6 +3987,8 @@ public sealed partial class IfcModel
         }
         if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase))
             return ParseTaperedExtrusion(ctx, itemEnt, meshName, placementPath);
+        if (IsTaperedRevolution(itemEnt))
+            return ParseTaperedRevolution(ctx, itemEnt, meshName, placementPath);
 
         return null;
     }

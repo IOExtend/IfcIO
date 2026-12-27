@@ -3538,18 +3538,22 @@ public sealed partial class IfcModel
             // Re-evaluating a saved tessellated taper against a half-space
             // can change BSP triangulation or move its plane. Preserve the
             // successfully evaluated closed result rather than a different tree.
-            bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand ||
-                evaluationPath.HasRebasedTaper && HasBooleanHalfSpace(boolRes);
+            bool closedBoolean = placedBoolean.TriangleCount > 0 && localSolid &&
+                IfcMeshTopology.GetParts(placedBoolean.Vertices.Count, placedBoolean.Indices).All(part => part.Closed);
+            bool unsafeTaperOperand = evaluationPath.UnsafeTaperExportOperand;
             if (unsafeTaperOperand && (unevaluated || incomplete || !boolRes.HasRequiredOperands() ||
-                (placedBoolean.TriangleCount > 0 && (!localSolid ||
-                    IfcMeshTopology.GetParts(placedBoolean.Vertices.Count, placedBoolean.Indices).Any(part => !part.Closed)))))
+                (placedBoolean.TriangleCount > 0 && !closedBoolean)))
                 return RejectGeometryItem(ctx, itemEnt, "the tapered Boolean has an unsafe export operand and no closed evaluated result");
+            // A half-space clip alone does not make the export unsafe. Write the evaluated
+            // mesh when it is a closed solid; otherwise keep the Boolean tree as for other operands.
+            bool halfSpaceMeshExport = !unsafeTaperOperand && evaluationPath.HasRebasedTaper &&
+                HasBooleanHalfSpace(boolRes) && closedBoolean && !unevaluated && !incomplete && boolRes.HasRequiredOperands();
             inWorldFrame = rebase is not null;
             // A removed operand may not be representable in the written IFC. Keep normal
             // Boolean trees parametric, but write the evaluated mesh for a reduced tree
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
-                WriteBooleanAsMesh: unsafeTaperOperand || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+                WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
             return placedBoolean;
         }
 

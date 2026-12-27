@@ -1302,4 +1302,30 @@ public sealed class TaperedRevolutionTests
         Assert.Contains("collapsed", Assert.Single(model.SkippedRepresentationItems, item => item.ItemId == taper).Reason);
         Assert.Equal(far, Assert.Single(model.SkippedRepresentationItems, item => item.ItemType == "IFCMAPPEDITEM").ItemId);
     }
+
+    [Theory]
+    [InlineData(3.0, -3.0, 1.0, -1.0, true, 4.5155)]
+    [InlineData(3.0, -3.0, 1.0, -1.0, false, 10.1348)]
+    [InlineData(2.8, -2.8, 1.0, 1.0, true, 9.4802)]
+    [InlineData(2.8, -2.8, 1.0, 1.0, false, 5.1701)]
+    public void Open_HalfSpaceClipOfTaperKeepsClosedVolumeAfterSaving(double px, double pz,
+        double ny, double nz, bool agreement, double expectedVolume)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int placement = body.Axis(new(px, 0, pz), new IfcVector3(0, ny, nz));
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        int halfSpace = body.Add($"IFCHALFSPACESOLID(#{plane},{(agreement ? ".T." : ".F.")})");
+        int difference = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{halfSpace})");
+        var model = Open("IFC4", body, "CSG", difference);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.InRange(SignedVolume(mesh), expectedVolume - 1e-3, expectedVolume + 1e-3);
+        using var output = new StringWriter();
+        model.Save(output);
+        var reopened = Mesh(IfcModel.Open(new StringReader(output.ToString())));
+        Assert.NotNull(reopened);
+        Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
+    }
 }

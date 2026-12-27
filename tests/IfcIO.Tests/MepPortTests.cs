@@ -524,6 +524,7 @@ public sealed class MepPortTests
         using var resaved = new StringReader(imported.ToStepString());
         Assert.Equal("End", Assert.Single(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host").Ports).Name);
     }
+
     [Theory]
     [InlineData("IFCTANK")]
     [InlineData("IFCFAN")]

@@ -46,15 +46,17 @@ public class MirroredAngleProfileTests
     }
 
     [Theory]
-    [InlineData("IFC4", false, 4, 3, .25, 38)]
-    [InlineData("IFC4", true, 4, 3, 2.5, 37)]
-    [InlineData("IFC4X3_ADD2", false, 3, 4, 2.5, 37)]
-    [InlineData("IFC4X3_ADD2", true, 3, 3, 2.5, 36)]
+    [InlineData("IFC4", false, 4, 3, .5, .25, 38)]
+    [InlineData("IFC4", true, 4, 3, .5, 2.5, 37)]
+    [InlineData("IFC4X3_ADD2", false, 3, 4, .5, 2.5, 37)]
+    [InlineData("IFC4X3_ADD2", true, 3, 3, .5, 2.5, 36)]
+    [InlineData("IFC4", false, .25, .036, .034, .002, 37)]
+    [InlineData("IFC4", true, .25, .036, .034, .002, 37)]
     public void Import_RoundedAnglePreservesRootAndPlacement(string schema, bool composite, double depth,
-        double width, double radius, int ringCount)
+        double width, double thickness, double radius, int ringCount)
     {
         var body = new StepBody();
-        int mirrored = MirroredAngle(body, $"{StepBody.Real(depth)},{StepBody.Real(width)},0.5,{StepBody.Real(radius)},$,$");
+        int mirrored = MirroredAngle(body, $"{StepBody.Real(depth)},{StepBody.Real(width)},{StepBody.Real(thickness)},{StepBody.Real(radius)},$,$");
         var model = GeometryItemFile.Open(schema, body, "SweptSolid", Sweep(body, composite ? Composite(body, mirrored) : mirrored));
         Check(model);
         if (schema == "IFC4")
@@ -65,10 +67,10 @@ public class MirroredAngleProfileTests
             Assert.Empty(result.RepresentationImportWarnings);
             var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
             Assert.Equal(2 * ringCount + (composite ? 8 : 0), mesh.Vertices.Count);
-            double area = .5 * (width + depth - .5) + radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
+            double area = thickness * (width + depth - thickness) + radius * radius * (1 - 16 * Math.Sin(Math.PI / 64));
             Assert.Equal(3 * area + (composite ? 12 : 0), GeometryItemFile.SignedVolume(mesh), 8);
             GeometryItemFile.AssertClosed(mesh);
-            double root = .5 + radius * (1 - Math.Sqrt(.5));
+            double root = thickness + radius * (1 - Math.Sqrt(.5));
             double x = root - width * .5, y = root - depth * .5;
             var expected = new IfcVector3(10 - .6 * x - .8 * y, -70 - .8 * x + .6 * y, 4);
             Assert.Contains(mesh.Vertices, p => (p - expected).Length < 1e-9);
@@ -127,6 +129,7 @@ public class MirroredAngleProfileTests
 
     [Theory]
     [InlineData("IFC4", "4.,3.,0.5,2.51,$,$", "*")]
+    [InlineData("IFC4", "0.25,0.036,0.034,0.002000000001,$,$", "*")]
     [InlineData("IFC4", "4.,3.,0.5,-0.25,$,$", "*")]
     [InlineData("IFC4", "4.,3.,0.5,0.0000000001,$,$", "*")]
     [InlineData("IFC4", "4.,3.,0.5,$,0.1,$", "*")]

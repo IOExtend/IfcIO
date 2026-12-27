@@ -1134,11 +1134,11 @@ public sealed partial class IfcModel
         var dates = new Ifc2x3Dates(w);
         var declaredTaskIds = new HashSet<int>();
         var nestedTasks = new HashSet<Model.Sequence.IfcTask>();
+        static string Measure(double? seconds) => seconds is double value ? StepWriter.RealRoundTrip(value) : "$";
         // An IFC2X3 time control belongs to one assignment, so a task in several schedules gets one in each
         int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time, TimeSpan? duration)
         {
             string Date(DateTime? value, int index) => dates.ScheduleRef(value, time.Ifc2x3LocalDates, index);
-            static string Measure(double? seconds) => seconds is double value ? StepWriter.RealRoundTrip(value) : "$";
             var status = time.Ifc2x3Status;
             string critical = status?.IsCritical is bool flag ? (flag ? ".T." : ".F.") : "$";
             string completion = time.Completion is > 0 and var ratio && double.IsFinite(ratio) ? StepWriter.RealRoundTrip(ratio) : "$";
@@ -1168,7 +1168,7 @@ public sealed partial class IfcModel
                 dates.ScheduleRef(value, ws.Ifc2x3LocalDates, index, fallback);
             int wsId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},{StepWriter.Str(ws.Ifc4ObjectType)},$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},{ws.Ifc4PredefinedType ?? "$"}")
-                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate == ws.Ifc2x3ImportedCreationDate ? null : ws.CreationDate, 6, ws.CreationDate)},$,$,$,{Seconds(ws.TotalFloat)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
+                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate == ws.Ifc2x3ImportedCreationDate ? null : ws.CreationDate, 6, ws.CreationDate)},$,$,{Measure(ws.Ifc2x3DurationSeconds)},{Seconds(ws.TotalFloat)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
 
             foreach (var task in ws.AllTasks)
             {

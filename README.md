@@ -161,6 +161,9 @@ In IFC2x3 a native cost value without a unit basis is a flat amount, even if its
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
 basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
 by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
+For a generic numeric rate basis, the referenced unit determines which quantity kind it prices. If that kind
+cannot be determined, the importer warns and omits the rate rather than billing it as a flat amount.
+Named count units are written even when a line has no rate.
 IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
 Saving refuses an informational catalogue rate alongside a quantity of the same kind: writing them together
 as a native cost value would turn the rate into a charge.
@@ -174,6 +177,8 @@ its milestone flag is kept rather than inferred from its dates. Saving rejects i
 a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
+An imported work schedule's own duration is converted from the project time unit to seconds for re-export,
+independently of its tasks, finish date, or total float.
 The IFC2x3 time control also retains actual and remaining duration, floats, critical status, and status time
 for re-export.
 On import, schedule time measures in an unconvertible project unit are omitted and reported in

@@ -439,6 +439,44 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(new DateTime(2026, 4, 2, 0, 0, 0, DateTimeKind.Utc), schedule.CreationDate);
     }
 
+    [Theory]
+    [InlineData(false, "480.", 480.0, 13, 2)]
+    [InlineData(true, "8.", 480.0, 780, 120)]
+    [InlineData(false, "0.", 0.0, 13, 2)]
+    [InlineData(false, "$", null, 13, 2)]
+    public void SaveAndOpen_KeepTheWorkScheduleDurationSeparateFromTaskDurationAndFloat(
+        bool minutes, string duration, double? seconds, double totalFloatSeconds, double taskSeconds)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT(({(minutes ? "#3" : "#6")}));
+            #3=IFCCONVERSIONBASEDUNIT(#4,.TIMEUNIT.,'minute',#5);
+            #4=IFCDIMENSIONALEXPONENTS(0,0,1,0,0,0,0);
+            #5=IFCMEASUREWITHUNIT(IFCTIMEMEASURE(60.),#6);
+            #6=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);
+            #7=IFCCALENDARDATE(2,4,2026);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'WS-1',#7,$,$,{duration},13.,#7,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'A',$,$,.F.,$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,#7,$,$,$,$,2.,$,$,$,$,$,$,$,$,$);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Empty(model.ScheduleImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var work = Assert.Single(step.Entities.Values, e => e.Type == "IFCWORKSCHEDULE");
+            Assert.Equal(seconds, work.GetReal(9));
+            Assert.Equal(totalFloatSeconds, work.GetReal(10));
+            Assert.Null(work.GetRaw(12));
+            Assert.Equal(taskSeconds, Assert.Single(step.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL").GetReal(13));
+            var project = Assert.Single(step.Entities.Values, e => e.Type == "IFCPROJECT");
+            var assignment = step.Find(project.GetRef(8))!;
+            var unit = Assert.Single(assignment.GetRefList(0).Select(id => step.Find(id)!), e => e.GetRaw(1) == ".TIMEUNIT.");
+            Assert.Equal(("IFCSIUNIT", null, ".SECOND."), (unit.Type, unit.GetRaw(2), unit.GetRaw(3)));
+            model = Open(text);
+        }
+    }
+
     [Fact]
     public void Open_ReportsTimeMeasuresThatCannotBeConvertedToSeconds()
     {
@@ -448,7 +486,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
             #4=IFCDIMENSIONALEXPONENTS(0,0,1,0,0,0,0);
             #7=IFCCALENDARDATE(2,4,2050);
             #8=IFCCALENDARDATE(3,4,2050);
-            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'A',#7,$,$,$,3.,#7,$,.PLANNED.,$);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,'A',#7,$,$,8.,3.,#7,$,.PLANNED.,$);
             #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'A',$,$,.F.,$);
             #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,#7,$,$,$,#8,2.,$,$,$,$,$,$,$,$,$);
             #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
@@ -456,9 +494,11 @@ public class Ifc2x3ScheduleAndCostWriterTests
         var schedule = Assert.Single(model.WorkSchedules);
         Assert.Null(schedule.TotalFloat);
         Assert.Null(Assert.Single(schedule.RootTasks).Time!.Duration);
-        Assert.Contains(model.ScheduleImportWarnings, w => w.Contains("IFCWORKSCHEDULE #10", StringComparison.Ordinal) && w.Contains("shift", StringComparison.Ordinal));
+        Assert.Contains(model.ScheduleImportWarnings, w => w.Contains("IFCWORKSCHEDULE #10: a time of 8", StringComparison.Ordinal) && w.Contains("shift", StringComparison.Ordinal));
+        Assert.Contains(model.ScheduleImportWarnings, w => w.Contains("IFCWORKSCHEDULE #10: a time of 3", StringComparison.Ordinal) && w.Contains("shift", StringComparison.Ordinal));
         Assert.Contains(model.ScheduleImportWarnings, w => w.Contains("IFCSCHEDULETIMECONTROL #12", StringComparison.Ordinal) && w.Contains("shift", StringComparison.Ordinal));
         var saved = Step(model.ToStepString());
+        Assert.Null(Assert.Single(saved.Entities.Values, e => e.Type == "IFCWORKSCHEDULE").GetRaw(9));
         Assert.Null(Assert.Single(saved.Entities.Values, e => e.Type == "IFCWORKSCHEDULE").GetRaw(10));
         Assert.Null(Assert.Single(saved.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL").GetRaw(13));
     }

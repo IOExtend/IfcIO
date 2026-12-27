@@ -1383,9 +1383,8 @@ public sealed partial class IfcModel
                 bool rateAsValue = ifc4 ? rateTimesQuantity || catalogueRate : ifc2x3RateValue;
                 if (item.UnitRate.HasValue && rateAsValue)
                 {
-                    // One unit of the rate's basis; IFC2X3 writes mass and time quantities as counts, so it gives
-                    // those rates no basis
-                    string rateBasis = !ifc4 && item.UnitBasis?.Trim().ToLowerInvariant() is "kg" or "s" ? "$" : Basis(item.UnitBasis, 1);
+                    // One unit of the rate's basis
+                    string rateBasis = Basis(item.UnitBasis, 1);
                     appliedValIds.Add(w.Add(costValueType,
                         $"{StepWriter.Str("UnitRate")},{StepWriter.Str(item.UnitBasis)},{Money(item.UnitRate.Value, rateCurrency)},{rateBasis},$,$,'UnitRate'{costValueTail}"));
                 }
@@ -1400,8 +1399,8 @@ public sealed partial class IfcModel
                         "m2" or "sqm" => "IFCQUANTITYAREA",
                         "m3" or "cum" => "IFCQUANTITYVOLUME",
                         "m" or "lm" => "IFCQUANTITYLENGTH",
-                        "kg" when ifc4 => "IFCQUANTITYWEIGHT",
-                        "s" when ifc4 => "IFCQUANTITYTIME",
+                        "kg" => "IFCQUANTITYWEIGHT",
+                        "s" => "IFCQUANTITYTIME",
                         _ => "IFCQUANTITYCOUNT"
                     };
                     string unit = qtyType switch

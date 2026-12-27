@@ -806,4 +806,44 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(TimeSpan.Zero, Assert.Single(model.WorkSchedules[0].RootTasks).Time!.Duration);
         Assert.Equal(".T.", Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").Arguments[8]);
     }
+
+    // A rate per two pallets prices five pallets at 250, so the item's unit rate is 50 a pallet
+    [Fact]
+    public void SaveAndOpen_PriceARateInAContextDependentUnitPerUnitOfTheQuantity()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#5));
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.USERDEFINED.,'pallet');
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #30=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#31,$,$,'UnitRate',$);
+            #31=IFCMEASUREWITHUNIT(IFCCOUNTMEASURE(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYCOUNT('Pallets',$,#4,5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal((50.0, 5.0, 250.0), (item.UnitRate!.Value, item.Quantity!.Value, item.TotalCost));
+        Assert.Equal(250, Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems).TotalCost);
+    }
+
+    // IFC2X3 declares weight and time quantities and their measures, so these rates keep their kind and basis
+    [Theory]
+    [InlineData("kg", "IFCQUANTITYWEIGHT", "IFCMASSMEASURE(1.)")]
+    [InlineData("s", "IFCQUANTITYTIME", "IFCTIMEMEASURE(1.)")]
+    public void SaveAndOpen_WriteMassAndTimeRatesWithTypedQuantities(string basis, string quantityType, string basisMeasure)
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        model.AddCostSchedule("Costs", "EUR").AddCostItem("Crane", "C1", 20, 30, basis);
+        string text = model.ToStepString();
+        var step = Step(text);
+        Assert.Single(step.Entities.Values, e => e.Type == quantityType);
+        Assert.DoesNotContain(step.Entities.Values, e => e.Type == "IFCQUANTITYCOUNT");
+        var rate = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+        Assert.Equal(basisMeasure, step.Find(rate.GetRef(3))!.Arguments[0]);
+
+        var item = Assert.Single(Assert.Single(Open(text).CostSchedules).RootCostItems);
+        Assert.Equal((20.0, 30.0, basis, 600.0), (item.UnitRate!.Value, item.Quantity!.Value, item.UnitBasis, item.TotalCost));
+    }
 }

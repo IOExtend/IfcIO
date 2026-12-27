@@ -412,6 +412,9 @@ public sealed partial class IfcModel
             var group = isRate ? GroupOf(kind) : null;
             double rate = amount;
             double total = amount;
+            // Set when the rate is known per unit of the item's quantity, so that the item's unit rate times its
+            // quantity gives the same total
+            bool perQuantityUnit = false;
             (string Label, double Quantity)? keptBasis = null;
             if (basis is not null && group is not null)
             {
@@ -426,7 +429,14 @@ public sealed partial class IfcModel
                 if (perUnit is double converted && groupUnits.CanonicalTotal is double canonical)
                 {
                     rate = converted;
+                    perQuantityUnit = true;
                     if (singleRate && IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
+                }
+                else if (group == used && groupUnits.RawTotal is > 0 and var raw && total / raw is var perRawUnit && double.IsFinite(perRawUnit))
+                {
+                    // A basis in a unit of the quantity's own, such as a context-dependent one, prices each of those units
+                    rate = perRawUnit;
+                    perQuantityUnit = true;
                 }
             }
             else if (basis is not null)
@@ -450,7 +460,8 @@ public sealed partial class IfcModel
                 continue;
             }
 
-            if (singleRate && IsUnitRateValue(value))
+            // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
+            if (singleRate && IsUnitRateValue(value) && (basis is null || keptBasis is not null || perQuantityUnit))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = valueCurrency;

@@ -199,4 +199,64 @@ public class PatchTests
         Assert.Equal("Acme Corp", pset.GetValue("Manufacturer"));
         Assert.Null(col.PropertySets.FirstOrDefault(p => p.Name == "Pset_Custom"));
     }
+
+    // Elements of a model in another length unit are converted to the merged model's: geometry, storey elevations and
+    // length quantities; areas and volumes are in square and cubic metres in both
+    [Theory]
+    [InlineData(IfcLengthUnit.Metre, 1.0, 3.0)]
+    [InlineData(IfcLengthUnit.Foot, 1 / 0.3048, 3 / 0.3048)]
+    [InlineData(IfcLengthUnit.Millimetre, 1000.0, 3000.0)]
+    public void Merge_ConvertsAModelInAnotherLengthUnit(IfcLengthUnit unit, double metre, double storeyElevation)
+    {
+        var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        first.Storeys.Clear();
+        first.AddStorey("Level 2", 3000).Elements.Add(new IfcElement { Id = 1, Name = "Anchor", IfcType = "IfcWall" });
+
+        var second = IfcModel.Create("Other", IfcSchema.Ifc4);
+        second.LengthUnit = unit;
+        second.Storeys.Clear();
+        var storey = second.AddStorey("Floor 2", storeyElevation);
+        var box = second.AddExtrudedRectangle("Box", metre, 2 * metre, 3 * metre, storey: storey);
+        var qto = new IfcQuantitySet("Qto_Box");
+        qto.AddLength("Height", 3 * metre);
+        qto.AddArea("Area", 2);
+        qto.AddVolume("Volume", 6);
+        box.QuantitySets.Add(qto);
+
+        var merged = IfcPatch.Merge([first, second]);
+        Assert.Equal(IfcLengthUnit.Millimetre, merged.LengthUnit);
+        var level = Assert.Single(merged.Storeys);
+        Assert.Equal(3000, level.Elevation, 9);
+        var copy = Assert.Single(merged.AllElements, e => e.Name == "Box");
+        var bounds = copy.GetEffectiveMesh()!.Vertices;
+        Assert.Equal(1000, bounds.Max(v => v.X) - bounds.Min(v => v.X), 6);
+        Assert.Equal(2000, bounds.Max(v => v.Y) - bounds.Min(v => v.Y), 6);
+        Assert.Equal(3000, bounds.Max(v => v.Z) - bounds.Min(v => v.Z), 6);
+        var quantities = Assert.Single(copy.QuantitySets);
+        Assert.Equal(3000, quantities.Quantities.OfType<IfcQuantityLength>().Single().LengthValue, 6);
+        Assert.Equal((2.0, 6.0), (quantities.GetArea("Area")!.Value, quantities.GetVolume("Volume")!.Value));
+        // A model in the merged model's unit keeps its parametric body
+        Assert.Equal(unit == IfcLengthUnit.Millimetre, copy.Solid is not null);
+    }
+
+    // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
+    [Fact]
+    public void Merge_KeepsTheVolumeOfAConvertedCylinder()
+    {
+        var first = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var second = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        second.LengthUnit = IfcLengthUnit.Metre;
+        second.AddExtrudedCircle("Cylinder", 0.5, 2);
+
+        var merged = IfcPatch.Merge([first, second]);
+        var mesh = Assert.Single(merged.AllElements, e => e.Name == "Cylinder").GetEffectiveMesh()!;
+        double volume = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var (a, b, c) = (mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]);
+            volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
+        }
+        double exact = Math.PI * 500 * 500 * 2000;
+        Assert.InRange(Math.Abs(volume) / exact, 0.998, 1.0);
+    }
 }

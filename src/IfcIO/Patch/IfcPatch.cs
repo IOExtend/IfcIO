@@ -230,6 +230,12 @@ public static class IfcPatch
     /// Merges multiple IFC models into a single coordinated model, reconciling storeys by name/elevation
     /// and assigning unique, non-colliding entity IDs.
     /// </summary>
+    /// <remarks>
+    /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
+    /// it: their geometry, their storeys' elevations and their length quantities. Their parametric bodies (extrusions,
+    /// revolutions and Boolean results) are converted as triangulated meshes, as when a file in a length unit that IfcIO
+    /// cannot keep is opened; curved extrusions and revolutions are triangulated with 64 segments around a full turn.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -271,26 +277,30 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            // Lengths of this model in the merged model's unit
+            double scale = model.LengthUnit.MetresPerUnit() / merged.LengthUnit.MetresPerUnit();
+            if (model.LengthUnit == merged.LengthUnit) scale = 1;
             foreach (var storey in model.Storeys)
             {
+                double elevation = storey.Elevation * scale;
                 // Find matching storey by name or elevation within 50mm tolerance
                 var targetStorey = merged.Storeys.FirstOrDefault(s =>
                     s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - storey.Elevation) < 0.05);
+                    Math.Abs(s.Elevation - elevation) < 0.05);
 
                 if (targetStorey is null)
                 {
                     targetStorey = new IfcBuildingStorey
                     {
                         Name = storey.Name,
-                        Elevation = storey.Elevation,
+                        Elevation = elevation,
                     };
                     merged.RegisterStorey(targetStorey);
                 }
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++);
+                    var clone = CloneElement(elem, nextId++, scale);
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -301,8 +311,10 @@ public static class IfcPatch
         return merged;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId)
+    private static IfcElement CloneElement(IfcElement source, int newId, double scale = 1)
     {
+        if (scale != 1) return ScaledClone(source, newId, scale);
+
         var clone = new IfcElement
         {
             Id = newId,
@@ -361,6 +373,25 @@ public static class IfcPatch
             clone.QuantitySets.Add(qtoClone);
         }
 
+        return clone;
+    }
+
+    // A clone with its lengths multiplied by the scale: the body as its mesh, and length quantities; areas and volumes
+    // are in square and cubic metres whatever the length unit
+    private static IfcElement ScaledClone(IfcElement source, int newId, double scale)
+    {
+        var clone = CloneElement(source, newId);
+        // Curved profiles and revolutions are triangulated finer than for display, so that areas and volumes stay close
+        var body = source.Mesh ?? source.BooleanResult?.ToMesh() ?? source.Solid?.ToMesh(64) ?? source.RevolvedSolid?.ToMesh(64, 64);
+        if (body is not null)
+        {
+            clone.Mesh = IfcMesh.Create(newId, body.Name, body.Vertices.Select(v => v * scale).ToList(), new List<int>(body.Indices));
+            clone.Solid = null;
+            clone.RevolvedSolid = null;
+            clone.BooleanResult = null;
+        }
+        foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
+            length.LengthValue *= scale;
         return clone;
     }
 

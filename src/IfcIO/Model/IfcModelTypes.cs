@@ -359,6 +359,15 @@ public sealed class IfcTypeProduct
     public List<IfcPropertySet> PropertySets { get; } = [];
     /// <summary>The classification items the type is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
     public List<IfcClassificationReference> Classifications { get; } = [];
+    /// <summary>
+    /// The material layer set of the type, such as a wall type's build-up; each occurrence refers to it through its own
+    /// <see cref="IfcMaterialLayerSetUsage"/> (IFCRELASSOCIATESMATERIAL).
+    /// </summary>
+    public IfcMaterialLayerSet? MaterialLayerSet { get; set; }
+    /// <summary>The material profile set of the type, such as a beam type's section (IFCRELASSOCIATESMATERIAL).</summary>
+    public IfcMaterialProfileSet? MaterialProfileSet { get; set; }
+    /// <summary>The single material of the type, when it has neither a layer set nor a profile set.</summary>
+    public IfcMaterial? Material { get; set; }
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model

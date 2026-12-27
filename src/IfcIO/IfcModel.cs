@@ -1355,8 +1355,9 @@ public sealed partial class IfcModel
         }
 
         var layerSetMap = new Dictionary<IfcMaterialLayerSet, int>();
-        foreach (var ls in MaterialLayerSets)
+        int LayerSetId(IfcMaterialLayerSet ls)
         {
+            if (layerSetMap.TryGetValue(ls, out int existing)) return existing;
             var layerIds = new List<int>();
             foreach (var layer in ls.Layers)
             {
@@ -1366,25 +1367,16 @@ public sealed partial class IfcModel
             }
             int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, ls));
             layerSetMap[ls] = lsId;
+            return lsId;
         }
+        foreach (var ls in MaterialLayerSets) LayerSetId(ls);
 
         foreach (var elem in AllElements)
         {
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
-                if (!layerSetMap.TryGetValue(usage.ForLayerSet, out int lsId))
-                {
-                    var layerIds = new List<int>();
-                    foreach (var layer in usage.ForLayerSet.Layers)
-                    {
-                        int matId = WriteMaterial(layer.Material);
-                        int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
-                        layerIds.Add(layId);
-                    }
-                    lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, usage.ForLayerSet));
-                    layerSetMap[usage.ForLayerSet] = lsId;
-                }
+                int lsId = LayerSetId(usage.ForLayerSet);
 
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
                     $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
@@ -1394,8 +1386,9 @@ public sealed partial class IfcModel
         }
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
-        foreach (var ps in MaterialProfileSets)
+        int ProfileSetId(IfcMaterialProfileSet ps)
         {
+            if (profileSetMap.TryGetValue(ps, out int existing)) return existing;
             var mpIds = new List<int>();
             foreach (var mp in ps.MaterialProfiles)
             {
@@ -1409,35 +1402,59 @@ public sealed partial class IfcModel
             int psId = w.Add("IFCMATERIALPROFILESET",
                 $"{StepWriter.Str(ps.Name)},{StepWriter.Str(ps.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
             profileSetMap[ps] = psId;
+            return psId;
         }
+        // IFC2X3 has neither material profiles nor their sets: a profile set's material is written as the material, and
+        // several as an IFCMATERIALLIST
+        var profileMaterialMap = new Dictionary<IfcMaterialProfileSet, int?>();
+        int? ProfileSetMaterialId(IfcMaterialProfileSet ps)
+        {
+            if (profileMaterialMap.TryGetValue(ps, out int? existing)) return existing;
+            var materialIds = ps.MaterialProfiles.Select(mp => mp.Material).OfType<IfcMaterial>().Distinct()
+                .Select(WriteMaterial).ToList();
+            int? id = materialIds.Count switch
+            {
+                0 => null,
+                1 => materialIds[0],
+                _ => w.Add("IFCMATERIALLIST", StepWriter.List(materialIds.Select(StepWriter.Ref))),
+            };
+            profileMaterialMap[ps] = id;
+            return id;
+        }
+        if (Schema == IfcSchema.Ifc4)
+            foreach (var ps in MaterialProfileSets) ProfileSetId(ps);
 
         foreach (var elem in AllElements)
         {
             if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialProfileSet;
-                if (!profileSetMap.TryGetValue(usage.ForProfileSet, out int psId))
+                int? relatingId;
+                if (Schema == IfcSchema.Ifc4)
                 {
-                    var mpIds = new List<int>();
-                    foreach (var mp in usage.ForProfileSet.MaterialProfiles)
-                    {
-                        int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                        int profDefId = WriteProfileDef(w, mp.Profile);
-                        string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
-                        int mpId = w.Add("IFCMATERIALPROFILE",
-                            $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
-                        mpIds.Add(mpId);
-                    }
-                    psId = w.Add("IFCMATERIALPROFILESET",
-                        $"{StepWriter.Str(usage.ForProfileSet.Name)},{StepWriter.Str(usage.ForProfileSet.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
-                    profileSetMap[usage.ForProfileSet] = psId;
+                    int psId = ProfileSetId(usage.ForProfileSet);
+                    relatingId = w.Add("IFCMATERIALPROFILESETUSAGE",
+                        $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
                 }
-
-                int usageId = w.Add("IFCMATERIALPROFILESETUSAGE",
-                    $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
-                w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                else relatingId = ProfileSetMaterialId(usage.ForProfileSet);
+                if (relatingId is int relating)
+                    w.Add("IFCRELASSOCIATESMATERIAL",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(relating)}");
             }
+        }
+
+        // A type's material: IFC associates a material layer or profile set with the type, and its usage with each
+        // occurrence
+        foreach (var (type, typeId) in typeIdMap)
+        {
+            int? definition = type.MaterialLayerSet is { } typeLayers ? LayerSetId(typeLayers)
+                : type.MaterialProfileSet is { } typeProfiles
+                    ? Schema == IfcSchema.Ifc4 ? ProfileSetId(typeProfiles) : ProfileSetMaterialId(typeProfiles)
+                : type.Material is { } typeMaterial ? WriteMaterial(typeMaterial)
+                : null;
+            if (definition is int definitionId)
+                w.Add("IFCRELASSOCIATESMATERIAL",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(typeId)}),{StepWriter.Ref(definitionId)}");
         }
 
         // 10. MEP Distribution Ports & Network Connectivity
@@ -2750,7 +2767,21 @@ public sealed partial class IfcModel
 
             foreach (int eId in elemIds)
             {
-                if (allElementsMap.TryGetValue(eId, out var elem))
+                if (typeMap.TryGetValue(eId, out var materialType))
+                {
+                    // A type takes a set; a usage associated with a type gives the set it uses
+                    if (layerSetUsageMap.TryGetValue(matRelId.Value, out var typeUsage))
+                        materialType.MaterialLayerSet = typeUsage.ForLayerSet;
+                    else if (layerSetMap.TryGetValue(matRelId.Value, out var typeLayers))
+                        materialType.MaterialLayerSet = typeLayers;
+                    else if (profileSetUsageMap.TryGetValue(matRelId.Value, out var typeProfileUsage))
+                        materialType.MaterialProfileSet = typeProfileUsage.ForProfileSet;
+                    else if (profileSetMap.TryGetValue(matRelId.Value, out var typeProfiles))
+                        materialType.MaterialProfileSet = typeProfiles;
+                    else if (materialMap.TryGetValue(matRelId.Value, out var typeMaterial))
+                        materialType.Material = typeMaterial;
+                }
+                else if (allElementsMap.TryGetValue(eId, out var elem))
                 {
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {

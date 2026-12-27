@@ -1,0 +1,154 @@
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public class TypeMaterialTests
+{
+    // IFC associates a type with its material layer set and each occurrence with a usage of the same set
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_KeepTheLayerSetOfAWallTypeThatItsWallsUse(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Typed layers", schema);
+        var concrete = new IfcMaterial { Name = "Concrete" };
+        var insulation = new IfcMaterial { Name = "Mineral wool" };
+        var buildUp = new IfcMaterialLayerSet("Wall 300", [new IfcMaterialLayer(concrete, 200), new IfcMaterialLayer(insulation, 100)]);
+        var type = new IfcTypeProduct { Name = "Wall 300", IfcType = "IFCWALLTYPE", MaterialLayerSet = buildUp };
+        model.TypeProducts.Add(type);
+        var wall = model.AddExtrudedRectangle("Wall", 1000, 300, 3000, ifcType: "IFCWALL");
+        wall.TypeProduct = type;
+        wall.MaterialLayerSet = new IfcMaterialLayerSetUsage(buildUp);
+
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var layerSet = Assert.Single(step.OfType("IFCMATERIALLAYERSET"));
+        var typeEntity = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var typeRelation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(typeEntity.Id));
+        Assert.Equal(layerSet.Id, typeRelation.GetRef(5));
+        Assert.Equal(layerSet.Id, Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE")).GetRef(0));
+
+        var reopened = IfcModel.Open(new StringReader(saved));
+        var readType = Assert.Single(reopened.TypeProducts);
+        Assert.Equal(["Concrete", "Mineral wool"], readType.MaterialLayerSet!.Layers.Select(l => l.Material.Name));
+        Assert.Equal([200.0, 100.0], readType.MaterialLayerSet.Layers.Select(l => l.LayerThickness));
+        var readWall = Assert.Single(reopened.AllElements);
+        Assert.Same(readType, readWall.TypeProduct);
+        Assert.Same(readType.MaterialLayerSet, readWall.MaterialLayerSet?.ForLayerSet);
+
+        var again = IfcModel.Open(new StringReader(reopened.ToStepString()));
+        Assert.Equal(2, Assert.Single(again.TypeProducts).MaterialLayerSet?.Layers.Count);
+        Assert.Single(StepReader.Read(new StringReader(reopened.ToStepString())).OfType("IFCMATERIALLAYERSET"));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_KeepTheMaterialOfATypeWithoutAnOccurrenceMaterial(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Typed material", schema);
+        var steel = new IfcMaterial { Name = "Steel S355" };
+        var type = new IfcTypeProduct { Name = "Plate 10", IfcType = "IFCPLATETYPE", Material = steel };
+        model.TypeProducts.Add(type);
+        model.AddExtrudedRectangle("Plate", 1000, 10, 500, ifcType: "IFCPLATE").TypeProduct = type;
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var readType = Assert.Single(reopened.TypeProducts);
+        Assert.Equal("Steel S355", readType.Material?.Name);
+        Assert.Null(readType.MaterialLayerSet);
+        Assert.Same(readType, Assert.Single(reopened.AllElements).TypeProduct);
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepTheProfileSetOfABeamType()
+    {
+        var model = IfcModel.Create("Typed profiles", IfcSchema.Ifc4);
+        var steel = new IfcMaterial { Name = "Steel S355" };
+        var section = new IfcMaterialProfileSet("HEA 200", [new IfcMaterialProfile(new IfcRectangleProfileDef(200, 190), steel, "HEA 200")]);
+        var type = new IfcTypeProduct { Name = "HEA 200", IfcType = "IFCBEAMTYPE", MaterialProfileSet = section };
+        model.TypeProducts.Add(type);
+        model.AddExtrudedRectangle("Beam", 200, 190, 6000, ifcType: "IFCBEAM").TypeProduct = type;
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var readSection = Assert.Single(reopened.TypeProducts).MaterialProfileSet;
+        Assert.Equal("HEA 200", readSection?.Name);
+        Assert.Equal("Steel S355", Assert.Single(readSection!.MaterialProfiles).Material?.Name);
+    }
+
+    // As Revit exports IFC4: the wall type has the layer set, the wall a usage of it
+    [Fact]
+    public void Open_ReadsTheLayerSetOfAWallTypeAndTheUsageOfItsWall()
+    {
+        var model = IfcModel.Open(new StringReader("""
+            ISO-10303-21;
+            HEADER;
+            FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');
+            FILE_NAME('typed.ifc','2026-01-01T00:00:00',(''),(''),'','','');
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Typed',$,$,$,$,(#4),#2);
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #4=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);
+            #5=IFCAXIS2PLACEMENT3D(#6,$,$);
+            #6=IFCCARTESIANPOINT((0.,0.,0.));
+            #7=IFCLOCALPLACEMENT($,#5);
+            #8=IFCSITE('1YvctVUKr0kugbFTf53O9L',$,'Site',$,$,#7,$,$,.ELEMENT.,$,$,$,$,$);
+            #9=IFCBUILDING('2YvctVUKr0kugbFTf53O9L',$,'Building',$,$,#7,$,$,.ELEMENT.,$,$,$);
+            #10=IFCBUILDINGSTOREY('3YvctVUKr0kugbFTf53O9L',$,'Level 0',$,$,#7,$,$,.ELEMENT.,0.);
+            #11=IFCRELAGGREGATES('4YvctVUKr0kugbFTf53O9L',$,$,$,#1,(#8));
+            #12=IFCRELAGGREGATES('5YvctVUKr0kugbFTf53O9L',$,$,$,#8,(#9));
+            #13=IFCRELAGGREGATES('6YvctVUKr0kugbFTf53O9L',$,$,$,#9,(#10));
+            #14=IFCWALL('7YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#7,$,$,.STANDARD.);
+            #16=IFCRELCONTAINEDINSPATIALSTRUCTURE('9YvctVUKr0kugbFTf53O9L',$,$,$,(#14),#10);
+            #17=IFCWALLTYPE('CYvctVUKr0kugbFTf53O9L',$,'Basic Wall:Wall 300',$,$,$,$,$,$,.STANDARD.);
+            #18=IFCRELDEFINESBYTYPE('DYvctVUKr0kugbFTf53O9L',$,$,$,(#14),#17);
+            #20=IFCMATERIAL('Concrete',$,$);
+            #21=IFCMATERIALLAYER(#20,300.,.F.,'Core',$,$,$);
+            #22=IFCMATERIALLAYERSET((#21),'Basic Wall:Wall 300',$);
+            #23=IFCMATERIALLAYERSETUSAGE(#22,.AXIS2.,.POSITIVE.,-150.,$);
+            #24=IFCRELASSOCIATESMATERIAL('EYvctVUKr0kugbFTf53O9L',$,$,$,(#17),#22);
+            #25=IFCRELASSOCIATESMATERIAL('FYvctVUKr0kugbFTf53O9L',$,$,$,(#14),#23);
+            ENDSEC;
+            END-ISO-10303-21;
+            """));
+        var type = Assert.Single(model.TypeProducts);
+        Assert.Equal("Basic Wall:Wall 300", type.MaterialLayerSet?.LayerSetName);
+        var wall = Assert.Single(model.AllElements);
+        Assert.Same(type.MaterialLayerSet, wall.MaterialLayerSet?.ForLayerSet);
+        Assert.Equal(-150, wall.MaterialLayerSet!.OffsetFromReferenceLine);
+    }
+
+    // IFC2X3 has no material profile sets: the profile's material is associated instead, with the type and the beam
+    [Fact]
+    public void Save_Ifc2x3_WritesTheMaterialOfAProfileSet()
+    {
+        var model = IfcModel.Create("Typed profiles", IfcSchema.Ifc2x3);
+        var steel = new IfcMaterial { Name = "Steel S355" };
+        var section = new IfcMaterialProfileSet("HEA 200", [new IfcMaterialProfile(new IfcRectangleProfileDef(200, 190), steel, "HEA 200")]);
+        var type = new IfcTypeProduct { Name = "HEA 200", IfcType = "IFCBEAMTYPE", MaterialProfileSet = section };
+        model.TypeProducts.Add(type);
+        model.MaterialProfileSets.Add(section);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 190, 6000, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(section);
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Empty(step.OfType("IFCMATERIALPROFILESET"));
+        Assert.Empty(step.OfType("IFCMATERIALPROFILESETUSAGE"));
+        Assert.Empty(step.OfType("IFCMATERIALPROFILE"));
+        var material = Assert.Single(step.OfType("IFCMATERIAL"));
+        var relations = step.OfType("IFCRELASSOCIATESMATERIAL").ToList();
+        Assert.Equal(2, relations.Count);
+        Assert.All(relations, r => Assert.Equal(material.Id, r.GetRef(5)));
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal("Steel S355", Assert.Single(reopened.TypeProducts).Material?.Name);
+        Assert.Equal("Steel S355", Assert.Single(reopened.AllElements).Material?.Name);
+    }
+}

@@ -239,8 +239,8 @@ public static class IfcPatch
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
-    /// parametric, with their profiles, depths and positions scaled. A Boolean result is converted as its triangulated
-    /// mesh.
+    /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved. A Boolean
+    /// result, or a revolution whose axis contact changes on conversion, is converted as its triangulated mesh.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.

@@ -12,12 +12,14 @@ internal static class IfcGeometryScaling
             ? new IfcExtrudedAreaSolid(profile, solid.Depth * factor, solid.Position * factor, solid.Direction)
             : null;
 
-    /// <summary>The revolution with its lengths scaled, or null when its profile type cannot be scaled.</summary>
-    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor) =>
-        Scale(solid.Profile, factor) is { } profile
-            ? new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
-                new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios))
-            : null;
+    /// <summary>The scaled revolution, or null if the profile or its topology at the axis cannot be preserved.</summary>
+    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor)
+    {
+        if (Scale(solid.Profile, factor) is not { } profile) return null;
+        var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
+            new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
+        return solid.PreservesStationaryVertices(converted) ? converted : null;
+    }
 
     /// <summary>The profile with its lengths scaled, or null for a profile type that is not listed here.</summary>
     internal static IfcProfileDef? Scale(IfcProfileDef profile, double k)

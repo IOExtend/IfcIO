@@ -457,6 +457,50 @@ public class PatchTests
         Assert.Equal(0.1, GeometryItemFile.SignedVolume(reopened.Mesh!), 12);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 0)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    public void Merge_PreservesRevolutionTopologyAtTheAxis(IfcSchema schema, double offsetX)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        var points = new IfcVector3[] { new(3, 9, 0), new(6, 18, 0), new(8, 18, 0), new(5, 9, 0) };
+        second.AddRevolvedSolid("Half turn", new IfcArbitraryClosedProfileDef(points.Select(p => p + IfcVector3.UnitX * offsetX)), Math.PI,
+            axis: new IfcAxis1Placement(IfcVector3.Zero, new IfcVector3(3, 9, 0)), ifcType: "IfcBuildingElementProxy");
+
+        var opened = IfcModel.Open(new StringReader(second.ToStepString()));
+        foreach (var source in new[] { second, opened })
+        {
+            var original = Assert.Single(source.AllElements).GetEffectiveMesh()!;
+            AssertNondegenerate(original);
+            var merged = IfcPatch.Merge([first, source]);
+            var converted = Assert.Single(merged.AllElements);
+            if (offsetX != 0) Assert.NotNull(converted.RevolvedSolid);
+            if (converted.RevolvedSolid is { } sweep) AssertNondegenerate(sweep.ToMesh());
+
+            var reopened = Assert.Single(IfcModel.Open(new StringReader(merged.ToStepString())).AllElements);
+            if (offsetX != 0) Assert.NotNull(reopened.RevolvedSolid);
+            AssertNondegenerate(reopened.Mesh!);
+            double expected = GeometryItemFile.SignedVolume(original) * 1e-9;
+            Assert.InRange(GeometryItemFile.SignedVolume(reopened.Mesh!) / expected, 0.996, 1.004);
+        }
+
+        static void AssertNondegenerate(IfcMesh mesh)
+        {
+            Assert.NotEmpty(mesh.Indices);
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Vertices[mesh.Indices[i]];
+                var b = mesh.Vertices[mesh.Indices[i + 1]];
+                var c = mesh.Vertices[mesh.Indices[i + 2]];
+                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
+            }
+        }
+    }
+
     // A Boolean result is converted as its mesh
     [Fact]
     public void Merge_ConvertsABooleanResultAsItsMesh()

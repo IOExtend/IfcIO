@@ -77,7 +77,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.
 
 - `IfcPatch.Merge` and `IfcModel.Merge` convert the elements of a model in another length unit to the merged model's: their geometry, their storeys' elevations and their length quantities. They copied those lengths unchanged, so a metre model merged into a millimetre one came out 1000 times smaller. A converted element's parametric body is kept as its mesh, triangulated with 64 segments around a full turn.
-- `IfcPatch.Merge` keeps the extrusions and revolutions of a model in another length unit parametric, with their profiles, depths and positions scaled, where they were converted to triangulated meshes. A Boolean result is still converted as its mesh.
+- `IfcPatch.Merge` keeps the extrusions and revolutions of a model in another length unit parametric, with their profiles, depths and positions scaled. A Boolean result, or a revolution whose axis contact cannot survive conversion, is still converted as its mesh. IFC2x3 and IFC4 write sweep parameters at round-trip precision and explicitly close arbitrary profile polylines.
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
 
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,

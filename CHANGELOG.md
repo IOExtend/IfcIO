@@ -62,7 +62,6 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
-- Keep supported types of unchanged imported property values, including through `IfcPatch.Extract` and `IfcPatch.Merge`, when saving in the original schema. Length, area, volume and plane-angle properties with recognized source units are converted to the written project units before rounding to double precision. Malformed or unsupported typed values, including measures with invalid conversion factors, conversion units whose dimensions are missing or do not match their type, or magnitudes that cannot be preserved, fall back to `IFCTEXT`. A kept string is written again with the writer's escapes, so a raw non-ASCII character or a surrogate pair in `\X2\` reads back the same elsewhere. Valid IFC4 temporal values stay typed, including dates with a timezone and `24:00:00` at midnight. Invalid temporal values, binary values with nonzero padding bits and normalised ratios whose original decimal value exceeds 1 fall back to text.
 - Write characters outside the Basic Multilingual Plane, such as emoji and musical symbols, in STEP strings as `\X4\` code points instead of as UTF-16 surrogate pairs inside `\X2\`, which holds 16-bit characters. IfcOpenShell dropped such characters from files that IfcIO wrote; IfcIO reads both forms. An isolated surrogate is not an ISO 10646 character and is now written as U+FFFD.
 - Reuse a revolved Boolean operand built for the source-bounds proof instead of tessellating and charging it twice.
 
@@ -120,6 +119,8 @@ All notable changes to the `IfcIO` library are documented in this file.
   hollow and circular hollow profiles, instead of dropping the solid.
 - `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or
   a line break, as `ifcio export-csv` does, so such a name no longer breaks its row.
+
+- Keep supported types of unchanged imported property values, including through `IfcPatch.Extract` and `IfcPatch.Merge`, when saving in the original schema. Length, area, volume and plane-angle properties with recognized source units are converted to the written project units before rounding to double precision. A valid explicit property unit takes precedence over project defaults. A measure falls back to `IFCTEXT` if its project unit is ambiguous and no override is supplied, its SI unit has malformed dimensions or prefix fields, its conversion unit has an invalid factor or missing or mismatched dimensions, or its magnitude cannot be preserved. Other malformed or unsupported typed values also fall back to text. A kept string is written again with the writer's escapes, so a raw non-ASCII character or a surrogate pair in `\X2\` reads back the same elsewhere. Valid IFC4 temporal values stay typed, including dates with a timezone and `24:00:00` at midnight. Invalid temporal values, binary values with nonzero padding bits and normalised ratios whose original decimal value exceeds 1 fall back to text.
 
 ## [0.13.0] - 2026-12-19
 

@@ -1437,6 +1437,10 @@ public sealed partial class IfcModel
             if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
                 && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
+                string hostType = WrittenElementType(elem);
+                bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(hostType);
+                bool unsupportedDistributionHost = Schema == IfcSchema.Ifc4 && !writesDistributionHost &&
+                    IfcProductOccurrences.IsIfc4DistributionElement(hostType);
                 foreach (var port in elem.Ports)
                 {
                     int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
@@ -1461,12 +1465,15 @@ public sealed partial class IfcModel
                         _ => ".NOTDEFINED.",
                     };
 
+                    bool dynamicAttachment = port.Attachment == IfcPortAttachment.Connected;
+                    if (dynamicAttachment && unsupportedDistributionHost)
+                        throw new NotSupportedException($"Cannot export IFC4 dynamic port '{port.Name}' on '{elem.Name}' ({hostType}): the writer does not support this distribution host type.");
+
                     string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
                     // IFC2x3 has no nesting: every port is connected. IFC4 connects a port only when it is dynamically
                     // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
-                    // host type; a fixed port, or any port on another element, is nested.
-                    bool connect = Schema != IfcSchema.Ifc4
-                        || (port.Attachment == IfcPortAttachment.Connected && IfcDistributionSchema.IsWrittenDistributionElement(WrittenElementType(elem)));
+                    // host type. Fixed ports and ports on non-distribution elements (including legacy proxies) are nested.
+                    bool connect = Schema != IfcSchema.Ifc4 || (dynamicAttachment && writesDistributionHost);
                     string? objectType = port.SystemType;
                     string typeArgs = "";
                     if (Schema == IfcSchema.Ifc4)
@@ -4872,6 +4879,7 @@ public sealed partial class IfcModel
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
             "IFCPIPESEGMENT" or "IFCDUCTSEGMENT" => w.Add(ifcType, Schema == IfcSchema.Ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCFLOWSEGMENT" when Schema == IfcSchema.Ifc4 => w.Add(ifcType, commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", Schema == IfcSchema.Ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4
                 ? $"{commonArgs},.NOTDEFINED."

@@ -27,11 +27,10 @@ internal static class IfcDistributionSchema
 
     /// <summary>
     /// Returns true for the IFC type names that the writer emits as an IFC4 distribution element, the only hosts of
-    /// IFCRELCONNECTSPORTTOELEMENT. Keep in step with the distribution cases of the writer's element type switch: any
-    /// other element is written as a non-distribution type, and its ports are nested instead.
+    /// IFCRELCONNECTSPORTTOELEMENT. Keep in step with the distribution cases of the writer's element type switch.
     /// </summary>
     public static bool IsWrittenDistributionElement(string ifcType) =>
-        ifcType is "IFCDUCTSEGMENT" or "IFCPIPESEGMENT";
+        ifcType is "IFCDUCTSEGMENT" or "IFCPIPESEGMENT" or "IFCFLOWSEGMENT";
 
     /// <summary>Returns the enumeration name when it is a member of the IFC4 IfcDistributionPortTypeEnum.</summary>
     public static string? PortTypeName(string? value) => Member(value, PortTypes);

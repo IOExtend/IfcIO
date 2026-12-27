@@ -89,6 +89,9 @@ All notable changes to the `IfcIO` library are documented in this file.
 - In IFC4, nest a distribution port in its element with `IFCRELNESTS`, as IFC4 does for ports of any element, instead of `IFCRELCONNECTSPORTTOELEMENT`, which IFC4 allows only for a distribution element, so a port on a proxy or a wall broke the schema. A port dynamically attached to a distribution duct or pipe segment keeps `IFCRELCONNECTSPORTTOELEMENT`. IFC4 ports have their ten attributes, with `PredefinedType` and `SystemType` written as enumerations; the `IfcDistributionPort` model gains `Attachment` and `PredefinedType`. IFC2X3 keeps `IFCRELCONNECTSPORTTOELEMENT`. Opening a file reads ports from either relation, so ports nested by IfcOpenShell or recent exporters are no longer lost.
   Native IFC4 port `ObjectType` labels are kept separately from those enumerations. Older eight-field IFC4 port
   records recover their system label; a custom label becomes `ObjectType` with `SystemType` set to `USERDEFINED`.
+  IFC4 duct and pipe segments write the required `PredefinedType` slot, left unset when no value is written.
+  A generic IFC4 `IfcFlowSegment` also keeps its class and dynamic ports.
+  IFC4 save reports an unsupported distribution host with a dynamic port instead of changing that port to a fixed nest.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.

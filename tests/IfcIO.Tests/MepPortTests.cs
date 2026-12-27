@@ -381,9 +381,10 @@ public sealed class MepPortTests
     // A dynamically attached port stays IFCRELCONNECTSPORTTOELEMENT and a fixed port stays IFCRELNESTS, on the same
     // distribution element, through a save and a reopen
     [Theory]
-    [InlineData("IfcDuctSegment", "IFCDUCTSEGMENT")]
-    [InlineData("IFCPIPESEGMENT", "IFCPIPESEGMENT")]
-    public void SaveAndOpen_KeepsDynamicAndFixedIfc4PortAttachmentsOnADistributionElement(string ifcType, string expectedType)
+    [InlineData("IfcDuctSegment", "IFCDUCTSEGMENT", 9)]
+    [InlineData("IFCPIPESEGMENT", "IFCPIPESEGMENT", 9)]
+    [InlineData("IFCFLOWSEGMENT", "IFCFLOWSEGMENT", 8)]
+    public void SaveAndOpen_KeepsDynamicAndFixedIfc4PortAttachmentsOnADistributionElement(string ifcType, string expectedType, int arity)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var host = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: ifcType);
@@ -392,7 +393,7 @@ public sealed class MepPortTests
         IfcModel.AddDistributionPort(host, "Fixed", IfcFlowDirection.Sink, new IfcVector3(0, 0, 0), -IfcVector3.UnitZ);
 
         string saved = model.ToStepString();
-        AssertMixedAttachments(saved, expectedType);
+        AssertMixedAttachments(saved, expectedType, arity);
 
         using var reader = new StringReader(saved);
         var loaded = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Host");
@@ -401,7 +402,31 @@ public sealed class MepPortTests
         Assert.All(loaded.Ports, p => Assert.Same(loaded, p.HostElement));
 
         // Saving the reopened model keeps both relationship kinds
-        AssertMixedAttachments(IfcModel.Open(new StringReader(saved)).ToStepString(), expectedType);
+        AssertMixedAttachments(IfcModel.Open(new StringReader(saved)).ToStepString(), expectedType, arity);
+    }
+
+    [Theory]
+    [InlineData("IFCTANK")]
+    [InlineData("IFCFAN")]
+    public void Save_ReportsUnsupportedDynamicIfc4DistributionHost(string hostType)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(segment, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        IfcModel.AddDistributionPort(segment, "Fixed", IfcFlowDirection.Sink);
+        // Substitute an IFC4 distribution occurrence with the same argument layout and optional PredefinedType.
+        using var reader = new StringReader(model.ToStepString().Replace("=IFCDUCTSEGMENT(", $"={hostType}(", StringComparison.Ordinal));
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal(hostType, host.IfcType);
+        Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
+        Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
+
+        using var output = new StringWriter();
+        var error = Assert.Throws<NotSupportedException>(() => imported.Save(output));
+        Assert.Contains(hostType, error.Message, StringComparison.Ordinal);
+        Assert.Contains("Dynamic", error.Message, StringComparison.Ordinal);
+        Assert.Empty(output.ToString());
     }
 
     // IFC4 connects a port only to a distribution element, so a connected port on any other element is nested
@@ -425,14 +450,15 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Nested, Assert.Single(loaded.Ports).Attachment);
     }
 
-    private static void AssertMixedAttachments(string saved, string expectedType)
+    private static void AssertMixedAttachments(string saved, string expectedType, int arity)
     {
         using var reader = new StringReader(saved);
         var step = StepReader.Read(reader);
         var host = Assert.Single(step.OfType(expectedType));
         Assert.Equal("Host", host.GetString(2));
-        Assert.Equal(9, host.Arguments.Count);
-        Assert.Null(host.GetRaw(8));
+        Assert.Equal(arity, host.Arguments.Count);
+        if (arity == 9)
+            Assert.Null(host.GetRaw(8));
 
         var connect = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
         Assert.Equal("Dynamic", step.Find(connect.GetRef(4))!.GetString(2));

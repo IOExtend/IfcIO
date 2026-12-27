@@ -106,21 +106,35 @@ public sealed partial class IfcModel
         string.Equals(value.GetString(0), "UnitRate", StringComparison.Ordinal) &&
         string.Equals(value.GetString(6), "UnitRate", StringComparison.Ordinal);
 
-    // An IFC4 roll-up adds its sub-items' amounts to the item's; amounts in several currencies have no total in one
-    // of them. The item ids are looked up only for a warning.
+    // A schedule of rates lists what each unit of a basis costs: a value with a basis and no quantity to price is a
+    // rate there, and no charge
+    private static void MarkCatalogueRates(IEnumerable<IfcCostSchedule> schedules)
+    {
+        foreach (var schedule in schedules.Where(s => s.ScheduleType == IfcCostScheduleType.ScheduleOfRates))
+            foreach (var value in schedule.AllCostItems.SelectMany(item => item.CostValues).Where(v => v.Ifc4BasisQuantity is not null))
+                value.IsCatalogueRate = true;
+    }
+
+    // An item's total adds the amounts it bills and, through a roll-up or as built, its sub-items'; amounts in several
+    // currencies have no total in one of them. A roll-up is reported where it mixes them, any other item only where
+    // none of its sub-items already does. The item ids are looked up only for a warning.
     private static void ReportMixedRollupCurrencies(IEnumerable<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items, List<string> warnings)
     {
         Dictionary<IfcCostItem, int>? ids = null;
         foreach (var schedule in schedules)
         {
-            foreach (var item in schedule.AllCostItems.Where(i => i.Ifc4RollupCategory is not null && i.SubCostItems.Count > 0))
+            List<string> Currencies(IfcCostItem item) => TotalCurrencies(item, "*", schedule.Currency)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
+            foreach (var item in schedule.AllCostItems)
             {
-                var currencies = TotalCurrencies(item, "*", schedule.Currency)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
+                var currencies = Currencies(item);
                 if (currencies.Count < 2) continue;
+                bool rollup = item.Ifc4RollupCategory is not null && item.SubCostItems.Count > 0;
+                if (!rollup && item.SubCostItems.Any(sub => Currencies(sub).Count > 1)) continue;
                 ids ??= items.ToDictionary(pair => pair.Value, pair => pair.Key);
+                string sums = rollup ? "its roll-up sums" : "its total sums";
                 warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: its roll-up sums amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
+                    $"IFCCOSTITEM #{(ids.TryGetValue(item, out int id) ? id : 0)}: {sums} amounts in {string.Join(", ", currencies)}, which have no total in one currency."));
             }
         }
     }
@@ -132,7 +146,7 @@ public sealed partial class IfcModel
         bool hasSubItems = item.SubCostItems.Count > 0;
         IEnumerable<string> own = hasSubItems && !item.Ifc4BillsOwnValues ? []
             : item.CostValues.Count > 0
-                ? item.CostValues.Where(v => category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal)).Select(v => v.Currency)
+                ? item.CostValues.Where(v => v.IsBilled && (category == "*" || string.Equals(v.Category, category, StringComparison.Ordinal))).Select(v => v.Currency)
             : item.UnitRate.HasValue && item.Quantity.HasValue && (category is "*" or "UnitRate") ? [item.UnitRateCurrency ?? scheduleCurrency]
             : [];
         string? subCategory = !hasSubItems ? null
@@ -359,15 +373,17 @@ public sealed partial class IfcModel
         assignment?.GetRefList(0).Select(id => MonetaryCurrency(step.Find(id))).FirstOrDefault(c => c is not null);
 
     /// <summary>Quantities an IFC4 cost item defines as an element quantity, and the unit rate in IfcIO's property
-    /// set: the item's informational quantity and rate where its cost values are totals.</summary>
-    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, string projectCurrency, List<string> warnings)
+    /// set, in both schemas: the item's informational quantity and rate where its cost values are totals. IFC2X3 reads
+    /// its element quantities with the item's values.</summary>
+    private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, string projectCurrency, List<string> warnings,
+        bool readQuantities)
     {
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
             var targets = relation.GetRefList(4).Where(items.ContainsKey).Select(id => items[id]).ToList();
             if (targets.Count == 0 || step.Find(relation.GetRef(5)) is not { } definition) continue;
 
-            if (definition.Type.Equals("IFCELEMENTQUANTITY", StringComparison.OrdinalIgnoreCase))
+            if (definition.Type.Equals("IFCELEMENTQUANTITY", StringComparison.OrdinalIgnoreCase) && readQuantities)
             {
                 foreach (var item in targets.Where(item => item.Quantity is null))
                 {

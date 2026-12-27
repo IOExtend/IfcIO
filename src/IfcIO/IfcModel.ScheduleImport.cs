@@ -103,7 +103,8 @@ public sealed partial class IfcModel
                 if (!tasks.TryGetValue(taskId, out var task)) continue;
                 if (timeOf.TryGetValue(taskId, out int kept))
                 {
-                    if (kept != time.Id)
+                    // Each assignment has a time control of its own; one that gives the same time is no conflict
+                    if (kept != time.Id && !SameScheduleTime(step.Find(kept)!, time))
                         warnings.Add(string.Create(CultureInfo.InvariantCulture,
                             $"IFCTASK #{taskId}: its time #{time.Id} in IFCRELASSIGNSTASKS #{relation.Id} not imported, the task keeps its time #{kept} from another schedule."));
                     continue;
@@ -308,7 +309,9 @@ public sealed partial class IfcModel
             EarlyFinishDate = ReadScheduleDate(step, entity, 10),
             LateFinishDate = ReadScheduleDate(step, entity, 11),
         };
-        result.Duration = time(entity.GetReal(13));
+        // Without a ScheduleDuration the duration is the one between the planned dates; a given one that is out of range
+        // has none
+        if (entity.GetReal(13) is double duration) result.Duration = time(duration);
         return result;
     }
 
@@ -379,7 +382,9 @@ public sealed partial class IfcModel
                 continue;
             }
             var basis = step.Find(value.GetRef(3)) is { Type: "IFCMEASUREWITHUNIT" } measure ? measure : null;
-            bool isRate = IsUnitRateValue(value) || basis is not null;
+            // A value without a basis is a rate by its name only when it is the item's only value; among others it is
+            // an amount like them
+            bool isRate = basis is not null || IsUnitRateValue(value) && values.Count == 1;
             string? kind = !isRate ? null : basis is not null ? QuantityKindOfMeasure(basis.GetRaw(0)) : QuantityKindOfLabel(value.GetString(1));
             read.Add((value, amount, valueCurrency, isRate, basis, kind));
         }
@@ -399,6 +404,8 @@ public sealed partial class IfcModel
             if (used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d)) is { } label) item.UnitBasis = label;
         }
 
+        // The item's unit rate is a value named so only when it prices the whole line; among other values it is one of them
+        bool singleRate = read.Count == 1;
         var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
@@ -419,7 +426,7 @@ public sealed partial class IfcModel
                 if (perUnit is double converted && groupUnits.CanonicalTotal is double canonical)
                 {
                     rate = converted;
-                    if (IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
+                    if (singleRate && IsUnitRateValue(value) && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
             }
             else if (basis is not null)
@@ -443,7 +450,7 @@ public sealed partial class IfcModel
                 continue;
             }
 
-            if (IsUnitRateValue(value))
+            if (singleRate && IsUnitRateValue(value))
             {
                 item.UnitRate = rate;
                 item.UnitRateCurrency = valueCurrency;
@@ -456,7 +463,21 @@ public sealed partial class IfcModel
                 if (keptBasis is { } kept) (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity) = kept;
             }
         }
+
+        // A quantity of length, area, volume, mass or time with no label keeps its kind, in metres, square metres and
+        // the like, where no rate gave it a basis
+        if (used is not null && item.UnitRate is null && item.UnitBasis is null)
+        {
+            var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList());
+            if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)
+                (item.Quantity, item.UnitBasis) = (canonical, label);
+        }
     }
+
+    // Two IFC2X3 schedule time controls give the same time when all but their GlobalId are the same
+    private static bool SameScheduleTime(StepEntity first, StepEntity second) =>
+        first.Arguments.Count == second.Arguments.Count &&
+        first.Arguments.Skip(1).SequenceEqual(second.Arguments.Skip(1), StringComparer.Ordinal);
 
     private static string? QuantityKindOfMeasure(string? measure) => measure?.TrimStart().Split('(')[0].Trim().ToUpperInvariant() switch
     {
@@ -489,8 +510,17 @@ public sealed partial class IfcModel
 
     // IFC2X3 has no other place for a schedule's currency than ObjectType, which a user-defined type takes for its name
     private static string Ifc2x3CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule) =>
-        Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED." ? Ifc4CostScheduleObjectType(schedule)
+        !Ifc2x3CurrencyInObjectType(schedule) ? Ifc4CostScheduleObjectType(schedule)
         : string.IsNullOrWhiteSpace(schedule.Currency) ? "$" : StepWriter.Str(schedule.Currency);
+
+    // IFC2X3 gives a schedule's currency in ObjectType, as earlier IfcIO exports did, unless the schedule's type or its
+    // own object type takes it
+    private static bool Ifc2x3CurrencyInObjectType(Model.Cost.IfcCostSchedule schedule) =>
+        Ifc4CostScheduleType(schedule.ScheduleType) != ".USERDEFINED." && schedule.ObjectType is null;
+
+    // An ObjectType read as a schedule's currency: a three-letter code, as IfcIO writes it, and no other label
+    private static bool IsCurrencyLabel(string? label) =>
+        label?.Trim() is { Length: 3 } code && code.All(char.IsAsciiLetter);
 
     // The elapsed time IFC2X3 gives a lag: a fixed duration, or a ratio of a predecessor whose duration is known. A lag
     // in work time, or one whose length cannot be told, has none, and the reason says why.

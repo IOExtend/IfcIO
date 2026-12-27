@@ -519,9 +519,11 @@ public class Ifc2x3ScheduleAndCostWriterTests
         int pour = Assert.Single(step.Entities.Values, e => e.Type == "IFCTASK").Id;
         var assignments = step.Entities.Values.Where(e => e.Type == "IFCRELASSIGNSTASKS" && e.GetRefList(4).Contains(pour)).ToList();
         Assert.Equal(2, assignments.Count);
-        // A time control belongs to one assignment, so the second schedule's has none
-        var time = Assert.Single(step.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL");
-        Assert.Single(step.Entities.Values, e => e.Type == "IFCRELASSIGNSTASKS" && e.GetRef(7) == time.Id);
+        // A time control belongs to one assignment, so each schedule's assignment has one of its own for the same time
+        var times = step.Entities.Values.Where(e => e.Type == "IFCSCHEDULETIMECONTROL").ToList();
+        Assert.Equal(2, times.Count);
+        Assert.Equal(times.Select(t => t.Id).Order(), assignments.Select(a => a.GetRef(7)!.Value).Order());
+        Assert.Equal(times[0].Arguments.Skip(1), times[1].Arguments.Skip(1));
 
         var reopened = Open(text);
         Assert.Empty(reopened.ScheduleImportWarnings);
@@ -591,9 +593,14 @@ public class Ifc2x3ScheduleAndCostWriterTests
             """));
         var value = Assert.Single(Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).CostValues);
         Assert.Equal((100.0, "m"), (value.Amount, value.UnitBasis));
-        var step = Step(model.ToStepString());
+        // A schedule of rates lists the rate, and bills nothing for it
+        Assert.Equal(0, model.CostSchedules[0].GetTotalCost());
+        string text = model.ToStepString();
+        var step = Step(text);
         var written = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
         Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(written.GetRef(3))!.Arguments[0]);
+        var reopened = Assert.Single(Open(text).CostSchedules);
+        Assert.Equal((100.0, 0.0), (Assert.Single(Assert.Single(reopened.RootCostItems).CostValues).Amount, reopened.GetTotalCost()));
     }
 
     [Fact]
@@ -657,5 +664,146 @@ public class Ifc2x3ScheduleAndCostWriterTests
         var task = reopened.WorkSchedules[0].RootTasks[0];
         Assert.Equal(TimeSpan.FromTicks(1), task.Time!.Duration);
         Assert.Equal(".F.", Assert.Single(Step(reopened.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").Arguments[8]);
+    }
+
+    // A value named UnitRate is the item's unit rate only when it prices the whole line; among other values it is billed
+    // as one of them
+    [Fact]
+    public void SaveAndOpen_BillEveryRateWhenOneOfSeveralIsNamedUnitRate()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#4,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Kerb',$,IFCMONETARYMEASURE(100.),#31,$,$,'Material',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #32=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(30.),#33,$,$,'UnitRate',$);
+            #33=IFCMEASUREWITHUNIT(IFCAREAMEASURE(1.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #35=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000035',$,$,$,(#21),#32);
+            #36=IFCQUANTITYLENGTH('Length',$,$,5.);
+            #37=IFCQUANTITYAREA('Area',$,$,12.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36,#37));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Null(item.UnitRate);
+        Assert.Equal([250.0, 360.0], item.CostValues.Select(v => v.Amount));
+        Assert.Equal(610, item.TotalCost);
+        Assert.Equal(610, Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems).TotalCost);
+    }
+
+    // An item built with a rate and values of its own bills the values; IFC2X3 keeps that rate in IfcIO's property set,
+    // where it is not billed
+    [Fact]
+    public void SaveAndOpen_KeepAnUnbilledRateBesideTheValuesItsItemBills()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        var item = model.AddCostSchedule("Costs", "EUR").AddCostItem("Concrete", "C1", 100, 5, "m3");
+        item.AddCostValue(40, "EUR", "Labour");
+        var step = Step(model.ToStepString());
+        Assert.DoesNotContain(step.Entities.Values, e => e.Type == "IFCCOSTVALUE" && e.GetString(0) == "UnitRate");
+        var reopened = Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems);
+        Assert.Equal((100.0, 5.0, "m3", 40.0), (reopened.UnitRate!.Value, reopened.Quantity!.Value, reopened.UnitBasis, reopened.TotalCost));
+    }
+
+    [Fact]
+    public void Open_ReportsAnItemWhoseValuesAreInTwoCurrencies()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#5));
+            #4=IFCMONETARYUNIT(.USD.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('Fee',$,IFCMONETARYMEASURE(50.),$,$,$,'Fee',$);
+            #31=IFCCOSTVALUE('Labour',$,#32,$,$,$,'Labour',$);
+            #32=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(50.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #35=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000035',$,$,$,(#21),#31);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal([(50.0, "EUR"), (50.0, "USD")], item.CostValues.Select(v => (v.Amount, v.Currency)));
+        Assert.Contains("EUR, USD", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_ReportsACurrencyThatIfc2x3CannotNameWithoutAProjectCurrency()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        model.AddCostSchedule("Costs", "RUB").AddCostItem("Kerb", "K1", 50, 5, "m");
+        model.ToStepString();
+        string warning = Assert.Single(model.SaveWarnings);
+        Assert.Contains("RUB", warning, StringComparison.Ordinal);
+        Assert.Contains("USD", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveAndOpen_WriteSmallMeasuresToTheirFullPrecision()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        var schedule = model.AddWorkSchedule("Works");
+        var dig = schedule.AddTask("Dig", "A", BuildStart, BuildStart.AddHours(8));
+        dig.Time!.Completion = 2e-7;
+        var pour = schedule.AddTask("Pour", "B", BuildStart.AddHours(8), BuildStart.AddHours(16));
+        dig.AddSuccessor(pour, IfcSequenceType.FinishToStart, TimeSpan.FromTicks(1));
+        model.AddCostSchedule("Costs", "EUR").AddCostItem("Cable", "C1", 1e9, 1e-9, "m");
+        string text = model.ToStepString();
+        var step = Step(text);
+        Assert.Equal("2.E-07", step.Entities.Values.Single(e => e.Type == "IFCSCHEDULETIMECONTROL" && e.Arguments[22] != "$").Arguments[22]);
+        Assert.Equal("1.E-07", Assert.Single(step.Entities.Values, e => e.Type == "IFCRELSEQUENCE").Arguments[6]);
+        Assert.Equal("1.E-09", Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH").Arguments[3]);
+
+        var reopened = Open(text);
+        var tasks = reopened.WorkSchedules[0].RootTasks;
+        Assert.Equal(2e-7, tasks[0].Time!.Completion);
+        Assert.Equal(TimeSpan.FromTicks(1), Assert.Single(tasks[0].Successors).TimeLag);
+        Assert.Equal(1.0, Assert.Single(reopened.CostSchedules[0].RootCostItems).TotalCost, 12);
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepTheKindOfAnUnpricedQuantityWithoutALabel()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #36=IFCQUANTITYLENGTH('Length',$,#4,5000.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        Assert.Equal((5.0, "m"), (item.Quantity!.Value, item.UnitBasis));
+        var quantity = Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type.StartsWith("IFCQUANTITY", StringComparison.Ordinal));
+        Assert.Equal(("IFCQUANTITYLENGTH", "5."), (quantity.Type, quantity.Arguments[3]));
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepAnObjectTypeThatIsNotACurrency()
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#5));
+            #5=IFCMONETARYUNIT(.EUR.);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'Client estimate',$,$,$,$,$,$,'CS',.ESTIMATE.);
+            """));
+        var schedule = Assert.Single(model.CostSchedules);
+        Assert.Equal(("EUR", "Client estimate"), (schedule.Currency, schedule.ObjectType));
+        schedule.Currency = "GBP";
+        var reopened = Assert.Single(Open(model.ToStepString()).CostSchedules);
+        Assert.Equal(("GBP", "Client estimate", IfcCostScheduleType.Estimate), (reopened.Currency, reopened.ObjectType, reopened.ScheduleType));
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepAMilestoneWhoseTimeGivesNoDuration()
+    {
+        var model = Open(File("""
+            #7=IFCCALENDARDATE(2,4,2026);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'A',$,$,'A',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            #12=IFCTASK('0000000000000000000012',$,'Handover',$,$,'A',$,$,.T.,$);
+            #13=IFCSCHEDULETIMECONTROL('0000000000000000000013',$,$,$,$,$,$,$,#7,$,$,$,#7,$,$,$,$,$,$,$,$,$,$);
+            #15=IFCRELASSIGNSTASKS('0000000000000000000015',$,$,$,(#12),$,#10,#13);
+            """));
+        Assert.Equal(TimeSpan.Zero, Assert.Single(model.WorkSchedules[0].RootTasks).Time!.Duration);
+        Assert.Equal(".T.", Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCTASK").Arguments[8]);
     }
 }

@@ -44,6 +44,11 @@ public sealed class IfcCostValue
     // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
     internal double? Ifc4BasisQuantity { get; set; }
 
+    // Set for a value read in a schedule of rates with a unit basis and no quantity to price: a rate, not a charge
+    internal bool IsCatalogueRate { get; set; }
+
+    internal bool IsBilled => !IsCatalogueRate;
+
     public IfcCostValue() { }
 
     public IfcCostValue(double amount, string currency = "USD", string? category = null, string? name = null)
@@ -131,7 +136,7 @@ public sealed class IfcCostItem
 
     // A rate that IFC4 gave as a value times the quantities is billed; on an item with sub-items, one kept only in
     // IfcIO's property set is not
-    private double OwnCost => CostValues.Count > 0 ? CostValues.Sum(v => v.Amount)
+    private double OwnCost => CostValues.Count > 0 ? CostValues.Where(v => v.IsBilled).Sum(v => v.Amount)
         : UnitRate.HasValue && Quantity.HasValue && (SubCostItems.Count == 0 || Ifc4RateBilled) ? UnitRate.Value * Quantity.Value : 0.0;
 
     // Set when an item read from IFC4 has its unit rate as a value listed with its quantities
@@ -146,7 +151,7 @@ public sealed class IfcCostItem
     internal double CategoryTotal(string category)
     {
         double own = SubCostItems.Count > 0 && !Ifc4BillsOwnValues ? 0.0
-            : CostValues.Count > 0 ? CostValues.Where(v => string.Equals(v.Category, category, StringComparison.Ordinal)).Sum(v => v.Amount)
+            : CostValues.Count > 0 ? CostValues.Where(v => v.IsBilled && string.Equals(v.Category, category, StringComparison.Ordinal)).Sum(v => v.Amount)
             : category == "UnitRate" && UnitRate.HasValue && Quantity.HasValue && (SubCostItems.Count == 0 || Ifc4RateBilled)
                 ? UnitRate.Value * Quantity.Value : 0.0;
         bool rollsUp = SubCostItems.Count > 0 && (Ifc4RollupCategory == "*" || Ifc4RollupCategory == category ||

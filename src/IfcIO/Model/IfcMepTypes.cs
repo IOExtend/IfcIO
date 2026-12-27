@@ -15,6 +15,18 @@ public enum IfcFlowDirection
 }
 
 /// <summary>
+/// How a port is attached to its host element in an IFC4 file.
+/// </summary>
+public enum IfcPortAttachment
+{
+    /// <summary>A fixed port, nested in its element by IFCRELNESTS.</summary>
+    Nested,
+
+    /// <summary>A dynamically attached port, linked to a distribution element by IFCRELCONNECTSPORTTOELEMENT.</summary>
+    Connected,
+}
+
+/// <summary>
 /// A port or terminal on an MEP distribution element (duct, pipe, pump, fan, fitting, terminal)
 /// through which fluids, air, or energy flow.
 /// Conforms to buildingSMART standard IFCDISTRIBUTIONPORT.
@@ -26,11 +38,27 @@ public sealed class IfcDistributionPort
     public string? Description { get; set; }
     public string GlobalId { get; set; } = IfcGuid.NewGuid();
     public IfcFlowDirection FlowDirection { get; set; } = IfcFlowDirection.SourceAndSink;
+
+    /// <summary>
+    /// IFC4 IfcDistributionSystemEnum name (for example VENTILATION). IFC4 writes it only when it is a member of that
+    /// enumeration; other text is kept in the model but not written to IFC4 files. IFC2x3 writes it as free text.
+    /// </summary>
     public string? SystemType { get; set; }
+
+    /// <summary>IFC4 IfcDistributionPortTypeEnum name (for example DUCT). Written to IFC4 files only when it is a member of that enumeration.</summary>
+    public string? PredefinedType { get; set; }
+
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
     public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
 
-    /// <summary>Host MEP element to which this port belongs (IFCRELCONNECTSPORTTOELEMENT).</summary>
+    /// <summary>
+    /// How the port is attached to <see cref="HostElement"/>. IFC4 writes a nested port with IFCRELNESTS and a
+    /// connected port with IFCRELCONNECTSPORTTOELEMENT when the host is a distribution element. IFC2x3 always
+    /// connects ports, so it does not keep this distinction.
+    /// </summary>
+    public IfcPortAttachment Attachment { get; set; } = IfcPortAttachment.Nested;
+
+    /// <summary>Host MEP element to which this port belongs (IFCRELNESTS or IFCRELCONNECTSPORTTOELEMENT).</summary>
     public IfcElement? HostElement { get; set; }
 
     /// <summary>Opposing connected port linking another MEP element (IFCRELCONNECTSPORTS).</summary>

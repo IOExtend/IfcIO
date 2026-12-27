@@ -867,9 +867,7 @@ public sealed partial class IfcModel
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
-                string ifcType = !string.IsNullOrEmpty(element.IfcType)
-                    ? element.IfcType
-                    : ClassifyElement(element.Name, element.Material?.Name);
+                string ifcType = WrittenElementType(element);
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
@@ -1464,17 +1462,24 @@ public sealed partial class IfcModel
                     };
 
                     string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
-                    int portId = w.Add("IFCDISTRIBUTIONPORT",
-                        $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(port.SystemType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}");
+                    // IFC2x3 has no nesting: every port is connected. IFC4 connects a port only when it is dynamically
+                    // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
+                    // host type; a fixed port, or any port on another element, is nested.
+                    bool connect = Schema != IfcSchema.Ifc4
+                        || (port.Attachment == IfcPortAttachment.Connected && IfcDistributionSchema.IsWrittenDistributionElement(WrittenElementType(elem)));
+                    string portArgs = Schema == IfcSchema.Ifc4
+                        ? $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},$,{StepWriter.Ref(portPlacementId)},$,{flowDir},{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.SystemTypeName(port.SystemType))}"
+                        : $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(port.SystemType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}";
+                    int portId = w.Add("IFCDISTRIBUTIONPORT", portArgs);
                     portEntityMap[port] = portId;
-                    nestedPortIds.Add(portId);
 
-                    // IFC4 nests a port in its element, which need not be a distribution element; IFC2X3 connects it
-                    if (Schema != IfcSchema.Ifc4)
+                    if (connect)
                         w.Add("IFCRELCONNECTSPORTTOELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
+                    else
+                        nestedPortIds.Add(portId);
                 }
-                if (Schema == IfcSchema.Ifc4)
+                if (nestedPortIds.Count > 0)
                     w.Add("IFCRELNESTS",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(hostElemId)},{StepWriter.List(nestedPortIds.Select(StepWriter.Ref))}");
                 nestedPortIds.Clear();
@@ -2560,7 +2565,10 @@ public sealed partial class IfcModel
             string portGuid = portEnt.GetString(0) ?? IfcGuid.NewGuid();
             string portName = portEnt.GetString(2) ?? "Port";
             string? desc = portEnt.GetString(3);
-            string? sysType = portEnt.GetString(4);
+            // IFC4 has PredefinedType and SystemType as enumerations after FlowDirection; IFC2x3 keeps SystemType as text
+            bool ifc4Ports = model.Schema is IfcSchema.Ifc4 or IfcSchema.Ifc4x3;
+            string? sysType = ifc4Ports ? IfcDistributionSchema.EnumName(portEnt.GetRaw(9)) : portEnt.GetString(4);
+            string? predefinedType = ifc4Ports ? IfcDistributionSchema.EnumName(portEnt.GetRaw(8)) : null;
             if (ResolveObjectPlacement(geometry, portEnt.GetRef(5)) is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
@@ -2584,6 +2592,7 @@ public sealed partial class IfcModel
                 Id = portEnt.Id,
                 GlobalId = portGuid,
                 Description = desc,
+                PredefinedType = predefinedType,
             };
             portMap[portEnt.Id] = port;
         }
@@ -2597,6 +2606,7 @@ public sealed partial class IfcModel
                 allElementsMap.TryGetValue(elemId.Value, out var hostElem))
             {
                 port.HostElement = hostElem;
+                port.Attachment = IfcPortAttachment.Connected;
                 if (!hostElem.Ports.Contains(port))
                 {
                     hostElem.Ports.Add(port);
@@ -2612,6 +2622,7 @@ public sealed partial class IfcModel
             {
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
                 port.HostElement = hostElem;
+                port.Attachment = IfcPortAttachment.Nested;
                 hostElem.Ports.Add(port);
             }
         }
@@ -4813,6 +4824,11 @@ public sealed partial class IfcModel
         cache[key] = styleId;
         return styleId;
     }
+
+    private static string WrittenElementType(IfcElement element) =>
+        !string.IsNullOrEmpty(element.IfcType)
+            ? element.IfcType
+            : ClassifyElement(element.Name, element.Material?.Name);
 
     private int AddIfcProduct(
         StepWriter w,

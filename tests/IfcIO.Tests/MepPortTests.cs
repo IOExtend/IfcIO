@@ -255,4 +255,150 @@ public sealed class MepPortTests
         var loaded = Assert.Single(IfcModel.Open(edited).AllElements, e => e.Name == "Host");
         Assert.Same(loaded, Assert.Single(loaded.Ports).HostElement);
     }
+
+    // IFC4 IfcDistributionPort has ten attributes: FlowDirection, PredefinedType and SystemType come after the placement and
+    // representation, and PredefinedType and SystemType are written as $ when unset
+    [Fact]
+    public void SaveAndOpen_WritesAnIfc4PortWithTenAttributesAndItsEnumerations()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var typed = IfcModel.AddDistributionPort(duct, "Typed", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+        typed.PredefinedType = "DUCT";
+        typed.SystemType = "VENTILATION";
+        IfcModel.AddDistributionPort(duct, "Plain", IfcFlowDirection.Sink, new IfcVector3(0, 0, 0), -IfcVector3.UnitZ);
+
+        string saved = model.ToStepString();
+        using (var reader = new StringReader(saved))
+        {
+            var step = StepReader.Read(reader);
+            var ports = step.OfType("IFCDISTRIBUTIONPORT").ToDictionary(p => p.GetString(2)!);
+            Assert.All(ports.Values, p => Assert.Equal(10, p.Arguments.Count));
+
+            var entity = ports["Typed"];
+            Assert.Null(entity.GetRaw(4));
+            Assert.Equal(".SOURCE.", entity.GetRaw(7));
+            Assert.Equal(".DUCT.", entity.GetRaw(8));
+            Assert.Equal(".VENTILATION.", entity.GetRaw(9));
+
+            var plain = ports["Plain"];
+            Assert.Equal(".SINK.", plain.GetRaw(7));
+            Assert.Null(plain.GetRaw(8));
+            Assert.Null(plain.GetRaw(9));
+        }
+
+        using var reopened = new StringReader(saved);
+        var loaded = Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Duct");
+        var loadedTyped = loaded.Ports.Single(p => p.Name == "Typed");
+        Assert.Equal("DUCT", loadedTyped.PredefinedType);
+        Assert.Equal("VENTILATION", loadedTyped.SystemType);
+        var loadedPlain = loaded.Ports.Single(p => p.Name == "Plain");
+        Assert.Null(loadedPlain.PredefinedType);
+        Assert.Null(loadedPlain.SystemType);
+    }
+
+    // The attribute layout is checked against a port written by hand, not by the writer: the port keeps its identifiers
+    // and placement, and its type and system values are the last two enumeration arguments
+    [Fact]
+    public void Open_ReadsIfc4PortTypeAndSystemFromTheLastTwoAttributes()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+        string saved = model.ToStepString();
+
+        int portId, ownerId, placementId;
+        string guid;
+        using (var reader = new StringReader(saved))
+        {
+            var entity = Assert.Single(StepReader.Read(reader).OfType("IFCDISTRIBUTIONPORT"));
+            portId = entity.Id;
+            guid = entity.GetString(0)!;
+            ownerId = entity.GetRef(1)!.Value;
+            placementId = entity.GetRef(5)!.Value;
+        }
+
+        // GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, FlowDirection, PredefinedType, SystemType
+        string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,$,#{placementId},$,.SOURCE.,.DUCT.,.VENTILATION.);";
+        string original = System.Text.RegularExpressions.Regex.Match(saved, $@"#{portId}=IFCDISTRIBUTIONPORT\([^\n]*\);").Value;
+        Assert.NotEmpty(original);
+        string edited = saved.Replace(original, handWritten, StringComparison.Ordinal);
+
+        using var editedReader = new StringReader(edited);
+        var element = Assert.Single(IfcModel.Open(editedReader).AllElements, e => e.Name == "Duct");
+        var loaded = Assert.Single(element.Ports);
+        Assert.Equal(IfcFlowDirection.Source, loaded.FlowDirection);
+        Assert.Equal("DUCT", loaded.PredefinedType);
+        Assert.Equal("VENTILATION", loaded.SystemType);
+        Assert.Equal(IfcPortAttachment.Nested, loaded.Attachment);
+
+        // Saving the reopened model writes the same ten attributes with the enumerations kept
+        using var resavedReader = new StringReader(IfcModel.Open(new StringReader(edited)).ToStepString());
+        var resavedPort = Assert.Single(StepReader.Read(resavedReader).OfType("IFCDISTRIBUTIONPORT"));
+        Assert.Equal(10, resavedPort.Arguments.Count);
+        Assert.Equal(".DUCT.", resavedPort.GetRaw(8));
+        Assert.Equal(".VENTILATION.", resavedPort.GetRaw(9));
+    }
+
+    // A dynamically attached port stays IFCRELCONNECTSPORTTOELEMENT and a fixed port stays IFCRELNESTS, on the same
+    // distribution element, through a save and a reopen
+    [Fact]
+    public void SaveAndOpen_KeepsDynamicAndFixedIfc4PortAttachmentsOnADistributionElement()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var dynamicPort = IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+        dynamicPort.Attachment = IfcPortAttachment.Connected;
+        IfcModel.AddDistributionPort(duct, "Fixed", IfcFlowDirection.Sink, new IfcVector3(0, 0, 0), -IfcVector3.UnitZ);
+
+        string saved = model.ToStepString();
+        AssertMixedAttachments(saved);
+
+        using var reader = new StringReader(saved);
+        var loaded = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Duct");
+        Assert.Equal(IfcPortAttachment.Connected, loaded.Ports.Single(p => p.Name == "Dynamic").Attachment);
+        Assert.Equal(IfcPortAttachment.Nested, loaded.Ports.Single(p => p.Name == "Fixed").Attachment);
+        Assert.All(loaded.Ports, p => Assert.Same(loaded, p.HostElement));
+
+        // Saving the reopened model keeps both relationship kinds
+        AssertMixedAttachments(IfcModel.Open(new StringReader(saved)).ToStepString());
+    }
+
+    // IFC4 connects a port only to a distribution element, so a connected port on any other element is nested
+    [Fact]
+    public void SaveAndOpen_NestsAConnectedPortOnANonDistributionElementInIfc4()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var proxy = model.AddExtrudedRectangle("Proxy", 250, 150, 2000, ifcType: "IfcBuildingElementProxy");
+        var port = IfcModel.AddDistributionPort(proxy, "End", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitZ);
+        port.Attachment = IfcPortAttachment.Connected;
+
+        string saved = model.ToStepString();
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
+        Assert.Equal("Proxy", step.Find(nesting.GetRef(4))!.GetString(2));
+
+        using var reopened = new StringReader(saved);
+        var loaded = Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Proxy");
+        Assert.Equal(IfcPortAttachment.Nested, Assert.Single(loaded.Ports).Attachment);
+    }
+
+    // Checks that the IFC4 file for the mixed duct holds one IFCRELCONNECTSPORTTOELEMENT for the dynamic port and one
+    // IFCRELNESTS for the fixed port, each naming the duct
+    private static void AssertMixedAttachments(string saved)
+    {
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+
+        var connect = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        Assert.Equal("Dynamic", step.Find(connect.GetRef(4))!.GetString(2));
+        Assert.Equal("Duct", step.Find(connect.GetRef(5))!.GetString(2));
+
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
+        Assert.Equal("Duct", step.Find(nesting.GetRef(4))!.GetString(2));
+        var nested = nesting.GetRefList(5).Select(id => step.Find(id)!.GetString(2)).ToArray();
+        Assert.Equal("Fixed", Assert.Single(nested));
+    }
 }

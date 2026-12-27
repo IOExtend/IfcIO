@@ -6,19 +6,29 @@ using IfcIO.Schema;
 
 namespace IfcIO;
 
+// An IFC2X3 date select, including its original precision and time-zone attributes.
+internal sealed record Ifc2x3DateSelect(string Type, string[] Arguments, Ifc2x3DateSelect? Date = null, Ifc2x3DateSelect? TimeOrZone = null);
+
 public sealed partial class IfcModel
 {
     private void ReadWorkSchedules(StepFile step, Dictionary<int, IfcElement> elements, StepEntity? unitAssignment)
     {
         var warnings = new List<string>();
         ScheduleImportWarnings = warnings;
-        // IFC2X3 time measures are in the project's time unit, seconds unless it names another
-        double secondsPerTimeUnit = ParseProjectUnitFactor(step, unitAssignment, ".TIMEUNIT.", out _) ?? 1.0;
+        // Only a missing project time unit defaults to seconds.
+        double? secondsPerTimeUnit = ParseProjectUnitFactor(step, unitAssignment, ".TIMEUNIT.", out var timeUnit);
         // A time the model cannot hold is not read, and the entity that gives it is named
         TimeSpan? Ifc2x3Time(StepEntity owner, double? value)
         {
             if (value is not double v) return null;
-            double seconds = v * secondsPerTimeUnit;
+            if (timeUnit is not null && secondsPerTimeUnit is null)
+            {
+                string unit = timeUnit.GetString(2) ?? timeUnit.Type;
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{owner.Type} #{owner.Id}: a time of {v} is not imported because project time unit #{timeUnit.Id} '{unit}' cannot be converted to seconds."));
+                return null;
+            }
+            double seconds = v * (secondsPerTimeUnit ?? 1.0);
             // To the tick, up to the longest time span, which its seconds written back give
             if (double.IsFinite(seconds) && Math.Abs(seconds) <= TimeSpan.MaxValue.TotalSeconds)
             {
@@ -62,6 +72,11 @@ public sealed partial class IfcModel
                 schedule.Ifc4ObjectType = entity.GetString(4);
             }
             if (ReadScheduleDate(step, entity, 6) is { } created) schedule.CreationDate = created;
+            if (Schema == IfcSchema.Ifc2x3)
+            {
+                schedule.Ifc2x3LocalDates = ReadIfc2x3LocalDates(step, entity, [(6, 6), (startIndex, 11), (startIndex + 1, 12)]);
+                schedule.Ifc2x3ImportedCreationDate = schedule.CreationDate;
+            }
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
         }
@@ -338,10 +353,14 @@ public sealed partial class IfcModel
             ActualFinishDate = ReadScheduleDate(step, entity, 9),
             EarlyFinishDate = ReadScheduleDate(step, entity, 10),
             LateFinishDate = ReadScheduleDate(step, entity, 11),
+            Ifc2x3LocalDates = ReadIfc2x3LocalDates(step, entity, [(5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10), (11, 11), (12, 12)]),
         };
-        // Without a ScheduleDuration the duration is the one between the planned dates; a given one that is out of range
-        // has none
-        if (entity.GetReal(13) is double duration) result.Duration = time(duration);
+        // Infer from planned dates only if ScheduleDuration is absent, not if it cannot be converted.
+        if (entity.GetReal(13) is double duration)
+        {
+            result.Duration = time(duration);
+            result.Ifc2x3DurationNotImported = result.Duration is null;
+        }
         return result;
     }
 
@@ -552,8 +571,8 @@ public sealed partial class IfcModel
                 }
                 if (qualified)
                 {
-                    cost.Ifc2x3ApplicableDate = ReadIfc2x3CostDate(step, value.GetRef(4));
-                    cost.Ifc2x3FixedUntilDate = ReadIfc2x3CostDate(step, value.GetRef(5));
+                    cost.Ifc2x3ApplicableDate = ReadIfc2x3DateSelect(step, value.GetRef(4));
+                    cost.Ifc2x3FixedUntilDate = ReadIfc2x3DateSelect(step, value.GetRef(5));
                     cost.Ifc2x3Condition = value.GetString(7);
                     warnings.Add(string.Create(CultureInfo.InvariantCulture,
                         $"IFCCOSTITEM #{itemId}: the current totals do not evaluate the applicability dates or condition of cost value #{value.Id}."));
@@ -577,19 +596,28 @@ public sealed partial class IfcModel
         }
     }
 
-    private static Model.Cost.Ifc2x3CostDate? ReadIfc2x3CostDate(StepFile step, int? id)
+    private static Dictionary<int, Ifc2x3DateSelect>? ReadIfc2x3LocalDates(StepFile step, StepEntity owner, ReadOnlySpan<(int Source, int Target)> indices)
     {
-        static Model.Cost.Ifc2x3CostDate? Calendar(StepEntity? date) =>
+        Dictionary<int, Ifc2x3DateSelect>? dates = null;
+        foreach (var (source, target) in indices)
+            if (step.Find(owner.GetRef(source)) is { Type: "IFCLOCALTIME" } local && ReadIfc2x3DateSelect(step, local.Id) is { } date)
+                (dates ??= []).Add(target, date);
+        return dates;
+    }
+
+    private static Ifc2x3DateSelect? ReadIfc2x3DateSelect(StepFile step, int? id)
+    {
+        static Ifc2x3DateSelect? Calendar(StepEntity? date) =>
             date is { Type: "IFCCALENDARDATE", Arguments.Count: 3 } && Enumerable.Range(0, 3).All(i => date.GetInt(i).HasValue)
                 ? new(date.Type, date.Arguments.ToArray()) : null;
 
-        Model.Cost.Ifc2x3CostDate? LocalTime(StepEntity? time)
+        Ifc2x3DateSelect? LocalTime(StepEntity? time)
         {
             if (time is not { Type: "IFCLOCALTIME", Arguments.Count: 5 } || time.GetInt(0) is null ||
                 time.GetRaw(1) is not null && time.GetInt(1) is null || time.GetRaw(2) is not null && time.GetReal(2) is null ||
                 time.GetRaw(4) is not null && time.GetInt(4) is null)
                 return null;
-            Model.Cost.Ifc2x3CostDate? zone = null;
+            Ifc2x3DateSelect? zone = null;
             if (time.GetRaw(3) is not null)
             {
                 if (step.Find(time.GetRef(3)) is not { Type: "IFCCOORDINATEDUNIVERSALTIMEOFFSET", Arguments.Count: 3 } offset ||
@@ -683,20 +711,27 @@ public sealed partial class IfcModel
     private sealed class Ifc2x3Dates(StepWriter writer)
     {
         private readonly Dictionary<DateTime, int> _written = [];
+        private readonly Dictionary<Ifc2x3DateSelect, int> _selects = new(ReferenceEqualityComparer.Instance);
         private int _utc;
 
         public string Ref(DateTime? date) => date.HasValue ? StepWriter.Ref(Add(date.Value)) : "$";
 
-        public string CostDateRef(Model.Cost.Ifc2x3CostDate? date)
+        public string ScheduleRef(DateTime? value, Dictionary<int, Ifc2x3DateSelect>? localDates, int index, DateTime? fallback = null) =>
+            value is null && localDates?.TryGetValue(index, out var local) == true ? SelectRef(local) : Ref(value ?? fallback);
+
+        public string SelectRef(Ifc2x3DateSelect? date)
         {
             if (date is null) return "$";
+            if (_selects.TryGetValue(date, out int id)) return StepWriter.Ref(id);
             string args = date.Type switch
             {
-                "IFCDATEANDTIME" => $"{CostDateRef(date.Date)},{CostDateRef(date.TimeOrZone)}",
-                "IFCLOCALTIME" => $"{date.Arguments[0]},{date.Arguments[1]},{date.Arguments[2]},{CostDateRef(date.TimeOrZone)},{date.Arguments[4]}",
+                "IFCDATEANDTIME" => $"{SelectRef(date.Date)},{SelectRef(date.TimeOrZone)}",
+                "IFCLOCALTIME" => $"{date.Arguments[0]},{date.Arguments[1]},{date.Arguments[2]},{SelectRef(date.TimeOrZone)},{date.Arguments[4]}",
                 _ => string.Join(',', date.Arguments),
             };
-            return StepWriter.Ref(writer.Add(date.Type, args));
+            id = writer.Add(date.Type, args);
+            _selects.Add(date, id);
+            return StepWriter.Ref(id);
         }
 
         private int Add(DateTime date)

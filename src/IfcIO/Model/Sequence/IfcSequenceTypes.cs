@@ -67,6 +67,8 @@ public sealed class IfcTaskTime
     public TimeSpan? Duration { get; set; }
     public string? ScheduleDuration { get; set; }
     internal string? Ifc4DurationType { get; set; }
+    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
+    internal bool Ifc2x3DurationNotImported { get; set; }
     public DateTime? EarlyStartDate { get; set; }
     public DateTime? EarlyFinishDate { get; set; }
     public DateTime? LateStartDate { get; set; }
@@ -298,6 +300,8 @@ public sealed class IfcTask
 public sealed class IfcWorkSchedule
 {
     internal string? Ifc2x3Identifier { get; set; }
+    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
+    internal DateTime Ifc2x3ImportedCreationDate { get; set; }
     internal string? Ifc2x3ControlType { get; set; }
     internal string? Ifc2x3UserDefinedControlType { get; set; }
     internal string? Ifc4PredefinedType { get; set; }

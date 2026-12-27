@@ -155,6 +155,9 @@ but are not evaluated in totals; `CostImportWarnings` reports this.
 IFC4 task times retain their working or elapsed duration type. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
+On import, schedule time measures in an unconvertible project unit are omitted and reported in
+`ScheduleImportWarnings`, not interpreted as seconds. IFC2x3 time-only schedule dates are saved without
+inventing a calendar day; they are not exposed as dated values for scheduling calculations.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 

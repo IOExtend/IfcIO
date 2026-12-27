@@ -3085,7 +3085,7 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcTransform> Placements { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
-        public Dictionary<int, IfcMesh> MappedSweptDiskSources { get; } = [];
+        public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
         public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
         public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];

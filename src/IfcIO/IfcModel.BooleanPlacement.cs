@@ -95,6 +95,12 @@ public sealed partial class IfcModel
             // Reuse the list the face reader needs without decoding or allocating triangles.
             bounds = ReadBooleanPointListBounds(ctx, item.GetRef(0));
         }
+        else if (IsSweptDiskEntity(item))
+        {
+            // Miters can extend beyond a simple radius around the directrix. Reuse the
+            // charged source mesh for evaluation instead of building it just for bounds.
+            bounds = GetSweptDiskSource(ctx, item, "Mesh", cacheSource: true, out _)?.BoundingBox ?? IfcBoundingBox.Empty;
+        }
         else
         {
             // Probe each source at most once and retain only its bounds. Mesh a mirrored

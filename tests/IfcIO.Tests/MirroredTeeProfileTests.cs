@@ -310,6 +310,39 @@ public class MirroredTeeProfileTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_DisjointUnionDoesNotTessellateSweptDiskTwice(bool swap)
+    {
+        const int rings = 11000;
+        var body = new StepBody();
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,3.,0.5,0.5,0.25,$,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int direction = body.Direction(0, 0, 1);
+        int frame = body.Axis(new(-1, 0, 0), IfcVector3.UnitZ);
+        int tee = body.Add($"IFCEXTRUDEDAREASOLID(#{mirrored},#{frame},#{direction},3.)");
+        var points = new System.Text.StringBuilder();
+        for (int i = 0; i < rings; i++)
+        {
+            if (i != 0) points.Append(',');
+            points.Append(System.Globalization.CultureInfo.InvariantCulture, $"(40.,{i % 2}.,{2 * i}.)");
+        }
+        int coordinates = body.Add($"IFCCARTESIANPOINTLIST3D(({points}))");
+        int directrix = body.Add($"IFCINDEXEDPOLYCURVE(#{coordinates},$,.F.)");
+        int disk = body.Add($"IFCSWEPTDISKSOLID(#{directrix},0.25,0.125,$,$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? disk : tee)},#{(swap ? tee : disk)})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Equal(rings * 32 + 144, mesh.Vertices.Count);
+        Assert.Equal(rings * 64 + 284, mesh.TriangleCount);
+        Assert.Equal(40.25, mesh.BoundingBox.Max.X, 9);
+        Assert.Equal(9.75 + RootVolume, GeometryItemFile.SignedVolume(mesh, p => p.X < 10), 8);
+    }
+
+    [Theory]
     [InlineData(false, 9007199254740992d)]
     [InlineData(true, 9007199254740992d)]
     [InlineData(false, 1000000000000d)]

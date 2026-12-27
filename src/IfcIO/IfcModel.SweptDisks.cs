@@ -13,18 +13,8 @@ public sealed partial class IfcModel
     private static IfcMesh? ParseSweptDisk(GeometryReadContext ctx, StepEntity item, string meshName,
         GeometryPlacementPath placementPath, bool validateEnclosing = true)
     {
-        // Cache only the source mesh, even when the first mapped instance collapses.
-        // The full map result and its diagnostics still depend on each placement path.
-        bool mapped = placementPath.Enclosing is not null;
-        var mesh = mapped ? ctx.MappedSweptDiskSources.GetValueOrDefault(item.Id) : null;
-        bool reusedSource = mesh is not null;
-        if (mesh is null)
-        {
-            mesh = BuildSweptDiskSource(ctx, item, meshName);
-            if (mesh is null) return null;
-            ctx.ChargeVertices(mesh.Vertices.Count);
-            if (mapped) ctx.MappedSweptDiskSources.Add(item.Id, mesh);
-        }
+        var mesh = GetSweptDiskSource(ctx, item, meshName, cacheSource: placementPath.Enclosing is not null, out bool reusedSource);
+        if (mesh is null) return null;
 
         placementPath.MarkInstanceDependent();
         if (!SweepSurvivesPlacement(mesh, validateEnclosing ? placementPath : null))
@@ -34,6 +24,20 @@ public sealed partial class IfcModel
             placementPath.RejectPlacedOperand(item.Id, "swept-disk");
             return RejectGeometryItem(ctx, item, "the swept disk collapsed after placement (degenerate triangles or no finite volume)");
         }
+        return mesh;
+    }
+
+    private static IfcMesh? GetSweptDiskSource(GeometryReadContext ctx, StepEntity item, string meshName,
+        bool cacheSource, out bool reusedSource)
+    {
+        // Share only the source mesh between bounds probes and placed instances.
+        // Placement and its diagnostics still depend on each use.
+        reusedSource = ctx.SweptDiskSources.TryGetValue(item.Id, out var mesh);
+        if (reusedSource) return mesh;
+        mesh = BuildSweptDiskSource(ctx, item, meshName);
+        if (mesh is null) return null;
+        ctx.ChargeVertices(mesh.Vertices.Count);
+        if (cacheSource) ctx.SweptDiskSources.Add(item.Id, mesh);
         return mesh;
     }
 

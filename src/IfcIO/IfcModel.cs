@@ -790,7 +790,7 @@ public sealed partial class IfcModel
             foreach (var schedule in CostSchedules)
             foreach (var item in schedule.AllCostItems)
             {
-                if (!item.UnitRate.HasValue || item.UnitRateCurrency is not null) continue;
+                if (!item.UnitRate.HasValue || item.ExplicitRateCurrency is not null) continue;
                 if (!defaultRateCurrencies.TryAdd(item, schedule.Currency) &&
                     !string.Equals(defaultRateCurrencies[item], schedule.Currency, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"Shared IFC2X3 cost item '{item.Name}' has conflicting schedule currencies " +
@@ -1191,8 +1191,11 @@ public sealed partial class IfcModel
                 if (Schema == IfcSchema.Ifc4 && explicitDuration is not null && !Model.Sequence.IfcLagTime.IsValidDuration(explicitDuration))
                     throw new InvalidOperationException($"Task '{task.Name}' has an invalid ScheduleDuration. Expected an IFC duration, such as PT2H or P1M.");
                 bool keepIfc2x3Timing = Schema == IfcSchema.Ifc2x3 && task.Ifc2x3ImportedTiming == task.CurrentTiming;
+                // Do not turn inferred dates into a stored duration that could override an imported IFC4 flag on reopen
+                bool keepIfc4Flag = Schema == IfcSchema.Ifc4 && task.ImportedIsMilestone is not null;
                 TimeSpan? fixedDuration = explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
                     : keepIfc2x3Timing && task.Time?.Ifc2x3DurationNotImported == true ? null
+                    : keepIfc4Flag ? (task.Time?.Duration == task.Time?.Ifc4InferredDuration ? null : task.Time?.Duration)
                     : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
                 if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && fixedDuration is null)
                     saveWarnings.Add($"The duration '{explicitDuration}' of task '{task.Name}' is omitted because IFC2X3 requires a fixed number of seconds.");
@@ -1363,7 +1366,7 @@ public sealed partial class IfcModel
             foreach (var schedule in CostSchedules)
                 foreach (var item in schedule.AllCostItems)
                 {
-                    if (!item.UnitRate.HasValue || item.UnitRateCurrency is not null) continue;
+                    if (!item.UnitRate.HasValue || item.ExplicitRateCurrency is not null) continue;
                     if (!implicitRateCurrencies.TryAdd(item, schedule.Currency) &&
                         !implicitRateCurrencies[item].Equals(schedule.Currency, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"Cost item '{item.Name}' is shared by schedules with different currencies. Set its UnitRateCurrency before saving IFC4.");
@@ -1420,7 +1423,7 @@ public sealed partial class IfcModel
                 // An item built with sub-items totals them, written as a roll-up of every category; one read from IFC4
                 // keeps its own values and its roll-up, if it has one
                 bool aggregate = ifc4 && item.SubCostItems.Count > 0 && !item.Ifc4BillsOwnValues;
-                string rateCurrency = item.UnitRateCurrency ?? cs.Currency;
+                string rateCurrency = item.ExplicitRateCurrency ?? cs.Currency;
                 bool rateTimesQuantity = !aggregate && item.CostValues.Count == 0 && item.UnitRate.HasValue && item.Quantity.HasValue &&
                     item.UnitRateBilled;
                 double? directRollupQuantity = ifc4 ? item.DirectRollupQuantity : null;
@@ -1477,6 +1480,9 @@ public sealed partial class IfcModel
                         }
                         // These model values are already extended; a listed summary quantity extends them on readback.
                         double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
+                        if (item.Ifc4SourceQuantities is not null && directRollupQuantity.HasValue &&
+                            (!double.IsFinite(amount) || amount == 0 && cv.Amount != 0))
+                            throw new InvalidOperationException($"Cost item '{item.Name}' has a local amount that cannot be written per original summary quantity.");
                         if (!ifc4 && cv.Ifc2x3BilledBasis is { } source && cv.Amount == source.Extended && cv.UnitBasis == source.Label &&
                             pricedAsRead &&
                             (source.PhysicalMeasure is null || physicalContextUnit.HasValue && item.Quantity.HasValue))
@@ -1518,8 +1524,18 @@ public sealed partial class IfcModel
 
                 // Quantities (IFCQUANTITY*)
                 var qtyValIds = new List<int>();
-                int? definedQuantityId = null;
-                if (item.Quantity.HasValue)
+                List<int>? definedQuantityIds = null;
+                // IFC4 multiplies listed values by listed quantities. List them to extend a rate or roll-up, or
+                // when there is no price; otherwise attach them as informational quantities.
+                bool unpriced = ifc4 && !aggregate && item.Ifc4Rollups.Count == 0 && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
+                bool listQuantities = !ifc4 || rateTimesQuantity || unpriced || directRollupQuantity.HasValue;
+                if (ifc4 && item.Ifc4SourceQuantities is { } sourceQuantities && item.UnitBasis is null && item.Quantity.HasValue)
+                {
+                    if (item.Quantity != sourceQuantities.RawTotal)
+                        throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
+                    WriteSourceCostQuantities(w, sourceQuantities, listQuantities ? qtyValIds : (definedQuantityIds = []), listQuantities);
+                }
+                else if (item.Quantity.HasValue)
                 {
                     if (ifc4 && item.Ifc4UnsupportedQuantityUnits)
                         throw new InvalidOperationException($"Cost item '{item.Name}' has quantity units that cannot be written to IFC4.");
@@ -1572,11 +1588,8 @@ public sealed partial class IfcModel
                     string quantity = StepWriter.RealRoundTrip(directRollupQuantity ?? item.Quantity.Value);
                     string? description = ifc4 ? item.Ifc4QuantityDescription ?? (item.Ifc4BillsOwnValues ? null : item.UnitBasis) : item.Ifc2x3QuantityDescription;
                     int qId = w.Add(qtyType, $"{StepWriter.Str("Quantity")},{StepWriter.Str(description)},{unit},{quantity}{formula}");
-                    // IFC4 multiplies listed values by listed quantities, so an item lists its quantities with a rate
-                    // alone, or with no value at all, as an unpriced bill gives them
-                    bool unpriced = ifc4 && !aggregate && item.Ifc4Rollups.Count == 0 && item.CostValues.Count == 0 && !item.UnitRate.HasValue;
-                    if (!ifc4 || rateTimesQuantity || unpriced || directRollupQuantity.HasValue) qtyValIds.Add(qId);
-                    else definedQuantityId = qId;
+                    if (listQuantities) qtyValIds.Add(qId);
+                    else definedQuantityIds = [qId];
                 }
 
                 string costValuesArg = appliedValIds.Count > 0 ? StepWriter.List(appliedValIds.Select(StepWriter.Ref)) : "$";
@@ -1589,10 +1602,10 @@ public sealed partial class IfcModel
 
                 itemEntityMap[item] = ciId;
 
-                if (definedQuantityId is int definedQuantity)
+                if (definedQuantityIds is not null)
                 {
                     int qtoId = w.Add("IFCELEMENTQUANTITY",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Quantity',$,$,({StepWriter.Ref(definedQuantity)})");
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Quantity',$,$,{StepWriter.List(definedQuantityIds.Select(StepWriter.Ref))}");
                     w.Add("IFCRELDEFINESBYPROPERTIES",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(ciId)}),{StepWriter.Ref(qtoId)}");
                 }

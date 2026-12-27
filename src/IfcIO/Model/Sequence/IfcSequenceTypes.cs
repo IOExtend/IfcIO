@@ -70,6 +70,7 @@ public sealed class IfcTaskTime
     internal string? Ifc4DurationType { get; set; }
     internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
     internal bool Ifc2x3DurationNotImported { get; set; }
+    internal TimeSpan? Ifc4InferredDuration { get; set; }
     public DateTime? EarlyStartDate { get; set; }
     public DateTime? EarlyFinishDate { get; set; }
     public DateTime? LateStartDate { get; set; }

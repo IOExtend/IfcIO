@@ -937,6 +937,9 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Contains("EUR", error.Message, StringComparison.Ordinal);
         Assert.Contains("GBP", error.Message, StringComparison.Ordinal);
         Assert.Equal(0, output.Length);
+        // A blank currency is the schedule's, as an unset one is
+        item.UnitRateCurrency = " ";
+        Assert.Throws<InvalidOperationException>(() => model.Save(output));
 
         item.UnitRateCurrency = "CHF";
         var reopened = Open(model.ToStepString());

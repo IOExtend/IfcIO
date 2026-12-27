@@ -1043,6 +1043,28 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal(flag, Assert.Single(Step(model.ToStepString()).OfType("IFCTASK")).GetRaw(9));
     }
 
+    [Theory]
+    [InlineData(".F.", "2026-04-02T08:00:00")]
+    [InlineData(".T.", "2026-04-02T08:00:00")]
+    [InlineData(".F.", "2026-04-03T08:00:00")]
+    public void SaveOpenSave_KeepsTheMilestoneFlagWithoutAStoredDuration(string flag, string finish)
+    {
+        var model = Open(File($"""
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Works',$,$,$,'2026-04-01T07:00:00',$,$,$,$,'2026-04-02T08:00:00',$,.PLANNED.);
+            #11=IFCTASK('0000000000000000000011',$,'Gate',$,$,'A',$,$,$,{flag},$,#13,.CONSTRUCTION.);
+            #12=IFCRELASSIGNSTOCONTROL('0000000000000000000012',$,$,$,(#11),$,#10);
+            #13=IFCTASKTIME($,$,$,.ELAPSEDTIME.,$,'2026-04-02T08:00:00','{finish}',$,$,$,$,$,$,$,$,$,$,$,$,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            string text = model.ToStepString();
+            var step = Step(text);
+            Assert.Equal(flag, Assert.Single(step.OfType("IFCTASK")).GetRaw(9));
+            Assert.Null(Assert.Single(step.OfType("IFCTASKTIME")).GetString(4));
+            model = Open(text);
+        }
+    }
+
     // Earlier IfcIO exports gave a schedule's currency in ObjectType and amounts without a unit when the project named
     // no monetary unit; those amounts are in the schedule's currency
     [Theory]
@@ -1148,6 +1170,33 @@ public class Ifc4ScheduleAndCostWriterTests
             Assert.Equal(condition, Assert.Single(Step(saved).OfType("IFCCOSTVALUE")).GetString(7));
             model = Open(saved);
         }
+    }
+
+    [Theory]
+    [InlineData("'2026-02-01'", "$", "$", true)]
+    [InlineData("$", "'2026-03-01'", "$", true)]
+    [InlineData("$", "$", "'Owner must elect it'", true)]
+    [InlineData("$", "$", "$", false)]
+    public void Save_DoesNotFlattenQualifiedCostComponents(string start, string end, string condition, bool qualified)
+    {
+        var model = Open(File($"""
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Estimate',$,$,$,$,(#23,#27),$);
+            #23=IFCCOSTVALUE('Expression',$,$,$,$,$,$,$,.ADD.,(#24,#25));
+            #24=IFCCOSTVALUE('Base',$,IFCMONETARYMEASURE(100.),$,$,$,$,$,$,$);
+            #25=IFCCOSTVALUE('Subtotal',$,$,$,$,$,$,$,.ADD.,(#26,#28));
+            #26=IFCCOSTVALUE('Option',$,IFCMONETARYMEASURE(20.),$,{start},{end},$,{condition},$,$);
+            #27=IFCCOSTVALUE('Other fee',$,IFCMONETARYMEASURE(5.),$,$,$,$,$,$,$);
+            #28=IFCCOSTVALUE('Allowance',$,IFCMONETARYMEASURE(1.),$,$,$,$,$,$,$);
+            """));
+        if (qualified)
+            Assert.Contains("component #26", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(model.CostImportWarnings);
+        double expected = qualified ? 5 : 126;
+        Assert.Equal(expected, Assert.Single(model.CostSchedules).GetTotalCost());
+        string saved = model.ToStepString();
+        Assert.Equal(qualified ? 1 : 2, Step(saved).OfType("IFCCOSTVALUE").Count());
+        Assert.Equal(expected, Assert.Single(Open(saved).CostSchedules).GetTotalCost());
     }
 
     [Fact]
@@ -1291,6 +1340,97 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-323", "1.E-323", false, 100.0)]
+    [InlineData(".MILLI.", "$", "1.5E-323", "1.E-323", false, 0.15)]
+    [InlineData(".MILLI.", "$", "1.E-323", "1.E-323", true, 100.1)]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-323", "1.E-323", true, 100100.0)]
+    [InlineData(".MILLI.", ".MILLI.", "1.E-320", "1.E-320", false, 100.0)]
+    [InlineData("$", "$", "1.E-323", "1.E-323", false, 100.0)]
+    [InlineData("$", "$", "1.E-326", "1.E-326", false, 100.0)]
+    public void SaveOpenSave_ExtendsAndKeepsTinyCostQuantities(
+        string prefix, string basisPrefix, string quantity, string basis, bool mixedUnits, double expected)
+    {
+        string extra = mixedUnits ? "#26=IFCQUANTITYLENGTH('Other length',$,#6,1.E-323,$);" : "";
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,{prefix},.METRE.);
+            #4=IFCMONETARYUNIT('USD');
+            #5=IFCSIUNIT(*,.LENGTHUNIT.,{basisPrefix},.METRE.);
+            #6=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,(#23),(#25{(mixedUnits ? ",#26" : "")}));
+            #23=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({basis}),#5);
+            #25=IFCQUANTITYLENGTH('Length',$,$,{quantity},$);
+            {extra}
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.InRange(item.TotalCost, expected * (1 - 1e-14), expected * (1 + 1e-14));
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantities = step.OfType("IFCQUANTITYLENGTH").ToArray();
+            Assert.Equal(mixedUnits ? 2 : 1, quantities.Length);
+            var retained = Assert.Single(quantities, q => q.GetString(0) == "Length");
+            Assert.Equal(quantity, retained.GetRaw(3));
+            Assert.Equal(prefix == "$" ? null : prefix, step.Find(retained.GetRef(2))?.GetRaw(2));
+            model = Open(text);
+        }
+    }
+
+    [Theory]
+    [InlineData("$", 0.0)]
+    [InlineData("(#23)", 100.0)]
+    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-308),#3);
+            #6=IFCCONVERSIONBASEDUNIT(#4,.LENGTHUNIT.,'Tiny unit',#5);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,{values},(#25));
+            #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#24,$,$,$,$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-20),#6);
+            #25=IFCQUANTITYLENGTH('Length',$,#6,1.E-20,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Assert.Equal(expected, Assert.Single(model.CostSchedules).GetTotalCost());
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantity = Assert.Single(step.OfType("IFCQUANTITYLENGTH"));
+            Assert.Equal("1.E-20", quantity.GetRaw(3));
+            var unit = step.Find(quantity.GetRef(2))!;
+            Assert.Equal(("IFCCONVERSIONBASEDUNIT", "Tiny unit"), (unit.Type, unit.GetString(2)));
+            var factor = step.Find(unit.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(1.E-308)", factor.GetRaw(0));
+            Assert.Equal(".METRE.", step.Find(factor.GetRef(1))?.GetRaw(3));
+            model = Open(text);
+        }
+    }
+
+    [Fact]
+    public void Save_RefusesAnUnrepresentableLocalPriceOnATinyRollupQuantity()
+    {
+        var model = Open(File("""
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23,#24),(#27));
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+            #24=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#26,$,$,$,$,$,$);
+            #25=IFCCOSTITEM('0000000000000000000025',$,'Child',$,$,$,$,$,$);
+            #26=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-323),#3);
+            #27=IFCQUANTITYLENGTH('Length',$,#3,1.E-323,$);
+            #28=IFCRELNESTS('0000000000000000000028',$,$,$,#21,(#25));
+            """));
+        Assert.Equal(100, Assert.Single(model.CostSchedules).GetTotalCost());
+        Assert.Contains("per original summary quantity", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("IFCMASSMEASURE(2.)", "*,.MASSUNIT.,.KILO.,.GRAM.", "kg")]
     [InlineData("IFCTIMEMEASURE(3600.)", "*,.TIMEUNIT.,$,.SECOND.", "s")]
     public void SaveAndOpen_KeepABasisOfMassOrTime(string measure, string unit, string label)
@@ -1361,6 +1501,36 @@ public class Ifc4ScheduleAndCostWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("$", 0.0)]
+    [InlineData("(#23)", 35.0)]
+    public void SaveOpenSave_CombinesEquivalentContextUnitDeclarations(string values, double total)
+    {
+        var model = Open(File($"""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.LENGTHUNIT.,'Catalog unit');
+            #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #5=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'Catalog unit');
+            #6=IFCDIMENSIONALEXPONENTS(+1,0,0,0,0,0,0);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Line',$,$,$,$,{values},(#25,#26));
+            #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(10.),#24,$,$,$,$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#5);
+            #25=IFCQUANTITYLENGTH('First length',$,#3,5.,$);
+            #26=IFCQUANTITYLENGTH('Second length',$,#5,2.,$);
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal((7.0, "Catalog unit", total), (item.Quantity!.Value, item.UnitBasis, item.TotalCost));
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var quantity = Assert.Single(step.OfType("IFCQUANTITYLENGTH"));
+            Assert.Equal(7, quantity.GetReal(3));
+            Assert.Equal("Catalog unit", step.Find(quantity.GetRef(2))?.GetString(2));
+            model = Open(text);
+        }
+    }
+
     [Fact]
     public void Save_ReportsAnUnrepresentableCombinationOfQuantityUnits()
     {
@@ -1397,14 +1567,16 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("USD", "EUR")]
-    [InlineData("EUR", "USD")]
-    [InlineData("USD", "usd")]
-    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second)
+    [InlineData("USD", "EUR", null)]
+    [InlineData("EUR", "USD", "")]
+    [InlineData("USD", "EUR", " \t")]
+    [InlineData("USD", "usd", "")]
+    public void Save_RequiresAnExplicitRateCurrencyOnlyForConflictingSchedules(string first, string second, string? rateCurrency)
     {
         var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
         var summary = model.AddCostSchedule("Estimate", first).AddCostItem("Summary");
         var item = summary.AddSubItem("Shared", unitRate: 25, quantity: 4);
+        item.UnitRateCurrency = rateCurrency;
         model.AddCostSchedule("Tender", second).RootCostItems.Add(item);
 
         if (!first.Equals(second, StringComparison.OrdinalIgnoreCase))
@@ -1417,6 +1589,25 @@ public class Ifc4ScheduleAndCostWriterTests
         var root = Assert.Single(reopened.CostSchedules[0].RootCostItems);
         Assert.Same(Assert.Single(root.SubCostItems), Assert.Single(reopened.CostSchedules[1].RootCostItems));
         foreach (var schedule in reopened.CostSchedules)
-            Assert.Equal((100.0, item.UnitRateCurrency ?? first), (schedule.GetTotalCost(out var currency), currency));
+            Assert.Equal((100.0, first.Equals(second, StringComparison.OrdinalIgnoreCase) ? first : "GBP"),
+                (schedule.GetTotalCost(out var currency), currency));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t")]
+    [InlineData("GBP")]
+    public void SaveOpenSave_DefaultsBlankRatesToTheirScheduleCurrency(string? rateCurrency)
+    {
+        var model = IfcModel.Create("Costs", IfcSchema.Ifc4);
+        model.AddCostSchedule("Project currency", "USD");
+        model.AddCostSchedule("Estimate", "EUR").AddCostItem("Line", unitRate: 25, quantity: 4).UnitRateCurrency = rateCurrency;
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            var schedule = Assert.Single(model.CostSchedules, s => s.Name == "Estimate");
+            Assert.Equal((100.0, rateCurrency == "GBP" ? "GBP" : "EUR"), (schedule.GetTotalCost(out var currency), currency));
+            model = Open(model.ToStepString());
+        }
     }
 }

@@ -105,8 +105,10 @@ public sealed class IfcCostItem
     // the model, and for one read from IFC4 when the rate was billed there or set since
     internal bool UnitRateBilled => !Ifc4BillsOwnValues || Ifc4RateBilled || !Ifc4RateInformational;
 
-    /// <summary>Explicit currency of the unit rate, or null to use the owning schedule's currency.</summary>
+    /// <summary>Explicit currency of the unit rate. Null, empty, or whitespace uses the owning schedule's currency.</summary>
     public string? UnitRateCurrency { get; set; }
+
+    internal string? ExplicitRateCurrency => string.IsNullOrWhiteSpace(UnitRateCurrency) ? null : UnitRateCurrency;
 
     /// <summary>Total quantified volume, area, length, or count.</summary>
     public double? Quantity { get; set; }
@@ -121,6 +123,7 @@ public sealed class IfcCostItem
     internal List<(string? Name, string? Description, string Category, string? ApplicableDate, string? FixedUntilDate, string? Condition)> Ifc4Rollups { get; } = [];
     internal string? Ifc4QuantityDescription { get; set; }
     internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
+    internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
@@ -208,7 +211,7 @@ public sealed class IfcCostItem
         }
         else if (category is "*" or "UnitRate" && UnitRate is double rate && Quantity is double quantity && UnitRateBilled)
         {
-            Add(rate * quantity, UnitRateCurrency ?? defaultCurrency);
+            Add(rate * quantity, ExplicitRateCurrency ?? defaultCurrency);
         }
 
         double multiplier = DirectRollupQuantity ?? 1.0;

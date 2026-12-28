@@ -41,8 +41,8 @@ explicitly clear the map conversion on every input first.
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 

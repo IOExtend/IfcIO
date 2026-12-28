@@ -887,6 +887,9 @@ public sealed partial class IfcModel
 
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         var spatialGuids = SpatialContextGuids(productGuids, originalTypeGuids, saveWarnings);
+        // A terrain whose GlobalId no spatial object took keeps it, so no type may repeat it
+        if (SiteGlobalId is not null && Storeys.Any(storey => storey.Elements.Any(IsSiteTerrain)))
+            productGuids.Add(SiteGlobalId);
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
@@ -999,12 +1002,24 @@ public sealed partial class IfcModel
 
         string ProductGuid(IfcElement element, string domain)
         {
-            if (element.GlobalId is { } assigned) return assigned;
-            string generated = IfcGuid.FromElementId(element.Id, domain);
-            if (duplicatedProductIds.Contains((element.Id, domain)) || productGuids.Contains(generated))
-                generated = IfcGuid.FromKey(domain + ":" + element.DuplicateIdentity);
+            string generated;
+            if (element.GlobalId is { } assigned)
+            {
+                // A spatial object that keeps the terrain's GlobalId leaves it one derived from that
+                if (!IsSiteTerrain(element) || (assigned != spatialGuids.Site && assigned != spatialGuids.Project))
+                    return assigned;
+                generated = IfcGuid.FromKey("site-terrain:" + assigned);
+            }
+            else
+            {
+                generated = IfcGuid.FromElementId(element.Id, domain);
+                if (duplicatedProductIds.Contains((element.Id, domain)) || productGuids.Contains(generated))
+                    generated = IfcGuid.FromKey(domain + ":" + element.DuplicateIdentity);
+            }
             while (!productGuids.Add(generated))
                 generated = IfcGuid.FromElementId(element.Id, domain + ":" + (nextCollision++).ToString(CultureInfo.InvariantCulture));
+            if (element.GlobalId is not null)
+                saveWarnings.Add($"IfcSite geometry: written as a separate object with GlobalId '{generated}' because another object keeps '{element.GlobalId}'.");
             return generated;
         }
 
@@ -2779,7 +2794,8 @@ public sealed partial class IfcModel
             Reserve(storey.GlobalId);
             foreach (var element in storey.Elements)
             {
-                Product(element, "IfcIO");
+                // The kept site's terrain gets its GlobalId reserved only after the site has taken it or not
+                if (!IsSiteTerrain(element)) Product(element, "IfcIO");
                 foreach (var port in element.Ports) Reserve(port.GlobalId);
                 foreach (var opening in element.Openings)
                 {

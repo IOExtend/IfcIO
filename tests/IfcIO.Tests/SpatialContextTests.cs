@@ -329,6 +329,61 @@ public class SpatialContextTests
         Assert.Equal(BuildingGuid, model.BuildingGlobalId);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveExtractAndMerge_KeepTheSiteGlobalIdOnASiteWithABody(IfcSchema schema)
+    {
+        string step = Described(schema).ToStepString();
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var arguments = site.Arguments.ToArray();
+        arguments[6] = Assert.Single(file.OfType("IFCWALL")).Arguments[6];
+        var source = Open(ReplaceEntity(step, site, string.Join(',', arguments)));
+        Assert.Equal(SiteGuid, Assert.Single(source.AllElements, element => element.IfcType == "IFCSITE").GlobalId);
+
+        var terrainIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = copy.ToStepString();
+            Assert.Contains(copy.SaveWarnings, warning => warning.Contains(SiteGuid, StringComparison.Ordinal));
+            var written = Read(saved);
+            Assert.Equal("IFCSITE", Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+            terrainIds.Add(Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")).GetString(0)!);
+            AssertUniqueRootIds(written);
+
+            var reopened = Open(saved);
+            Assert.Equal(SiteGuid, reopened.SiteGlobalId);
+            var terrain = Assert.Single(reopened.AllElements, element => element.IfcType == "IFCBUILDINGELEMENTPROXY");
+            Assert.Equal(8, terrain.Mesh!.Vertices.Count);
+            var again = Read(reopened.ToStepString());
+            Assert.Equal(terrain.GlobalId, Assert.Single(again.OfType("IFCBUILDINGELEMENTPROXY")).GetString(0));
+            Assert.Equal(SiteGuid, Assert.Single(again.OfType("IFCSITE")).GetString(0));
+        }
+
+        // A reference to the terrain holds between a save, an extract and a merge
+        Assert.Single(terrainIds);
+    }
+
+    [Theory]
+    [InlineData("type")]
+    [InlineData("project")]
+    public void Save_GivesASiteWithABodyNoRepeatedGlobalId(string holder)
+    {
+        var model = Described(IfcSchema.Ifc4);
+        var wall = Assert.Single(model.AllElements);
+        var terrain = model.AddExtrudedRectangle("Terrain", 1000, 1000, 100, ifcType: "IFCSITE");
+        terrain.GlobalId = SiteGuid;
+        if (holder == "project") model.ProjectGlobalId = SiteGuid;
+        else wall.TypeProduct = new IfcTypeProduct { Name = "Wall type", IfcType = "IFCWALLTYPE", GlobalId = SiteGuid };
+
+        var written = Read(model.ToStepString());
+
+        AssertUniqueRootIds(written);
+        Assert.Equal(holder == "project" ? "IFCPROJECT" : "IFCBUILDINGELEMENTPROXY",
+            Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+    }
+
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)
     {
         if (id is null) return default;
@@ -686,7 +741,7 @@ public class SpatialContextTests
         // These fixtures contain only these root classes (and their relationships).
         var ids = file.Entities.Values.Where(entity => entity.Type.StartsWith("IFCREL", StringComparison.Ordinal) ||
             entity.Type is "IFCPROJECT" or "IFCSITE" or "IFCBUILDING" or "IFCBUILDINGSTOREY" or "IFCWALL" or "IFCWALLTYPE"
-                or "IFCPROPERTYSET" or "IFCELEMENTQUANTITY")
+                or "IFCBUILDINGELEMENTPROXY" or "IFCPROPERTYSET" or "IFCELEMENTQUANTITY")
             .Select(entity => entity.GetString(0)).ToArray();
         Assert.All(ids, guid => Assert.NotNull(IfcGuid.Parse(guid!)));
         Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());

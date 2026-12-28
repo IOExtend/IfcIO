@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Model;
 using IfcIO.Schema;
 
 namespace IfcIO;
@@ -84,6 +85,11 @@ public sealed partial class IfcModel
     internal bool ModelTrueNorthUnavailable { get; set; }
     internal bool HasModelMapConversion { get; set; }
     internal bool BuildingDatumAtZero { get; set; } = true;
+
+    // The terrain read from an IfcSite with a body has the site's GlobalId until one of the two is changed.
+    private bool IsSiteTerrain(IfcElement element) =>
+        element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null &&
+        string.Equals(element.IfcType, "IFCSITE", StringComparison.OrdinalIgnoreCase);
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.

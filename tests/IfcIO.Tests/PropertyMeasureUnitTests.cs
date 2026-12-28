@@ -287,6 +287,27 @@ public class PropertyMeasureUnitTests
             : null);
     }
 
+    // Integer and NUMBER spellings have to be held by a double too, and a conversion scale cannot be zero
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_ChecksTheMagnitudeOfIntegerAndNumberConversionFactors(IfcSchema schema)
+    {
+        const string nominal = "IFCMASSMEASURE(3.)";
+        string huge = "1" + new string('0', 309);
+        foreach (string invalid in new[] { $"IFCNUMERICMEASURE({huge})", $"IFCINTEGER({huge})", "IFCRATIOMEASURE(0.)", "IFCNUMERICMEASURE(0)", "IFCINTEGER(0)" })
+        {
+            var model = Opened(schema, nominal, "#9013", records: MassUnits.Replace("IFCMASSMEASURE(0.45359237)", invalid, StringComparison.Ordinal));
+            AssertKeeps(model, "IFCTEXT('3.')", null);
+        }
+        foreach (string valid in new[] { "IFCNUMERICMEASURE(10)", "IFCINTEGER(10)" })
+        {
+            var model = Opened(schema, nominal, "#9013", records: MassUnits.Replace("IFCMASSMEASURE(0.45359237)", valid, StringComparison.Ordinal));
+            AssertKeeps(model, nominal,
+                $"IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT({valid},IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))");
+        }
+    }
+
     [Theory]
     [InlineData("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.SECOND.)")]
     [InlineData("IFCSIUNIT(*,.MASSUNIT.,.NOTAPREFIX.,.GRAM.)")]

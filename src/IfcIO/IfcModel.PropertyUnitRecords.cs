@@ -350,8 +350,10 @@ public sealed partial class IfcModel
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
             };
-            // A factor that a double rounds to zero or infinity would give another unit
-            return valid && (IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _)) ? new($"{type}({literal})") : null;
+            // A factor that a double rounds to zero or infinity would give another unit, and a conversion scale must be positive
+            return valid && double.TryParse(literal, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double factor) && double.IsFinite(factor) && factor > 0
+                ? new($"{type}({literal})") : null;
         }
     }
 

@@ -394,14 +394,15 @@ public static class IfcIdsValidator
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
             // them equals it in SI units
-            foreach (var (value, type, literal, typeMatches) in FacetValues(found, dataType))
+            foreach (var (value, type, literal, typeMatches, asText) in FacetValues(found, dataType))
             {
                 if (string.IsNullOrWhiteSpace(value.Value) || (type.Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
                     && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
                 populated = true;
                 if (!typeMatches) continue;
                 if (string.IsNullOrEmpty(expectedVal)) return true;
-                if (IdsSiValues.Text(value, literal, out bool converted) is not { } actual)
+                bool converted = false;
+                if ((asText ? value.Value : IdsSiValues.Text(value, literal, out converted)) is not { } actual)
                 {
                     unconvertible = true;
                     continue;
@@ -414,46 +415,57 @@ public static class IfcIdsValidator
         return false;
     }
 
-    // The values that a property facet compares, as IfcTester takes them: the nominal value, the enumerated or list
-    // values, or the bounds and set point, when the first of them has the facet's data type or the facet gives none;
-    // of a table, the columns whose first value has the facet's data type, so a table needs one. A complex property
-    // has none, as IDS 1.0 does not cover it
-    private static IEnumerable<(IfcValue Value, string Type, string? Literal, bool TypeMatches)> FacetValues(IfcProperty property, string? dataType)
+    // Each structured slot has one effective type. A table needs a data type to select its columns, but both
+    // columns still count when checking whether the property has any populated value.
+    private static IEnumerable<(IfcValue Value, string Type, string? Literal, bool TypeMatches, bool AsText)> FacetValues(
+        IfcProperty property, string? dataType)
     {
-        bool allowEdit = property is not IfcPropertySingleValue;
-        (IfcValue Value, string Type, string? Literal) Read(IfcValue value)
+        bool MatchesType(string type) => dataType is null ? property is not IfcPropertyTableValue
+            : type.Equals(dataType, StringComparison.OrdinalIgnoreCase);
+
+        if (property is IfcPropertySingleValue single)
         {
-            if (value.ImportedNominalType is { } type)
-            {
-                string? literal = IfcModel.ImportedLiteral(value, type, allowEdit);
-                if (literal is not null || value.Value == value.ImportedValue) return (value, type, literal);
-                return (value, "IFCTEXT", null);
-            }
-            return (value, value.Type, null);
+            var value = single.Nominal;
+            string? literal = value.ImportedNominalType is { } imported ? IfcModel.ImportedLiteral(value, imported, allowEdit: false) : null;
+            string type = value.ImportedNominalType is null ? value.Type
+                : literal is not null || value.Value == value.ImportedValue ? value.ImportedNominalType : "IFCTEXT";
+            yield return (value, type, literal, MatchesType(type), false);
+            yield break;
         }
 
+        int rows = property is IfcPropertyTableValue t ? Math.Min(t.DefiningValues.Count, t.DefinedValues.Count) : 0;
         IEnumerable<List<IfcValue>> slots = property switch
         {
-            IfcPropertySingleValue single => [[single.Nominal]],
             IfcPropertyEnumeratedValue enumerated => [enumerated.Values],
             IfcPropertyListValue list => [list.Values],
             IfcPropertyBoundedValue bounded => [new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList()],
             IfcPropertyTableValue table => [table.DefiningValues, table.DefinedValues],
             _ => [],
         };
+        bool hasUnit = property is not IfcPropertyEnumeratedValue { Enumeration: null };
         foreach (var slot in slots)
         {
-            if (slot.Count == 0) continue;
-            var first = Read(slot[0]);
-            bool slotMatches = dataType is null ? property is not IfcPropertyTableValue
-                : first.Type.Equals(dataType, StringComparison.OrdinalIgnoreCase);
-            yield return (first.Value, first.Type, first.Literal, slotMatches);
-            for (int i = 1; i < slot.Count; i++)
+            int count = property is IfcPropertyTableValue ? rows : slot.Count;
+            if (count == 0) continue;
+            var shape = new IfcModel.PropertyValueSlot();
+            var literals = new List<string?>(count);
+            for (int i = 0; i < count; i++)
             {
-                var candidate = Read(slot[i]);
-                yield return (candidate.Value, candidate.Type, candidate.Literal,
-                    slotMatches && (dataType is null || candidate.Type.Equals(dataType, StringComparison.OrdinalIgnoreCase)));
+                var value = slot[i];
+                string? imported = value.ImportedNominalType;
+                string? literal = imported is null ? null : IfcModel.ImportedLiteral(value, imported, allowEdit: true);
+                // Keep the declared type of an unedited value with an unavailable unit, so the comparison reports
+                // that it cannot be converted rather than silently treating it as an untyped mismatch.
+                bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
+                string type = keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value));
+                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null, hasUnit)) break;
+                literals.Add(literal);
             }
+            bool asText = literals.Count != count;
+            string slotType = asText ? "IFCTEXT" : shape.Type!;
+            bool typeMatches = MatchesType(slotType);
+            for (int i = 0; i < count; i++)
+                yield return (slot[i], slotType, asText ? null : literals[i], typeMatches, asText);
         }
     }
 

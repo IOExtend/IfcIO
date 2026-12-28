@@ -82,7 +82,7 @@ public sealed partial class IfcModel
             : ReadImportedPropertyLiteral(real + ")", nominalType, value.Value, value.ImportedSchema, Iso8859Revision.Current);
     }
 
-    private static string WriteValueByType(IfcValue value)
+    internal static string WriteValueByType(IfcValue value)
     {
         // Do not reinterpret a rejected imported value without the validation and unit checks above.
         if (value.ImportedNominalType is null)
@@ -99,7 +99,7 @@ public sealed partial class IfcModel
         return $"IFCTEXT({StepWriter.Str(value.Value)})";
     }
 
-    private static string LiteralType(string literal) => literal[..literal.IndexOf('(')];
+    internal static string LiteralType(string literal) => literal[..literal.IndexOf('(')];
 
     // Compare the value of the written literal rather than its STEP spelling. The wrapper is part of the key;
     // quoted strings (already escaped canonically), logical values and binaries are not decimal numbers.
@@ -215,23 +215,36 @@ public sealed partial class IfcModel
         return firstIndices;
     }
 
-    // Imported values keep their type when all of them have compatible literals and share one unit, which an attribute
-    // without a Unit of its own cannot carry. Otherwise use authored types, falling back to text for mixed slots.
+    // A mixed slot is written entirely as text. IDS uses the same compatibility check with source-unit literals,
+    // because auditing should not depend on rounding into the output project's units.
+    internal struct PropertyValueSlot
+    {
+        internal string? Type { get; private set; }
+        internal ImportedPropertyUnit? Unit { get; private set; }
+
+        internal bool TryAdd(string type, ImportedPropertyUnit? unit, bool hasUnitAttribute)
+        {
+            if (!hasUnitAttribute && unit is not null) return false;
+            if (Type is not null) return type == Type && ReferenceEquals(unit, Unit);
+            Type = type;
+            Unit = unit;
+            return true;
+        }
+    }
+
     private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values, bool hasUnitAttribute,
         HashSet<string> projectOtherUnitTypes, bool allowEdit = true, ImportedPropertyUnit? emptyUnit = null)
     {
         var literals = new List<string>(values.Count);
-        ImportedPropertyUnit? unit = values.Count == 0 ? emptyUnit : null;
+        var slot = new PropertyValueSlot();
         foreach (var value in values)
         {
             string? kept = WriteImportedValue(value, projectOtherUnitTypes, allowEdit);
-            var valueUnit = kept is not null ? value.ImportedUnit : null;
-            if (literals.Count == 0) unit = valueUnit;
-            if (!ReferenceEquals(valueUnit, unit) || (!hasUnitAttribute && valueUnit is not null)) break;
             string literal = kept ?? WriteValueByType(value);
-            if (literals.Count != 0 && LiteralType(literal) != LiteralType(literals[0])) break;
+            if (!slot.TryAdd(LiteralType(literal), kept is null ? null : value.ImportedUnit, hasUnitAttribute)) break;
             literals.Add(literal);
         }
+        var unit = values.Count == 0 ? emptyUnit : slot.Unit;
         return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit))
             : (values.Select(v => $"IFCTEXT({StepWriter.Str(v.Value)})").ToList(), "$");
     }

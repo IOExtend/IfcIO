@@ -461,6 +461,44 @@ public class IdsPropertyKindTests
         }
     }
 
+    [Theory]
+    [InlineData("6000", true)]
+    [InlineData("not a length", false)]
+    public void EditingLaterListValue_DeterminesTheTypeOfTheWholeSlot(string edit, bool staysTyped)
+    {
+        var model = Wall("#9101=IFCPROPERTYLISTVALUE('Value',$,(IFCLENGTHMEASURE(2500.),IFCLENGTHMEASURE(5000.)),#9001);\n", 9101);
+        var property = Assert.IsType<IfcPropertyListValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        string first = property.Values[0].Value;
+        property.Values[1].Value = edit;
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            // The writer can change the nominal from 2500 mm to 2.5 m, but only when it keeps the slot's type.
+            Assert.Equal(staysTyped, Passes(candidate, "Value", "2.5", "IFCLENGTHMEASURE"));
+            Assert.Equal(staysTyped, Passes(candidate, "Value", "6", "IFCLENGTHMEASURE"));
+            Assert.Equal(!staysTyped, Passes(candidate, "Value", first, "IFCTEXT"));
+        }
+    }
+
+    [Theory]
+    [InlineData("c", "IfcText")]
+    [InlineData("42", "IfcInteger")]
+    public void EditingTableColumn_LeavesTheOtherColumnTyped(string edit, string type)
+    {
+        var model = Wall("#9101=IFCPROPERTYTABLEVALUE('Value',$,(IFCLENGTHMEASURE(2500.),IFCLENGTHMEASURE(5000.)),(IFCLABEL('a'),IFCLABEL('b')),$,#9001,$,$);\n", 9101);
+        var property = Assert.IsType<IfcPropertyTableValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        property.DefinedValues[1].Value = edit;
+        property.DefinedValues[1].Type = type;
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "2.5", "IFCLENGTHMEASURE"));
+            Assert.True(Passes(candidate, "Value", "a", "IFCTEXT"));
+            Assert.True(Passes(candidate, "Value", edit, "IFCTEXT"));
+            Assert.False(Passes(candidate, "Value", "a", "IFCLABEL"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

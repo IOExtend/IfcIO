@@ -44,13 +44,24 @@ public sealed class IfcCostValue
     // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
     internal double? Ifc4BasisQuantity { get; set; }
     internal bool Ifc4ContextCountBasis { get; set; }
+    // The named unit of UnitBasis, such as a panel length, when it has no conversion to metres, kilograms or seconds
+    internal Ifc2x3PhysicalContextUnit? Ifc2x3NamedBasisUnit { get; set; }
     internal bool Ifc4ListedQuoteRequired { get; set; }
     internal IfcModel.ListedCostQuote? Ifc4ListedQuote { get; set; }
 
+    // Set for a value read in a schedule of rates with a unit basis and no quantity to price: a rate, not a charge
+    internal bool IsCatalogueRate { get; set; }
+
+    internal bool IsBilled => !IsCatalogueRate;
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
     internal string? Ifc4FixedUntilDate { get; set; }
     internal string? Ifc4Condition { get; set; }
+    internal (string Label, double Quantity, bool ContextCount, double Amount, double Extended, string? PhysicalMeasure)? Ifc2x3BilledBasis { get; set; }
+    internal (string Label, string Measure, IfcModel.SourceCostUnit Unit, double Amount, double Extended)? Ifc2x3ExactBilledBasis { get; set; }
+    internal Ifc2x3DateSelect? Ifc2x3ApplicableDate { get; set; }
+    internal Ifc2x3DateSelect? Ifc2x3FixedUntilDate { get; set; }
+    internal string? Ifc2x3Condition { get; set; }
 
     public IfcCostValue() { }
 
@@ -62,6 +73,8 @@ public sealed class IfcCostValue
         Name = name;
     }
 }
+
+internal sealed record Ifc2x3PhysicalContextUnit(string Name, string QuantityType, string UnitType, string Dimensions, string Measure);
 
 /// <summary>
 /// An individual cost line item or cost breakdown structure node within a cost schedule.
@@ -120,6 +133,17 @@ public sealed class IfcCostItem
     internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
     internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
+    internal string? Ifc2x3QuantityDescription { get; set; }
+    internal IfcModel.SourceCostQuantities? Ifc2x3SourceQuantities { get; set; }
+    internal bool Ifc2x3IncompatibleQuantityUnits { get; set; }
+    internal bool Ifc2x3UnrepresentableQuantity { get; set; }
+    internal string? Ifc2x3QuantityContextUnit { get; set; }
+    internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }
+    // The quantity and unit an imported IFC2X3 value was extended for; its original amount and basis are written back
+    // only while the item still has them
+    internal (double? Quantity, string? UnitBasis)? Ifc2x3PricedQuantity { get; set; }
+    // A context-unit rate keeps its original denominator and amount when exposed per unit as UnitRate.
+    internal (string Unit, double Denominator, double Amount, double NormalizedRate, string? PhysicalMeasure)? Ifc2x3ContextRate { get; set; }
     // The imported direct quantity extends roll-ups and unbased local values in its original numeric unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }
 
@@ -194,7 +218,7 @@ public sealed class IfcCostItem
         else if (CostValues.Count > 0)
         {
             foreach (var value in CostValues)
-                if (category == "*" || value.Category == category) Add(value.Amount, value.Currency);
+                if (value.IsBilled && (category == "*" || value.Category == category)) Add(value.Amount, value.Currency);
         }
         else if (category is "*" or "UnitRate" && UnitRate is double rate && Quantity is double quantity && UnitRateBilled)
         {
@@ -277,6 +301,8 @@ public sealed class IfcCostItem
 /// </summary>
 public sealed class IfcCostSchedule
 {
+    internal string? Ifc2x3Identification { get; set; }
+    internal (Ifc2x3DateSelect? Source, bool Retained) Ifc2x3Update { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
@@ -285,7 +311,16 @@ public sealed class IfcCostSchedule
     public string? ObjectType { get; set; }
     public string? Status { get; set; }
     public string Currency { get; set; } = "USD";
-    public DateTime UpdateDate { get; set; } = DateTime.UtcNow;
+    private DateTime _updateDate = DateTime.UtcNow;
+    public DateTime UpdateDate
+    {
+        get => _updateDate;
+        set
+        {
+            _updateDate = value;
+            Ifc2x3Update = default;
+        }
+    }
 
     /// <summary>Top-level root cost items in the Cost Breakdown Structure (CBS).</summary>
     public List<IfcCostItem> RootCostItems { get; } = [];

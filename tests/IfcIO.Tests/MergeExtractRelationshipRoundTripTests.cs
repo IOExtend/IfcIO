@@ -168,6 +168,51 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void GroupSystemAndZonePropertySetsSurviveSaveAndCopy(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var product = source.AddExtrudedRectangle("Product", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var room = source.AddSpace("Room");
+        IfcGroup[] groups =
+        [
+            source.AddGroup("Envelope", elements: [product]),
+            source.AddSystem("Water", "PLUMBING", [product]),
+            source.AddZone("Offices", spaces: [room]),
+        ];
+        foreach (var group in groups)
+        {
+            group.GetOrCreatePropertySet("Grouping").Add("Label", group.Name);
+            group.GetOrCreatePropertySet("Empty");
+        }
+
+        foreach (var model in new[] { source, source.Extract(_ => true), IfcModel.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            string written = model.ToStepString();
+            for (int round = 0; round < 2; round++)
+            {
+                var step = Read(written);
+                var assignments = step.OfType("IFCRELASSIGNSTOGROUP").ToArray();
+                Assert.Equal(groups.Length, assignments.Length);
+                foreach (var assignment in assignments)
+                {
+                    var group = step.Find(assignment.GetRef(6))!;
+                    var relation = Assert.Single(step.OfType("IFCRELDEFINESBYPROPERTIES"), r => r.GetRefList(4).Contains(group.Id));
+                    var set = step.Find(relation.GetRef(5))!;
+                    Assert.Equal("Grouping", set.GetString(2));
+                    Assert.Equal("Label", step.Find(Assert.Single(set.GetRefList(4)))!.GetString(0));
+                }
+
+                var reopened = Open(written);
+                IfcGroup[] reopenedGroups = [Assert.Single(reopened.Groups), Assert.Single(reopened.Systems), Assert.Single(reopened.Zones)];
+                Assert.All(reopenedGroups, group => Assert.Equal(group.Name, Assert.Single(group.PropertySets).GetValue("Label")));
+                written = reopened.ToStepString();
+            }
+        }
+    }
+
     private static StepFile Read(string text)
     {
         using var reader = new StringReader(text);

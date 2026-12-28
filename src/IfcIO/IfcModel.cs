@@ -1267,6 +1267,7 @@ public sealed partial class IfcModel
             int sysId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,.NOTDEFINED.")
                 : w.Add("IFCSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)}");
+            WriteOccurrencePropertySets(w, sys.PropertySets, sysId, ownerHistoryId, projectOtherUnitTypes);
 
             var memberIds = new List<int>();
             foreach (var elem in sys.Elements)
@@ -1289,6 +1290,7 @@ public sealed partial class IfcModel
             string grpGuid = grp.GlobalId ?? IfcGuid.NewGuid();
             int grpId = w.Add("IFCGROUP",
                 $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)},$");
+            WriteOccurrencePropertySets(w, grp.PropertySets, grpId, ownerHistoryId, projectOtherUnitTypes);
 
             var memberIds = new List<int>();
             foreach (var elem in grp.Elements)
@@ -1312,6 +1314,7 @@ public sealed partial class IfcModel
             string zoneGuid = zone.GlobalId ?? IfcGuid.NewGuid();
             int zoneId = w.Add("IFCZONE",
                 $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+            WriteOccurrencePropertySets(w, zone.PropertySets, zoneId, ownerHistoryId, projectOtherUnitTypes);
 
             var spaceMemberIds = new List<int>();
             foreach (var space in zone.Spaces)
@@ -2895,19 +2898,21 @@ public sealed partial class IfcModel
     private static bool IsClassificationCalendarDate(int year, int month, int day) =>
         month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(2000 + year % 400, month);
 
+    private void WriteOccurrencePropertySets(StepWriter w, List<IfcPropertySet> sets, int entityId, int ownerHistoryId,
+        HashSet<string> projectOtherUnitTypes)
+    {
+        foreach (var pset in sets)
+        {
+            if (WritePropertySet(w, pset, ownerHistoryId, projectOtherUnitTypes) is not int psetId) continue;
+
+            w.Add("IFCRELDEFINESBYPROPERTIES",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(entityId)}),{StepWriter.Ref(psetId)}");
+        }
+    }
+
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
     {
-        // Property sets
-        if (element.PropertySets.Count > 0)
-        {
-            foreach (var pset in element.PropertySets)
-            {
-                if (WritePropertySet(w, pset, ownerHistoryId, projectOtherUnitTypes) is not int psetId) continue;
-
-                w.Add("IFCRELDEFINESBYPROPERTIES",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(entityId)}),{StepWriter.Ref(psetId)}");
-            }
-        }
+        WriteOccurrencePropertySets(w, element.PropertySets, entityId, ownerHistoryId, projectOtherUnitTypes);
 
         // Quantity sets
         if (element.QuantitySets.Count > 0)
@@ -3724,6 +3729,9 @@ public sealed partial class IfcModel
             model.Zones.Add(zone);
             groupMap[zoneEnt.Id] = zone;
         }
+
+        foreach (var (groupId, group) in groupMap)
+            if (elementPropertySets.TryGetValue(groupId, out var sets)) group.PropertySets.AddRange(sets);
 
         foreach (var relGroup in step.IndexedOfType("IFCRELASSIGNSTOGROUP"))
         {

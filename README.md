@@ -223,9 +223,12 @@ Import, network tracing, and export keep both links of a port with one incoming 
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
 Extract and Merge copy storey elements and spaces, their openings with the fillings, space boundaries, and the groups,
 systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
+If the same host is listed twice, each copy gets its own openings and retained fillings.
 Virtual boundaries that share an imported delimiter keep sharing it after saving, separately for each merge input.
 Copied products, including spaces, openings and fillings, keep their classification associations.
-They copy ports on retained occurrences, and keep links between copied ports, including links across
+Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
+
+Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.
 Copies keep earlier port-omission warnings on the affected occurrences they retain.
 Merge converts the ports of an input in a different length unit from the first model together with their hosts.

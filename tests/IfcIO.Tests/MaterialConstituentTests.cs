@@ -168,6 +168,46 @@ public class MaterialConstituentTests
     }
 
     [Fact]
+    public void Open_MaterialRecordsAcceptPrintSeparatorsAroundEachAttribute()
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var steel = new IfcMaterial { Name = "Steel", Category = "Metal" };
+        model.AddExtrudedRectangle("Layered", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").MaterialLayerSet =
+            new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Layers", [new(steel, 12.5, name: "Plate") { Category = "Skin" }]), 7.5);
+        var profiled = model.AddExtrudedRectangle("Profiled", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        profiled.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
+            [new(profiled.Solid!.Profile, steel, "Frame")]));
+        string source = model.ToStepString();
+        string decorated = source;
+        foreach (string type in new[]
+        {
+            "IFCMATERIAL", "IFCMATERIALCONSTITUENT", "IFCMATERIALCONSTITUENTSET", "IFCMATERIALLAYER", "IFCMATERIALLAYERSET",
+            "IFCMATERIALPROFILE", "IFCMATERIALPROFILESET", "IFCRELASSOCIATESMATERIAL",
+        })
+            foreach (var record in StepReader.Read(new StringReader(source)).OfType(type))
+                decorated = decorated.Replace(EntityLine(record),
+                    $"#{record.Id}={type}({string.Join(",", record.Arguments.Select(a => $"\\N\\{a}\\N\\"))});", StringComparison.Ordinal);
+        foreach (var record in StepReader.Read(new StringReader(source)).OfType("IFCMATERIALLAYERSETUSAGE"))
+            decorated = decorated.Replace(EntityLine(record),
+                $"#{record.Id}=IFCMATERIALLAYERSETUSAGE(\\N\\{record.Arguments[0]},{record.Arguments[1]},{record.Arguments[2]},\\N\\{record.Arguments[3]},$);", StringComparison.Ordinal);
+        Assert.NotEqual(source, decorated);
+
+        var opened = IfcModel.Open(new StringReader(decorated));
+        var set = opened.AllElements.Single(e => e.Name == "Window A").MaterialConstituentSet!;
+        Assert.Equal(("Window materials", "Frame and glazing"), (set.Name, set.Description));
+        Assert.Equal(
+            [("Frame", "Aluminium", 0.3, "Framing"), ("Glazing", "Glass", 0.7, "Glazing")],
+            set.Constituents.Select(c => (c.Name, c.Material.Name, c.Fraction, c.Category)).ToArray());
+        var usage = opened.AllElements.Single(e => e.Name == "Layered").MaterialLayerSet!;
+        Assert.Equal((7.5, "Layers"), (usage.OffsetFromReferenceLine, usage.ForLayerSet.LayerSetName));
+        var layer = Assert.Single(usage.ForLayerSet.Layers);
+        Assert.Equal(("Steel", "Metal", 12.5, "Plate", "Skin"),
+            (layer.Material.Name, layer.Material.Category, layer.LayerThickness, layer.Name, layer.Category));
+        var profile = Assert.Single(opened.AllElements.Single(e => e.Name == "Profiled").MaterialProfileSet!.ForProfileSet.MaterialProfiles);
+        Assert.Equal(("Frame", "Steel"), (profile.Name, profile.Material!.Name));
+    }
+
+    [Fact]
     public void Save_AConstituentSetTakesThePlaceOfASingleMaterial()
     {
         var model = WindowModel(IfcSchema.Ifc4, out _);
@@ -408,6 +448,19 @@ public class MaterialConstituentTests
             Assert.Equal(names.Except(matches),
                 required.Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
         }
+    }
+
+    [Theory]
+    [InlineData("Glass", 2)]
+    [InlineData("Glazing", 0)]
+    [InlineData("Silicate", 0)]
+    public void Ids_Ifc2x3MatchesOnlyMaterialLabelsThatTheFileStores(string value, int matches)
+    {
+        var model = WindowModel(IfcSchema.Ifc2x3, out var set);
+        set.Constituents[1].Material.Category = "Silicate";
+        var specification = MaterialIds($"<material><value><simpleValue>{value}</simpleValue></value></material>", "");
+        foreach (var candidate in new[] { model, IfcModel.Open(new StringReader(model.ToStepString())) })
+            Assert.Equal(matches, candidate.ValidateIds(specification).TotalApplicableElements);
     }
 
     [Fact]

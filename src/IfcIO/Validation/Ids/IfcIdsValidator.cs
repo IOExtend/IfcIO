@@ -261,9 +261,9 @@ public static class IfcIdsValidator
             string? actualAttr = attrName.ToLowerInvariant() switch
             {
                 "name" => elem.Name,
-                "description" => elem.TypeProduct?.Description,
+                "description" => elem.Description,
                 "tag" => elem.Tag,
-                "objecttype" => elem.TypeProduct?.Name,
+                "objecttype" => elem.ObjectType,
                 _ => null
             };
 
@@ -341,7 +341,7 @@ public static class IfcIdsValidator
         IEnumerable<string> Values(IfcMaterial? material, string? name = null, string? category = null)
         {
             if (material is not null) yield return material.Name;
-            if (!includeLabels) yield break;
+            if (!includeLabels || schema == IfcSchema.Ifc2x3) yield break; // IFC2X3 stores none of these labels.
             if (material?.Category is { } materialCategory) yield return materialCategory;
             if (name is not null) yield return name;
             if (category is not null) yield return category;
@@ -354,7 +354,7 @@ public static class IfcIdsValidator
                 if (includeLabels && layers.ForLayerSet.AssignedLayerSetName is { } setName) yield return setName;
                 foreach (var layer in layers.ForLayerSet.Layers)
                     foreach (string value in Values(layer.HasMaterialPlaceholder ? null : layer.Material,
-                        schema == IfcSchema.Ifc2x3 ? null : layer.Name, schema == IfcSchema.Ifc2x3 ? null : layer.Category)) yield return value;
+                        layer.Name, layer.Category)) yield return value;
             }
             if (element.MaterialProfileSet is { } profiles)
                 foreach (var profile in profiles.ForProfileSet.MaterialProfiles)

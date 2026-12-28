@@ -105,6 +105,51 @@ public class MergeExtractModelDataTests
         Assert.Contains(merged.AllElements, e => e.Name == "Column");
     }
 
+    [Theory]
+    [InlineData("port")]
+    [InlineData("layer set")]
+    [InlineData("profile set")]
+    public void Merge_RefusesUnconvertedPortAndMaterialLengths(string data)
+    {
+        var source = IfcModel.Create("Metre source", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var element = source.AddExtrudedRectangle("Product", 0.3, 4, 3, ifcType: "IFCPIPESEGMENT");
+        switch (data)
+        {
+            case "port":
+                IfcModel.AddDistributionPort(element, "Outlet", position: new IfcVector3(0, 0, 3));
+                break;
+            case "layer set":
+                source.AssignMaterialLayerSet(element, source.AddMaterialLayerSet("Layers",
+                    [new IfcMaterialLayer(new IfcMaterial { Name = "Concrete" }, 0.1)]), offset: 0.012);
+                break;
+            case "profile set":
+                source.AssignMaterialProfileSet(element, source.AddMaterialProfileSet("Profiles",
+                    [new IfcMaterialProfile(new IfcRectangleProfileDef(0.1, 0.2))]));
+                break;
+        }
+
+        var millimetres = IfcModel.Create("Millimetre target", IfcSchema.Ifc4);
+        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
+        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([millimetres, source]));
+        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
+        millimetres.LengthUnit = IfcLengthUnit.Metre;
+        var retained = Assert.Single(IfcModel.Merge([millimetres, source]).AllElements);
+        switch (data)
+        {
+            case "port": Assert.Equal(3, Assert.Single(retained.Ports).Position.Z); break;
+            case "layer set":
+                var usage = retained.MaterialLayerSet!;
+                Assert.Equal(0.1, Assert.Single(usage.ForLayerSet.Layers).LayerThickness);
+                Assert.Equal(0.012, usage.OffsetFromReferenceLine);
+                break;
+            case "profile set":
+                var profile = Assert.Single(retained.MaterialProfileSet!.ForProfileSet.MaterialProfiles);
+                Assert.Equal(0.1, Assert.IsType<IfcRectangleProfileDef>(profile.Profile).XDim);
+                break;
+        }
+    }
+
     [Fact]
     public void Copies_RegisterEachAttachedMaterialSetOnceForValidation()
     {

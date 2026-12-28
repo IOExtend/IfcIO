@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Model;
+using IfcIO.Schema;
 
 namespace IfcIO.Patch;
 
@@ -9,6 +10,7 @@ public static partial class IfcPatch
     private sealed class CopyOutput(IfcModel target)
     {
         internal int NextId = 1;
+        internal IfcLengthUnit LengthUnit => target.LengthUnit;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
         internal readonly List<IfcDistributionPort> PortReplacements = [];
@@ -59,6 +61,10 @@ public static partial class IfcPatch
 
         private IfcElement CopyProduct(IfcElement source)
         {
+            if (sourceModel.LengthUnit != output.LengthUnit &&
+                (source.Ports.Count != 0 || source.MaterialLayerSet is not null || source.MaterialProfileSet is not null))
+                throw new NotSupportedException(
+                    $"Cannot merge ports or material layer/profile usages from length unit {sourceModel.LengthUnit} into {output.LengthUnit}.");
             var copy = CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements);
             output.RegisterMaterials(copy);
             return copy;

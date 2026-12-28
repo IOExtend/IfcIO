@@ -29,6 +29,8 @@ classes retain their IFC type in memory; IFC export can fall back to `IfcBuildin
 
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
+`Merge` refuses to copy distribution ports or material layer/profile usages from an input whose length unit
+differs from the first model's unit, rather than treating their dimensions as if they were already converted.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
 length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both

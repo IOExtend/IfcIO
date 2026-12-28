@@ -174,7 +174,7 @@ internal static class IfcMeshBoolean
         || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y
         || a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
 
-    private static IfcBoundingBox Union(IfcBoundingBox a, IfcBoundingBox b) => new(
+    internal static IfcBoundingBox Union(IfcBoundingBox a, IfcBoundingBox b) => new(
         new(Math.Min(a.Min.X, b.Min.X), Math.Min(a.Min.Y, b.Min.Y), Math.Min(a.Min.Z, b.Min.Z)),
         new(Math.Max(a.Max.X, b.Max.X), Math.Max(a.Max.Y, b.Max.Y), Math.Max(a.Max.Z, b.Max.Z)));
 

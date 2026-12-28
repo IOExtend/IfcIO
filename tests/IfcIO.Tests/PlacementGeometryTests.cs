@@ -280,8 +280,8 @@ public class PlacementGeometryTests
         // The element's parent chain then takes (x,y,z) to (1100-y,2000+x,3000+z).
         var mesh = Element(Open(ifc), "Pipe").Mesh!;
         AssertPoints([new(1100 - startY, 2000 + startX, 3030), new(1100 - endY, 2000 + endX, 3000 + endZ)],
-            [mesh.Vertices[0], mesh.Vertices[96]]);
-        var cap = mesh.Indices.Skip(24 * 4 * 6).Take(3).Select(i => mesh.Vertices[i]).ToArray();
+            [mesh.Vertices[0], mesh.Vertices[^4]]);
+        var cap = mesh.Indices.TakeLast(12).Take(3).Select(i => mesh.Vertices[i]).ToArray();
         Assert.True(IfcVector3.Cross(cap[1] - cap[0], cap[2] - cap[0]).Z > 0);
     }
 

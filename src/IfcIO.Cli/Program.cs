@@ -353,6 +353,7 @@ Examples:
         {
             var exportSw = Stopwatch.StartNew();
             model.Save(ifcPath);
+            WarnOnSave(model);
             exportSw.Stop();
             var info = new FileInfo(ifcPath);
             Console.ForegroundColor = ConsoleColor.Green;
@@ -364,6 +365,7 @@ Examples:
         {
             var exportSw = Stopwatch.StartNew();
             model.SaveZip(ifczipPath);
+            WarnOnSave(model);
             exportSw.Stop();
             var info = new FileInfo(ifczipPath);
             Console.ForegroundColor = ConsoleColor.Green;
@@ -399,6 +401,7 @@ Examples:
         var model = IfcModel.Open(inputPath);
         WarnOnPartialImport(model);
         model.SaveZip(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -434,6 +437,7 @@ Examples:
         var model = IfcModel.Open(inputPath);
         WarnOnPartialImport(model);
         model.Save(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -718,6 +722,13 @@ Examples:
             Console.Error.WriteLine($"Warning: omitted {model.UnsupportedPlacementCount} representations or ports with unsupported placements.");
     }
 
+    // What a save left out or changed; the save itself succeeded.
+    private static void WarnOnSave(IfcModel model)
+    {
+        foreach (string warning in model.SaveWarnings)
+            Console.Error.WriteLine($"Warning: {warning}");
+    }
+
     private static int ExecuteQuery(string[] args)
     {
         if (args.Length < 2)
@@ -860,6 +871,7 @@ Examples:
         }
 
         model.Save(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -1041,6 +1053,7 @@ Examples:
         WarnOnPartialImport(model);
         var (elems, props) = model.ImportCsv(csvPath, delimiter);
         model.Save(outPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 

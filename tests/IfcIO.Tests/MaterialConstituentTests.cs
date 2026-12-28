@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -214,6 +215,77 @@ public class MaterialConstituentTests
         Assert.Null(elements["Timber control"].MaterialConstituentSet);
         Assert.Equal("Timber", elements["Timber control"].Material?.Name);
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void Ids_MatchesConstituentMaterialsInApplicabilityAndRequirements(IfcSchema schema)
+    {
+        var model = WindowModel(schema, out _);
+        foreach (string name in new[] { "Timber", "Glass" })
+            model.AddExtrudedRectangle(name, 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").Material =
+                new IfcMaterial { Name = name };
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        foreach (var element in reopened.AllElements.Where(e => e.MaterialConstituentSet is not null))
+            element.Material = new IfcMaterial { Name = "Timber" }; // Hidden by the active set.
+
+        const string glass = "<value><simpleValue>Glass</simpleValue></value>";
+        var applicability = reopened.ValidateIds(MaterialIds($"<material>{glass}</material>", ""));
+        Assert.Equal(3, applicability.TotalApplicableElements);
+        Assert.True(applicability.IsPassed);
+
+        var required = reopened.ValidateIds(MaterialIds("", $"<material>{glass}</material>"));
+        Assert.Equal("Timber", Assert.Single(required.Failures).ElementName);
+
+        var prohibited = reopened.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{glass}</material>"));
+        Assert.Equal(["Glass", "Window A", "Window B"], prohibited.Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    public void Ids_UsesSingleMaterialFallbackOnlyIfExportWouldUseIt(IfcSchema schema, int matches)
+    {
+        var model = WindowModel(schema, out var set);
+        set.Constituents.Clear();
+        model.AllElements.First().Material = new IfcMaterial { Name = "Timber" };
+        var specification = MaterialIds("<material><value><simpleValue>Timber</simpleValue></value></material>", "");
+        Assert.Equal(matches, model.ValidateIds(specification).TotalApplicableElements);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal(matches, reopened.ValidateIds(specification).TotalApplicableElements);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ids_IgnoresConstituentsReplacedByLayerOrProfileAssignments(bool useProfile)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var element = model.AllElements.First();
+        var steel = new IfcMaterial { Name = "Steel" };
+        if (useProfile)
+            element.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profile", [new(element.Solid!.Profile, steel)]));
+        else
+            element.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Layer", [new(steel, 100)]));
+
+        var glass = MaterialIds("<material><value><simpleValue>Glass</simpleValue></value></material>", "");
+        var steelFacet = MaterialIds("<material><value><simpleValue>Steel</simpleValue></value></material>", "");
+        foreach (var candidate in new[] { model, IfcModel.Open(new StringReader(model.ToStepString())) })
+        {
+            Assert.Equal(1, candidate.ValidateIds(glass).TotalApplicableElements);
+            Assert.Equal(1, candidate.ValidateIds(steelFacet).TotalApplicableElements);
+        }
+    }
+
+    private static XDocument MaterialIds(string applicability, string requirements) => XDocument.Parse($"""
+        <ids xmlns="http://standards.buildingsmart.org/IDS"><specifications><specification name="Material">
+          <applicability minOccurs="0" maxOccurs="unbounded">
+            <entity><name><simpleValue>IFCBUILDINGELEMENTPROXY</simpleValue></name></entity>
+            {applicability}
+          </applicability>
+          <requirements>{requirements}</requirements>
+        </specification></specifications></ids>
+        """);
 
     private static string EntityLine(StepEntity entity) => $"#{entity.Id}={entity.Type}({string.Join(",", entity.Arguments)});";
 }

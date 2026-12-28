@@ -66,7 +66,8 @@ def marks(entity):
 
 
 def needs_host(entity):
-    return entity.name() != "IfcOpeningElement" and any(i.bound1() != 0 for i in entity.all_inverse_attributes())
+    return entity.name() not in ("IfcOpeningElement", "IfcOpeningStandardCase") and any(
+        i.bound1() != 0 for i in entity.all_inverse_attributes())
 
 
 def entities(schema):

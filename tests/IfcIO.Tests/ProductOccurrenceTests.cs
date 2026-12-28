@@ -330,15 +330,30 @@ public class ProductOccurrenceTests
         Assert.Empty(saved.OfType("IFCPROJECTIONELEMENT"));
     }
 
-    [Fact]
-    public void Save_ARecess_StaysARecess()
+    [Theory]
+    [InlineData("IFCOPENINGELEMENT")]
+    [InlineData("IFCOPENINGSTANDARDCASE")]
+    public void Save_ARecess_StaysARecess(string sourceClass)
     {
-        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", """
-            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,$);
-            #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Recess',$,$,#6,#14,$,.RECESS.);
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", $"""
+            #20=IFCSLAB('1YvctVUKr0kugbFTf53O9L',$,'Slab',$,$,#6,#14,$,.FLOOR.);
+            #21={sourceClass}('2YvctVUKr0kugbFTf53O9L',$,'Recess',$,$,#6,#35,$,.RECESS.);
             #22=IFCRELVOIDSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            #32=IFCRECTANGLEPROFILEDEF(.AREA.,$,#9,8.,4.);
+            #33=IFCEXTRUDEDAREASOLID(#32,#5,#11,40.);
+            #34=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#33));
+            #35=IFCPRODUCTDEFINITIONSHAPE($,$,(#34));
             """)));
-        Assert.Equal(".RECESS.", SavedAttributes(model, "IFCOPENINGELEMENT"));
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var link = Assert.Single(step.OfType("IFCRELVOIDSELEMENT"));
+        Assert.Equal(Assert.Single(step.OfType("IFCSLAB")).Id, link.GetRef(4));
+        var opening = Assert.Single(step.OfType("IFCOPENINGELEMENT"));
+        Assert.Equal(opening.Id, link.GetRef(5));
+        Assert.Equal(".RECESS.", opening.GetRaw(8));
+        var reopened = Assert.Single(Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).Openings);
+        Assert.Equal("2YvctVUKr0kugbFTf53O9L", reopened.GlobalId);
+        Assert.Equal(new IfcBoundingBox(new(-4, -2, 0), new(4, 2, 40)), reopened.Mesh!.BoundingBox);
     }
 
     // An assembly without a body is read because it has an opening.
@@ -377,6 +392,66 @@ public class ProductOccurrenceTests
         wall.MaterialLayerSet = new IfcIO.Model.IfcMaterialLayerSetUsage(layers);
         var step = StepReader.Read(new StringReader(model.ToStepString()));
         Assert.Equal(9, Assert.Single(step.OfType("IFCWALLSTANDARDCASE")).Arguments.Count);
+    }
+
+    [Theory]
+    [InlineData(false, "SweptSolid")]
+    [InlineData(true, "Brep")]
+    public void Save_Ifc2x3WallStandardCaseWithoutWrittenAxis_UsesIfcWall(bool meshOnly, string bodyType)
+    {
+        string ifc = BuildIfc("IFC2X3", """
+            #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$);
+            #21=IFCCARTESIANPOINT((20.,0.));
+            #22=IFCPOLYLINE((#8,#21));
+            #23=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#22));
+            #24=IFCMATERIAL('Concrete');
+            #25=IFCMATERIALLAYER(#24,10.,.F.);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers');
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-5.);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            """).Replace("$,$,(#13)", "$,$,(#23,#13)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        Assert.NotNull(original.MaterialLayerSet);
+        Assert.NotNull(original.Solid);
+        if (meshOnly) original.Solid = null;
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var wall = Assert.Single(step.OfType("IFCWALL"));
+        var shape = step.Find(wall.GetRef(6))!;
+        var body = Assert.Single(shape.GetRefList(2).Select(id => step.Find(id)!));
+        Assert.Equal("Body", body.GetString(1));
+        Assert.Equal(bodyType, body.GetString(2));
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+        Assert.NotNull(reopened.MaterialLayerSet);
+    }
+
+    [Theory]
+    [InlineData("IFCAIRTERMINAL", false)]
+    [InlineData("IFCAIRTERMINAL", true)]
+    [InlineData("IFCFLOWTERMINAL", false)]
+    public void Save_Ifc2x3FlowTerminalFallback_DoesNotRequireABody(string sourceClass, bool withBody)
+    {
+        bool isAirTerminal = sourceClass == "IFCAIRTERMINAL";
+        string ifc = BuildIfc(isAirTerminal ? "IFC4" : "IFC2X3",
+            $"#20={sourceClass}('1YvctVUKr0kugbFTf53O9L',$,'Terminal',$,$,#6,#14,'P-01'{(isAirTerminal ? ",.GRILLE." : "")});");
+        var model = IfcModel.Open(new StringReader(ifc));
+        var terminal = Assert.Single(model.AllElements);
+        if (!withBody)
+        {
+            terminal.Solid = null;
+            terminal.Mesh = null;
+        }
+        IfcIO.Patch.IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var written = Assert.Single(step.OfType("IFCFLOWTERMINAL"));
+        Assert.Equal(withBody, written.GetRef(6).HasValue);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal("IFCFLOWTERMINAL", reopened.IfcType);
+        Assert.Equal(terminal.GlobalId, reopened.GlobalId);
+        Assert.Equal(terminal.GetEffectiveMesh()?.BoundingBox, reopened.Mesh?.BoundingBox);
     }
 
     // A class the target schema lacks is written as its nearest supertype there, one neither schema has as a proxy

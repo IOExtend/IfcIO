@@ -2623,7 +2623,7 @@ public sealed partial class IfcModel
                 model.UnsupportedPlacementCount++;
             }
 
-            if (!isSpace && geometryScale == 1)
+            if (!isSpace && (geometryScale == 1 || isOpening))
             {
                 // Lengths such as a door's height are kept only in the file's own unit.
                 if (ImportedOccurrenceTail(entity, schema, projectAreaFactor) is { } tail)
@@ -5628,23 +5628,33 @@ public sealed partial class IfcModel
         int placementId,
         int shapeId,
         string tag,
-        IfcElement? element = null)
+        IfcElement element)
     {
+        string entityName = WrittenClass(ifcType.ToUpperInvariant(), element);
+        bool ifc4 = Schema == IfcSchema.Ifc4;
+        bool barNeedsMeasures = !ifc4 && entityName == "IFCREINFORCINGBAR";
+        bool keepTail = element.ImportedSchema == Schema && element.ImportedTail is not null &&
+            (element.ImportedEntity == entityName ||
+                element.ImportedEntity is { } importedEntity &&
+                (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
+                    entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
+        if (!barNeedsMeasures && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
+        {
+            entityName = IfcOccurrenceAttributes.Fallback(Schema, entityName) ?? "IFCBUILDINGELEMENTPROXY";
+            keepTail = false;
+        }
+        // Open skips other destination classes that have neither a body nor an opening.
+        if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element.Openings.Count == 0)
+        {
+            entityName = "IFCBUILDINGELEMENTPROXY";
+            keepTail = false;
+        }
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
-        string entityName = WrittenClass(ifcType.ToUpperInvariant(), element);
-        // Open skips an element of another class that has neither a body nor an opening
-        if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element is not { Openings.Count: > 0 })
-            entityName = "IFCBUILDINGELEMENTPROXY";
-        if (element is { ImportedTail: { } imported, ImportedEntity: { } importedEntity } && element.ImportedSchema == Schema &&
-            (importedEntity == entityName || importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE"))
-            return w.Add(entityName, commonArgs + imported);
-        ifcType = entityName;
+        if (keepTail) return w.Add(entityName, commonArgs + element.ImportedTail);
 
-        // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
-        // has no IFCFLOWSEGMENT subtypes in IFC2X3.
-        bool ifc4 = Schema == IfcSchema.Ifc4;
-        return ifcType switch
+        // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences.
+        return entityName switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},.FLOOR."),
@@ -5657,10 +5667,6 @@ public sealed partial class IfcModel
             "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
-            "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
-            // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
-            "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => AddSchemaProduct(w, entityName, commonArgs),
         };
@@ -5668,16 +5674,18 @@ public sealed partial class IfcModel
 
     // A standard case requires the material usage that defines it, and an elemented case its parts: write one without
     // them as its parent class, whose attributes after Tag are the same
-    private static string WrittenClass(string entity, IfcElement? element)
+    private string WrittenClass(string entity, IfcElement element)
     {
+        // IFC2X3 additionally requires an Axis representation, which this writer does not emit.
+        if (Schema == IfcSchema.Ifc2x3 && entity == "IFCWALLSTANDARDCASE") return "IFCWALL";
         foreach (string suffix in (ReadOnlySpan<string>)["STANDARDCASE", "ELEMENTEDCASE"])
         {
             if (!entity.EndsWith(suffix, StringComparison.Ordinal) || entity.Length == suffix.Length + 3) continue;
             string parent = entity[..^suffix.Length];
             bool defined = suffix == "STANDARDCASE" && parent switch
             {
-                "IFCWALL" or "IFCSLAB" or "IFCPLATE" => element?.MaterialLayerSet is not null,
-                "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER" => element?.MaterialProfileSet is not null,
+                "IFCWALL" or "IFCSLAB" or "IFCPLATE" => element.MaterialLayerSet is not null,
+                "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER" => element.MaterialProfileSet is not null,
                 _ => false,
             };
             return defined ? entity : parent;
@@ -5685,13 +5693,9 @@ public sealed partial class IfcModel
         return entity;
     }
 
-    // Any other element class the schema declares, with its attributes after Tag; a class of the other schema as its
-    // nearest supertype that this schema declares; anything else as a building element proxy
+    // Other classes use their schema defaults for the attributes after Tag.
     private int AddSchemaProduct(StepWriter w, string entity, string commonArgs)
     {
-        if (entity != "IFCBUILDINGELEMENTPROXY" && !IfcOccurrenceAttributes.TryGetTail(Schema, entity, out _) &&
-            IfcOccurrenceAttributes.Fallback(Schema, entity) is { } fallback)
-            entity = fallback;
         if (entity != "IFCBUILDINGELEMENTPROXY" && IfcOccurrenceAttributes.TryGetTail(Schema, entity, out string tail))
             return w.Add(entity, commonArgs + tail);
         return w.Add("IFCBUILDINGELEMENTPROXY", Schema == IfcSchema.Ifc4

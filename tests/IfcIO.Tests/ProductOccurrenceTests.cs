@@ -726,6 +726,19 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData("IFCELECTRICDISTRIBUTIONPOINT", ",.DISTRIBUTIONBOARD.,$", false)]
+    [InlineData("IFCFLOWCONTROLLER", "", true)]
+    public void Save_Ifc2x3DistributionOccurrence_DeclaresOnlyAnApplicableView(string type, string tail, bool coordinationView)
+    {
+        string ifc = BuildIfc("IFC2X3", $"#20={type}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#6,#14,${tail});");
+        var model = IfcModel.Open(new StringReader(ifc));
+        string saved = model.ToStepString();
+        Assert.Equal(coordinationView, saved.Contains("ViewDefinition [CoordinationView_V2.0]", StringComparison.Ordinal));
+        var step = StepReader.Read(new StringReader(saved));
+        Assert.Equal(tail, string.Concat(Assert.Single(step.OfType(type)).Arguments.Skip(8).Select(a => "," + a)));
+    }
+
+    [Theory]
     [InlineData("'Custom, door'", ".USERDEFINED.", "Custom, door", false)]
     [InlineData("$", null, null, false)]
     [InlineData("''", null, "", false)]

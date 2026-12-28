@@ -791,6 +791,8 @@ public sealed partial class IfcModel
         string description = Schema == IfcSchema.Ifc4 ? "ViewDefinition [DesignTransferView_V1.0]"
             : WorkSchedules.Count > 0 || CostSchedules.Count > 0 ? "IFC2X3 schedule or cost data"
             : step.HasFullSchemaClassification ? "IFC2X3 classification data"
+            // The Coordination View 2.0 entity list excludes this deprecated distribution point class.
+            : step.HasEntity("IFCELECTRICDISTRIBUTIONPOINT") ? "IFC2X3 distribution point data"
             : "ViewDefinition [CoordinationView_V2.0]";
         step.WriteTo(writer, fileName, schemaStr, description, Application, Organization);
     }

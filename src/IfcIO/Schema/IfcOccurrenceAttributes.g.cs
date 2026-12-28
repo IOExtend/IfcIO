@@ -19,7 +19,7 @@ internal static class IfcOccurrenceAttributes
 
     /// <summary>
     /// A mark for each attribute after Tag: P for the predefined type or role, which needs an ObjectType when it is
-    /// user-defined; A for an area and L for a length (lowercase when required); U for a mass, force or pressure,
+    /// user-defined; A for an area and L for a length (P, A and L are lowercase when required); U for a mass, force or pressure,
     /// whose unit IfcIO does not write; - for any other. Null for entities the schema or writer does not support.
     /// </summary>
     public static string? Marks(IfcSchema schema, string entity)
@@ -111,23 +111,23 @@ internal static class IfcOccurrenceAttributes
             ["IFCFLOWSTORAGEDEVICE"] = "",
             ["IFCFLOWTERMINAL"] = "",
             ["IFCFLOWTREATMENTDEVICE"] = "",
-            ["IFCFOOTING"] = "P",
+            ["IFCFOOTING"] = "p",
             ["IFCFURNISHINGELEMENT"] = "",
             ["IFCMECHANICALFASTENER"] = "LL",
             ["IFCMEMBER"] = "",
             ["IFCOPENINGELEMENT"] = "",
-            ["IFCPILE"] = "P-",
+            ["IFCPILE"] = "p-",
             ["IFCPLATE"] = "",
             ["IFCRAILING"] = "P",
             ["IFCRAMP"] = "-",
             ["IFCRAMPFLIGHT"] = "",
-            ["IFCREINFORCINGBAR"] = "-laLP-",
+            ["IFCREINFORCINGBAR"] = "-laLp-",
             ["IFCREINFORCINGMESH"] = "-LLllaall",
             ["IFCROOF"] = "-",
             ["IFCSLAB"] = "P",
             ["IFCSTAIR"] = "-",
             ["IFCSTAIRFLIGHT"] = "--LL",
-            ["IFCTENDON"] = "-PlaUU-LL",
+            ["IFCTENDON"] = "-plaUU-LL",
             ["IFCTENDONANCHOR"] = "-",
             ["IFCTRANSPORTELEMENT"] = "-U-",
             ["IFCVIRTUALELEMENT"] = "",

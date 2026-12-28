@@ -518,7 +518,6 @@ public static class IfcPatch
         if (marks.AsSpan().IndexOfAny('l', 'a') >= 0)
         {
             element.ImportedTail = null;
-            element.ImportedTailObjectType = null;
         }
         else if (marks.AsSpan().IndexOfAny('L', 'A') >= 0)
         {

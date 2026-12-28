@@ -241,7 +241,7 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
-    [InlineData("IFCWALL", @".USERDEFINED.\N\", "$")] // It would need the ObjectType, which is not kept.
+    [InlineData("IFCWALL", @".USERDEFINED.\N\", "$")] // This wall has no ObjectType.
     [InlineData("IFCWALL", "*", "$")]
     [InlineData("IFCSTAIRFLIGHT", @"\N\7,8,175.,280.,$", "7,8,175.,280.,$")]
     public void Save_SeparatorsAndDerivedValues_AreNotCopied(string type, string attributes, string expected)
@@ -694,6 +694,51 @@ public class ProductOccurrenceTests
         model.AddExtrudedRectangle("Product", 500, 500, 500, ifcType: type);
         var step = StepReader.Read(new StringReader(model.ToStepString()));
         Assert.Equal(attributes, Assert.Single(step.OfType(written)).Arguments.Count);
+    }
+
+    [Theory]
+    [InlineData("'Custom, door'", ".USERDEFINED.", "Custom, door", false)]
+    [InlineData("$", null, null, false)]
+    [InlineData("''", null, "", false)]
+    [InlineData(".INVALID.", null, null, false)]
+    [InlineData("'Custom, door'", ".USERDEFINED.", "Custom, door", true)]
+    [InlineData("ordinary", ".DOOR.", null, true)]
+    public void Save_DoorKeepsItsClassificationAndUsesTheWrittenLengthUnit(string label, string? kind, string? objectType, bool toMetres)
+    {
+        string args = label == "ordinary" ? "$" : label;
+        string predefined = label == "ordinary" ? ".DOOR." : ".USERDEFINED.";
+        string ifc = BuildIfc("IFC4",
+            $"#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,{args},#6,#14,$,2100.,900.,{predefined},.SINGLE_SWING_LEFT.,$);");
+        var model = IfcModel.Open(new StringReader(ifc));
+        if (toMetres) model.LengthUnit = IfcLengthUnit.Metre;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var project = Assert.Single(step.OfType("IFCPROJECT"));
+            var units = step.Find(project.GetRef(8))!.GetRefList(0).Select(id => step.Find(id)!);
+            Assert.Equal(toMetres ? null : ".MILLI.", Assert.Single(units, u => u.GetRaw(1) == ".LENGTHUNIT.").GetRaw(2));
+            var door = Assert.Single(step.OfType("IFCDOOR"));
+            Assert.Equal(toMetres ? 2.1 : 2100, door.GetReal(8));
+            Assert.Equal(toMetres ? 0.9 : 900, door.GetReal(9));
+            Assert.Equal(kind, door.GetRaw(10));
+            Assert.Equal(objectType, door.GetString(4));
+            Assert.Equal(".SINGLE_SWING_LEFT.", door.GetRaw(11));
+            model = IfcModel.Open(new StringReader(saved));
+        }
+    }
+
+    [Fact]
+    public void Save_DoorOmitsOnlyTheLengthThatCannotBeConverted()
+    {
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,1.E308,0.9,.DOOR.,.SINGLE_SWING_LEFT.,$);
+            """).Replace(".LENGTHUNIT.,.MILLI.", ".LENGTHUNIT.,$", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        Assert.Equal("$,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(model, "IFCDOOR"));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("occurrence lengths", StringComparison.Ordinal));
     }
 
     [Fact]

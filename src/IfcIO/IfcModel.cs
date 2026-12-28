@@ -3164,13 +3164,13 @@ public sealed partial class IfcModel
                 model.UnsupportedPlacementCount++;
             }
 
-            if (!isSpace && ImportedOccurrenceTail(entity, schema, projectAreaFactor, convertOccurrenceLengths,
-                occurrenceLengthFactor, out string? objectType) is { } tail)
+            if (!isSpace && ImportedOccurrenceTail(entity, element, schema, projectAreaFactor, convertOccurrenceLengths,
+                occurrenceLengthFactor) is { } tail)
             {
                 element.ImportedEntity = entity.Type.ToUpperInvariant();
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
-                element.ImportedTailObjectType = objectType;
+                element.ImportedTailLengthUnit = model.LengthUnit;
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -6265,7 +6265,8 @@ public sealed partial class IfcModel
                 element.ImportedEntity is { } importedEntity &&
                 (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
                     entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
-        if (!keepTail && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
+        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, saveWarnings) : null;
+        if (retainedTail is null && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
             if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
                 saveWarnings.Add($"{entityName} '{element.Name}' was saved as IFCBUILDINGELEMENTPROXY because element aggregation is not written.");
@@ -6277,12 +6278,12 @@ public sealed partial class IfcModel
         if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element.Openings.Count == 0)
         {
             entityName = "IFCBUILDINGELEMENTPROXY";
-            keepTail = false;
+            retainedTail = null;
         }
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string tag = element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture);
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(element.Name)},{StepWriter.Str(element.Description)},{StepWriter.Str(element.ObjectType)},{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
-        if (keepTail) return w.Add(entityName, commonArgs + element.ImportedTail);
+        if (retainedTail is not null) return w.Add(entityName, commonArgs + retainedTail);
 
         // In IFC4 a type that sets the predefined type, the last attribute of the types below, sets it for its occurrences
         string Predefined(string value) => ifc4 && type is { } written &&
@@ -6343,12 +6344,55 @@ public sealed partial class IfcModel
         entity.Equals("IFCREINFORCINGMESH", StringComparison.OrdinalIgnoreCase) ||
         entity.Equals("IFCTENDON", StringComparison.OrdinalIgnoreCase);
 
+    private string? WrittenOccurrenceTail(IfcElement element, List<string> saveWarnings)
+    {
+        string tail = element.ImportedTail!;
+        bool convertLengths = element.ImportedTailLengthUnit != LengthUnit;
+        bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
+            tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
+        if (!convertLengths && !missingLabel) return tail;
+        var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
+        convertLengths &= marks.AsSpan().ContainsAny('L', 'l');
+        missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
+        if (!convertLengths && !missingLabel) return tail;
+
+        var fields = StepEntity.ParseArguments(tail[1..]);
+        bool omittedLength = false;
+        if (convertLengths)
+        {
+            var from = PropertyDecimal.Parse(StepWriter.Real(element.ImportedTailLengthUnit.MetresPerUnit()))!.Value;
+            var to = PropertyDecimal.Parse(StepWriter.Real(LengthUnit.MetresPerUnit()))!.Value;
+            for (int i = 0; i < marks.Length; i++)
+            {
+                if (marks[i] is not ('L' or 'l') || fields[i] == StepWriter.Null) continue;
+                var length = PropertyDecimal.Parse(fields[i])?.Multiply(from).DivideAndRound(to);
+                if (length is double converted)
+                    fields[i] = StepWriter.RealQuantity(converted);
+                else if (marks[i] == 'l')
+                    return null; // The occurrence cannot be written without this measure.
+                else
+                {
+                    fields[i] = StepWriter.Null;
+                    omittedLength = true;
+                }
+            }
+        }
+        if (omittedLength)
+            saveWarnings.Add($"Some occurrence lengths of '{element.Name}' were omitted because they could not be converted to {LengthUnit}.");
+        if (missingLabel)
+        {
+            for (int i = 0; i < marks.Length; i++)
+                if (marks[i] is 'P' or 'p' && fields[i].Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
+                    fields[i] = marks[i] == 'P' ? StepWriter.Null : ".NOTDEFINED.";
+        }
+        return "," + string.Join(',', fields);
+    }
+
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure
     // has no written unit. IFC2X3 reinforcement needs its required measures and a label for a custom tendon type.
-    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, PropertyDecimal? areaFactor,
-        bool convertLengths, PropertyDecimal? lengthFactor, out string? objectType)
+    private static string? ImportedOccurrenceTail(StepEntity element, IfcElement occurrence, IfcSchema schema,
+        PropertyDecimal? areaFactor, bool convertLengths, PropertyDecimal? lengthFactor)
     {
-        objectType = null;
         if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { Length: > 0 } marks || marks.Length != element.ArgumentCount - 8)
             return null;
         bool requiredMeasures = schema == IfcSchema.Ifc2x3 && HasRequiredReinforcementMeasures(element.Type);
@@ -6370,15 +6414,13 @@ public sealed partial class IfcModel
                 else
                     return null;
             }
-            else if (requiredMeasures && mark == 'P')
+            else if (requiredMeasures && mark is 'P' or 'p')
             {
                 string role = value.ToString().ToUpperInvariant();
                 if (role == ".USERDEFINED.")
                 {
-                    var label = element.GetToken(4);
-                    if (label.Length >= 2 && label[0] == '\'' && label[^1] == '\'')
-                        objectType = StepEntity.DecodeString(label, element.Revision);
-                    if (string.IsNullOrEmpty(objectType))
+                    occurrence.ObjectType = DecodeStepLabel(element.GetRaw(4), element.Revision);
+                    if (string.IsNullOrWhiteSpace(occurrence.ObjectType))
                     {
                         if (!isBar) return null;
                         role = ".NOTDEFINED.";
@@ -6394,8 +6436,8 @@ public sealed partial class IfcModel
             }
             else if (value[0] == '\'')
                 value = StepWriter.Str(StepEntity.DecodeString(value, element.Revision));
-            else if (mark == 'P' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
-                return null;
+            else if (mark is 'P' or 'p' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
+                occurrence.ObjectType = DecodeStepLabel(element.GetRaw(4), element.Revision);
             else if (mark == 'U')
                 value = StepWriter.Null;
             else if (mark == 'a' || mark == 'A' && !value.SequenceEqual(StepWriter.Null))

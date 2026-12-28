@@ -53,7 +53,7 @@ def marks(entity):
     for attribute in entity.all_attributes()[8:]:
         name = measure(attribute.type_of_attribute())
         if attribute.name() in ("PredefinedType", "BarRole"):
-            result += "P"
+            result += "P" if attribute.optional() else "p"
         elif name == "IfcAreaMeasure":
             result += "A" if attribute.optional() else "a"
         elif name == "IfcLengthMeasure":
@@ -132,7 +132,7 @@ def main():
         "",
         "    /// <summary>",
         "    /// A mark for each attribute after Tag: P for the predefined type or role, which needs an ObjectType when it is",
-        "    /// user-defined; A for an area and L for a length (lowercase when required); U for a mass, force or pressure,",
+        "    /// user-defined; A for an area and L for a length (P, A and L are lowercase when required); U for a mass, force or pressure,",
         "    /// whose unit IfcIO does not write; - for any other. Null for entities the schema or writer does not support.",
         "    /// </summary>",
         "    public static string? Marks(IfcSchema schema, string entity)",

@@ -434,6 +434,70 @@ public class SpatialContainerTests
         }
     }
 
+    // Parts without containment of their own go where their host is moved, in a copy too, and also when the file
+    // contains neither of them
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, null, "IFCRELAGGREGATES", "none")]
+    [InlineData(IfcSchema.Ifc4, null, "IFCRELNESTS", "none")]
+    public void Save_PartsFollowTheirMovedHost(IfcSchema schema, string? hostContainer, string decomposition, string patch,
+        string? partContainer = null)
+    {
+        var source = IfcModel.Create("Moved assembly", schema);
+        source.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        source.AddExtrudedRectangle("Part", 2, 2, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddExtrudedRectangle("Nested part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        string step = source.ToStepString();
+        var file = Read(step);
+        int wall = Assert.Single(file.OfType("IFCWALL")).Id;
+        int part = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Part").Id;
+        int nested = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Nested part").Id;
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string history = relation.GetRaw(1) ?? "$";
+        string Contain(string id, string guid, int element, string container) =>
+            $"#{id}={relation.Type}({guid},{history},$,$,(#{element}),#{Assert.Single(file.OfType(container)).Id});\n";
+        string containment = hostContainer is null ? ""
+            : Contain($"{relation.Id}", relation.GetRaw(0)!, wall, hostContainer);
+        if (partContainer is not null) containment += Contain("9001", "'3vB2YO$MX4xv5uCqZZG05x'", part, partContainer);
+        string decompositions =
+            $"#9002={decomposition}('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{part},(#{nested}));\n" +
+            $"#9003={decomposition}('3vB2YO$MX4xv5uCqZZG05z',{history},$,$,#{wall},(#{part}));";
+        var model = Open(step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", containment + decompositions,
+            StringComparison.Ordinal));
+
+        static bool Kept(IfcElement element) => element.Name != "Part";
+        model = patch switch
+        {
+            "extract" => IfcPatch.Extract(model, _ => true),
+            "merge" => IfcPatch.Merge([model, IfcModel.Create("Other", schema)]),
+            "extract, then merge" => IfcPatch.Merge([IfcPatch.Extract(model, _ => true), IfcModel.Create("Other", schema)]),
+            "extract without the middle part" => IfcPatch.Extract(model, Kept),
+            _ => model,
+        };
+        var host = model.AllElements.Single(e => e.Name == "Wall");
+        var upper = model.AddStorey("Upper", 3000);
+        // An element that the file did not contain in a site or building is taken off its storey before it is moved
+        if (hostContainer != "IFCSITE") model.Storeys[0].Elements.Remove(host);
+        IfcApi.Spatial.AssignContainer(upper, host);
+
+        string saved = model.ToStepString();
+        Check(saved);
+        Check(Open(saved).ToStepString());
+
+        void Check(string written)
+        {
+            var reopened = Read(written);
+            var storey = Assert.Single(reopened.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == "Upper");
+            string[] names = patch == "extract without the middle part" ? ["Wall", "Nested part"] : ["Wall", "Part", "Nested part"];
+            foreach (string name in names)
+            {
+                string expected = name == "Wall" ? "IFCBUILDINGSTOREY" : partContainer ?? "IFCBUILDINGSTOREY";
+                Assert.Equal(expected, ContainerOf(written, name));
+                var container = expected == "IFCBUILDINGSTOREY" ? storey : Assert.Single(reopened.OfType(expected));
+                Assert.Equal(container.GetRef(5), PlacementParentOf(written, name));
+            }
+        }
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE", -3000)]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", 3000)]

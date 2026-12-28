@@ -3360,7 +3360,7 @@ public sealed partial class IfcModel
             if (parent is null) continue;
             if (allElementsMap.GetValueOrDefault(childId) is { } child and not IfcSpace and not IfcOpeningElement)
             {
-                int containerId = elementToContainer[childId];
+                int? containerId = elementToContainer.TryGetValue(childId, out int id) ? id : null;
                 child.ImportedContainerStorey ??= ImportStorey(containerId, step.Find(containerId)?.Type);
                 model._inheritedContainers.Add((child, parent));
             }
@@ -6385,6 +6385,24 @@ public sealed partial class IfcModel
             foreach (int child in children[parent])
             {
                 if (!assignments.TryAdd(child, container)) continue;
+                inherited.Add((child, parent));
+                if (children.ContainsKey(child)) pending.Enqueue(child);
+            }
+        }
+
+        // An assembly that no container reaches starts in the first storey, and its parts follow it there too. The
+        // decomposition of the project, site and building is the spatial structure, not an assembly.
+        var structure = step.IndexedOfType("IFCPROJECT").Concat(step.IndexedOfType("IFCSITE"))
+            .Concat(step.IndexedOfType("IFCBUILDING")).Select(entity => entity.Id).ToHashSet();
+        var parts = children.Where(group => !structure.Contains(group.Key)).SelectMany(group => group.Value).ToHashSet();
+        foreach (int id in children.Keys)
+            if (!assignments.ContainsKey(id) && !structure.Contains(id) && !parts.Contains(id)) pending.Enqueue(id);
+        var reached = new HashSet<int>();
+        while (pending.TryDequeue(out int parent))
+        {
+            foreach (int child in children[parent])
+            {
+                if (assignments.ContainsKey(child) || !reached.Add(child)) continue;
                 inherited.Add((child, parent));
                 if (children.ContainsKey(child)) pending.Enqueue(child);
             }

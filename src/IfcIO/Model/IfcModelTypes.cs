@@ -389,6 +389,7 @@ public sealed class IfcTypeProduct
 /// </summary>
 public class IfcElement
 {
+    internal IfcModel? ImportedContainmentModel { get; set; }
     private string? _duplicateIdentity;
     internal string DuplicateIdentity => _duplicateIdentity ??= IfcGuid.NewGuid();
 

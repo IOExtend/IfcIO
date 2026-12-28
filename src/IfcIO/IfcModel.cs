@@ -204,6 +204,7 @@ public sealed partial class IfcModel
         ArgumentNullException.ThrowIfNull(element);
         storey ??= Storeys[0];
         AttachStorey(storey);
+        if (TryMoveImportedElement(storey, element)) return;
         ReserveElementIds(element);
         storey.AddExistingElement(element);
     }

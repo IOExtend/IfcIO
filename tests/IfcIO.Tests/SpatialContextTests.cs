@@ -1,3 +1,4 @@
+using IfcIO.Api;
 using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
@@ -441,6 +442,55 @@ public class SpatialContextTests
         var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(element.Id));
         Assert.Equal(container.Id, relation.GetRef(5));
         Assert.Equal(container.GetRef(5), file.Find(element.GetRef(5))!.GetRef(0));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void AssignContainer_MovesTheImportedOccurrenceWithoutChangingAnotherModel(IfcSchema schema, bool modelApi)
+    {
+        string step = TranslatedSite(schema);
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append($"#{site.Id}")));
+        foreach (string location in new[] { "fallback", "upper", "removed", "raw", "foreign", "foreign raw" })
+        {
+            var source = Open(step);
+            var element = Assert.Single(source.AllElements);
+            var fallback = Assert.Single(source.Storeys);
+            bool foreign = location.StartsWith("foreign", StringComparison.Ordinal);
+            var model = foreign ? IfcModel.Create("Other", schema) : source;
+            var target = location == "fallback" ? fallback : location.EndsWith("raw", StringComparison.Ordinal)
+                ? new IfcBuildingStorey { Name = "Upper", Elevation = 3 } : model.AddStorey("Upper", 3);
+            if (location.EndsWith("raw", StringComparison.Ordinal)) model.Storeys.Add(target);
+            if (location == "removed") Assert.True(fallback.Elements.Remove(element));
+
+            if (modelApi) model.AddElement(element, target);
+            else IfcApi.Spatial.AssignContainer(target, element);
+
+            Assert.Same(element, Assert.Single(model.AllElements));
+            Assert.Contains(element, target.Elements);
+            if (foreign)
+            {
+                Assert.Same(element, Assert.Single(fallback.Elements));
+                var unchanged = Read(source.ToStepString());
+                AssertContainer(unchanged, Assert.Single(unchanged.OfType("IFCWALL")), Assert.Single(unchanged.OfType("IFCSITE")));
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                AssertUniqueRootIds(written);
+                var wall = Assert.Single(written.OfType("IFCWALL"));
+                Assert.Equal(element.GlobalId, wall.GetString(0));
+                var storey = Assert.Single(written.OfType("IFCBUILDINGSTOREY"), entity => entity.GetString(2) == target.Name);
+                AssertContainer(written, wall, storey);
+                model = Open(saved);
+            }
+        }
     }
 
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)

@@ -101,8 +101,21 @@ public sealed partial class IfcModel
         if (source._siteContents?.Contains(original) == true) AddSiteContent(clone);
     }
 
-    private void AddSiteContent(IfcElement element) =>
+    private void AddSiteContent(IfcElement element)
+    {
         (_siteContents ??= new HashSet<IfcElement>(ReferenceEqualityComparer.Instance)).Add(element);
+        element.ImportedContainmentModel = this;
+    }
+
+    internal bool TryMoveImportedElement(IfcBuildingStorey destination, IfcElement element)
+    {
+        if (!ReferenceEquals(element.ImportedContainmentModel, this) || !Storeys.Contains(destination)) return false;
+        _siteContents?.Remove(element);
+        foreach (var storey in Storeys)
+            if (!ReferenceEquals(storey, destination)) storey.Elements.RemoveAll(candidate => ReferenceEquals(candidate, element));
+        if (!destination.Elements.Contains(element)) destination.AddExistingElement(element);
+        return true;
+    }
 
     internal bool HasGeographicReference => SiteRefLatitude is not null || SiteRefLongitude is not null ||
         SiteRefElevation.HasValue || ModelTrueNorth.HasValue || ModelTrueNorthUnavailable || HasModelMapConversion;

@@ -117,10 +117,9 @@ public static class IfcApi
             ArgumentNullException.ThrowIfNull(elements);
             foreach (var el in elements)
             {
-                if (!storey.Elements.Contains(el))
-                {
-                    storey.AddExistingElement(el);
-                }
+                // A storey inserted through the public Storeys list may not have an owner yet.
+                if ((storey.Model ?? el.ImportedContainmentModel)?.TryMoveImportedElement(storey, el) == true) continue;
+                if (!storey.Elements.Contains(el)) storey.AddExistingElement(el);
             }
         }
     }

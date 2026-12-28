@@ -2118,9 +2118,9 @@ public sealed partial class IfcModel
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
-                    out var boolResult, out bool unwritableBooleanBody, bodyOnly: occurrence.NeedsBody);
+                    out var boolResult, out var booleanMeshFallback, bodyOnly: occurrence.NeedsBody);
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
-                element.HasUnwritableBooleanBody = unwritableBooleanBody;
+                element.BooleanMeshFallback = booleanMeshFallback;
                 if (mesh is not null)
                 {
                     element.Mesh = mesh;
@@ -2804,7 +2804,7 @@ public sealed partial class IfcModel
 
     private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
     {
-        if (element.HasUnwritableBooleanBody && element.BooleanResult is null)
+        if (element.BooleanMeshFallback != IfcBooleanMeshFallback.None && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
 
         int? styleId = null;
@@ -3395,14 +3395,14 @@ public sealed partial class IfcModel
         out IfcExtrudedAreaSolid? solid,
         out IfcRevolvedAreaSolid? revolvedSolid,
         out IfcBooleanResult? booleanResult,
-        out bool unwritableBooleanBody,
+        out IfcBooleanMeshFallback booleanMeshFallback,
         bool bodyOnly)
     {
         material = null;
         solid = null;
         revolvedSolid = null;
         booleanResult = null;
-        unwritableBooleanBody = false;
+        booleanMeshFallback = IfcBooleanMeshFallback.None;
         var shapeDef = ctx.Step.Find(shapeDefId);
         if (shapeDef is null) return null;
 
@@ -3429,7 +3429,7 @@ public sealed partial class IfcModel
         bool hasFallback = reps.Any(IsFallback);
         var candidates = reps.Where(IsBody).Concat(fallbacks);
         if (!bodyOnly) candidates = candidates.Concat(reps.Where(rep => !IsBody(rep) && !IsFallback(rep)));
-        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool IncompleteBooleanBody)? selected = null, incompleteBody = null;
+        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean, bool Incomplete)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
@@ -3445,14 +3445,13 @@ public sealed partial class IfcModel
             elementLog?.AddSkipped(repLog);
             if (mesh is null) continue;
 
-            bool incompleteBooleanBody = hasBoolean && incomplete;
             if (incomplete && hasFallback && (IsBody(rep) || IsFallback(rep)))
             {
                 if (incompleteBody is null) incompleteBodyLog = repLog;
-                incompleteBody ??= (mesh, repMaterial, parametric, incompleteBooleanBody);
+                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean, incomplete);
                 continue;
             }
-            selected = (mesh, repMaterial, parametric, incompleteBooleanBody);
+            selected = (mesh, repMaterial, parametric, hasBoolean, incomplete);
             selectedLog = repLog;
             break;
         }
@@ -3462,7 +3461,8 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
             ? completeBoolean : null;
-        unwritableBooleanBody = chosen.IncompleteBooleanBody && booleanResult is null;
+        if (chosen.HasBoolean && booleanResult is null)
+            booleanMeshFallback = chosen.Incomplete ? IfcBooleanMeshFallback.Incomplete : IfcBooleanMeshFallback.Complete;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
@@ -3521,7 +3521,6 @@ public sealed partial class IfcModel
                 continue;
             }
 
-            hasBoolean |= IsBooleanEntity(itemEnt);
             IfcMaterial? itemMaterial;
             IfcMesh? mesh;
             ParametricBody? itemParametric = null;
@@ -3572,6 +3571,7 @@ public sealed partial class IfcModel
             // when its transformed mesh is consumed by the enclosing representation.
             if (!reusedStaticItem && itemParametric?.Boolean is null && !IsSweptDiskEntity(itemEnt))
                 ctx.ChargeVertices(mesh.Vertices.Count);
+            hasBoolean |= itemParametric is { Boolean: not null, WriteBooleanAsMesh: false };
             parametric = parts.Count == 0 ? itemParametric : null;
             parts.Add((mesh, placed));
             inWorldFrame |= placed;

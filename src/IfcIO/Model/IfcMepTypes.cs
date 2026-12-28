@@ -90,16 +90,16 @@ public sealed class IfcDistributionPort
     /// <summary>
     /// A connected peer, or the last connected peer if the port has both an incoming and an outgoing link.
     /// Setting this property replaces the connections incident on this port with a single peer reference,
-    /// unless the port already has exactly one connection to that peer.
+    /// unless the assigned peer is already the value of this property.
     /// </summary>
     public IfcDistributionPort? ConnectedPort
     {
         get => _connections is { Count: > 0 } links ? OppositeEnd(links[^1]) : _connectedPort;
         set
         {
+            if (ReferenceEquals(ConnectedPort, value)) return;
             if (_connections is { } links)
             {
-                if (links.Count == 1 && ReferenceEquals(OppositeEnd(links[0]), value)) return;
                 foreach (var link in links)
                 {
                     var other = OppositeEnd(link);

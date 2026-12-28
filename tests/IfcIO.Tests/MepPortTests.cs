@@ -326,6 +326,30 @@ public sealed class MepPortTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ConnectedPort_AssigningLastPeerKeepsBothLinksOfAChain(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort Port(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var a = Port("A", IfcFlowDirection.Source);
+        var b = Port("B", IfcFlowDirection.SourceAndSink);
+        var c = Port("C", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(b, c);
+        var expected = ReadPortLinks(model.ToStepString());
+        Assert.Equal(2, expected.Length);
+        Assert.Same(c, b.ConnectedPort);
+
+        b.ConnectedPort = b.ConnectedPort;
+
+        Assert.Same(b, a.ConnectedPort);
+        Assert.Same(b, c.ConnectedPort);
+        Assert.Equal(expected, ReadPortLinks(model.ToStepString()));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]

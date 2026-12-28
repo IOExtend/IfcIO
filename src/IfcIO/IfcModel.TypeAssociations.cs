@@ -79,7 +79,7 @@ public sealed partial class IfcModel
             if (_profileValues.TryGetValue(profile, out string? value)) return value;
             // A material profile's shape is emitted as a self-contained subtree. Number it locally from 1.
             var step = new StepWriter(8);
-            model.WriteProfileDef(step, profile);
+            model.WriteProfileDef(step, profile, preservePrecision: true);
             var records = new StringBuilder();
             for (int i = 0; i < step.EntityCount; i++)
             {

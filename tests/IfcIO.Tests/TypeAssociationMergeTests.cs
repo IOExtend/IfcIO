@@ -9,6 +9,64 @@ namespace IfcIO.Tests;
 
 public class TypeAssociationMergeTests
 {
+    [Theory]
+    [InlineData(IfcLengthUnit.Metre, 1)]
+    [InlineData(IfcLengthUnit.Millimetre, 1000)]
+    public void Merge_ConvertsMaterialProfileDimensionsAndPositionWithTheBody(IfcLengthUnit targetUnit, double factor)
+    {
+        var source = IfcModel.Create("Metre profiles", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var profile = new IfcRectangleProfileDef(0.2, 0.1, new IfcVector3(0.025, -0.015, 0));
+        var set = new IfcMaterialProfileSet("Section", [new(profile, new IfcMaterial { Name = "Steel" })]);
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", MaterialProfileSet = set };
+        source.TypeProducts.Add(type);
+        var beam = source.AddExtrudedRectangle("Beam", 0.2, 0.1, 1.5, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, 8);
+        var imported = IfcModel.Open(new StringReader(source.ToStepString()));
+        var baseline = IfcModel.Create("Target", IfcSchema.Ifc4);
+        baseline.LengthUnit = targetUnit;
+        var merged = IfcPatch.Merge([baseline, imported]);
+        string saved = merged.ToStepString();
+        foreach (string output in new[] { saved, IfcModel.Open(new StringReader(saved)).ToStepString() })
+        {
+            var step = StepReader.Read(new StringReader(output));
+            var beamType = Assert.Single(step.OfType("IFCBEAMTYPE"));
+            int? setId = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(beamType.Id)).GetRef(5);
+            var writtenSet = step.Find(setId)!;
+            var materialProfile = step.Find(Assert.Single(writtenSet.GetRefList(2)))!;
+            var section = step.Find(materialProfile.GetRef(3))!;
+            Assert.Equal(0.2 * factor, section.GetReal(3)!.Value, 10);
+            Assert.Equal(0.1 * factor, section.GetReal(4)!.Value, 10);
+            var point = step.Find(step.Find(section.GetRef(2))!.GetRef(0))!;
+            Assert.Equal($"({StepWriter.RealRoundTrip(0.025 * factor)},{StepWriter.RealRoundTrip(-0.015 * factor)})", point.GetRaw(0));
+
+            var writtenBeam = Assert.Single(step.OfType("IFCBEAM"));
+            var usage = step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(writtenBeam.Id)).GetRef(5))!;
+            Assert.Equal(setId, usage.GetRef(0));
+            Assert.Equal(8, usage.GetInt(1));
+            var reopened = IfcModel.Open(new StringReader(output));
+            Assert.Equal(targetUnit, reopened.LengthUnit);
+            var box = Assert.Single(reopened.AllElements).GetEffectiveMesh()!.BoundingBox;
+            Assert.Equal(0.2 * factor, box.Max.X - box.Min.X, 10);
+        }
+        var original = Assert.IsType<IfcRectangleProfileDef>(Assert.Single(Assert.Single(imported.TypeProducts)
+            .MaterialProfileSet!.MaterialProfiles).Profile);
+        Assert.Equal(0.2, original.XDim);
+        Assert.Equal(profile.Position, original.Position);
+    }
+
+    [Fact]
+    public void Merge_RefusesMaterialProfileConversionThatOverflowsAnOffset()
+    {
+        var source = IfcModel.Create("Large profile offset", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var set = new IfcMaterialProfileSet("Distant section", [new(new IfcRectangleProfileDef(1, 1, new(double.MaxValue, 0, 0)))]);
+        source.TypeProducts.Add(new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", MaterialProfileSet = set });
+        var target = IfcModel.Create("Target", IfcSchema.Ifc4);
+        Assert.Contains("Distant section", Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source])).Message);
+    }
+
     [Fact]
     public void Save_CoalescedTypesShareTheirUsageSetButNotIndependentOverrides()
     {

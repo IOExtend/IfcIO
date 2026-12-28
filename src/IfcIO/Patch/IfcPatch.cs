@@ -430,6 +430,7 @@ public static class IfcPatch
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
             var layerSets = new Dictionary<IfcMaterialLayerSet, IfcMaterialLayerSet>();
+            var profileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialProfileSet>();
             var types = new Dictionary<IfcTypeProduct, IfcTypeProduct>();
             IfcMaterialLayerSet ConvertLayerSet(IfcMaterialLayerSet source)
             {
@@ -440,10 +441,30 @@ public static class IfcPatch
                 layerSets.Add(source, set);
                 return set;
             }
+            IfcMaterialProfileSet ConvertProfileSet(IfcMaterialProfileSet source)
+            {
+                if (profileSets.TryGetValue(source, out var set)) return set;
+                try
+                {
+                    set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member => new IfcMaterialProfile(
+                        IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentable: true) ??
+                            throw new InvalidDataException($"Unsupported profile type {member.Profile.GetType().Name}."),
+                        member.Material, member.Name))) { Description = source.Description };
+                }
+                catch (InvalidDataException ex)
+                {
+                    throw new InvalidDataException($"Cannot convert material profile set '{source.Name}': {ex.Message}", ex);
+                }
+                profileSets.Add(source, set);
+                return set;
+            }
             IfcTypeProduct ConvertType(IfcTypeProduct type)
             {
-                if (scale == 1 || type.MaterialLayerSet is not { } layers) return type;
-                if (!types.TryGetValue(type, out var copy)) types.Add(type, copy = type.WithLayerSet(ConvertLayerSet(layers)));
+                if (scale == 1 || (type.MaterialLayerSet is null && type.MaterialProfileSet is null)) return type;
+                if (!types.TryGetValue(type, out var copy))
+                    types.Add(type, copy = type.WithMaterialSets(
+                        type.MaterialLayerSet is { } layers ? ConvertLayerSet(layers) : null,
+                        type.MaterialProfileSet is { } profiles ? ConvertProfileSet(profiles) : null));
                 return copy;
             }
             merged.TypeProducts.AddRange(model.TypeProducts.Select(ConvertType));
@@ -535,6 +556,9 @@ public static class IfcPatch
                         if (elem.MaterialLayerSet is { } usage)
                             clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
                                 ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense);
+                        if (elem.MaterialProfileSet is { } profileUsage)
+                            clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet),
+                                profileUsage.CardinalPoint);
                     }
                     merged.AddElement(clone, targetStorey);
                     elementCopies.TryAdd(elem, clone);
@@ -749,6 +773,7 @@ public static class IfcPatch
             Material = source.AssignedMaterial,
             RetainedMaterialList = source.RetainedMaterialList,
             MaterialLayerSet = source.MaterialLayerSet,
+            MaterialProfileSet = source.MaterialProfileSet,
             OmittedMaterialWarnings = source.OmittedMaterialWarnings,
             SurfaceMaterial = source.SurfaceMaterial,
             Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(

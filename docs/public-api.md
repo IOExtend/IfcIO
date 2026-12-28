@@ -46,6 +46,8 @@ unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`) is om
 usage of that set, and reported in `TypeProductWriteWarnings` (types) or `SaveWarnings` (occurrences).
 IFC2x3 profile sets with multiple materials are exported as an ordered `IfcMaterialList`. Existing material lists
 are retained on types and occurrences until the caller sets their `Material` property.
+Merge converts material profile dimensions and offsets to the first model's length unit without changing the
+source models. It refuses a merge if a retained profile cannot be converted to that unit.
 Layer thickness and usage offsets follow the output length unit. An omitted layer material stays omitted until
 assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
 A source layer set with unsupported or missing

@@ -390,10 +390,11 @@ public sealed class IfcTypeProduct
     internal bool DeclaredInProject { get; set; }
     internal List<string>? OmittedDefinitionData { get; set; }
 
-    internal IfcTypeProduct WithLayerSet(IfcMaterialLayerSet layers)
+    internal IfcTypeProduct WithMaterialSets(IfcMaterialLayerSet? layers, IfcMaterialProfileSet? profiles)
     {
         var copy = (IfcTypeProduct)MemberwiseClone();
         copy.MaterialLayerSet = layers;
+        copy.MaterialProfileSet = profiles;
         return copy;
     }
 

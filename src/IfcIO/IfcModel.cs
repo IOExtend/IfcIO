@@ -2009,7 +2009,7 @@ public sealed partial class IfcModel
             foreach (var mp in ps.MaterialProfiles)
             {
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                int profDefId = WriteProfileDef(w, mp.Profile);
+                int profDefId = WriteProfileDef(w, mp.Profile, preservePrecision: true);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
                     $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
@@ -4060,6 +4060,11 @@ public sealed partial class IfcModel
                 (matId is not int id || !materialMap.TryGetValue(id, out mat))) continue;
             int? profId = mpEnt.GetTokenRef(3);
             var prof = ParseProfile(geometry, profId, out _);
+            if (prof is not null && geometryScale != 1)
+            {
+                try { prof = IfcGeometryScaling.Scale(prof, geometryScale, requireRepresentable: true); }
+                catch (InvalidDataException) { prof = null; }
+            }
             if (prof is not null)
             {
                 materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName);

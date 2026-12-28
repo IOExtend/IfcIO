@@ -2891,6 +2891,7 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
+        var copiedUnitAssignment = ParseCopiedUnitRef(projectUnitToken) is null ? null : propertyAssignment;
         // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy
         var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
         var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
@@ -2929,14 +2930,14 @@ public sealed partial class IfcModel
                         }
                         if (hasExplicitUnit)
                         {
-                            ownUnit = OtherUnit(unitId);
+                            ownUnit = OtherUnit(ParseCopiedUnitRef(unitToken));
                             canKeepUnit = ownUnit is not null;
                         }
                         else
                         {
                             if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
                                 projectOtherUnits[otherUnitType] = projectUnit = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$")
-                                    ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema, id => OtherUnit(id));
+                                    ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => OtherUnit(id));
                             ownUnit = projectUnit.Unit;
                             canKeepUnit = projectUnit.Found;
                         }

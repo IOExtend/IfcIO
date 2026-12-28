@@ -573,6 +573,38 @@ public class PropertyMeasureUnitTests
         AssertKeeps(model, expected, expectedUnit);
     }
 
+    // A reference is '#' and digits. A signed one names nothing, as a dangling one does; leading zeros are legal
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "0", true)]
+    [InlineData(IfcSchema.Ifc4, "0", true)]
+    [InlineData(IfcSchema.Ifc2x3, "+", false)]
+    [InlineData(IfcSchema.Ifc4, "+", false)]
+    public void Save_ReadsOnlyDigitsAsAUnitReference(IfcSchema schema, string prefix, bool kept)
+    {
+        const string mass = "IFCMASSMEASURE(12.5)";
+        const string transmittance = "IFCTHERMALTRANSMITTANCEMEASURE(0.24)";
+        const string kilogram = "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)";
+        const string pound = "IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound'," +
+            "IFCMEASUREWITHUNIT(IFCMASSMEASURE(0.45359237)," + kilogram + "))";
+        void Check(IfcModel model, string nominal, string fallback, string unit) =>
+            AssertKeeps(model, kept ? nominal : fallback, kept ? unit : null);
+
+        // In a conversion factor, as the property's own unit and as a member of the project's units
+        string factor = MassUnits.Replace("),#9010);", $"),#{prefix}9010);", StringComparison.Ordinal);
+        Check(Opened(schema, mass, "#9013", records: factor), mass, "IFCTEXT('12.5')", pound);
+        Check(Opened(schema, mass, $"#{prefix}9010", records: MassUnits), mass, "IFCTEXT('12.5')", kilogram);
+        Check(Opened(schema, mass, projectUnits: $"#{prefix}9010", records: MassUnits), mass, "IFCTEXT('12.5')", kilogram);
+        // In the elements of a derived unit
+        string elements = ThermalTransmittanceUnit.Replace("((#9004,", $"((#{prefix}9004,", StringComparison.Ordinal);
+        Check(Opened(schema, transmittance, "#9007", records: elements), transmittance, "IFCTEXT('0.24')",
+            DescribedThermalTransmittanceUnit);
+        // In the project's reference to its units
+        string source = Regex.Replace(Source(schema, mass, "$", "#9010", MassUnits), @"(IFCPROJECT\([^;]*,)#(\d+\);)",
+            $"$1#{prefix}$2");
+        using var reader = new StringReader(source);
+        Check(IfcModel.Open(reader), mass, "IFCTEXT('12.5')", kilogram);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

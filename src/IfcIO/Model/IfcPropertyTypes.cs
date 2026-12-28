@@ -203,7 +203,7 @@ public sealed class IfcPropertyTableValue : IfcProperty
 
 /// <summary>
 /// A property made of other properties, such as the panes of a glazing unit. Conforms to buildingSMART
-/// IFCCOMPLEXPROPERTY.
+/// IFCCOMPLEXPROPERTY. Traversals skip members that refer to a complex property already on the current path.
 /// </summary>
 public sealed class IfcComplexProperty : IfcProperty
 {
@@ -213,12 +213,33 @@ public sealed class IfcComplexProperty : IfcProperty
     public List<IfcProperty> Properties { get; } = [];
 
     /// <summary>The nested properties as text: "name: text", separated by "; ".</summary>
-    public override string ToString() => string.Join("; ", Properties.Select(p => $"{p.Name}: {p}"));
+    public override string ToString() => Format([]);
 
-    internal override IfcProperty Clone()
+    private string Format(HashSet<IfcComplexProperty> active)
     {
+        active.Add(this);
+        var text = new List<string>(Properties.Count);
+        foreach (var property in Properties)
+        {
+            if (property is not IfcComplexProperty complex) text.Add($"{property.Name}: {property}");
+            else if (!active.Contains(complex)) text.Add($"{complex.Name}: {complex.Format(active)}");
+        }
+        active.Remove(this);
+        return string.Join("; ", text);
+    }
+
+    internal override IfcProperty Clone() => Clone([]);
+
+    private IfcComplexProperty Clone(HashSet<IfcComplexProperty> active)
+    {
+        active.Add(this);
         var copy = new IfcComplexProperty { Name = Name, Description = Description, UsageName = UsageName };
-        copy.Properties.AddRange(Properties.Select(p => p.Clone()));
+        foreach (var property in Properties)
+        {
+            if (property is not IfcComplexProperty complex) copy.Properties.Add(property.Clone());
+            else if (!active.Contains(complex)) copy.Properties.Add(complex.Clone(active));
+        }
+        active.Remove(this);
         return copy;
     }
 }

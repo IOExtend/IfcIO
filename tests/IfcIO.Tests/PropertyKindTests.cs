@@ -476,6 +476,33 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void ComplexPropertyTraversal_SkipsBackEdgesButNotSharedChildren()
+    {
+        var model = IfcModel.Create("Cycle");
+        var outer = new IfcComplexProperty { Name = "Outer", UsageName = "Outer" };
+        var inner = new IfcComplexProperty { Name = "Inner", UsageName = "Inner" };
+        var sibling = new IfcComplexProperty { Name = "Sibling", UsageName = "Sibling" };
+        var leaf = IfcPropertySingleValue.FromInt("Count", 1);
+        outer.Properties.AddRange([inner, sibling, outer]);
+        inner.Properties.AddRange([leaf, outer]);
+        sibling.Properties.Add(inner);
+        NewSet(model).Properties.Add(outer);
+
+        const string expected = "Inner: Count: 1; Sibling: Inner: Count: 1";
+        Assert.Equal(expected, outer.ToString());
+        var extracted = IfcPatch.Extract(model, _ => true);
+        var copy = Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(extracted)));
+        Assert.Equal(expected, copy.ToString());
+        Assert.Equal(2, copy.Properties.Count);
+        var copiedInner = Assert.IsType<IfcComplexProperty>(copy.Properties[0]);
+        Assert.NotSame(leaf, Assert.Single(copiedInner.Properties));
+        Assert.Equal(3, outer.Properties.Count);
+        var merged = Reopened(IfcPatch.Merge([model, extracted]));
+        Assert.Equal(2, merged.AllElements.Count());
+        Assert.All(merged.AllElements, e => Assert.Equal(expected, Assert.Single(Assert.Single(e.PropertySets).Properties).ToString()));
+    }
+
+    [Fact]
     public void Open_StopsAtAComplexPropertyThatContainsItself()
     {
         var model = Opened(IfcSchema.Ifc4,

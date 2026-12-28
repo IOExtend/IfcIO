@@ -493,6 +493,116 @@ public class SpatialContextTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "inherit")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELAGGREGATES", "inherit")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "inherit")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "storey override")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "storey override")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "building override")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "building override")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "room override")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "room override")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "move host")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "move host")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "move part")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "move part")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "move copied host")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "move copied host")]
+    public void Save_FlattenedPartsKeepTheirEffectiveContainer(IfcSchema schema, string decomposition, string scenario)
+    {
+        var authored = Described(schema, metres: true);
+        var upper = authored.AddStorey("Upper", 3);
+        authored.AddExtrudedRectangle("Part", 1, 2, 2, ifcType: "IFCWALL");
+        authored.AddExtrudedRectangle("Subpart", 1, 2, 2, ifcType: "IFCWALL");
+        authored.AddSpace("Room", storey: upper);
+        string step = authored.ToStepString();
+        var file = Read(step);
+        var walls = file.OfType("IFCWALL").ToArray();
+        var part = Assert.Single(walls, wall => wall.GetString(2) == "Part");
+        var subpart = Assert.Single(walls, wall => wall.GetString(2) == "Subpart");
+        var host = Assert.Single(walls, wall => wall.Id != part.Id && wall.Id != subpart.Id);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var upperEntity = Assert.Single(file.OfType("IFCBUILDINGSTOREY"), storey => storey.GetString(2) == "Upper");
+        var original = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string owner = original.Arguments[1];
+        var overrideContainer = scenario switch
+        {
+            "storey override" => upperEntity,
+            "building override" => Assert.Single(file.OfType("IFCBUILDING")),
+            "room override" => Assert.Single(file.OfType("IFCSPACE")),
+            _ => null,
+        };
+        int hostContainer = scenario == "building override" ? upperEntity.Id : site.Id;
+        step = ReplaceEntity(step, original, $"{original.Arguments[0]},{owner},$,$,(#{host.Id}),#{hostContainer}");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001={decomposition}('{IfcGuid.NewGuid()}',{owner},$,$,#{host.Id},(#{part.Id}));
+            #900002={decomposition}('{IfcGuid.NewGuid()}',{owner},$,$,#{part.Id},(#{subpart.Id}));
+            {(overrideContainer is null ? "" : $"#900003=IFCRELCONTAINEDINSPATIALSTRUCTURE('{IfcGuid.NewGuid()}',{owner},$,$,(#{part.Id}),#{overrideContainer.Id});")}
+
+            """);
+        var source = Open(step);
+        var targetStorey = Assert.Single(source.Storeys, storey => storey.Name == "Upper");
+        if (scenario == "move host")
+            IfcApi.Spatial.AssignContainer(targetStorey, Assert.Single(source.AllElements, element => element.GlobalId == host.GetString(0)));
+        if (scenario == "move part")
+            source.AddElement(Assert.Single(source.AllElements, element => element.GlobalId == part.GetString(0)), targetStorey);
+
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            var model = copy;
+            if (scenario == "move copied host")
+            {
+                var destination = model.Storeys.Find(storey => storey.Name == "Upper") ?? model.AddStorey("Upper", 3);
+                IfcApi.Spatial.AssignContainer(destination, Assert.Single(model.AllElements, element => element.GlobalId == host.GetString(0)));
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                var savedSite = Assert.Single(written.OfType("IFCSITE"));
+                var savedUpper = scenario == "inherit" ? null :
+                    Assert.Single(written.OfType("IFCBUILDINGSTOREY"), entity => entity.GetString(2) == "Upper");
+                var expectedHost = scenario is "move host" or "move copied host" or "building override" ? savedUpper! : savedSite;
+                var expectedPart = scenario switch
+                {
+                    "inherit" => savedSite,
+                    "building override" => Assert.Single(written.OfType("IFCBUILDING")),
+                    _ => savedUpper!,
+                };
+                AssertContainer(written, Assert.Single(written.OfType("IFCWALL"), wall => wall.GetString(0) == host.GetString(0)), expectedHost);
+                foreach (var child in new[] { part, subpart })
+                    AssertContainer(written, Assert.Single(written.OfType("IFCWALL"), wall => wall.GetString(0) == child.GetString(0)), expectedPart);
+                model = Open(saved);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, -3)]
+    [InlineData(IfcSchema.Ifc2x3, 3)]
+    [InlineData(IfcSchema.Ifc4, -3)]
+    [InlineData(IfcSchema.Ifc4, 3)]
+    public void Merge_KeepsTheRetainedSitesContentsInTheWrittenFallbackStorey(IfcSchema schema, int elevation)
+    {
+        var source = Open(WithTerrain(TranslatedSite(schema)));
+        var other = IfcModel.Create("Other", schema);
+        other.LengthUnit = source.LengthUnit;
+        other.AddStorey("Other level", elevation);
+        var merged = IfcPatch.Merge([source, other]);
+        string expected = elevation < 0 ? "Other level" : source.Storeys[0].Name;
+        Assert.Equal(expected, Assert.Single(merged.Storeys, storey => storey.Elements.Any(element => element.IfcType == "IFCSITE")).Name);
+
+        string saved = merged.ToStepString();
+        var file = Read(saved);
+        var terrain = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"));
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        Assert.Equal(SiteGuid, site.GetString(0));
+        AssertContainer(file, terrain, site);
+        Assert.Equal(expected, Assert.Single(Open(saved).Storeys, storey =>
+            storey.Elements.Any(element => element.GlobalId == terrain.GetString(0))).Name);
+    }
+
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)
     {
         if (id is null) return default;

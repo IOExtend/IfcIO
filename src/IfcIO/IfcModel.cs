@@ -1048,6 +1048,7 @@ public sealed partial class IfcModel
         // Openings are emitted with their hosts rather than in the ordinary product map.
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
         var siteElementIds = new List<int>();
+        var buildingElementIds = new List<int>();
         int? siteElementAxisId = null;
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
@@ -1065,12 +1066,13 @@ public sealed partial class IfcModel
             {
                 var element = storey.Elements[eIdx];
                 bool inSite = _siteContents?.Contains(element) == true;
+                bool inBuilding = _buildingContents?.Contains(element) == true;
 
                 int prodPlacementId = fillingPlacements.TryGetValue(element, out var placement)
                     ? placement.Id
                     : inSite
                         ? w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(siteElementAxisId ??= TranslatedPlacement(-siteOrigin))}")
-                        : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                        : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(inBuilding ? buildingPlacementId : storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -1081,7 +1083,7 @@ public sealed partial class IfcModel
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, WrittenType(element));
                 TrackTypeAssignment(element, elemId);
-                (inSite ? siteElementIds : storeyElementIds).Add(elemId);
+                (inSite ? siteElementIds : inBuilding ? buildingElementIds : storeyElementIds).Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;
 
@@ -1225,6 +1227,9 @@ public sealed partial class IfcModel
         if (siteElementIds.Count > 0)
             w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(siteElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(siteId)}");
+        if (buildingElementIds.Count > 0)
+            w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(buildingElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(buildingId)}");
 
         // 7. RelDefinesByType
         foreach (var (typeEntityId, elemIds) in typeToElementsMap)
@@ -2902,7 +2907,7 @@ public sealed partial class IfcModel
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
-        int? retainedSiteId = ReadSpatialContext(model, step, projectEntity, geometryScale);
+        var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, geometryScale);
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -2928,26 +2933,18 @@ public sealed partial class IfcModel
         // 3. Parse Materials & Styles
         var (geomToMaterialMap, materialAppearances) = ReadSurfaceStyles(step);
 
-        // 4. Map Elements to Storeys
-        var elementToStoreyMap = new Dictionary<int, IfcBuildingStorey>();
-        HashSet<int>? siteContents = null;
+        // 4. Resolve containment and keep direct assignments as overrides during decomposition.
+        var spatialContainers = new Dictionary<int, int>();
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            int? structId = ReadPlacementRef(relSpatial, 5);
-            if (structId.HasValue && structId == retainedSiteId)
+            if (step.Find(ReadPlacementRef(relSpatial, 5)) is not { } container) continue;
+            foreach (int id in relSpatial.GetTokenRefList(4))
             {
-                (siteContents ??= []).UnionWith(relSpatial.GetTokenRefList(4));
-            }
-            else if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
-            {
-                var elemIds = relSpatial.GetRefList(4);
-                foreach (int eId in elemIds)
-                {
-                    elementToStoreyMap[eId] = targetStorey;
-                }
+                if (storeyMap.ContainsKey(container.Id)) spatialContainers[id] = container.Id;
+                else spatialContainers.TryAdd(id, container.Id);
             }
         }
-        InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
+        var inheritedContainers = InheritSpatialContainers(step, storeyMap.Keys, spatialContainers);
 
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectAssignment;
@@ -3185,7 +3182,13 @@ public sealed partial class IfcModel
             string? description = entity.GetTokenString(3);
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
-            var targetStorey = elementToStoreyMap.TryGetValue(entity.Id, out var s) ? s : defaultStorey;
+            int? containerId = spatialContainers.TryGetValue(entity.Id, out int assignedContainer) ? assignedContainer : null;
+            // Room containment is flattened to that room's storey, not the default storey.
+            var targetStorey = defaultStorey;
+            if (containerId is int level && (storeyMap.TryGetValue(level, out var s) ||
+                (spatialContainers.TryGetValue(level, out int roomStorey) && step.Find(level)?.Type == "IFCSPACE" &&
+                    storeyMap.TryGetValue(roomStorey, out s))))
+                targetStorey = s;
 
             bool isSpace = entity.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase);
             bool isOpening = occurrence.IsOpening;
@@ -3326,9 +3329,16 @@ public sealed partial class IfcModel
             {
                 targetStorey.Elements.Add(element);
                 if (entity.Id == retainedSiteId) model._siteTerrain = element;
-                if (entity.Id == retainedSiteId || siteContents?.Contains(entity.Id) == true) model.AddSiteContent(element);
+                if (entity.Id == retainedSiteId || (retainedSiteId.HasValue && containerId == retainedSiteId))
+                    model.AddSiteContent(element);
+                else if (retainedBuildingId.HasValue && containerId == retainedBuildingId)
+                    model.AddBuildingContent(element);
             }
         }
+        foreach (var (childId, parentId) in inheritedContainers)
+            if (allElementsMap.TryGetValue(childId, out var child) && child is not (IfcOpeningElement or IfcSpace) &&
+                allElementsMap.TryGetValue(parentId, out var parent) && parent is not (IfcOpeningElement or IfcSpace))
+                model.AddInheritedContainment(child, parent);
 
         // The schema table describes concrete descendants of IfcTypeProduct, not process or resource types.
         // For read-only IFC4X3, inspect the common IFC4 type classes as a subset.
@@ -6232,30 +6242,36 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritAggregateStoreys(
-        StepFile step, Dictionary<int, IfcBuildingStorey> storeys, Dictionary<int, IfcBuildingStorey> assignments)
+    private static List<(int Child, int Parent)> InheritSpatialContainers(
+        StepFile step, IEnumerable<int> storeys, Dictionary<int, int> assignments)
     {
         var children = new Dictionary<int, List<int>>();
-        foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES"))
+        foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES").Concat(step.IndexedOfType("IFCRELNESTS")))
         {
-            if (rel.GetRef(4) is not int parent) continue;
+            if (ReadPlacementRef(rel, 4) is not int parent) continue;
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
-            group.AddRange(rel.GetRefList(5));
+            group.AddRange(rel.GetTokenRefList(5));
         }
-        if (children.Count == 0) return;
+        if (children.Count == 0) return [];
 
+        var inherited = new List<(int Child, int Parent)>();
         var pending = new Queue<int>();
         foreach (int id in assignments.Keys)
             if (children.ContainsKey(id)) pending.Enqueue(id);
-        foreach (var (id, storey) in storeys)
-            if (children.ContainsKey(id) && assignments.TryAdd(id, storey)) pending.Enqueue(id);
+        foreach (int id in storeys)
+            if (children.ContainsKey(id) && assignments.TryAdd(id, id)) pending.Enqueue(id);
 
         while (pending.TryDequeue(out int parent))
         {
-            var storey = assignments[parent];
+            int container = assignments[parent];
             foreach (int child in children[parent])
-                if (assignments.TryAdd(child, storey) && children.ContainsKey(child)) pending.Enqueue(child);
+            {
+                if (!assignments.TryAdd(child, container)) continue;
+                inherited.Add((child, parent));
+                if (children.ContainsKey(child)) pending.Enqueue(child);
+            }
         }
+        return inherited;
     }
 
     private static HashSet<int> FindVoidHosts(StepFile step, Dictionary<string, ProductImportInfo> productTypes)

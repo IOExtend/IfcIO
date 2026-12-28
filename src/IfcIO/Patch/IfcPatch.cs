@@ -208,6 +208,7 @@ public static class IfcPatch
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
+        var containmentCopies = source.CreateContainmentCopyMap();
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -226,11 +227,13 @@ public static class IfcPatch
                 var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
                 target.CopySiteMembership(source, elem, clone);
+                containmentCopies?.TryAdd(elem, clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        target.CopyInheritedContainment(source, containmentCopies);
         AssignReplacementGlobalIds(globalIds, replacements);
         return target;
     }
@@ -307,6 +310,7 @@ public static class IfcPatch
         for (int modelIndex = 0; modelIndex < modelList.Count; modelIndex++)
         {
             var model = modelList[modelIndex];
+            var containmentCopies = model.CreateContainmentCopyMap();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
@@ -383,13 +387,16 @@ public static class IfcPatch
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
                     merged.AddElement(clone, targetStorey);
                     if (modelIndex == 0) merged.CopySiteMembership(model, elem, clone);
+                    containmentCopies?.TryAdd(elem, clone);
                 }
             }
+            merged.CopyInheritedContainment(model, containmentCopies);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
+        merged.RehomeSpatialFallback();
         return merged;
     }
 

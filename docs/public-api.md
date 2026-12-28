@@ -25,12 +25,18 @@ the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapC
 In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site. A building that no site of the file holds is
 written beside the site, directly under the project, rather than inside it.
-The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving keeps that
-GlobalId on the `IfcSite`, writes the terrain as a separate `IfcBuildingElementProxy` contained directly in that
-site with a GlobalId derived from it, and reports this in `SaveWarnings`. Terrain from other merge inputs
-does not share the retained site's identity.
+The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving writes the terrain
+as a separate `IfcBuildingElementProxy` in that site. If the site or another output object keeps the original GlobalId,
+the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Terrain from other merge inputs does
+not share the retained site's identity.
+Elements contained in the retained site or building still appear in the first storey's `Elements` list and save under
+their original container. Flattened aggregates and nests follow their host's container unless a part has its own
+spatial assignment. `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` move an imported occurrence within
+the same model, even when assigned to its fallback storey. This also moves its unassigned parts. Adding it to a
+different model does not change the source model's containment.
 When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
-inputs use the same length unit and agree on the geographic reference and its frame. Otherwise they are omitted
+inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with
+explicit positive Y. Otherwise incompatible references are omitted
 with a warning in `SaveWarnings`; the merge does not geographically align the inputs.
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)

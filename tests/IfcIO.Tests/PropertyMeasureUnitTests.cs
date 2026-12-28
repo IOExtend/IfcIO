@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
@@ -512,6 +514,35 @@ public class PropertyMeasureUnitTests
             using var reopened = new StringReader(saved);
             model = IfcModel.Open(reopened);
         }
+    }
+
+    // A filling that only its opening holds is an occurrence too and keeps its explicit unit
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsTheExplicitUnitOfAFillingHeldOnlyByItsOpening(IfcSchema schema)
+    {
+        const string nominal = "IFCMASSMEASURE(12.5)";
+        var model = IfcModel.Create("Units", schema);
+        var wall = model.AddExtrudedRectangle("Wall A", 8, 4, 2, ifcType: "IFCWALL");
+        var door = new IfcElement
+        {
+            Id = 88,
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
+        };
+        door.GetOrCreatePropertySet("Pset_Door").Add("Value", "placeholder");
+        model.AddOpening(wall, "DoorOpening",
+            solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
+        Assert.DoesNotContain(door, model.AllElements);
+
+        string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},#9010);", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        using var reader = new StringReader(step[..end] + MassUnits + step[end..]);
+        model = IfcModel.Open(reader);
+        AssertKeeps(model, nominal, "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)");
     }
 
     [Theory]

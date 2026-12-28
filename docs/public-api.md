@@ -309,8 +309,10 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 | `IfcValue` | One value of a property: `Type`, such as `IfcLabel` or `IfcLengthMeasure`, and `Value` as text. |
 
 An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
-Lengths, areas, volumes and plane angles are converted to the written project unit. A generic `IfcNumericMeasure`
-can keep a validated explicit unit without implying a project default. Imported `IfcValue.Type` identifies the original
+Lengths, areas, volumes and plane angles are converted to the written project unit. `IfcNumericMeasure`,
+`IfcContextDependentMeasure` and `IfcReal` can keep a validated explicit unit without implying a project default.
+A schema change keeps a copied unit when its definition is valid and its meaning is unchanged in the target schema.
+Imported `IfcValue.Type` identifies the original
 wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
 keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.

@@ -38,6 +38,8 @@ public sealed class StepWriter
 
     // Property enumerations written so far by name, with the attributes after the name, as their names are unique in a file
     internal Dictionary<string, List<(string Attributes, int Id)>> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
+    // Validation in the output schema is shared by all values using the same copied unit and measure kind.
+    internal Dictionary<(ImportedPropertyUnit Unit, string? Kind), bool> CheckedPropertyUnits { get; } = [];
 
     public int NextId() => _nextId++;
 

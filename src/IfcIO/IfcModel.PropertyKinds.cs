@@ -32,6 +32,7 @@ public sealed partial class IfcModel
         "IFCIDENTIFIER" => "IfcIdentifier",
         "IFCLENGTHMEASURE" => "IfcLengthMeasure",
         "IFCNUMERICMEASURE" => "IfcNumericMeasure",
+        "IFCCONTEXTDEPENDENTMEASURE" => "IfcContextDependentMeasure",
         _ => nominalType,
     };
 
@@ -39,7 +40,7 @@ public sealed partial class IfcModel
     // created, is not valid in the written schema or was read in a unit that cannot be kept. A value read
     // without a unit is not kept when the written project declares a default for its kind, such as a currency, which it
     // would otherwise take
-    private string? WriteImportedValue(IfcValue value, HashSet<string> projectOtherUnitTypes, bool allowEdit)
+    private string? WriteImportedValue(StepWriter w, IfcValue value, HashSet<string> projectOtherUnitTypes, bool allowEdit)
     {
         if (value.ImportedNominalType is not { } nominalType
             || ImportedLiteral(value, nominalType, allowEdit) is not { } literal) return null;
@@ -49,10 +50,19 @@ public sealed partial class IfcModel
         if (value.ImportedSchema != Schema &&
             ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, value.Value, Schema, Iso8859Revision.Current) is null)
             return null;
-        // The copied unit was checked against the source schema only, and the schemas differ in currencies, units with
-        // an offset and the meaning of a sound power.
-        if (value.ImportedSchema != Schema && (OtherMeasureUnitType(nominalType, value.ImportedSchema) is not null
-            || value.ImportedUnit is not null)) return null;
+        if (value.ImportedSchema != Schema)
+        {
+            string? sourceKind = OtherMeasureUnitType(nominalType, value.ImportedSchema);
+            string? targetKind = OtherMeasureUnitType(nominalType, Schema);
+            if (sourceKind != targetKind) return null;
+            if (value.ImportedUnit is { } unit)
+            {
+                if (!w.CheckedPropertyUnits.TryGetValue((unit, targetKind), out bool valid))
+                    w.CheckedPropertyUnits[(unit, targetKind)] = valid = CanWritePropertyUnit(unit, targetKind, value.ImportedSchema, Schema);
+                if (!valid) return null;
+            }
+            else if (sourceKind is not null) return null; // No retained unit to establish the same meaning.
+        }
         if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
             && projectOtherUnitTypes.Contains(unitKind)) return null;
 
@@ -232,7 +242,7 @@ public sealed partial class IfcModel
         ImportedPropertyUnit? unit = values.Count == 0 ? emptyUnit : null;
         foreach (var value in values)
         {
-            string? kept = WriteImportedValue(value, projectOtherUnitTypes, allowEdit);
+            string? kept = WriteImportedValue(w, value, projectOtherUnitTypes, allowEdit);
             var valueUnit = kept is not null ? value.ImportedUnit : null;
             if (literals.Count == 0) unit = valueUnit;
             if (!IsSameUnit(valueUnit, unit) || (!hasUnitAttribute && valueUnit is not null)) break;

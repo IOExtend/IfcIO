@@ -32,7 +32,7 @@ public sealed partial class IfcModel
             "IFCPOSITIVEINTEGER" => ifc4 && IsPositivePropertyInteger(literal),
             "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE" => IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _),
             "IFCCOMPLEXNUMBER" => TryReadPropertyComplexNumber(literal, out canonical),
-            "IFCREAL" or "IFCPARAMETERVALUE" or "IFCRATIOMEASURE" => TryReadPropertyReal(literal, out _),
+            "IFCREAL" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCPARAMETERVALUE" or "IFCRATIOMEASURE" => TryReadPropertyReal(literal, out _),
             "IFCPOSITIVERATIOMEASURE" => IsPositivePropertyRatio(literal),
             "IFCNORMALISEDRATIOMEASURE" => IsNormalisedPropertyRatio(literal),
             _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)

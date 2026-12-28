@@ -211,6 +211,108 @@ public class PropertyKindTests
         Assert.Equal($"'Rated',$,(IFCPOWERMEASURE(3.)),#{enumeration.Id}", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCCONTEXTDEPENDENTMEASURE", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCCONTEXTDEPENDENTMEASURE", true)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCREAL", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCREAL", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCNUMERICMEASURE", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCNUMERICMEASURE", false)]
+    public void Save_KeepsGenericNumericListAndEnumerationUnits(IfcSchema schema, string type, bool contextUnit)
+    {
+        const string carton = "#9005=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);\n" +
+            "#9006=IFCCONTEXTDEPENDENTUNIT(#9005,.USERDEFINED.,'carton');\n";
+        int unitId = contextUnit ? 9006 : 9002;
+        string expectedUnit = contextUnit
+            ? "IFCCONTEXTDEPENDENTUNIT(IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0),.USERDEFINED.,'carton')"
+            : "IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)";
+        string options = $"({type}(3.),{type}(4.))";
+        var model = Opened(schema, carton +
+            $"#9011=IFCPROPERTYENUMERATION('Options',{options},#{unitId});\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,({type}(3.0)),#9011);\n" +
+            $"#9102=IFCPROPERTYLISTVALUE('Values',$,{options},#{unitId});\n" +
+            $"#9103=IFCPROPERTYLISTVALUE('BadLiteral',$,({type}(3.,4.)),#{unitId});\n" +
+            $"#9104=IFCPROPERTYLISTVALUE('BadUnit',$,({type}(3.)),#9999);\n", 9101, 9102, 9103, 9104);
+
+        for (int round = 0; round < 2; round++)
+        {
+            var file = Read(model.ToStepString());
+            var lists = file.OfType("IFCPROPERTYLISTVALUE").ToDictionary(e => e.GetString(0)!);
+            Assert.Equal(options, lists["Values"].GetRaw(2));
+            Assert.Equal(expectedUnit, Describe(file, lists["Values"].GetRef(3)));
+            foreach (string name in new[] { "BadLiteral", "BadUnit" })
+            {
+                Assert.StartsWith("(IFCTEXT(", lists[name].GetRaw(2), StringComparison.Ordinal);
+                Assert.True(lists[name].IsNullParameter(3));
+            }
+            var choice = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+            var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal(enumeration.Id, choice.GetRef(3));
+            Assert.Equal($"({type}(3.))", choice.GetRaw(2));
+            Assert.Equal(options, enumeration.GetRaw(1));
+            Assert.Equal(expectedUnit, Describe(file, enumeration.GetRef(2)));
+            model = Reopened(model);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3, true)]
+    public void MigrateSchema_KeepsPowerEnumerationAndItsUnit(IfcSchema source, IfcSchema target, bool conversion)
+    {
+        const string siUnit = "IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)";
+        const string dimensions = "IFCDIMENSIONALEXPONENTS(2,1,-3,0,0,0,0)";
+        string records = conversion
+            ? $"#9005={dimensions};\n#9006=IFCMEASUREWITHUNIT(IFCPOWERMEASURE(0.5),#9002);\n" +
+                "#9007=IFCCONVERSIONBASEDUNIT(#9005,.POWERUNIT.,'half kilowatt',#9006);\n"
+            : string.Empty;
+        var model = Opened(source, records +
+            $"#9011=IFCPROPERTYENUMERATION('Power',(IFCPOWERMEASURE(3.),IFCPOWERMEASURE(4.)),#{(conversion ? 9007 : 9002)});\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Rated',$,(IFCPOWERMEASURE(3.)),#9011);\n" +
+            "#9102=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Matte')),#9010);\n", 9101, 9102);
+
+        IfcPatch.MigrateSchema(model, target);
+        for (int round = 0; round < 2; round++)
+        {
+            var file = Read(model.ToStepString());
+            var choices = file.OfType("IFCPROPERTYENUMERATEDVALUE").ToDictionary(e => e.GetString(0)!);
+            var power = file.Find(choices["Rated"].GetRef(3));
+            Assert.NotNull(power);
+            Assert.Equal("(IFCPOWERMEASURE(3.))", choices["Rated"].GetRaw(2));
+            Assert.Equal("(IFCPOWERMEASURE(3.),IFCPOWERMEASURE(4.))", power.GetRaw(1));
+            Assert.Equal(conversion
+                ? $"IFCCONVERSIONBASEDUNIT({dimensions},.POWERUNIT.,'half kilowatt',IFCMEASUREWITHUNIT(IFCPOWERMEASURE(0.5),{siUnit}))"
+                : siUnit, Describe(file, power.GetRef(2)));
+            Assert.Equal("IFCPROPERTYENUMERATION('Finish',(IFCLABEL('Matte'),IFCLABEL('Gloss'),IFCLABEL('Satin')),$)",
+                Describe(file, choices["Finish"].GetRef(3)));
+            model = Reopened(model);
+            Assert.Equal(target, model.Schema);
+        }
+    }
+
+    [Fact]
+    public void MigrateSchema_RefusesEnumerationWithAUnitThatCannotBeWritten()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9005=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
+            "#9006=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(1.),#9003);\n" +
+            "#9007=IFCCONVERSIONBASEDUNITWITHOFFSET(#9005,.THERMODYNAMICTEMPERATUREUNIT.,'Custom temperature',#9006,12.);\n" +
+            "#9011=IFCPROPERTYENUMERATION('Temperature',(IFCTHERMODYNAMICTEMPERATUREMEASURE(3.)),#9007);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,(IFCTHERMODYNAMICTEMPERATUREMEASURE(3.)),#9011);\n", 9101);
+        var before = Read(model.ToStepString());
+        Assert.Equal("IFCCONVERSIONBASEDUNITWITHOFFSET",
+            before.Find(Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2))?.Type);
+
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        using var destination = new StringWriter();
+        destination.Write("unchanged");
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(destination));
+        Assert.Contains("Temperature", error.Message, StringComparison.Ordinal);
+        Assert.Equal("unchanged", destination.ToString());
+    }
+
     [Fact]
     public void Save_DoesNotMatchEqualDisplayTextOfDifferentValueTypes()
     {

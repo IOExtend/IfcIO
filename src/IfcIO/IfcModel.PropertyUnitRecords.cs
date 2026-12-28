@@ -163,12 +163,15 @@ public sealed partial class IfcModel
     }
 
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
-    private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string? unitType, IfcSchema schema)
+    private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string? unitType, IfcSchema schema) =>
+        ReadImportedPropertyUnit(step.Find, id, unitType, schema);
+
+    private static ImportedPropertyUnit? ReadImportedPropertyUnit(Func<int?, StepEntity?> find, int? id, string? unitType, IfcSchema schema)
     {
-        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
+        if (ReadUnitRecord(find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
         // Only an IfcMonetaryUnit can be the unit of a monetary measure; a user-defined physical unit is not a currency.
         if (unitType == MonetaryUnitType && kind != MonetaryUnitType) return null;
-        var copy = new PropertyUnitCopy(step, schema);
+        var copy = new PropertyUnitCopy(find, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
         // The unit's own dimensions decide, not its label or kind: an explicit override may name another unit of the
         // same dimensions, such as an MPa SI pressure unit for a modulus of elasticity. A derived unit labelled with
@@ -180,9 +183,43 @@ public sealed partial class IfcModel
         return new ImportedPropertyUnit { Records = copy.Records };
     }
 
+    // Replay the retained records through the same unit checks against the target schema before writing them.
+    // A change of dimensions is not a conversion, even when both schemas accept the same name or wrapper.
+    private static bool CanWritePropertyUnit(ImportedPropertyUnit unit, string? kind, IfcSchema source, IfcSchema target)
+    {
+        if (!SameKindDimensions(kind)) return false;
+        var entities = new StepEntity[unit.Records.Count];
+        int[] ids = Enumerable.Range(1, entities.Length).ToArray();
+        for (int i = 0; i < entities.Length; i++)
+        {
+            var record = unit.Records[i];
+            if (record is { Type: "IFCSIUNIT", Arguments: [_, _, _, ImportedUnitToken name] }
+                && !SiUnitDimensions(name.Token, source).AsSpan().SequenceEqual(SiUnitDimensions(name.Token, target))) return false;
+            if (record is { Type: "IFCDERIVEDUNIT", Arguments: [_, ImportedUnitToken derived, _] }
+                && !SameKindDimensions(derived.Token)) return false;
+            if (record is { Type: "IFCMEASUREWITHUNIT", Arguments: [ImportedUnitToken factor, _] })
+            {
+                string wrapper = LiteralType(factor.Token);
+                string? factorKind = OtherMeasureUnitType(wrapper, source);
+                if (factorKind != OtherMeasureUnitType(wrapper, target) || !SameKindDimensions(factorKind)) return false;
+            }
+            // IFC2X3 has no offset unit; IFC4 and IFC4.3 document different conversion conventions.
+            if (record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET") return false;
+            entities[i] = new StepEntity
+            {
+                Id = ids[i], Type = record.Type, RawArgs = PropertyUnitArguments(record, ids), Revision = Iso8859Revision.Current,
+            };
+        }
+        return ReadImportedPropertyUnit(id => id is int n && n > 0 && n <= entities.Length ? entities[n - 1] : null,
+            ids[^1], kind, target) is not null;
+
+        bool SameKindDimensions(string? type) => type is null || Dimensions(type, source).AsSpan().SequenceEqual(Dimensions(type, target));
+        static int[]? Dimensions(string type, IfcSchema schema) => NamedUnitDimensions(type, schema) ?? DerivedMeasureDimensions(type, schema);
+    }
+
     private enum UnitRole { Unit, NamedUnit, DerivedUnitElement, Dimensions, MeasureWithUnit }
 
-    private sealed class PropertyUnitCopy(StepFile step, IfcSchema schema)
+    private sealed class PropertyUnitCopy(Func<int?, StepEntity?> find, IfcSchema schema)
     {
         private const int MaxDepth = 8;
         private const int MaxRecords = 64;
@@ -196,7 +233,7 @@ public sealed partial class IfcModel
         {
             if (id is not int sourceId || depth > MaxDepth || _records.Count >= MaxRecords) return null;
             if (_copied.TryGetValue(sourceId, out var done)) return Fits(done.Type, role) ? done.Index : null;
-            if (ReadUnitRecord(step.Find(sourceId)) is not { } record || !Fits(record.Type, role)) return null;
+            if (ReadUnitRecord(find(sourceId)) is not { } record || !Fits(record.Type, role)) return null;
 
             var arguments = ReadArguments(record, depth);
             if (arguments is null || !TryReadDimensions(record.Type, arguments, out var dimensions)) return null;
@@ -391,16 +428,18 @@ public sealed partial class IfcModel
         for (int i = 0; i < ids.Length; i++)
         {
             var record = unit.Records[i];
-            var arguments = record.Arguments.Select(argument => argument switch
-            {
-                ImportedUnitToken token => token.Token,
-                ImportedUnitReference reference => StepWriter.Ref(ids[reference.Index]),
-                ImportedUnitReferences references => StepWriter.List(references.Indices.Select(index => StepWriter.Ref(ids[index]))),
-                _ => throw new InvalidOperationException("Unknown unit argument."),
-            });
-            ids[i] = w.Add(record.Type, string.Join(',', arguments));
+            ids[i] = w.Add(record.Type, PropertyUnitArguments(record, ids));
         }
         w.WrittenObjects[unit] = ids[^1];
         return StepWriter.Ref(ids[^1]);
     }
+
+    private static string PropertyUnitArguments(ImportedUnitRecord record, int[] ids) =>
+        string.Join(',', record.Arguments.Select(argument => argument switch
+        {
+            ImportedUnitToken token => token.Token,
+            ImportedUnitReference reference => StepWriter.Ref(ids[reference.Index]),
+            ImportedUnitReferences references => StepWriter.List(references.Indices.Select(index => StepWriter.Ref(ids[index]))),
+            _ => throw new InvalidOperationException("Unknown unit argument."),
+        }));
 }

@@ -908,7 +908,7 @@ public sealed partial class IfcModel
             if (typeIdMap.ContainsKey(type)) return;
             var warnings = new List<string>();
             var (entity, tail) = GetTypeProductAttributes(type, warnings);
-            AddTypeDefinitionWarnings(type, warnings, projectOtherUnitTypes);
+            AddTypeDefinitionWarnings(w, type, warnings, projectOtherUnitTypes);
             var sets = WrittenTypePropertySets(type, warnings, projectOtherUnitTypes);
             string guid = type.GlobalId ?? IfcGuid.NewGuid();
             if (type.GlobalId is not null)
@@ -2245,7 +2245,7 @@ public sealed partial class IfcModel
         return PropertySets(firstSets).SequenceEqual(PropertySets(secondSets), StringComparer.Ordinal);
     }
 
-    private void AddTypeDefinitionWarnings(IfcTypeProduct type, List<string> warnings, HashSet<string> projectOtherUnitTypes)
+    private void AddTypeDefinitionWarnings(StepWriter w, IfcTypeProduct type, List<string> warnings, HashSet<string> projectOtherUnitTypes)
     {
         foreach (string definition in type.OmittedDefinitionData ?? [])
             warnings.Add($"Type '{type.Name}': omitted {definition}.");
@@ -2268,7 +2268,7 @@ public sealed partial class IfcModel
                 string? original = property.ImportedNominalType;
                 string fallback = PropertyFallbackType(property);
                 if (property.ImportedValue is not null && original != fallback
-                    && WriteImportedValue(property.Nominal, projectOtherUnitTypes, allowEdit: false) is null)
+                    && WriteImportedValue(w, property.Nominal, projectOtherUnitTypes, allowEdit: false) is null)
                     warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as {fallback} instead of {original ?? "an omitted nominal value"}.");
             }
         }
@@ -2964,7 +2964,7 @@ public sealed partial class IfcModel
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
             }
-            else if (hasExplicitUnit && nominalType == "IFCNUMERICMEASURE")
+            else if (hasExplicitUnit && nominalType is "IFCNUMERICMEASURE" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCREAL")
             {
                 // The explicit IfcUnit supplies the meaning of this number; its wrapper says nothing about dimensions.
                 ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), null);

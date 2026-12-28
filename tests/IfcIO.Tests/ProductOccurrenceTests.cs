@@ -918,6 +918,93 @@ public class ProductOccurrenceTests
             .ToDictionary(occurrence => occurrence.GetString(2)!, occurrence => string.Join(",", occurrence.Arguments.Skip(8)));
         Assert.Equal(assigned, written["Assigned"]);
         Assert.Equal(attributes, written["Unassigned"]);
+        Assert.DoesNotContain(model.SaveWarnings, warning => warning.Contains("local axes", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("IFCDOOR", ".DOOR.,.SINGLE_SWING_LEFT.,$", "0.,1.,0.", ".DOOR.,$,$", true)]
+    [InlineData("IFCDOOR", ".DOOR.,.SINGLE_SWING_LEFT.,$", "0.,1.,0.", ".DOOR.,$,$", false)]
+    [InlineData("IFCDOOR", ".DOOR.,.USERDEFINED.,'Custom'", "-1.,0.,0.", ".DOOR.,$,$", true)]
+    [InlineData("IFCDOORSTANDARDCASE", ".DOOR.,.SLIDING_TO_LEFT.,$", "0.8,0.6,0.", ".DOOR.,$,$", true)]
+    [InlineData("IFCWINDOW", ".WINDOW.,.TRIPLE_PANEL_LEFT.,$", "-1.,0.,0.", ".WINDOW.,$,$", true)]
+    [InlineData("IFCWINDOW", ".WINDOW.,.DOUBLE_PANEL_VERTICAL.,$", "0.,1.,0.", ".WINDOW.,$,$", true)]
+    [InlineData("IFCDOOR", ".DOOR.,.REVOLVING.,$", "0.,1.,0.", ".DOOR.,.REVOLVING.,$", true)]
+    [InlineData("IFCDOOR", ".DOOR.,.ROLLINGUP.,$", "0.,1.,0.", ".DOOR.,.ROLLINGUP.,$", true)]
+    [InlineData("IFCWINDOW", ".WINDOW.,.SINGLE_PANEL.,$", "0.,1.,0.", ".WINDOW.,.SINGLE_PANEL.,$", true)]
+    [InlineData("IFCDOOR", ".DOOR.,.SINGLE_SWING_LEFT.,$", "1.,0.,0.", ".DOOR.,.SINGLE_SWING_LEFT.,$", true)]
+    [InlineData("IFCWINDOW", ".WINDOW.,.TRIPLE_PANEL_LEFT.,$", "1.,0.,0.", ".WINDOW.,.TRIPLE_PANEL_LEFT.,$", false)]
+    public void Save_RetainedOperation_IsOmittedWhenThePlacementLosesItsAxes(
+        string entity, string attributes, string direction, string expected, bool body)
+    {
+        // The product turns with its parent placement; the one along the world X axis is only moved.
+        string shape = body ? "#14" : "$";
+        string ifc = BuildIfc("IFC4", $"""
+            #20={entity}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#45,{shape},$,2100.,900.,{attributes});
+            #40=IFCLOCALPLACEMENT($,#41);
+            #41=IFCAXIS2PLACEMENT3D(#42,#43,#44);
+            #42=IFCCARTESIANPOINT((5000.,300.,0.));
+            #43=IFCDIRECTION((0.,0.,1.));
+            #44=IFCDIRECTION(({direction}));
+            #45=IFCLOCALPLACEMENT(#40,#5);
+            """);
+        AssertSavedOperation(ifc, entity.Replace("STANDARDCASE", "", StringComparison.Ordinal), "2100.,900.," + expected,
+            omitted: expected != attributes);
+    }
+
+    [Theory]
+    [InlineData("#40=IFCGRIDPLACEMENT($,$);")]
+    [InlineData("#40=IFCLOCALPLACEMENT(#41,#5);\n#41=IFCGRIDPLACEMENT($,$);")]
+    [InlineData("#40=IFCLOCALPLACEMENT(#40,#5);")]
+    public void Save_RetainedOperation_IsOmittedWhenThePlacementAxesAreUnknown(string placement)
+    {
+        // A second door on the same placement must not take the axes from the placement cache.
+        string ifc = BuildIfc("IFC4", $"""
+            #20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#40,$,$,2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);
+            #21=IFCDOOR('2YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#40,$,$,2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);
+            {placement}
+            """);
+        using var reader = new StringReader(ifc);
+        var model = IfcModel.Open(reader);
+        using var saved = new StringReader(model.ToStepString());
+        Assert.All(StepReader.Read(saved).OfType("IFCDOOR"),
+            door => Assert.Equal("2100.,900.,.DOOR.,$,$", string.Join(",", door.Arguments.Skip(8))));
+        Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("local axes", StringComparison.Ordinal)));
+    }
+
+    // A file in a unit IfcIO does not keep is read in metres, which must not count as turned axes.
+    [Fact]
+    public void Save_RetainedOperation_SurvivesALengthConversionOnImport()
+    {
+        string ifc = BuildIfc("IFC4", "#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);")
+            .Replace(".LENGTHUNIT.,.MILLI.", ".LENGTHUNIT.,.DECI.", StringComparison.Ordinal);
+        using var reader = new StringReader(ifc);
+        Assert.Equal("210.,90.,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(IfcModel.Open(reader), "IFCDOOR"));
+    }
+
+    private static void AssertSavedOperation(string ifc, string entity, string expected, bool omitted)
+    {
+        using var reader = new StringReader(ifc);
+        var model = IfcModel.Open(reader);
+        var bounds = Assert.Single(model.AllElements).Mesh?.BoundingBox;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            Assert.Equal(omitted && save == 0, model.SaveWarnings.Any(warning => warning.Contains("local axes", StringComparison.Ordinal)));
+            using var savedReader = new StringReader(saved);
+            var step = StepReader.Read(savedReader);
+            var product = Assert.Single(step.OfType(entity));
+            Assert.Equal(expected, string.Join(",", product.Arguments.Skip(8)));
+            // Every placement in the saved chain keeps the world axes.
+            for (int? id = product.GetRef(5); id is not null; id = step.Find(id)!.GetRef(0))
+            {
+                var axes = step.Find(step.Find(id)!.GetRef(1))!;
+                Assert.Equal(("(0.,0.,1.)", "(1.,0.,0.)"),
+                    (step.Find(axes.GetRef(1))!.Arguments[0], step.Find(axes.GetRef(2))!.Arguments[0]));
+            }
+            using var reopened = new StringReader(saved);
+            model = IfcModel.Open(reopened);
+            Assert.Equal(bounds, Assert.Single(model.AllElements).Mesh?.BoundingBox);
+        }
     }
 
     [Fact]

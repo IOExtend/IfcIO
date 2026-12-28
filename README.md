@@ -219,7 +219,9 @@ be written in the output units. Otherwise these occurrences are written as build
 When import converts project lengths, dimensionless occurrence attributes such as a slab's predefined type
 are retained independently of the converted measures. An occurrence's retained predefined type is omitted
 when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
-reinforcing bar's surface. Changing `LengthUnit` changes only the declared unit; retained occurrence
+reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
+against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
+it. Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
 `IfcPatch.ScaleModel` discards potentially stale imported lengths and areas but keeps dimensionless attributes

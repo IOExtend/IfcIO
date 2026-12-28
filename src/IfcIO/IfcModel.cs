@@ -3196,6 +3196,9 @@ public sealed partial class IfcModel
                 element.ImportedEntity = entity.Type.ToUpperInvariant();
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
+                element.ImportedAxesDiffer = schema == IfcSchema.Ifc4 &&
+                    WrittenClass(element.ImportedEntity) is "IFCDOOR" or "IFCWINDOW" &&
+                    !HasWorldAxes(geometry, entity.GetRef(5));
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -4487,6 +4490,8 @@ public sealed partial class IfcModel
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
         public Dictionary<int, IfcTransform> Placements { get; } = [];
+        /// <summary>Whether the chain from a placement holds only local placements, as <c>HasWorldAxes</c> found it.</summary>
+        public Dictionary<int, bool> LocalPlacementChains { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
@@ -5186,6 +5191,33 @@ public sealed partial class IfcModel
         else if (staticItems.Count > 0)
             ctx.PlacementDependentMapStaticItems[mapId] = staticItems;
         return (placed, material, incomplete, inWorldFrame);
+    }
+
+    // Whether a product's local axes are the world axes, which the writer gives every product. The chain is checked
+    // first: a grid or linear placement is not resolved, so its axes are unknown, and so are those of a cycle, which
+    // only a body-less product opens with.
+    private static bool HasWorldAxes(GeometryReadContext ctx, int? placementId)
+    {
+        var chain = new HashSet<int>();
+        bool local = true;
+        for (int? id = placementId; id is int current;)
+        {
+            if (ctx.LocalPlacementChains.TryGetValue(current, out bool known))
+            {
+                local = known;
+                break;
+            }
+            if (ctx.Step.Find(current) is not { } entity || !entity.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase) ||
+                !chain.Add(current))
+            {
+                local = false;
+                break;
+            }
+            id = entity.GetRef(0);
+        }
+        foreach (int id in chain) ctx.LocalPlacementChains[id] = local;
+        return local && ResolveObjectPlacement(ctx, placementId) is { } frame &&
+            new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero).IsTranslationOnly;
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
@@ -6293,7 +6325,7 @@ public sealed partial class IfcModel
                 element.ImportedEntity is { } importedEntity &&
                 (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
                     entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
-        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, entityName, type) : null;
+        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, entityName, type, saveWarnings) : null;
         if (retainedTail is null && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
             if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
@@ -6392,8 +6424,14 @@ public sealed partial class IfcModel
         _ => null,
     };
 
+    // Door operations and window partitionings are read along the product's local axes: a door swings towards +Y
+    // with its left and right on X, and a window's panels are laid out on X and Z. A revolving or rolling door and a
+    // single panel have no side to lose.
+    private static bool DependsOnLocalAxes(string value) => value.ToUpperInvariant() is not
+        ("$" or ".NOTDEFINED." or ".REVOLVING." or ".ROLLINGUP." or ".SINGLE_PANEL.");
+
     private string? WrittenOccurrenceTail(IfcElement element, string entityName,
-        (int Id, string Entity, string Tail)? type)
+        (int Id, string Entity, string Tail)? type, List<string> saveWarnings)
     {
         string tail = element.ImportedTail!;
         bool clearPredefined = WrittenTypeSupplies(entityName, type, "PredefinedType");
@@ -6426,11 +6464,18 @@ public sealed partial class IfcModel
                     changed = true;
                 }
         }
-        if (typed is var (attribute, value, label) && WrittenTypeSupplies(entityName, type, attribute))
+        if (typed is var (attribute, value, label))
         {
-            fields[value] = StepWriter.Null;
-            if (label >= 0) fields[label] = StepWriter.Null;
-            changed = true;
+            bool supplied = WrittenTypeSupplies(entityName, type, attribute);
+            bool misaligned = !supplied && element.ImportedAxesDiffer && DependsOnLocalAxes(fields[value]);
+            if (misaligned)
+                saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} {fields[value]} because the saved placement does not keep the local axes it is read along.");
+            if (supplied || misaligned)
+            {
+                fields[value] = StepWriter.Null;
+                if (label >= 0) fields[label] = StepWriter.Null;
+                changed = true;
+            }
         }
         return changed ? "," + string.Join(',', fields) : tail;
     }

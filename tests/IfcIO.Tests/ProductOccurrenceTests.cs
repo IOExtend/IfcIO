@@ -476,7 +476,7 @@ public class ProductOccurrenceTests
         string.Join(",", Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(type)).Arguments.Skip(8));
 
     [Fact]
-    public void Save_WallStandardCaseWithItsLayerSetUsage_StaysAStandardCase()
+    public void Save_Ifc4WallStandardCaseWithLayerSetUsage_UsesIfcWall()
     {
         var model = IfcModel.Create("Walls", IfcSchema.Ifc4);
         var wall = model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALLSTANDARDCASE");
@@ -484,7 +484,10 @@ public class ProductOccurrenceTests
         layers.AddLayer(new IfcIO.Model.IfcMaterial { Name = "Concrete" }, 200);
         wall.MaterialLayerSet = new IfcIO.Model.IfcMaterialLayerSetUsage(layers);
         var step = StepReader.Read(new StringReader(model.ToStepString()));
-        Assert.Equal(9, Assert.Single(step.OfType("IFCWALLSTANDARDCASE")).Arguments.Count);
+        Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
+        var written = Assert.Single(step.OfType("IFCWALL"));
+        var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
+        Assert.Equal("IFCMATERIALLAYERSETUSAGE", step.Find(association.GetRef(5))!.Type);
     }
 
     [Theory]
@@ -518,6 +521,51 @@ public class ProductOccurrenceTests
         var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
         Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
         Assert.NotNull(reopened.MaterialLayerSet);
+    }
+
+    [Theory]
+    [InlineData(false, "SweptSolid")]
+    [InlineData(true, "Tessellation")]
+    public void Save_Ifc4BeamStandardCaseWithoutWrittenAxis_UsesIfcBeam(bool meshOnly, string bodyType)
+    {
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCBEAMSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Beam',$,$,#6,#14,$,.BEAM.);
+            #21=IFCCARTESIANPOINT((0.,0.,100.));
+            #22=IFCPOLYLINE((#4,#21));
+            #23=IFCSHAPEREPRESENTATION(#7,'Axis','Curve3D',(#22));
+            #24=IFCMATERIAL('Steel',$,$);
+            #25=IFCMATERIALPROFILE('Steel profile',$,#24,#10,$,$);
+            #26=IFCMATERIALPROFILESET('Beam profile',$,(#25),$);
+            #27=IFCMATERIALPROFILESETUSAGE(#26,5,100.);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            """).Replace("$,$,(#13)", "$,$,(#23,#13)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        Assert.Equal("IFCBEAMSTANDARDCASE", original.IfcType);
+        Assert.NotNull(original.MaterialProfileSet);
+        Assert.NotNull(original.Solid);
+        if (meshOnly) original.Solid = null;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            Assert.Empty(step.OfType("IFCBEAMSTANDARDCASE"));
+            var beam = Assert.Single(step.OfType("IFCBEAM"));
+            Assert.Equal(".BEAM.", beam.GetRaw(8));
+            var body = Assert.Single(step.Find(beam.GetRef(6))!.GetRefList(2).Select(id => step.Find(id)!));
+            Assert.Equal("Body", body.GetString(1));
+            Assert.Equal(bodyType, body.GetString(2));
+            var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(beam.Id));
+            var profileSet = step.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALPROFILESET", profileSet.Type);
+            var profile = step.Find(Assert.Single(profileSet.GetRefList(2)))!;
+            Assert.Equal("Steel", step.Find(profile.GetRef(2))!.GetString(0));
+            model = IfcModel.Open(new StringReader(saved));
+            var reopened = Assert.Single(model.AllElements);
+            Assert.Equal(original.GlobalId, reopened.GlobalId);
+            Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+            Assert.NotNull(reopened.MaterialProfileSet);
+        }
     }
 
     [Theory]

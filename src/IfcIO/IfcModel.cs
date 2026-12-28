@@ -1884,10 +1884,13 @@ public sealed partial class IfcModel
                     profileSetMap[usage.ForProfileSet] = psId;
                 }
 
-                int usageId = w.Add("IFCMATERIALPROFILESETUSAGE",
-                    $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
+                // Without an Axis representation we can retain the material profile inventory, not its geometric usage.
+                string occurrence = WrittenClass(elem.IfcType.ToUpperInvariant());
+                int materialId = Schema == IfcSchema.Ifc4 && occurrence is "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER"
+                    ? psId
+                    : w.Add("IFCMATERIALPROFILESETUSAGE", $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
             }
         }
 
@@ -5637,7 +5640,7 @@ public sealed partial class IfcModel
         List<string> saveWarnings,
         IfcElement element)
     {
-        string entityName = WrittenClass(ifcType.ToUpperInvariant(), element);
+        string entityName = WrittenClass(ifcType.ToUpperInvariant());
         bool ifc4 = Schema == IfcSchema.Ifc4;
         bool barNeedsMeasures = !ifc4 && entityName == "IFCREINFORCINGBAR";
         bool keepTail = element.ImportedSchema == Schema && element.ImportedTail is not null &&
@@ -5686,23 +5689,14 @@ public sealed partial class IfcModel
         };
     }
 
-    // A standard case requires the material usage that defines it, and an elemented case its parts: write one without
-    // them as its parent class, whose attributes after Tag are the same
-    private string WrittenClass(string entity, IfcElement element)
+    // This writer does not emit the axis and restricted representations of standard cases or the parts of
+    // elemented cases. The ordinary parent has the same attributes after Tag.
+    private static string WrittenClass(string entity)
     {
-        // IFC2X3 additionally requires an Axis representation, which this writer does not emit.
-        if (Schema == IfcSchema.Ifc2x3 && entity == "IFCWALLSTANDARDCASE") return "IFCWALL";
         foreach (string suffix in (ReadOnlySpan<string>)["STANDARDCASE", "ELEMENTEDCASE"])
         {
             if (!entity.EndsWith(suffix, StringComparison.Ordinal) || entity.Length == suffix.Length + 3) continue;
-            string parent = entity[..^suffix.Length];
-            bool defined = suffix == "STANDARDCASE" && parent switch
-            {
-                "IFCWALL" or "IFCSLAB" or "IFCPLATE" => element.MaterialLayerSet is not null,
-                "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER" => element.MaterialProfileSet is not null,
-                _ => false,
-            };
-            return defined ? entity : parent;
+            return entity[..^suffix.Length];
         }
         return entity;
     }

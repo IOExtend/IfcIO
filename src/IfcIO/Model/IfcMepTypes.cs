@@ -32,8 +32,27 @@ public sealed class IfcDistributionPort
     public string? ObjectType { get; set; }
     /// <summary>IFC4 IfcDistributionPortTypeEnum name, such as PIPE or DUCT.</summary>
     public string? PredefinedType { get; set; }
-    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
-    public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
+    private IfcVector3 _position = IfcVector3.Zero;
+    private IfcVector3 _direction = IfcVector3.UnitZ;
+    public IfcVector3 Position
+    {
+        get => _position;
+        set { _position = value; HasOmittedPlacement = false; }
+    }
+    public IfcVector3 Direction
+    {
+        get => _direction;
+        set
+        {
+            if (value != _direction) PlacementReferenceDirection = null;
+            _direction = value;
+            HasOmittedPlacement = false;
+        }
+    }
+
+    // The imported placement is resolved into model coordinates, like Position and Direction.
+    internal IfcVector3? PlacementReferenceDirection { get; set; }
+    internal bool HasOmittedPlacement { get; set; }
 
     // IFC4 fixed ports use IfcRelNests. Keep that distinction rather than converting them to dynamic ports.
     internal bool IsFixed { get; set; }

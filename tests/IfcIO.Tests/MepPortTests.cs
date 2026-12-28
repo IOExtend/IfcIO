@@ -226,14 +226,18 @@ public sealed class MepPortTests
         Assert.Equal(expected, PortFrames(second));
     }
 
-    private static List<(string? Name, IfcVector3 Axis, IfcVector3 RefDirection)> PortFrames(string saved)
+    private static List<(string? Name, IfcVector3 Axis, IfcVector3 Y)> PortFrames(string saved)
     {
         using var reader = new StringReader(saved);
         var step = StepReader.Read(reader);
         return step.OfType("IFCDISTRIBUTIONPORT").Select(port =>
         {
             var frame = step.Find(step.Find(port.GetRef(5))!.GetRef(1))!;
-            return (port.GetString(2), Direction(step, frame.GetRef(1)), Direction(step, frame.GetRef(2)));
+            var axis = Direction(step, frame.GetRef(1)).Normalized();
+            // Compare the interpreted frame, not the raw RefDirection ratios. Rewriting can replace
+            // the reference with its projection without changing the IFC placement axes.
+            var y = IfcVector3.Cross(axis, Direction(step, frame.GetRef(2))).Normalized();
+            return (port.GetString(2), axis, y);
         }).OrderBy(f => f.Item1, StringComparer.Ordinal).ToList();
     }
 

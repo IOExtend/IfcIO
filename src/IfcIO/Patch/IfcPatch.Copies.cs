@@ -112,6 +112,8 @@ public static partial class IfcPatch
                     PredefinedType = port.PredefinedType,
                     Position = port.Position,
                     Direction = port.Direction,
+                    PlacementReferenceDirection = port.PlacementReferenceDirection,
+                    HasOmittedPlacement = port.HasOmittedPlacement,
                     IsFixed = port.IsFixed,
                     HostElement = copy,
                 };

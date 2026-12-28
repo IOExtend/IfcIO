@@ -305,6 +305,72 @@ public class MergeExtractPortTests
         Assert.Equal(doubled.OfType("IFCBUILDINGELEMENTPROXY").Select(e => (int?)e.Id).Order().ToArray(), realizers);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void Copies_KeepThePortFrameAndDistinguishOmittedPlacementFromLocalZero(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Port frames", schema);
+        var pipe = model.AddExtrudedCircle("Pipe", 25, 1000, ifcType: "IFCPIPESEGMENT");
+        pipe.Solid = null;
+        IfcModel.AddDistributionPort(pipe, "Rolled", position: new IfcVector3(1, 2, 3));
+        IfcModel.AddDistributionPort(pipe, "Explicit zero");
+        IfcModel.AddDistributionPort(pipe, "Not placed");
+        string input = model.ToStepString();
+        var step = Read(input);
+        var ports = step.OfType("IFCDISTRIBUTIONPORT").ToDictionary(p => p.GetString(2)!);
+        var host = Assert.Single(step.OfType(schema == IfcSchema.Ifc4 ? "IFCPIPESEGMENT" : "IFCFLOWSEGMENT"));
+        var hostPlacement = step.Find(host.GetRef(5))!;
+        var rolledPlacement = step.Find(ports["Rolled"].GetRef(5))!;
+        var rolledAxes = step.Find(rolledPlacement.GetRef(1))!;
+        int next = step.Entities.Keys.Max() + 1;
+        input = input.Insert(input.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#{next}=IFCDIRECTION((0.,1.,0.));\n"
+            + $"#{next + 1}=IFCCARTESIANPOINT((10.,20.,30.));\n"
+            + $"#{next + 2}=IFCAXIS2PLACEMENT3D(#{next + 1},#{rolledAxes.GetRef(1)},#{next});\n");
+        input = Replace(input, hostPlacement, hostPlacement.Type, $"{hostPlacement.Arguments[0]},#{next + 2}");
+        input = Replace(input, rolledAxes, rolledAxes.Type, $"#{rolledAxes.GetRef(0)},#{rolledAxes.GetRef(1)},\\F\\#{next}");
+        input = Replace(input, rolledPlacement, rolledPlacement.Type, $"\\N\\#{hostPlacement.Id},#{rolledAxes.Id}\\F\\");
+        var unplaced = ports["Not placed"];
+        input = Replace(input, unplaced, unplaced.Type, string.Join(',', unplaced.Arguments.Select((arg, i) => i == 5 ? "\\N\\$" : arg)));
+        if (schema == IfcSchema.Ifc4)
+            foreach (var relation in step.OfType("IFCRELCONNECTSPORTTOELEMENT"))
+                input = Replace(input, relation, "IFCRELNESTS", $"{string.Join(',', relation.Arguments.Take(4))},#{host.Id},(#{relation.GetRef(4)})");
+
+        var imported = Open(input);
+        foreach (var copy in new[] { imported.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), imported]) })
+        {
+            string saved = copy.ToStepString();
+            for (int i = 0; i < 2; i++, saved = Open(saved).ToStepString())
+            {
+                var written = Read(saved);
+                var writtenPorts = written.OfType("IFCDISTRIBUTIONPORT").ToDictionary(p => p.GetString(2)!);
+                Assert.Equal("$", writtenPorts["Not placed"].Arguments[5]);
+                var rolled = written.Find(written.Find(writtenPorts["Rolled"].GetRef(5))!.GetRef(1))!;
+                var explicitZero = written.Find(written.Find(writtenPorts["Explicit zero"].GetRef(5))!.GetRef(1))!;
+                Assert.Equal(new IfcVector3(8, 21, 33), Triplet(written, rolled.GetRef(0)));
+                Assert.Equal(new IfcVector3(10, 20, 30), Triplet(written, explicitZero.GetRef(0)));
+                Assert.Equal(IfcVector3.UnitZ, Triplet(written, rolled.GetRef(1)));
+                Assert.Equal(-IfcVector3.UnitX, Triplet(written, rolled.GetRef(2)));
+                Assert.Equal(IfcVector3.UnitY, Triplet(written, explicitZero.GetRef(2)));
+            }
+        }
+
+        var edited = Assert.Single(imported.AllPorts, p => p.Name == "Not placed");
+        edited.Position = new IfcVector3(0, 0, 42);
+        var editedStep = Read(imported.ToStepString());
+        var editedPort = Assert.Single(editedStep.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(2) == "Not placed");
+        var axes = editedStep.Find(editedStep.Find(editedPort.GetRef(5))!.GetRef(1))!;
+        Assert.Equal(edited.Position, Triplet(editedStep, axes.GetRef(0)));
+    }
+
+    private static IfcVector3 Triplet(StepFile step, int? id)
+    {
+        var items = StepEntity.ParseArguments(step.Find(id)!.GetRaw(0)!.Trim('(', ')'))
+            .Select(token => double.Parse(token, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        return new IfcVector3(items[0], items[1], items[2]);
+    }
+
     private static IfcDistributionPort AddPort(IfcModel model, string name, IfcFlowDirection flow = IfcFlowDirection.SourceAndSink) =>
         IfcModel.AddDistributionPort(model.AddExtrudedCircle(name + " pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"), name, flow);
 

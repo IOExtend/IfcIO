@@ -494,6 +494,59 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void AssignContainer_MovesPartsOfAnAssemblyWithoutAnInitialContainer(IfcSchema schema, bool modelApi)
+    {
+        var authored = Described(schema, metres: true);
+        authored.AddExtrudedRectangle("Part", 1, 2, 2, ifcType: "IFCWALL");
+        authored.AddExtrudedRectangle("Subpart", 1, 2, 2, ifcType: "IFCWALL");
+        var step = authored.ToStepString();
+        var input = Read(step);
+        var host = Assert.Single(input.OfType("IFCWALL"), wall => wall.GetString(2) == "Wall");
+        var part = Assert.Single(input.OfType("IFCWALL"), wall => wall.GetString(2) == "Part");
+        var subpart = Assert.Single(input.OfType("IFCWALL"), wall => wall.GetString(2) == "Subpart");
+        var original = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string owner = original.Arguments[1];
+        step = step.Replace($"#{original.Id}={original.Type}({original.RawArgs});", "", StringComparison.Ordinal);
+        string decomposition = schema == IfcSchema.Ifc4 && modelApi ? "IFCRELNESTS" : "IFCRELAGGREGATES";
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001={decomposition}('{IfcGuid.NewGuid()}',{owner},$,$,#{host.Id},(#{part.Id}));
+            #900002={decomposition}('{IfcGuid.NewGuid()}',{owner},$,$,#{part.Id},(#{subpart.Id}));
+
+            """);
+
+        var source = Open(step);
+        var other = IfcModel.Create("Other", schema);
+        other.LengthUnit = source.LengthUnit;
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, other]), IfcPatch.Merge([millimetres, source]) })
+        {
+            var model = copy;
+            Assert.Equal(3, Assert.Single(model.Storeys).Elements.Count);
+            var upper = model.AddStorey("Upper", model.LengthUnit == IfcLengthUnit.Metre ? 3 : 3000);
+            var wall = Assert.Single(model.AllElements, element => element.GlobalId == host.GetString(0));
+            if (modelApi) model.AddElement(wall, upper);
+            else IfcApi.Spatial.AssignContainer(upper, wall);
+
+            for (int i = 0; i < 2; i++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                AssertUniqueRootIds(written);
+                var storey = Assert.Single(written.OfType("IFCBUILDINGSTOREY"), entity => entity.GetString(2) == upper.Name);
+                foreach (var occurrence in new[] { host, part, subpart })
+                    AssertContainer(written, Assert.Single(written.OfType("IFCWALL"), entity => entity.GetString(0) == occurrence.GetString(0)), storey);
+                model = Open(saved);
+                var vertices = Assert.Single(model.AllElements, element => element.GlobalId == host.GetString(0)).GetEffectiveMesh()!.Vertices;
+                Assert.Equal(model.LengthUnit == IfcLengthUnit.Metre ? 1 : 1000, vertices.Max(v => v.X) - vertices.Min(v => v.X), 9);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false, "IFCBUILDINGSTOREY")]
     [InlineData(IfcSchema.Ifc4, false, "IFCBUILDINGSTOREY")]
     [InlineData(IfcSchema.Ifc2x3, true, "IFCBUILDINGSTOREY")]

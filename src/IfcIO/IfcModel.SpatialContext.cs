@@ -119,7 +119,7 @@ public sealed partial class IfcModel
 
     private void AddInheritedContainment(IfcElement child, IfcElement parent)
     {
-        (_containmentParents ??= new Dictionary<IfcElement, IfcElement>(ReferenceEqualityComparer.Instance)).Add(child, parent);
+        if (!(_containmentParents ??= new Dictionary<IfcElement, IfcElement>(ReferenceEqualityComparer.Instance)).TryAdd(child, parent)) return;
         child.ImportedContainmentModel = this;
         parent.ImportedContainmentModel = this;
     }

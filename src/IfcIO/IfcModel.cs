@@ -6667,10 +6667,18 @@ public sealed partial class IfcModel
         Dictionary<string, ProductImportInfo> productTypes)
     {
         var children = new Dictionary<int, List<(int Id, bool HostStoreyOnly)>>();
+        var inherited = new List<(int Child, int Parent)>();
         foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES").Concat(step.IndexedOfType("IFCRELNESTS")))
         {
             if (rel.GetTokenRef(4) is not int parent) continue;
-            foreach (int child in rel.GetTokenRefList(5)) AddChild(parent, child, hostStoreyOnly: false);
+            bool productParent = step.Find(parent) is { } entity && productTypes.ContainsKey(entity.Type);
+            foreach (int child in rel.GetTokenRefList(5))
+            {
+                AddChild(parent, child, hostStoreyOnly: false);
+                // Keep the assembly link even when both occurrences start in the fallback storey.
+                if (productParent && !assignments.ContainsKey(child) &&
+                    step.Find(child) is { } part && productTypes.ContainsKey(part.Type)) inherited.Add((child, parent));
+            }
         }
 
         // Carry the void host's storey through to the filling, without overriding explicit containment or
@@ -6686,7 +6694,6 @@ public sealed partial class IfcModel
 
         if (children.Count == 0) return [];
 
-        var inherited = new List<(int Child, int Parent)>();
         var pending = new Queue<int>();
         foreach (int id in assignments.Keys)
             if (children.ContainsKey(id)) pending.Enqueue(id);
@@ -6700,7 +6707,6 @@ public sealed partial class IfcModel
             {
                 if (hostStoreyOnly && !storeys.ContainsKey(container) && step.Find(container)?.Type != "IFCSPACE") continue;
                 if (!assignments.TryAdd(child, container)) continue;
-                if (!hostStoreyOnly) inherited.Add((child, parent));
                 if (children.ContainsKey(child)) pending.Enqueue(child);
             }
         }

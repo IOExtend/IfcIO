@@ -6,19 +6,51 @@ namespace IfcIO.Geometry;
 /// </summary>
 internal static class IfcGeometryScaling
 {
+    internal const int ConvertedSweepSegments = 64;
+
     /// <summary>The extrusion with its lengths scaled, or null when its profile type cannot be scaled.</summary>
     internal static IfcExtrudedAreaSolid? Scale(IfcExtrudedAreaSolid solid, double factor) =>
         Scale(solid.Profile, factor) is { } profile
             ? new IfcExtrudedAreaSolid(profile, solid.Depth * factor, solid.Position * factor, solid.Direction)
             : null;
 
-    /// <summary>The scaled revolution, or null if the profile or its topology at the axis cannot be preserved.</summary>
+    // Scaling parameters and then adding the sweep offsets can round differently from
+    // scaling the original vertices. In particular, a short sweep can lose both caps' separation.
+    internal static bool PreservesExtrusionMesh(IfcExtrudedAreaSolid converted, IfcMesh scaledMesh)
+    {
+        var rebuilt = converted.ToMesh(ConvertedSweepSegments);
+        return rebuilt.Indices.Count > 0 && rebuilt.Vertices.Count == scaledMesh.Vertices.Count &&
+            IfcExtrudedAreaSolid.TranslationPreservesEdges(rebuilt.Vertices, scaledMesh.Indices, i => scaledMesh.Vertices[i]);
+    }
+
+    /// <summary>The scaled revolution, or null if its profile or geometry around the axis cannot be preserved.</summary>
     internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor)
     {
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
-        return solid.PreservesStationaryVertices(converted) ? converted : null;
+        return solid.PreservesRevolutionPlacement(converted, ReopenSectionAnchor(profile), factor) ? converted : null;
+    }
+
+    // These sections write bounding-box centres, not the anchors used to construct their vertices.
+    private static IfcProfileDef ReopenSectionAnchor(IfcProfileDef profile)
+    {
+        if (profile is IfcLShapeProfileDef angle)
+        {
+            var offset = IfcLShapeProfileDef.CentreOffset(angle.Width, angle.Depth);
+            return new IfcLShapeProfileDef(angle.Depth, angle.Width, angle.Thickness, angle.FilletRadius,
+                (angle.Position + offset) - offset);
+        }
+        if (profile is IfcUShapeProfileDef channel)
+        {
+            var offset = IfcUShapeProfileDef.CentreOffset(channel.FlangeWidth, channel.RotationRadians);
+            double rotation = IfcModel.ReopenProfileRotation(channel.RotationRadians);
+            var centre = channel.Position + offset;
+            return new IfcUShapeProfileDef(channel.Depth, channel.FlangeWidth, channel.WebThickness, channel.FlangeThickness,
+                channel.FilletRadius, centre - IfcUShapeProfileDef.CentreOffset(channel.FlangeWidth, rotation))
+                { RotationRadians = rotation };
+        }
+        return profile;
     }
 
     /// <summary>The profile with its lengths scaled, or null for a profile type that is not listed here.</summary>

@@ -436,6 +436,32 @@ public class PatchTests
         Assert.Equal(8 * ringVolume, GeometryItemFile.SignedVolume(ring), 12);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_DoesNotReplaceSeparatedCapsWithACollapsedExtrusion(IfcSchema schema, bool distant)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        double z = distant ? (1L << 53) - 19 : 0;
+        second.AddExtrudedRectangle("Thin stock", 100, 100, 0.75,
+            position: new IfcVector3(0, 0, z), ifcType: "IfcBuildingElementProxy");
+
+        var merged = IfcPatch.Merge([first, second]);
+        var mesh = Assert.Single(merged.AllElements).GetEffectiveMesh()!;
+        double expectedSpan = distant ? 0.001953125 : 0.00075;
+        Assert.Equal(expectedSpan, mesh.BoundingBox.Max.Z - mesh.BoundingBox.Min.Z);
+        var reopened = Assert.Single(Reopen(merged).AllElements);
+        var saved = reopened.GetEffectiveMesh()!;
+        Assert.Equal(expectedSpan, saved.BoundingBox.Max.Z - saved.BoundingBox.Min.Z);
+        AssertNondegenerate(saved);
+        Assert.Equal(expectedSpan * 0.01, SignedVolume(saved, new IfcVector3(0, 0, saved.BoundingBox.Min.Z)), 14);
+        Assert.Equal(!distant, reopened.Solid is not null);
+    }
+
     // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
@@ -614,17 +640,66 @@ public class PatchTests
             double expected = GeometryItemFile.SignedVolume(original) * 1e-9;
             Assert.InRange(GeometryItemFile.SignedVolume(reopened.Mesh!) / expected, 0.996, 1.004);
         }
+    }
 
-        static void AssertNondegenerate(IfcMesh mesh)
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 0)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    public void Merge_PreservesAngleSectionContactAfterReopening(IfcSchema schema, double clearance)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        var axis = new IfcAxis1Placement(new IfcVector3(3, 0, 0), IfcVector3.UnitY);
+        second.AddRevolvedSolid("Angle", new IfcLShapeProfileDef(200, 100, 10, position: new IfcVector3(3 + clearance, 0, 0)),
+            Math.PI, axis: axis, ifcType: "IfcBuildingElementProxy");
+
+        var merged = IfcPatch.Merge([first, second]);
+        var converted = Assert.Single(merged.AllElements).GetEffectiveMesh()!;
+        AssertNondegenerate(converted);
+        var reopened = Assert.Single(Reopen(merged).AllElements);
+        var saved = reopened.GetEffectiveMesh()!;
+        AssertNondegenerate(saved);
+        Assert.InRange(SignedVolume(saved) / SignedVolume(converted), 0.996, 1.004);
+        Assert.Equal(clearance > 0, reopened.RevolvedSolid is not null);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_PreservesOffAxisRadiusWithCancellingOffsets(IfcSchema schema, bool distant)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        double shift = distant ? (1L << 53) - 20 : 0;
+        var axis = new IfcAxis1Placement(new IfcVector3(-1, 0, 0), IfcVector3.UnitY);
+        second.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(4, 4, new IfcVector3(6 - shift, 0, 0)),
+            Math.Tau, position: new IfcVector3(shift, 0, 0), axis: axis, ifcType: "IfcBuildingElementProxy");
+
+        var merged = IfcPatch.Merge([first, second]);
+        var converted = Assert.Single(merged.AllElements).GetEffectiveMesh()!;
+        Assert.Equal(0.018, converted.BoundingBox.Max.X - converted.BoundingBox.Min.X, 12);
+        var reopened = Assert.Single(Reopen(merged).AllElements);
+        var saved = reopened.GetEffectiveMesh()!;
+        Assert.Equal(0.018, saved.BoundingBox.Max.X - saved.BoundingBox.Min.X, 12);
+        AssertNondegenerate(saved);
+        Assert.Equal(!distant, reopened.RevolvedSolid is not null);
+    }
+
+    private static void AssertNondegenerate(IfcMesh mesh)
+    {
+        Assert.NotEmpty(mesh.Indices);
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
         {
-            Assert.NotEmpty(mesh.Indices);
-            for (int i = 0; i < mesh.Indices.Count; i += 3)
-            {
-                var a = mesh.Vertices[mesh.Indices[i]];
-                var b = mesh.Vertices[mesh.Indices[i + 1]];
-                var c = mesh.Vertices[mesh.Indices[i + 2]];
-                Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
-            }
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            Assert.NotEqual(IfcVector3.Zero, IfcVector3.Cross(b - a, c - a));
         }
     }
 
@@ -676,13 +751,13 @@ public class PatchTests
         public int GetHashCode((double, double) obj) => 0;
     }
 
-    private static double SignedVolume(IfcMesh mesh)
+    private static double SignedVolume(IfcMesh mesh, IfcVector3 origin = default)
     {
         double volume = 0;
         for (int i = 0; i < mesh.Indices.Count; i += 3)
         {
             var (a, b, c) = (mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]);
-            volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
+            volume += IfcVector3.Dot(a - origin, IfcVector3.Cross(b - origin, c - origin)) / 6;
         }
         return volume;
     }

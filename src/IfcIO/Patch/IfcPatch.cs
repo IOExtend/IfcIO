@@ -241,7 +241,7 @@ public static class IfcPatch
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved. A Boolean
-    /// result, or a revolution whose axis contact changes on conversion, is converted as its triangulated mesh.
+    /// result, or a sweep whose geometry cannot be preserved in the converted parameters, is converted as its triangulated mesh.
     /// Curved extrusions and revolutions are tessellated with 64 segments for mesh consumers.
     /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
@@ -473,13 +473,16 @@ public static class IfcPatch
         // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
         var revolution = source.RevolvedSolid;
         var writableRevolution = revolution is not null && IfcModel.CanWriteRevolution(revolution) ? revolution : null;
-        var body = source.Solid?.ToMesh(64)
-            ?? writableRevolution?.ToMesh(64, 64)
+        const int segments = IfcGeometryScaling.ConvertedSweepSegments;
+        var body = source.Solid?.ToMesh(segments)
+            ?? writableRevolution?.ToMesh(segments, segments)
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
-            ?? source.Mesh ?? revolution?.ToMesh(64, 64);
+            ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
         var clone = CloneElement(source, newId, globalIds, replacements);
         clone.Mesh = body is null ? null : ScaledMesh(body, newId, scale);
-        clone.Solid = source.Solid is { } extrusion ? IfcGeometryScaling.Scale(extrusion, scale) : null;
+        clone.Solid = source.Solid is { } extrusion && clone.Mesh is { } mesh &&
+            IfcGeometryScaling.Scale(extrusion, scale) is { } converted && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
+            ? converted : null;
         clone.RevolvedSolid = source.Solid is null && writableRevolution is not null
             ? IfcGeometryScaling.Scale(writableRevolution, scale) : null;
         clone.BooleanResult = null;

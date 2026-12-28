@@ -4035,6 +4035,15 @@ public sealed partial class IfcModel
     private static IfcVector3? ParseOptionalDirection(StepFile step, int? id) =>
         NormalizeDirection(ParseCoordinates(step.Find(id)));
 
+    internal static double ReopenProfileRotation(double angle)
+    {
+        if (angle == 0) return 0;
+        // A STEP profile direction is normalized on read and again by the 2D placement.
+        var direction = NormalizeDirection(new(Math.Cos(angle), Math.Sin(angle), 0)) ?? IfcVector3.UnitX;
+        var x = direction.Normalized();
+        return Math.Atan2(x.Y, x.X);
+    }
+
     private static IfcVector3? NormalizeDirection(IfcVector3 direction)
     {
         double scale = Math.Max(Math.Abs(direction.X), Math.Max(Math.Abs(direction.Y), Math.Abs(direction.Z)));

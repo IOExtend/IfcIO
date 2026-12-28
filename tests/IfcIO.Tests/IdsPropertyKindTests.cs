@@ -321,6 +321,37 @@ public class IdsPropertyKindTests
     }
 
     [Fact]
+    public void Ifc43Fahrenheit_UsesTheReciprocalConversionFactor()
+    {
+        var model = Wall("IFC4X3_ADD2", "#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(68.),#9104);\n" +
+            "#9103=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(0.5555555555555556),#9013);\n" +
+            "#9104=IFCCONVERSIONBASEDUNITWITHOFFSET(#9022,.THERMODYNAMICTEMPERATUREUNIT.,'Fahrenheit',#9103,-459.67);\n", 9101);
+        Assert.Equal(IfcSchema.Ifc4x3, model.Schema);
+        Assert.True(Passes(model, "Value", "293.15", "IFCTHERMODYNAMICTEMPERATUREMEASURE"));
+        Assert.False(Passes(model, "Value", "949.806", "IFCTHERMODYNAMICTEMPERATUREMEASURE"));
+    }
+
+    [Theory]
+    [InlineData("1.E+308", "1.E+10", "1.E-300", "1.E+18")]
+    [InlineData("1.E+308", "1.E-10", "1.E-300", "0.01")]
+    [InlineData("1.E-308", "1.E-30", "1.E+308", "1.E-30")]
+    public void CopiedPowerUnit_ComposesFactorsBeforeRounding(string inner, string outer, string nominal, string watts)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCPOWERMEASURE({nominal}),#9107);\n" +
+            "#9102=IFCDIMENSIONALEXPONENTS(2,1,-3,0,0,0,0);\n" +
+            "#9103=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n" +
+            $"#9104=IFCMEASUREWITHUNIT(IFCPOWERMEASURE({inner}),#9103);\n" +
+            "#9105=IFCCONVERSIONBASEDUNIT(#9102,.POWERUNIT.,'inner',#9104);\n" +
+            $"#9106=IFCMEASUREWITHUNIT(IFCPOWERMEASURE({outer}),#9105);\n" +
+            "#9107=IFCCONVERSIONBASEDUNIT(#9102,.POWERUNIT.,'outer',#9106);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", watts, "IFCPOWERMEASURE"));
+            Assert.False(Passes(candidate, "Value", nominal, "IFCPOWERMEASURE"));
+        }
+    }
+
+    [Fact]
     public void EditedLengthList_KeepsTheImportedTypeAndUnitBeforeAndAfterSave()
     {
         var model = Wall("#9101=IFCPROPERTYLISTVALUE('Value',$,(IFCLENGTHMEASURE(2500.),IFCLENGTHMEASURE(5000.)),#9001);\n", 9101);

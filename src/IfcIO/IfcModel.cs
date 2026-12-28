@@ -5669,7 +5669,7 @@ public sealed partial class IfcModel
         return SiPrefix(unit.GetRaw(2)?.Trim('.').ToUpperInvariant());
     }
 
-    private static (double Factor, int Exponent)? SiPrefix(string? prefix) => prefix switch
+    internal static (double Factor, int Exponent)? SiPrefix(string? prefix) => prefix switch
     {
         null => (1.0, 0),
         "EXA" => (1e18, 18),

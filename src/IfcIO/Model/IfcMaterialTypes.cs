@@ -89,9 +89,26 @@ public sealed class IfcMaterialLayerSet
 public sealed class IfcMaterialLayerSetUsage
 {
     public required IfcMaterialLayerSet ForLayerSet { get; set; }
-    public string LayerSetDirection { get; set; } = ".AXIS2.";
-    public string DirectionSense { get; set; } = ".POSITIVE.";
-    public double OffsetFromReferenceLine { get; set; }
+    // A bare set has no alignment, even though the public API exposes it through this wrapper.
+    internal bool IsBareSet { get; set; }
+    private string _layerSetDirection = ".AXIS2.";
+    private string _directionSense = ".POSITIVE.";
+    private double _offsetFromReferenceLine;
+    public string LayerSetDirection
+    {
+        get => _layerSetDirection;
+        set { _layerSetDirection = value; IsBareSet = false; }
+    }
+    public string DirectionSense
+    {
+        get => _directionSense;
+        set { _directionSense = value; IsBareSet = false; }
+    }
+    public double OffsetFromReferenceLine
+    {
+        get => _offsetFromReferenceLine;
+        set { _offsetFromReferenceLine = value; IsBareSet = false; }
+    }
 
     public IfcMaterialLayerSetUsage() { }
 
@@ -167,11 +184,17 @@ public sealed class IfcMaterialProfileSet
 public sealed class IfcMaterialProfileSetUsage
 {
     public required IfcMaterialProfileSet ForProfileSet { get; set; }
+    internal bool IsBareSet { get; set; }
+    private int _cardinalPoint = 5;
 
     /// <summary>
     /// Cardinal point alignment (1 = bottom-left, 5 = centroid/center, 8 = top-center, etc., 1..9).
     /// </summary>
-    public int CardinalPoint { get; set; } = 5;
+    public int CardinalPoint
+    {
+        get => _cardinalPoint;
+        set { _cardinalPoint = value; IsBareSet = false; }
+    }
 
     public IfcMaterialProfileSetUsage() { }
 

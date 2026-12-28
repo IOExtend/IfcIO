@@ -798,7 +798,7 @@ public class TypeProductRoundTripTests
     [InlineData(true, false, "")]
     [InlineData(true, true, " \\N\\ ")]
     [InlineData(false, true, "")]
-    public void Save_ReportsOmittedTypeMaterialButKeepsOccurrenceMaterial(bool typeMaterial, bool occurrenceMaterial, string separator)
+    public void Save_ReportsOmittedTypeMaterialButKeepsMaterialOnOccurrence(bool typeMaterial, bool occurrenceMaterial, string separator)
     {
         string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Masonry type',$,$,$,$,$,$,.SOLIDWALL.);",
             $"""
@@ -820,11 +820,11 @@ public class TypeProductRoundTripTests
         }
         else Assert.Empty(model.TypeProductWriteWarnings);
 
-        if (occurrenceMaterial)
+        if (occurrenceMaterial || typeMaterial)
         {
             var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
             Assert.Equal(wall.Id, Assert.Single(relation.GetRefList(4)));
-            Assert.Equal("Stone", step.Find(relation.GetRef(5))!.GetString(0));
+            Assert.Equal(occurrenceMaterial ? "Stone" : "Brick", step.Find(relation.GetRef(5))!.GetString(0));
         }
         else Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
     }

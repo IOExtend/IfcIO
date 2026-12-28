@@ -1951,10 +1951,10 @@ public sealed partial class IfcModel
             {
                 var usage = elem.MaterialLayerSet;
                 int lsId = WriteLayerSet(usage.ForLayerSet);
-                int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
+                int assignmentId = usage.IsBareSet ? lsId : w.Add("IFCMATERIALLAYERSETUSAGE",
                     $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
         }
 
@@ -1998,10 +1998,10 @@ public sealed partial class IfcModel
                     profileSetMap[usage.ForProfileSet] = psId;
                 }
 
-                int usageId = w.Add("IFCMATERIALPROFILESETUSAGE",
+                int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
                     $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
         }
 
@@ -3774,8 +3774,37 @@ public sealed partial class IfcModel
             constituentSetMap[listEnt.Id] = set;
         }
 
+        var typeRelations = step.IndexedOfType("IFCRELDEFINESBYTYPE");
+        bool inheritsMaterials = typeRelations.Any();
         var occurrenceMaterialIds = new HashSet<int>();
-        var typeConstituentSets = new Dictionary<int, IfcMaterialConstituentSet>();
+        var typeMaterialIds = new Dictionary<int, int>();
+        void ApplyMaterialAssociation(IfcElement elem, int materialId)
+        {
+            if (layerSetUsageMap.TryGetValue(materialId, out var lu))
+            {
+                elem.MaterialLayerSet = lu;
+            }
+            else if (layerSetMap.TryGetValue(materialId, out var lset))
+            {
+                elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset) { IsBareSet = true };
+            }
+            else if (profileSetUsageMap.TryGetValue(materialId, out var pu))
+            {
+                elem.MaterialProfileSet = pu;
+            }
+            else if (profileSetMap.TryGetValue(materialId, out var pset))
+            {
+                elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset) { IsBareSet = true };
+            }
+            else if (materialMap.TryGetValue(materialId, out var directMat))
+            {
+                elem.Material = directMat;
+            }
+            else if (constituentSetMap.TryGetValue(materialId, out var constituents))
+            {
+                elem.MaterialConstituentSet = constituents;
+            }
+        }
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
         {
             var elemIds = relMat.GetTokenRefList(4);
@@ -3789,50 +3818,25 @@ public sealed partial class IfcModel
                 if (allElementsMap.TryGetValue(eId, out var elem))
                 {
                     // An explicit occurrence assignment blocks inheritance, even if its SELECT arm is unsupported.
-                    if (constituentSetMap.Count > 0) occurrenceMaterialIds.Add(eId);
-                    if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
-                    {
-                        elem.MaterialLayerSet = lu;
-                    }
-                    else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
-                    {
-                        elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset);
-                    }
-                    else if (profileSetUsageMap.TryGetValue(matRelId.Value, out var pu))
-                    {
-                        elem.MaterialProfileSet = pu;
-                    }
-                    else if (profileSetMap.TryGetValue(matRelId.Value, out var pset))
-                    {
-                        elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset);
-                    }
-                    else if (materialMap.TryGetValue(matRelId.Value, out var directMat))
-                    {
-                        elem.Material = directMat;
-                    }
-                    else if (constituentSetMap.TryGetValue(matRelId.Value, out var constituents))
-                    {
-                        elem.MaterialConstituentSet = constituents;
-                    }
+                    if (inheritsMaterials) occurrenceMaterialIds.Add(eId);
+                    ApplyMaterialAssociation(elem, matRelId.Value);
                 }
-                else if (constituentSetMap.TryGetValue(matRelId.Value, out var constituents))
-                {
-                    typeConstituentSets[eId] = constituents;
-                }
+                else if (inheritsMaterials)
+                    typeMaterialIds[eId] = matRelId.Value;
             }
         }
 
-        // An imported type does not retain its material association. Materialize the inherited set on its occurrences.
-        if (typeConstituentSets.Count > 0)
+        // An imported type does not retain its material association. Materialize the inherited assignment on its occurrences.
+        if (typeMaterialIds.Count > 0)
         {
-            foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
+            foreach (var relation in typeRelations)
             {
-                if (StepEntity.ParseRef(relation.GetToken(5)) is not int typeId || !typeConstituentSets.TryGetValue(typeId, out var set))
+                if (StepEntity.ParseRef(relation.GetToken(5)) is not int typeId || !typeMaterialIds.TryGetValue(typeId, out int materialId))
                     continue;
 
                 foreach (int id in relation.GetTokenRefList(4))
                     if (!occurrenceMaterialIds.Contains(id) && allElementsMap.TryGetValue(id, out var element))
-                        element.MaterialConstituentSet = set;
+                        ApplyMaterialAssociation(element, materialId);
             }
         }
 

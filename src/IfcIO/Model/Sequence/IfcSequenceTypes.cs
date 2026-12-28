@@ -18,7 +18,12 @@ public enum IfcTaskType
     Renovation,
     Safety,
     UserDefined,
-    NotDefined
+    NotDefined,
+    Attendance,
+    Dismantle,
+    Disposal,
+    Logistic,
+    Removal
 }
 
 /// <summary>
@@ -60,7 +65,10 @@ public sealed class IfcTaskTime
 {
     public string? Name { get; set; }
     public TimeSpan? Duration { get; set; }
+    /// <summary>The original or explicit IFC duration lexeme. Saving IFC4 rejects invalid duration strings.</summary>
     public string? ScheduleDuration { get; set; }
+    internal string? Ifc4DurationType { get; set; }
+    internal TimeSpan? Ifc4InferredDuration { get; set; }
     public DateTime? EarlyStartDate { get; set; }
     public DateTime? EarlyFinishDate { get; set; }
     public DateTime? LateStartDate { get; set; }
@@ -74,7 +82,8 @@ public sealed class IfcTaskTime
     public double? Completion { get; set; }
 
     /// <summary>True if this task represents a zero-duration project milestone.</summary>
-    public bool IsMilestone => Duration.HasValue && Duration.Value == TimeSpan.Zero;
+    public bool IsMilestone => ScheduleDuration is { } text ? IfcLagTime.IsValidDuration(text) && IfcLagTime.IsZeroDuration(text)
+        : Duration == TimeSpan.Zero;
 
     public IfcTaskTime() { }
 
@@ -82,11 +91,16 @@ public sealed class IfcTaskTime
     {
         PlannedStartDate = plannedStart;
         PlannedFinishDate = plannedFinish;
-        if (plannedStart.HasValue && plannedFinish.HasValue && plannedFinish.Value >= plannedStart.Value)
-        {
-            Duration = plannedFinish.Value - plannedStart.Value;
-        }
+        Duration = DurationBetween(plannedStart, plannedFinish);
         Completion = completion;
+    }
+
+    internal static TimeSpan? DurationBetween(DateTime? plannedStart, DateTime? plannedFinish)
+    {
+        if (plannedStart is not { } start || plannedFinish is not { } finish) return null;
+        if (start.Kind == DateTimeKind.Local) start = start.ToUniversalTime();
+        if (finish.Kind == DateTimeKind.Local) finish = finish.ToUniversalTime();
+        return finish >= start ? finish - start : null;
     }
 }
 
@@ -135,6 +149,9 @@ public sealed class IfcLagTime
     // At least one component is required, and T must be followed by a time component.
     internal static bool IsValidDuration(string duration) =>
         duration.Length >= 3 && duration[^1] is not ('P' or 'T') && DurationPattern.IsMatch(duration);
+
+    // After validating the syntax, a duration is exactly zero iff every digit is zero, at any precision.
+    internal static bool IsZeroDuration(string duration) => !duration.AsSpan().ContainsAnyInRange('1', '9');
 
     internal TimeSpan? FixedElapsedTime => DurationType == IfcLagDurationType.ElapsedTime && Duration is { } duration
         ? ReadFixedDuration(duration) : null;
@@ -202,6 +219,10 @@ public sealed class IfcTask
     public int? Priority { get; set; }
     public IfcTaskType TaskType { get; set; } = IfcTaskType.Construction;
     public IfcTaskTime? Time { get; set; }
+
+    // The ObjectType label of a user-defined task read from IFC4, and its milestone flag, written back with it
+    internal string? Ifc4ObjectType { get; set; }
+    internal bool? Ifc4IsMilestone { get; set; }
 
     /// <summary>Hierarchical subtasks subordinate to this task.</summary>
     public List<IfcTask> SubTasks { get; } = [];
@@ -278,6 +299,8 @@ public sealed class IfcTask
 /// </summary>
 public sealed class IfcWorkSchedule
 {
+    internal string? Ifc4PredefinedType { get; set; }
+    internal string? Ifc4ObjectType { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
@@ -302,7 +325,8 @@ public sealed class IfcWorkSchedule
     {
         get
         {
-            var stack = new Stack<IfcTask>(RootTasks);
+            // Pushed last first, so the root tasks come out in their own order, as subtasks do
+            var stack = new Stack<IfcTask>(Enumerable.Reverse(RootTasks));
             while (stack.Count > 0)
             {
                 var current = stack.Pop();

@@ -15,7 +15,10 @@ public enum IfcCostScheduleType
     Valuation,
     Pricing,
     UserDefined,
-    NotDefined
+    NotDefined,
+    ScheduleOfRates,
+    PricedBillOfQuantities,
+    UnpricedBillOfQuantities,
 }
 
 /// <summary>
@@ -37,6 +40,17 @@ public sealed class IfcCostValue
 
     /// <summary>Measurement unit basis (e.g. "m", "m2", "m3", "kg", "hour", "unit").</summary>
     public string? UnitBasis { get; set; }
+
+    // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
+    internal double? Ifc4BasisQuantity { get; set; }
+    internal bool Ifc4ContextCountBasis { get; set; }
+    internal bool Ifc4ListedQuoteRequired { get; set; }
+    internal IfcModel.ListedCostQuote? Ifc4ListedQuote { get; set; }
+
+    // The dates an imported IFC4 value applies from and is fixed until, written back with it
+    internal string? Ifc4ApplicableDate { get; set; }
+    internal string? Ifc4FixedUntilDate { get; set; }
+    internal string? Ifc4Condition { get; set; }
 
     public IfcCostValue() { }
 
@@ -63,7 +77,33 @@ public sealed class IfcCostItem
     public string? CostCode { get; set; }
 
     /// <summary>Unit rate per quantity unit (e.g. $150 per m3 of concrete).</summary>
-    public double? UnitRate { get; set; }
+    public double? UnitRate
+    {
+        get => _unitRate;
+        set
+        {
+            _unitRate = value;
+            Ifc4RateInformational = false;
+        }
+    }
+
+    private double? _unitRate;
+
+    // Set when the unit rate was read from IfcIO's property set, where it does not bill the item; a rate the caller
+    // sets afterwards is billed like one of a new item
+    internal bool Ifc4RateInformational { get; set; }
+
+    // Native price behind the per-unit projection, when the item had no takeoff.
+    internal (double Amount, double BasisQuantity, double Rate, string Label, string? Description)? Ifc4StandaloneQuote { get; set; }
+
+    // Whether the unit rate times the quantity is billed when the item has no cost values: always for an item built in
+    // the model, and for one read from IFC4 when the rate was billed there or set since
+    internal bool UnitRateBilled => !Ifc4BillsOwnValues || Ifc4RateBilled || !Ifc4RateInformational;
+
+    /// <summary>Explicit currency of the unit rate. Null, empty, or whitespace uses the owning schedule's currency.</summary>
+    public string? UnitRateCurrency { get; set; }
+
+    internal string? ExplicitRateCurrency => string.IsNullOrWhiteSpace(UnitRateCurrency) ? null : UnitRateCurrency;
 
     /// <summary>Total quantified volume, area, length, or count.</summary>
     public double? Quantity { get; set; }
@@ -73,6 +113,20 @@ public sealed class IfcCostItem
 
     /// <summary>Discrete applied values and cost components (Labor, Material, etc.).</summary>
     public List<IfcCostValue> CostValues { get; } = [];
+
+    // Each IFC4 roll-up is a separate value: * sums the sub-items, another category their values of that category.
+    internal List<(string? Name, string? Description, string Category, string? ApplicableDate, string? FixedUntilDate, string? Condition)> Ifc4Rollups { get; } = [];
+    internal string? Ifc4QuantityDescription { get; set; }
+    internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
+    internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
+    internal bool Ifc4UnsupportedQuantityUnits { get; set; }
+    // The imported direct quantity extends roll-ups and unbased local values in its original numeric unit.
+    internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }
+
+    internal double? DirectRollupQuantity => Ifc4DirectRollupQuantity is { } source && Quantity is double quantity
+        ? quantity == source.Canonical ? source.Raw
+            : source.Canonical != 0 ? quantity * (source.Raw / source.Canonical) : quantity
+        : null;
 
     /// <summary>Hierarchical sub-cost items subordinate to this cost node.</summary>
     public List<IfcCostItem> SubCostItems { get; } = [];
@@ -95,29 +149,91 @@ public sealed class IfcCostItem
     }
 
     /// <summary>
-    /// Gets the calculated total cost for this item, either explicitly via cost values, computed from UnitRate * Quantity, or aggregated from sub-items.
+    /// Gets the billed total cost for this item, or NaN if it combines different currencies.
     /// </summary>
-    public double TotalCost
+    public double TotalCost => Summarize(BilledAmounts(null), null, out _);
+
+    /// <summary>Gets the billed total and its currency, using the given currency for rates without an explicit unit.
+    /// Returns NaN and a null currency for a mixed-currency total.</summary>
+    public double GetTotalCost(string defaultCurrency, out string? currency) =>
+        Summarize(BilledAmounts(defaultCurrency), defaultCurrency, out currency);
+
+    // Set when an item read from IFC4 has its unit rate as a value listed with its quantities
+    internal bool Ifc4RateBilled { get; set; }
+
+    // Set for an item read from IFC4, whose total is its own values plus what a roll-up value adds of its sub-items;
+    // an item built in the model with sub-items totals them instead.
+    internal bool Ifc4BillsOwnValues { get; set; }
+
+    // Use the same contributions for amounts and currencies; filtered and informational values do not contribute.
+    internal IEnumerable<(double Amount, string? Currency)> BilledAmounts(string? defaultCurrency) =>
+        BilledAmounts(defaultCurrency, new());
+
+    internal IEnumerable<(double Amount, string? Currency)> BilledAmounts(string? defaultCurrency,
+        Dictionary<(IfcCostItem, string), Dictionary<string, double>> subtotals, string category = "*") =>
+        BilledSubtotal(defaultCurrency, subtotals, category)
+            .Select(sum => (sum.Value, sum.Key.Length == 0 ? null : sum.Key));
+
+    // Memoize by filter so overlapping roll-ups cannot repeatedly expand the same descendants.
+    private Dictionary<string, double> BilledSubtotal(string? defaultCurrency,
+        Dictionary<(IfcCostItem, string), Dictionary<string, double>> subtotals, string category)
     {
-        get
+        if (subtotals.TryGetValue((this, category), out var cached)) return cached;
+        var amounts = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        void Add(double amount, string? currency)
         {
-            if (SubCostItems.Count > 0)
-            {
-                return SubCostItems.Sum(item => item.TotalCost);
-            }
-
-            if (CostValues.Count > 0)
-            {
-                return CostValues.Sum(v => v.Amount);
-            }
-
-            if (UnitRate.HasValue && Quantity.HasValue)
-            {
-                return UnitRate.Value * Quantity.Value;
-            }
-
-            return 0.0;
+            currency ??= "";
+            amounts[currency] = amounts.GetValueOrDefault(currency) + amount;
         }
+
+        if (!Ifc4BillsOwnValues && SubCostItems.Count > 0)
+        {
+            foreach (var sub in SubCostItems)
+                foreach (var (currency, amount) in sub.BilledSubtotal(defaultCurrency, subtotals, category)) Add(amount, currency);
+        }
+        else if (CostValues.Count > 0)
+        {
+            foreach (var value in CostValues)
+                if (category == "*" || value.Category == category) Add(value.Amount, value.Currency);
+        }
+        else if (category is "*" or "UnitRate" && UnitRate is double rate && Quantity is double quantity && UnitRateBilled)
+        {
+            Add(rate * quantity, ExplicitRateCurrency ?? defaultCurrency);
+        }
+
+        double multiplier = DirectRollupQuantity ?? 1.0;
+        if (multiplier != 0)
+        {
+            foreach (var rollup in Ifc4Rollups)
+            {
+                if (category != "*" && rollup.Category != "*" && rollup.Category != category) continue;
+                string filter = rollup.Category == "*" ? category : rollup.Category;
+                foreach (var sub in SubCostItems)
+                    foreach (var (currency, amount) in sub.BilledSubtotal(defaultCurrency, subtotals, filter))
+                        Add(multiplier * amount, currency);
+            }
+        }
+        subtotals.Add((this, category), amounts);
+        return amounts;
+    }
+
+    internal static double Summarize(IEnumerable<(double Amount, string? Currency)> amounts, string? defaultCurrency,
+        out string? currency)
+    {
+        currency = null;
+        double total = 0;
+        foreach (var (amount, unit) in amounts)
+        {
+            if (currency is not null && unit is not null && !currency.Equals(unit, StringComparison.OrdinalIgnoreCase))
+            {
+                currency = null;
+                return double.NaN;
+            }
+            currency ??= unit;
+            total += amount;
+        }
+        currency ??= defaultCurrency;
+        return total;
     }
 
     /// <summary>Adds a nested sub-cost item to this node.</summary>
@@ -165,6 +281,8 @@ public sealed class IfcCostSchedule
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public IfcCostScheduleType ScheduleType { get; set; } = IfcCostScheduleType.CostPlan;
+    /// <summary>IFC4 object type label, which also names a user-defined schedule classification.</summary>
+    public string? ObjectType { get; set; }
     public string? Status { get; set; }
     public string Currency { get; set; } = "USD";
     public DateTime UpdateDate { get; set; } = DateTime.UtcNow;
@@ -186,7 +304,8 @@ public sealed class IfcCostSchedule
     {
         get
         {
-            var stack = new Stack<IfcCostItem>(RootCostItems);
+            // Pushed last first, so the root items come out in their own order, as their sub-items do
+            var stack = new Stack<IfcCostItem>(Enumerable.Reverse(RootCostItems));
             while (stack.Count > 0)
             {
                 var current = stack.Pop();
@@ -207,8 +326,17 @@ public sealed class IfcCostSchedule
         return item;
     }
 
-    /// <summary>Calculates the grand total cost of all root cost items in the schedule.</summary>
-    public double GetTotalCost() => RootCostItems.Sum(item => item.TotalCost);
+    /// <summary>Calculates the grand total of all root cost items, or NaN if it combines different currencies.</summary>
+    public double GetTotalCost() => GetTotalCost(out _);
+
+    /// <summary>Calculates the grand total and its billed currency, or NaN and null for a mixed-currency total.</summary>
+    public double GetTotalCost(out string? currency) => IfcCostItem.Summarize(BilledAmounts(), Currency, out currency);
+
+    internal IEnumerable<(double Amount, string? Currency)> BilledAmounts()
+    {
+        var subtotals = new Dictionary<(IfcCostItem, string), Dictionary<string, double>>();
+        return RootCostItems.SelectMany(item => item.BilledAmounts(Currency, subtotals));
+    }
 
     /// <summary>Finds a cost item by its CBS cost code or name.</summary>
     public IfcCostItem? FindItem(string codeOrName)

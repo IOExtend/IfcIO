@@ -31,7 +31,12 @@ classes retain their IFC type in memory; IFC export can fall back to `IfcBuildin
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
-length unit as geometry; area and volume quantity handling is unchanged.
+length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both
+in the model and on export. Import uses the quantity's explicit unit before the project's corresponding default
+and assumes square or cubic metres only if neither is declared. An unsupported or invalid unit is not treated as
+absent. Quantities with unusable units or values are omitted and reported by `Validate()` (`IFC_QUANTITY_IMPORT`).
+`IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
+of the geometry's length unit.
 
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use
@@ -238,6 +243,9 @@ Model import builds a case-insensitive index for its type queries. Public `StepF
 `StepFile.Entities` dictionary, including edits during enumeration. Typed `StepEntity` accessors parse slices
 lazily; `Arguments` materializes the full string list on demand. Model import does not retain the temporary
 `StepFile` or stream model objects incrementally.
+
+STEP files select the ISO 8859 page mappings for string escapes from the `FILE_DESCRIPTION` implementation level.
+`StepWriter.Unescape(string)` and manually constructed `StepEntity` objects use the legacy .NET page mappings instead.
 
 `IfcArbitraryProfileDefWithVoids` supports `AREA` extrusions with closed 2D `IfcPolyline` rings in IFC2x3,
 IFC4 and IFC4.3. In IFC4 and IFC4.3, outer and inner rings can also use straight `IfcIndexedPolyCurve`

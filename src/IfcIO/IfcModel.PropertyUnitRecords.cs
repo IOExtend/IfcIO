@@ -205,18 +205,18 @@ public sealed partial class IfcModel
             {
                 "IFCSIUNIT" when a.Count == 4 => [a[0] == "*" ? Token(a[0]) : null, Enumeration(a[1]),
                     a[2] == "$" ? Token(a[2]) : Enumeration(a[2]), Enumeration(a[3])],
-                "IFCCONVERSIONBASEDUNIT" when a.Count == 4 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2]),
+                "IFCCONVERSIONBASEDUNIT" when a.Count == 4 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2], record.Revision),
                     Ref(3, UnitRole.MeasureWithUnit)],
                 "IFCCONVERSIONBASEDUNITWITHOFFSET" when a.Count == 5 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]),
-                    Label(a[2]), Ref(3, UnitRole.MeasureWithUnit), Real(a[4])],
-                "IFCCONTEXTDEPENDENTUNIT" when a.Count == 3 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2])],
+                    Label(a[2], record.Revision), Ref(3, UnitRole.MeasureWithUnit), Real(a[4])],
+                "IFCCONTEXTDEPENDENTUNIT" when a.Count == 3 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2], record.Revision)],
                 "IFCDERIVEDUNIT" when a.Count == 3 => [Elements(a[0], depth), Enumeration(a[1]),
-                    a[2] == "$" ? Token(a[2]) : Label(a[2])],
+                    a[2] == "$" ? Token(a[2]) : Label(a[2], record.Revision)],
                 "IFCDERIVEDUNITELEMENT" when a.Count == 2 => [Ref(0, UnitRole.NamedUnit), Integer(a[1])],
                 "IFCDIMENSIONALEXPONENTS" when a.Count == 7 => a.Select(Integer).ToArray(),
                 "IFCMEASUREWITHUNIT" when a.Count == 2 => [Value(a[0]), Ref(1, UnitRole.Unit)],
                 // IfcMonetaryUnit.Currency is an IfcLabel in IFC4 and an IfcCurrencyEnum in IFC2X3
-                "IFCMONETARYUNIT" when a.Count == 1 => [schema == IfcSchema.Ifc2x3 ? Enumeration(a[0]) : Label(a[0])],
+                "IFCMONETARYUNIT" when a.Count == 1 => [schema == IfcSchema.Ifc2x3 ? Enumeration(a[0]) : Label(a[0], record.Revision)],
                 _ => null,
             };
             return read is not null && read.All(argument => argument is not null) ? [.. read.Select(argument => argument!)] : null;
@@ -244,9 +244,9 @@ public sealed partial class IfcModel
                 ? new(token) : null;
 
         // A label is written again from its decoded value, with the writer's escapes, as a kept string property is
-        private ImportedUnitToken? Label(string token)
+        private ImportedUnitToken? Label(string token, Iso8859Revision revision)
         {
-            if (!IsPropertyString(token) || StepEntity.DecodeString(token) is not { } value) return null;
+            if (!IsPropertyString(token, revision) || StepEntity.DecodeString(token, revision) is not { } value) return null;
             if (schema != IfcSchema.Ifc2x3 && value.Length > 255 && value.EnumerateRunes().Count() > 255) return null;
             return new(StepWriter.Str(value));
         }

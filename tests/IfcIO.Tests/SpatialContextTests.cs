@@ -439,32 +439,48 @@ public class SpatialContextTests
         Assert.DoesNotContain(model.SaveWarnings, warning => warning.Contains("TrueNorth", StringComparison.Ordinal));
     }
 
-    // The conversion is not written, so TrueNorth has to give the same north for the reference to stay right
     [Theory]
-    [InlineData("$", "$,$", true)]
-    [InlineData("$", "0.9998477,0.0174524", true)]
-    [InlineData("$", "0.7071068,0.7071068", false)]
-    [InlineData("(1.,0.)", "0.0174524,0.9998477", true)]
-    [InlineData("(1.,0.)", "$,$", false)]
-    [InlineData("(0.0174524,-0.9998477)", "-0.9998477,-0.0174524", true)]
-    public void Save_KeepsSiteReferenceOnlyWhenTheMapConversionAgreesWithTrueNorth(string trueNorth, string mapAxis, bool kept)
+    [InlineData("0.,1.", false)]
+    [InlineData("0.9961946980917455,0.08715574274765817", true)]
+    [InlineData("$,$", true)]
+    public void Save_WarnsAboutDroppedMapConversionWithoutPromotingInformationalNorth(string mapAxis, bool hasSiteReference)
     {
-        string step = WithTrueNorth(TranslatedSite(IfcSchema.Ifc4), trueNorth == "$" ? "$" : "#900006")
-            .Replace("#900006=IFCDIRECTION((1.,0.));", $"#900006=IFCDIRECTION({(trueNorth == "$" ? "(1.,0.)" : trueNorth)});", StringComparison.Ordinal);
+        var source = Described(IfcSchema.Ifc4, metres: true);
+        source.SiteRefLatitude = hasSiteReference ? [0, 0, 0] : null;
+        source.SiteRefLongitude = hasSiteReference ? [15, 0, 0] : null;
+        source.SiteRefElevation = hasSiteReference ? 117 : null;
+        string step = WithTrueNorth(source.ToStepString(), "#900006");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), "#900006=IFCDIRECTION((0.,1.));\n");
         int context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Id;
-        string Converted(int source) => step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
-            $"#900010=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);\n#900011=IFCMAPCONVERSION(#{source},#900010,500000.,5800000.,0.,{mapAxis},1.);\n");
+        string Converted(int sourceCrs) => step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900010=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);\n#900011=IFCMAPCONVERSION(#{sourceCrs},#900010,500000.,0.,117.,{mapAxis},1.);\n");
 
         var opened = Open(Converted(context));
+        var vertices = Assert.Single(opened.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
         foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", IfcSchema.Ifc4)]) })
         {
-            var site = Assert.Single(Read(model.ToStepString()).OfType("IFCSITE"));
-            Assert.Equal(kept ? ["(44,48,20,0)", "(-20,-27,-30)", "117."] : ["$", "$", "$"], Args(site, 9, 10, 11));
-            Assert.Equal(!kept, model.SaveWarnings.Any(warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal)));
+            string saved = model.ToStepString();
+            Assert.Contains(model.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var file = Read(saved);
+                Assert.Empty(file.OfType("IFCMAPCONVERSION"));
+                Assert.Equal("$", Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Arguments[5]);
+                Assert.Equal(["$", "$", "$"], Args(Assert.Single(file.OfType("IFCSITE")), 9, 10, 11));
+                var reopened = Open(saved);
+                Assert.Equal(vertices, Assert.Single(reopened.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+                saved = reopened.ToStepString();
+            }
         }
 
         // A conversion of another coordinate system says nothing about this context.
-        Assert.Equal("117.", Assert.Single(Read(Open(Converted(900010)).ToStepString()).OfType("IFCSITE")).GetRaw(11));
+        var unrelated = Open(Converted(900012).Replace("#900010=", "#900012=IFCPROJECTEDCRS('Other CRS',$,$,$,$,$,$);\n#900010=",
+            StringComparison.Ordinal));
+        var control = Read(unrelated.ToStepString());
+        var controlContext = Assert.Single(control.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        Assert.Equal("(0.,1.)", control.Find(controlContext.GetRef(5))?.GetRaw(0));
+        Assert.Equal(hasSiteReference ? "117." : "$", Assert.Single(control.OfType("IFCSITE")).Arguments[11]);
+        Assert.DoesNotContain(unrelated.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
     }
 
     private static string WithTrueNorth(string step, string reference)

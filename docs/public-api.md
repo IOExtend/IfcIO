@@ -18,9 +18,10 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 An opened site's geographic reference is kept at its original origin when its placement has a vertical Z axis
 and the model context's north direction can be preserved. A site turned about Z is written with world-aligned axes
 at the same origin. An explicit `TrueNorth` in an unchanged world frame is written back. If the source frame or
-north direction cannot be preserved, or the file has an `IfcMapConversion` whose north differs from `TrueNorth` by
-more than 10°, saving omits the site's latitude, longitude and reference elevation and reports the omission in
-`SaveWarnings`. In a file with several sites, the kept site is the first one, or the outermost site above the first
+north direction cannot be preserved, saving omits the site's latitude, longitude and reference elevation and reports
+the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapConversion` or use its informational
+`TrueNorth` as a replacement. It warns about the lost coordinate operation even when no site reference was supplied.
+In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site.
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)

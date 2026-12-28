@@ -82,8 +82,7 @@ public sealed partial class IfcModel
     internal IfcVector3? SiteOrigin { get; set; } = IfcVector3.Zero;
     internal IfcVector3? ModelTrueNorth { get; set; }
     internal bool ModelTrueNorthUnavailable { get; set; }
-    // The dropped map conversion turned the model to a different north than TrueNorth says.
-    internal bool MapConversionTurnsNorth { get; set; }
+    internal bool HasModelMapConversion { get; set; }
     internal bool BuildingDatumAtZero { get; set; } = true;
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
@@ -111,7 +110,11 @@ public sealed partial class IfcModel
 
         var context = FindModelGeometricContext(step);
         bool worldAligned = context is null || ReadAlignedTranslation(step, ReadPlacementRef(context, 4)) == IfcVector3.Zero;
-        if (context is not null && !context.GetToken(5).SequenceEqual("$"))
+        model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")
+            .Any(conversion => ReadPlacementRef(conversion, 0) == context.Id);
+        // With a coordinate operation, TrueNorth is informational. Grid north alone cannot establish
+        // a geographic fallback bearing without knowing the projection and convergence at the site.
+        if (context is not null && !model.HasModelMapConversion && !context.GetToken(5).SequenceEqual("$"))
         {
             // Some exporters write the 2D direction with a zero third ratio.
             int? northId = ReadPlacementRef(context, 5);
@@ -122,9 +125,6 @@ public sealed partial class IfcModel
             else
                 model.ModelTrueNorthUnavailable = true;
         }
-        model.MapConversionTurnsNorth = context is not null &&
-            HasDifferentGridNorth(step, context, model.ModelTrueNorth ?? IfcVector3.UnitY);
-
         var building = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
         var site = FindSpatialSite(step, building);
         var sourceSiteOrigin = worldAligned && site is not null ? ReadSiteOrigin(step, site) : null;
@@ -175,21 +175,6 @@ public sealed partial class IfcModel
             if (sites.Find(candidate => candidate.Id == parentId) is { } site) outermost = site;
         }
         return outermost ?? sites[0];
-    }
-
-    private static bool HasDifferentGridNorth(StepFile step, StepEntity context, IfcVector3 trueNorth)
-    {
-        // True north and grid north normally differ by the grid convergence, a few degrees at most.
-        const double maxConvergence = 10 * Math.PI / 180;
-        foreach (var conversion in step.IndexedOfType("IFCMAPCONVERSION"))
-        {
-            if (ReadPlacementRef(conversion, 0) != context.Id) continue;
-            double eastX = TryFiniteReal(conversion.GetToken(5), out double abscissa) ? abscissa : 1;
-            double eastY = TryFiniteReal(conversion.GetToken(6), out double ordinate) ? ordinate : 0;
-            double turn = Math.Atan2(eastY, eastX) - Math.Atan2(trueNorth.X, trueNorth.Y);
-            if (Math.Abs(Math.IEEERemainder(turn, 2 * Math.PI)) > maxConvergence) return true;
-        }
-        return false;
     }
 
     private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site)

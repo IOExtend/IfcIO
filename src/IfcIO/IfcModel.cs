@@ -864,6 +864,8 @@ public sealed partial class IfcModel
             : "$";
         if (ModelTrueNorthUnavailable)
             saveWarnings.Add("Omitted IfcGeometricRepresentationContext.TrueNorth because the source direction or its frame cannot be preserved.");
+        if (HasModelMapConversion)
+            saveWarnings.Add("Omitted the model context's IfcMapConversion; an equivalent geographic bearing cannot be established for TrueNorth.");
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
             $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},{trueNorth}");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
@@ -892,10 +894,10 @@ public sealed partial class IfcModel
         }
 
         var siteOrigin = SiteOrigin ?? IfcVector3.Zero;
-        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable && !MapConversionTurnsNorth;
+        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable && !HasModelMapConversion;
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
-            saveWarnings.Add(MapConversionTurnsNorth
-                ? "Omitted IfcSite latitude, longitude and elevation because the source IfcMapConversion, which is not written, gives another north direction than TrueNorth."
+            saveWarnings.Add(HasModelMapConversion
+                ? "Omitted IfcSite latitude, longitude and elevation because the source coordinate operation cannot be preserved."
                 : "Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
         string siteLatitude = keepSiteReference ? WriteSiteAngle(_siteLatitude, longitude: false, saveWarnings) : "$";
         string siteLongitude = keepSiteReference ? WriteSiteAngle(_siteLongitude, longitude: true, saveWarnings) : "$";

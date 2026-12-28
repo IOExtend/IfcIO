@@ -395,7 +395,7 @@ public static class IfcPatch
         target.BuildingGlobalId = source.BuildingGlobalId;
         target.BuildingDescription = source.BuildingDescription;
         target.BuildingLongName = source.BuildingLongName;
-        target.MapConversionTurnsNorth = source.MapConversionTurnsNorth;
+        target.HasModelMapConversion = source.HasModelMapConversion;
         target.BuildingDatumAtZero = source.BuildingDatumAtZero;
         target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
         target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;

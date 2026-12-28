@@ -754,6 +754,12 @@ public static class IfcPatch
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
             DiscardImportedOccurrenceDimensions(element);
+            if (scaleFactor < 0)
+            {
+                // The body is mirrored, but not the world axes that the writer places it on.
+                element.ImportedLocalAxesChanged = true;
+                element.LayerUsageWithLostPlanes = element.MaterialLayerSet;
+            }
             element.SetBooleanDisplay(boolean, mesh, current: true, warning);
             element.Solid = solid;
             element.RevolvedSolid = revolution;

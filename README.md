@@ -229,7 +229,8 @@ Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
 `IfcPatch.ScaleModel` discards potentially stale imported lengths and areas but keeps dimensionless attributes
-where the class does not require those measures.
+where the class does not require those measures. A negative factor mirrors the bodies, so a door or window operation
+read along the product's axes is omitted too, with an entry in `SaveWarnings`.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

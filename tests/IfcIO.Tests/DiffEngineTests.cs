@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using IfcIO.Bcf;
 using IfcIO.Diff;
 using IfcIO.Geometry;
 using IfcIO.Model;
@@ -131,6 +132,75 @@ public sealed class DiffEngineTests
         finally
         {
             if (File.Exists(tempBcf)) File.Delete(tempBcf);
+        }
+    }
+
+    [Theory]
+    [InlineData("short", "Wall-A")]
+    [InlineData("4O2Fr$t4X7Zf8NOew3FLOH", "Wall-A")]
+    [InlineData(null, "Wall-A")]
+    [InlineData(null, "2O2Fr$t4X7Zf8NOew3FLOH")]
+    public void SaveBcf_KeepsDiffTopicsWithoutLinkingComparisonKeys(string? globalId, string tag)
+    {
+        var baseline = IfcModel.Create("Baseline", IfcSchema.Ifc4);
+        var revision = IfcModel.Create("Revision", IfcSchema.Ifc4);
+        var affected = revision.AddExtrudedRectangle("Added wall", 5.0, 0.3, 3.0);
+        affected.GlobalId = globalId;
+        affected.Tag = tag;
+        var valid = baseline.AddExtrudedRectangle("Deleted wall", 5.0, 0.3, 3.0);
+        valid.GlobalId = "1111111111111111111111";
+
+        var report = baseline.Compare(revision);
+        Assert.Equal(globalId ?? tag, Assert.Single(report.Added).GlobalId);
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            report.SaveBcf(path);
+            var topics = BcfZipExporter.Open(path);
+            Assert.Equal(2, topics.Count);
+            var added = Assert.Single(topics, t => t.Title.Contains("Added wall", StringComparison.Ordinal));
+            Assert.Contains(globalId ?? tag, added.Description, StringComparison.Ordinal);
+            var view = Assert.Single(added.Viewpoints);
+            Assert.NotNull(view.CameraPosition);
+            Assert.Empty(view.SelectedElementGuids);
+            var deleted = Assert.Single(topics, t => t.Title.Contains("Deleted wall", StringComparison.Ordinal));
+            Assert.Equal(valid.GlobalId, Assert.Single(Assert.Single(deleted.Viewpoints).SelectedElementGuids));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(1e4, true)]
+    [InlineData(1e308, false)]
+    public void SaveBcf_PreservesSelectionsWhenDiffFramingOverflows(double x, bool hasCamera)
+    {
+        var baseline = IfcModel.Create("Baseline", IfcSchema.Ifc4);
+        var revision = IfcModel.Create("Revision", IfcSchema.Ifc4);
+        var distant = revision.AddExtrudedRectangle("Distant", 5, 0.3, 3);
+        distant.Mesh = IfcMesh.Create(distant.Id, "Distant", [new(x, 0, 0), new(x, 1, 0), new(x, 0, 1)], [0, 1, 2]);
+        distant.GlobalId = "1111111111111111111111";
+        var ordinary = baseline.AddExtrudedRectangle("Ordinary", 5, 0.3, 3);
+        ordinary.GlobalId = "2222222222222222222222";
+        string path = Path.Join(Path.GetTempPath(), $"{Guid.NewGuid():N}.bcfzip");
+        try
+        {
+            baseline.Compare(revision).SaveBcf(path);
+            var topics = BcfZipExporter.Open(path);
+            Assert.Equal(2, topics.Count);
+            var added = Assert.Single(Assert.Single(topics, t => t.Title.Contains("Distant", StringComparison.Ordinal)).Viewpoints);
+            Assert.Equal(hasCamera, added.CameraPosition.HasValue);
+            if (hasCamera) Assert.Equal(x + 6, added.CameraPosition!.Value.X);
+            Assert.Equal(distant.GlobalId, Assert.Single(added.SelectedElementGuids));
+            var deleted = Assert.Single(Assert.Single(topics, t => t.Title.Contains("Ordinary", StringComparison.Ordinal)).Viewpoints);
+            Assert.NotNull(deleted.CameraPosition);
+            Assert.Equal(ordinary.GlobalId, Assert.Single(deleted.SelectedElementGuids));
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 

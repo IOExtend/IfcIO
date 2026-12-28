@@ -2780,6 +2780,11 @@ public sealed partial class IfcModel
                 }
             }
         }
+        foreach (var association in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
+            foreach (int id in association.GetTokenRefList(4))
+                if (typeMap.TryGetValue(id, out var type))
+                    (type.OmittedDefinitionData ??= []).Add($"type classification association #{association.Id}");
+
         foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
         {
             if (StepEntity.ParseRef(relType.GetToken(5)) is not int id || !typeMap.TryGetValue(id, out var type)) continue;

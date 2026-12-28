@@ -103,6 +103,32 @@ public class TypeProductRoundTripTests
         Assert.Contains("IFCPROJECTLIBRARY #30", warning, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsOmittedClassificationOnDeclaredType(bool classified)
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Classified type',$,$,$,$,$,$,.SOLIDWALL.);",
+            "#30=IFCRELDECLARES('1O2Fr$t4X7Zf8NOew3FLOH',$,$,$,#1,(#20));" + (classified ? """
+            #31=IFCCLASSIFICATION($,$,$,'Example system',$,$,$);
+            #32=IFCCLASSIFICATIONREFERENCE($,'W-01',$,#31,$,$);
+            #33=IFCRELASSOCIATESCLASSIFICATION('1O2Fr$t4X7Zf8NOew3FLOI',$,$,$,(#20 \N\ ) \F\ ,#32);
+            """ : ""), relatedObjects: null)));
+
+        var saved = StepReader.Read(new StringReader(model.ToStepString()));
+        var type = Assert.Single(saved.OfType("IFCWALLTYPE"));
+        Assert.Equal(type.Id, Assert.Single(Assert.Single(saved.OfType("IFCRELDECLARES")).GetRefList(5)));
+        Assert.DoesNotContain(saved.OfType("IFCRELASSOCIATESCLASSIFICATION"), association => association.GetRefList(4).Contains(type.Id));
+        if (classified)
+        {
+            var warning = Assert.Single(model.TypeProductWriteWarnings);
+            Assert.Contains("Classified type", warning, StringComparison.Ordinal);
+            Assert.Contains("classification association #33", warning, StringComparison.Ordinal);
+        }
+        else Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
     // Each type entity has the attributes its schema declares (IFC2X3 TC1 and IFC4 ADD2 TC1, as IfcOpenShell lists
     // them), and a type the schema lacks is written as its IFC2X3 style or as a building element proxy type
     [Theory]

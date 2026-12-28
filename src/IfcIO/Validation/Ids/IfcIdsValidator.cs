@@ -408,13 +408,13 @@ public static class IfcIdsValidator
                 populated = true;
                 if (!typeMatches) continue;
                 if (string.IsNullOrEmpty(expectedVal)) return true;
-                bool converted = false;
-                if ((asText ? value.Value : IdsSiValues.Text(value, literal, out converted)) is not { } actual)
+                bool compareAsReal = false;
+                if ((asText ? value.Value : IdsSiValues.Text(value, literal, out compareAsReal)) is not { } actual)
                 {
                     unconvertible = true;
                     continue;
                 }
-                if (PropertyValuesEqual(type, expectedVal, actual, converted)) return true;
+                if (PropertyValuesEqual(type, expectedVal, actual, compareAsReal)) return true;
             }
             return false;
         }
@@ -480,7 +480,7 @@ public static class IfcIdsValidator
         }
     }
 
-    private static bool PropertyValuesEqual(string? type, string expected, string actual, bool converted)
+    private static bool PropertyValuesEqual(string? type, string expected, string actual, bool compareAsReal)
     {
         string ifcType = type?.ToUpperInvariant() ?? string.Empty;
         if ((ifcType is "IFCBOOLEAN" or "IFCLOGICAL") && bool.TryParse(expected, out bool flag))
@@ -489,9 +489,9 @@ public static class IfcIdsValidator
 
         // A count rate is an integer in STEP but not necessarily in SI. A non-identity conversion uses real equality
         // even when its result happens to be an integer.
-        bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" || (!converted && ifcType == "IFCINTEGERCOUNTRATEMEASURE");
-        // EXPRESS NUMBER can hold an integer or a real. The STEP value distinguishes them.
-        if (integer || (!converted && ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE"))
+        bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" || (!compareAsReal && ifcType == "IFCINTEGERCOUNTRATEMEASURE");
+        // For an unscaled count or a unitless numeric measure, the STEP spelling distinguishes integer and real NUMBER values.
+        if (integer || (!compareAsReal && ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE"))
         {
             if (BigInteger.TryParse(actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var actualInteger))
                 return BigInteger.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expectedInteger)

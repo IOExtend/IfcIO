@@ -489,10 +489,13 @@ public class IdsPropertyKindTests
         }
     }
 
-    [Fact]
-    public void ConvertedNumericValue_IsComparedAsReal()
+    [Theory]
+    [InlineData("5000", "#9001")]
+    [InlineData("5", "#9009")]
+    [InlineData("5.", "#9009")]
+    public void NumericValueWithAUnit_IsComparedAsReal(string nominal, string unit)
     {
-        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCNUMERICMEASURE(5000),#9001);\n", 9101);
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCNUMERICMEASURE({nominal}),{unit});\n", 9101);
         foreach (var candidate in new[] { model, Reopen(model) })
         {
             Assert.True(Passes(candidate, "Value", "5.0", "IFCNUMERICMEASURE"));

@@ -14,9 +14,9 @@ internal static class IdsSiValues
 
     // Null means there was a unit, but its SI value could not be determined. Preserve integer spelling for
     // an identity conversion so two distinct integers never compare equal just because of binary64 rounding.
-    internal static string? Text(IfcValue value, string? literal, out bool converted)
+    internal static string? Text(IfcValue value, string? literal, out bool compareAsReal)
     {
-        converted = false;
+        compareAsReal = false;
         if (value.ImportedNominalType is null || (literal is null && value.Value != value.ImportedValue)) return value.Value;
         // An amount of money has no SI value: IDS compares it in its own currency.
         if (value.ImportedNominalType == "IFCMONETARYMEASURE") return value.Value;
@@ -30,10 +30,12 @@ internal static class IdsSiValues
         if (value.ImportedUnit is not { } unit) return value.Value;
         if (literal is null || Conversion(unit.Records, unit.Records.Count - 1, value.ImportedSchema, 0) is not { } conversion) return null;
         string text = Inner(literal);
+        // A generic number with a unit represents a physical measure even if its unit is already SI.
+        compareAsReal = value.ImportedNominalType == "IFCNUMERICMEASURE";
         if (conversion.Numerator == conversion.Denominator && conversion.Offset.Significand.IsZero) return text;
         if (PropertyDecimal.Parse(text) is not { } nominal
             || nominal.Multiply(conversion.Numerator).Add(conversion.Offset) is not { } numerator) return null;
-        converted = true;
+        compareAsReal = true;
         return numerator.DivideAndRound(conversion.Denominator)?.ToString("R", CultureInfo.InvariantCulture);
     }
 

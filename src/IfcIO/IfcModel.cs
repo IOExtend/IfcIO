@@ -5652,6 +5652,8 @@ public sealed partial class IfcModel
         }
         else if (!barNeedsMeasures && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
+            if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
+                saveWarnings.Add($"{entityName} '{name}' was saved as IFCBUILDINGELEMENTPROXY because element aggregation is not written.");
             entityName = IfcOccurrenceAttributes.Fallback(Schema, entityName) ?? "IFCBUILDINGELEMENTPROXY";
             keepTail = false;
         }

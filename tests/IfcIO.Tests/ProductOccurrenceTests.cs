@@ -412,17 +412,54 @@ public class ProductOccurrenceTests
         Assert.Equal(new IfcBoundingBox(new(-4, -2, 0), new(4, 2, 40)), reopened.Mesh!.BoundingBox);
     }
 
-    // An assembly without a body is read because it has an opening.
+    [Theory]
+    [InlineData("IFCWALL", ".SOLIDWALL.", "IFCSURFACEFEATURE", ".MARK.", false)]
+    [InlineData("IFCELEMENTASSEMBLY", ".SITE.,.TRUSS.", "IFCMEMBER", ".BRACE.", true)]
+    public void Save_UnsupportedElementAggregation_WritesProxyForClassThatRequiresIt(
+        string parent, string parentTail, string child, string childTail, bool proxyParent)
+    {
+        const string parentGuid = "1YvctVUKr0kugbFTf53O9L";
+        const string childGuid = "2YvctVUKr0kugbFTf53O9L";
+        string input = BuildIfc("IFC4", $"""
+            #20={parent}('{parentGuid}',$,'Parent',$,$,#6,#14,$,{parentTail});
+            #21={child}('{childGuid}',$,'Child',$,$,#6,#32,$,{childTail});
+            #22=IFCRELAGGREGATES('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,(#21));
+            #23=IFCBUILDINGSTOREY('0YvctVUKr0kugbFTf53O1L',$,'Storey',$,$,#6,$,$,.ELEMENT.,0.);
+            #24=IFCRELCONTAINEDINSPATIALSTRUCTURE('0YvctVUKr0kugbFTf53O2L',$,$,$,(#20),#23);
+            #30=IFCEXTRUDEDAREASOLID(#10,#5,#11,60.);
+            #31=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#30));
+            #32=IFCPRODUCTDEFINITIONSHAPE($,$,(#31));
+            """);
+        var model = IfcModel.Open(new StringReader(input));
+        Assert.Equal(2, model.AllElements.Count());
+        string saved = model.ToStepString();
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains(proxyParent ? parent : child, StringComparison.Ordinal));
+        var step = StepReader.Read(new StringReader(saved));
+        var proxy = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        var ordinary = Assert.Single(step.OfType(proxyParent ? child : parent));
+        Assert.Empty(step.OfType(proxyParent ? parent : child));
+        Assert.Equal(proxyParent ? parentGuid : childGuid, proxy.GetString(0));
+        Assert.Equal(proxyParent ? childGuid : parentGuid, ordinary.GetString(0));
+        var contains = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGSTOREY")).Id, contains.GetRef(5));
+        Assert.Equal(new[] { proxy.Id, ordinary.Id }.Order(), contains.GetRefList(4).Order());
+        Assert.DoesNotContain(step.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == proxy.Id || rel.GetRef(4) == ordinary.Id);
+        var reopened = IfcModel.Open(new StringReader(saved));
+        Assert.Equal(model.AllElements.Select(e => (e.GlobalId, e.Mesh!.BoundingBox)).OrderBy(e => e.GlobalId),
+            reopened.AllElements.Select(e => (e.GlobalId, e.Mesh!.BoundingBox)).OrderBy(e => e.GlobalId));
+    }
+
+    // A ramp without a body is read because it has an opening.
     [Fact]
     public void Save_AHostWithoutABody_KeepsItsClass()
     {
         var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", """
-            #20=IFCELEMENTASSEMBLY('1YvctVUKr0kugbFTf53O9L',$,'Assembly',$,$,#6,$,$,.SITE.,.TRUSS.);
+            #20=IFCRAMP('1YvctVUKr0kugbFTf53O9L',$,'Ramp',$,$,#6,$,$,.STRAIGHT_RUN_RAMP.);
             #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Opening',$,$,#6,#14,$,$);
             #22=IFCRELVOIDSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
             """)));
-        Assert.Equal(".SITE.,.TRUSS.", SavedAttributes(model, "IFCELEMENTASSEMBLY"));
-        Assert.Equal("IFCELEMENTASSEMBLY", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements).IfcType);
+        Assert.Equal(".STRAIGHT_RUN_RAMP.", SavedAttributes(model, "IFCRAMP"));
+        Assert.Equal("IFCRAMP", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements).IfcType);
     }
 
     [Fact]

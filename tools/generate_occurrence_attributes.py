@@ -5,8 +5,8 @@ Usage: python tools/generate_occurrence_attributes.py
 Reads the IFC2X3 and IFC4 schemas that IfcOpenShell (pip package ifcopenshell) ships with. For each entity it writes
 the value IfcIO writes for each attribute after Tag when it knows nothing more: $ for an optional attribute,
 .NOTDEFINED. for a required enumeration and .F. for a required Boolean. An entity with another required attribute,
-such as an IFC2X3 reinforcing bar's diameter, is left out, as is an abstract one. So is a feature that must be related
-to the element it changes, except an opening, whose relation IfcIO writes. For an entity that one schema lacks, the
+such as an IFC2X3 reinforcing bar's diameter, is left out, as is an abstract one. So are entities that need a
+relationship IfcIO does not write. For an entity that one schema lacks, the
 other schema's nearest supertype that it can write is listed. A second table marks the attributes after Tag that cannot
 be copied as read into another file.
 """
@@ -65,8 +65,13 @@ def marks(entity):
     return result
 
 
-def needs_host(entity):
-    return entity.name() not in ("IfcOpeningElement", "IfcOpeningStandardCase") and any(
+def needs_unsupported_relationship(entity):
+    # The informal IFC rules require assembly parts and forbid direct spatial containment of a surface feature.
+    # Neither constraint follows from EXPRESS inverse cardinalities.
+    name = entity.name()
+    if name in ("IfcElementAssembly", "IfcSurfaceFeature"):
+        return True
+    return name not in ("IfcOpeningElement", "IfcOpeningStandardCase") and any(
         i.bound1() != 0 for i in entity.all_inverse_attributes())
 
 
@@ -85,7 +90,7 @@ def main():
     for name, schema in schemas.items():
         tails[name], kinds[name] = {}, {}
         for entity in entities(schema):
-            if entity.is_abstract() or needs_host(entity):
+            if entity.is_abstract() or needs_unsupported_relationship(entity):
                 continue
             kinds[name][entity.name().upper()] = marks(entity)
             if (value := tail(entity)) is not None:

@@ -20,7 +20,16 @@ public sealed partial class IfcModel
                 GlobalId = entity.GetString(0) ?? IfcGuid.NewGuid(),
                 StartTime = ReadScheduleDate(entity, startIndex),
                 FinishTime = ReadScheduleDate(entity, startIndex + 1),
+                TotalFloat = entity.Arguments.Count == 12 || entity.GetString(10) is not { } totalFloat ? null : IfcLagTime.ReadFixedDuration(totalFloat),
             };
+            if (Schema != IfcSchema.Ifc2x3 && entity.Arguments.Count == 14)
+            {
+                string? type = entity.GetRaw(13)?.ToUpperInvariant();
+                if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")
+                    schedule.Ifc4PredefinedType = type;
+                schedule.Ifc4ObjectType = entity.GetString(4);
+            }
+            if (ReadScheduleDate(entity, 6) is { } creationDate) schedule.CreationDate = creationDate;
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
         }
@@ -47,6 +56,13 @@ public sealed partial class IfcModel
                 string? kind = entity.GetRaw(statusIndex + 5)?.Trim('.').Replace("_", "");
                 if (Enum.TryParse(kind, ignoreCase: true, out IfcTaskType taskType) && Enum.IsDefined(taskType))
                     task.TaskType = taskType;
+                // A user-defined type keeps its ObjectType label; SAFETY is the label IfcIO writes a safety task with
+                if (task.TaskType == IfcTaskType.UserDefined && entity.GetString(4) is { } objectType)
+                {
+                    if (objectType.Equals("SAFETY", StringComparison.OrdinalIgnoreCase)) task.TaskType = IfcTaskType.Safety;
+                    else task.Ifc4ObjectType = objectType;
+                }
+                task.Ifc4IsMilestone = entity.GetBool(statusIndex + 2);
             }
             tasks.Add(entity.Id, task);
         }
@@ -167,6 +183,13 @@ public sealed partial class IfcModel
         {
             Name = entity.GetString(0),
             ScheduleDuration = entity.GetString(4),
+            Ifc4DurationType = entity.GetRaw(3)?.ToUpperInvariant() switch
+            {
+                ".WORKTIME." => ".WORKTIME.",
+                ".ELAPSEDTIME." => ".ELAPSEDTIME.",
+                ".NOTDEFINED." => ".NOTDEFINED.",
+                _ => null,
+            },
             EarlyStartDate = earlyStart,
             EarlyFinishDate = earlyFinish,
             LateStartDate = ReadScheduleDate(entity, 9),
@@ -176,6 +199,8 @@ public sealed partial class IfcModel
         };
         if (time.ScheduleDuration is { } duration)
             time.Duration = IfcLagTime.ReadFixedDuration(duration);
+        else
+            time.Ifc4InferredDuration = time.Duration;
         return time;
     }
 
@@ -185,4 +210,43 @@ public sealed partial class IfcModel
             return null;
         return date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
     }
+
+    private static bool IsAppliedValue(StepEntity entity) =>
+        entity.Type.Equals("IFCAPPLIEDVALUE", StringComparison.OrdinalIgnoreCase) ||
+        entity.Type.Equals("IFCCOSTVALUE", StringComparison.OrdinalIgnoreCase);
+
+    private static string ScheduleDate(DateTime? date) =>
+        date.HasValue ? StepWriter.Str(Ifc4DateTime(date.Value)) : "$";
+
+    // A user-defined schedule names its type in ObjectType, as IFC4 requires
+    private static string Ifc4CostScheduleObjectType(Model.Cost.IfcCostSchedule schedule)
+    {
+        string? label = LegacyNamedCostScheduleType(schedule.ScheduleType.ToString()) is not null
+            ? schedule.ScheduleType.ToString().ToUpperInvariant() : schedule.ObjectType;
+        if (string.IsNullOrWhiteSpace(label) && Ifc4CostScheduleType(schedule.ScheduleType) == ".USERDEFINED.")
+            label = "USERDEFINED";
+        return StepWriter.Str(label);
+    }
+
+    private static Model.Cost.IfcCostScheduleType? LegacyNamedCostScheduleType(string? objectType) => objectType?.ToUpperInvariant() switch
+    {
+        "ACTUAL" => Model.Cost.IfcCostScheduleType.Actual,
+        "VALUATION" => Model.Cost.IfcCostScheduleType.Valuation,
+        "PRICING" => Model.Cost.IfcCostScheduleType.Pricing,
+        _ => null,
+    };
+
+    // IfcCostScheduleTypeEnum has no actual, valuation or pricing schedule
+    private static string Ifc4CostScheduleType(Model.Cost.IfcCostScheduleType type) => type switch
+    {
+        Model.Cost.IfcCostScheduleType.Budget => ".BUDGET.",
+        Model.Cost.IfcCostScheduleType.CostPlan => ".COSTPLAN.",
+        Model.Cost.IfcCostScheduleType.Estimate => ".ESTIMATE.",
+        Model.Cost.IfcCostScheduleType.Tender => ".TENDER.",
+        Model.Cost.IfcCostScheduleType.ScheduleOfRates => ".SCHEDULEOFRATES.",
+        Model.Cost.IfcCostScheduleType.PricedBillOfQuantities => ".PRICEDBILLOFQUANTITIES.",
+        Model.Cost.IfcCostScheduleType.UnpricedBillOfQuantities => ".UNPRICEDBILLOFQUANTITIES.",
+        Model.Cost.IfcCostScheduleType.NotDefined => ".NOTDEFINED.",
+        _ => ".USERDEFINED.",
+    };
 }

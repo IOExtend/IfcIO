@@ -5636,18 +5636,28 @@ public sealed partial class IfcModel
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(StepEntity.ParseRef(ent.GetToken(0))));
-        if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
+        bool is2D = ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase);
+        if (!is2D && !ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase))
+            return IfcTransform.Identity;
+
+        int dimensions = is2D ? 2 : 3;
+        var point = step.Find(StepEntity.ParseRef(ent.GetToken(0)));
+        var location = ReadProfileVector(point, "IFCCARTESIANPOINT", dimensions) ?? ParseCoordinates(point);
+        if (is2D)
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(1))));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ReadDirection(1));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
-        if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
-
-        var z = ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(1))) ?? IfcVector3.UnitZ;
-        var x = FirstProjAxis(z, ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(2))));
+        var z = ReadDirection(1) ?? IfcVector3.UnitZ;
+        var x = FirstProjAxis(z, ReadDirection(2));
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
+
+        IfcVector3? ReadDirection(int index)
+        {
+            int? id = StepEntity.ParseRef(ent.GetToken(index));
+            return ReadCompositeDirection(step, id, dimensions) ?? ParseOptionalDirection(step, id);
+        }
     }
 
     /// <summary>

@@ -376,9 +376,13 @@ public class MaterialConstituentTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SaveAndOpen_KeepsMaterialProfileAlignedWithBody(bool rotated)
+    [InlineData(false, "(25.,50.)", "(1.,0.)")]
+    [InlineData(true, "(25.,50.)", "(0.,1.)")]
+    [InlineData(true, @"(\N\25.,\N\50.)", "(0.,1.)")]
+    [InlineData(true, @"\N\(25.,50.)\N\", "(0.,1.)")]
+    [InlineData(true, "(25.,50.)", @"\N\(0.,1.)\N\")]
+    [InlineData(true, "(25.,50.)", @"(\N\0.,1.\N\)")]
+    public void SaveAndOpen_KeepsMaterialProfileAlignedWithBody(bool rotated, string coordinates, string ratios)
     {
         var model = IfcModel.Create("Material profile placement", IfcSchema.Ifc4);
         var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
@@ -395,9 +399,9 @@ public class MaterialConstituentTests
             .Replace(EntityLine(profile),
                 $"#{profile.Id}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{id + 1},200.,300.);", StringComparison.Ordinal);
         source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
-            #{id}=IFCCARTESIANPOINT((25.,50.));
+            #{id}=IFCCARTESIANPOINT({coordinates});
             #{id + 1}=IFCAXIS2PLACEMENT2D(#{id},#{id + 2});
-            #{id + 2}=IFCDIRECTION(({(rotated ? "0.,1." : "1.,0.")}));
+            #{id + 2}=IFCDIRECTION({ratios});
 
             """);
 
@@ -415,6 +419,7 @@ public class MaterialConstituentTests
             var occurrence = Assert.Single(records.OfType("IFCBEAM"));
             var association = Assert.Single(records.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(occurrence.Id));
             var usage = records.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
             var set = records.Find(usage.GetRef(0))!;
             var assigned = records.Find(Assert.Single(set.GetRefList(2)))!;
             var rectangle = records.Find(assigned.GetRef(3))!;

@@ -68,17 +68,21 @@ public sealed partial class IfcModel
     {
         if (entity is null || !entity.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
 
-        var coordinates = ParseStepList(entity.GetRaw(0));
+        var aggregate = entity.GetToken(0);
+        if (aggregate.Length < 2 || aggregate[0] != '(' || aggregate[^1] != ')') return null;
+        var coordinates = aggregate[1..^1];
+        Span<Range> components = stackalloc Range[4];
         double z = 0;
-        return coordinates.Count == dimensions
-            && TryCoordinate(coordinates[0], out double x)
-            && TryCoordinate(coordinates[1], out double y)
-            && (dimensions == 2 || TryCoordinate(coordinates[2], out z))
+        return coordinates.Split(components, ',') == dimensions
+            && TryCoordinate(coordinates[components[0]], out double x)
+            && TryCoordinate(coordinates[components[1]], out double y)
+            && (dimensions == 2 || TryCoordinate(coordinates[components[2]], out z))
             ? new IfcVector3(x, y, z)
             : null;
 
-        static bool TryCoordinate(string value, out double coordinate) =>
-            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
+        static bool TryCoordinate(ReadOnlySpan<char> value, out double coordinate) =>
+            double.TryParse(StepWriter.TrimSeparators(value), NumberStyles.Float, CultureInfo.InvariantCulture,
+                out coordinate) && double.IsFinite(coordinate);
     }
 
     private static List<int>? ReadCompleteRefs(StepEntity record, int index)

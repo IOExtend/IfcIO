@@ -145,7 +145,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Tapered IFC extrusions with a uniformly scaled end now retain holes in polygonal, sharp rectangular
   hollow and circular hollow profiles, instead of dropping the solid.
 - Check IDS material facets as IDS defines them. A material value matches a whole name or category, case-sensitively, instead of any part of the material's name; it is looked for in every assigned layer, profile and constituent, with their names and categories, instead of only in a single material; and several material facets in one applicability must all match instead of any one of them. An unsupported material restriction makes `IsCompliant` false and is listed in `UnsupportedSpecifications`.
-- `IfcPatch.Extract` and `IfcPatch.Merge` keep the material layer sets and profile sets of elements, which they dropped. `Merge` converts layer lengths to the first model's length unit, together with the element's geometry.
+- `IfcPatch.Extract` and `IfcPatch.Merge` keep the material layer sets and profile sets of elements, which they dropped. `Merge` converts layer lengths and profile dimensions to the first model's length unit, together with the element's geometry.
 - Write a material profile set that cannot be written whole as the materials of its members, with a `SaveWarnings` entry: a constituent set in IFC4 when a member is missing or unsupported, such as an `IFCMATERIALPROFILEWITHOFFSETS`, and an `IFCMATERIALLIST` in IFC2X3. IFC2X3 files contained profile entities that the schema does not have.
 - `ifcio schedule --export-csv` and `ifcio cost --export-csv` now quote text fields that contain `;`, `,`, `"` or
   a line break, as `ifcio export-csv` does, so such a name no longer breaks its row.

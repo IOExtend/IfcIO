@@ -351,13 +351,12 @@ An authored profile set without profiles is still refused in IFC4.
 IFC4 saves retain imported layer edge offsets and usage reference extents. IFC2x3 cannot represent
 these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
 Saving refuses a material layer set with missing or unsupported members.
-`IfcPatch.Merge` converts material layer thicknesses, edge offsets, usage offsets and reference extents
-to the first model's length unit.
-It rejects a conversion if those values cannot be represented or if an element with a layer assignment
-has geometry that would also need conversion. It converts no other lengths: geometry, storey elevations
-and profile sets keep their source numbers. An imported layer's unknown or omitted ventilation stays
-distinct from explicit false on export until `IsVentilated` is edited.
-Elements that share a layer set still share it after conversion. In IFC4, layer and profile categories are
+`IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
+and reference extents to the first model's length unit, together with the element's geometry.
+It rejects a conversion if a layer length or a reference extent cannot be represented.
+An imported layer's unknown or omitted ventilation stays distinct from explicit false on export until
+`IsVentilated` is edited.
+Elements that share a layer or profile set still share it after conversion. In IFC4, layer and profile categories are
 retained. An omitted layer set name stays omitted on export, even though `LayerSetName` supplies a display label.
 
 Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.

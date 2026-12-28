@@ -370,7 +370,7 @@ public static class IfcPatch
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
-    /// <exception cref="InvalidDataException">A layer assignment cannot be converted to the target length unit.</exception>
+    /// <exception cref="InvalidDataException">A layer or profile assignment cannot be converted to the target length unit.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -418,6 +418,7 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
         var scaledLayerSets = new Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>();
+        var scaledProfileSets = new Dictionary<(IfcMaterialProfileSet Set, IfcLengthUnit Unit), IfcMaterialProfileSet>();
 
         foreach (var model in modelList)
         {
@@ -501,8 +502,9 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    // The body is converted with the element; its layer usage is converted here
+                    // The body is converted with the element; its layer and profile usages are converted here
                     var usage = scale != 1 ? elem.MaterialLayerSet : null;
+                    var profileUsage = scale != 1 ? elem.MaterialProfileSet : null;
                     var clone = scale == 1
                         ? CloneElement(elem, nextId++, globalIds, replacements)
                         : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
@@ -515,11 +517,26 @@ public static class IfcPatch
                             scaledLayerSets.Add(key, set);
                         }
                         clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(set,
-                            ScaleLayerLength(usage.OffsetFromReferenceLine, scale, "offset"),
+                            ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, "layer offset"),
                             usage.LayerSetDirection, usage.DirectionSense)
                         {
                             IsBareSet = usage.IsBareSet,
-                            ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleLayerLength(extent, scale, "reference extent") : null,
+                            ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
+                        };
+                    }
+                    if (profileUsage is not null)
+                    {
+                        var key = (profileUsage.ForProfileSet, model.LengthUnit);
+                        if (!scaledProfileSets.TryGetValue(key, out var set))
+                        {
+                            set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, scale);
+                            scaledProfileSets.Add(key, set);
+                        }
+                        clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, profileUsage.CardinalPoint)
+                        {
+                            CardinalPointOmitted = profileUsage.CardinalPointOmitted,
+                            IsBareSet = profileUsage.IsBareSet,
+                            ReferenceExtent = profileUsage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "profile reference extent") : null,
                         };
                     }
                     merged.AddElement(clone, targetStorey);
@@ -535,14 +552,14 @@ public static class IfcPatch
 
     private static IfcMaterialLayerSet ScaleMaterialLayerSet(IfcMaterialLayerSet source, double scale) =>
         new(source.LayerSetName, source.Layers.Select(layer =>
-            new IfcMaterialLayer(layer.Material, ScaleLayerLength(layer.LayerThickness, scale, "thickness"), layer.IsVentilated, layer.Name)
+            new IfcMaterialLayer(layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, "layer thickness"), layer.IsVentilated, layer.Name)
             {
                 Description = layer.Description,
                 Category = layer.Category,
                 HasMaterialPlaceholder = layer.HasMaterialPlaceholder,
                 RetainedVentilationToken = layer.RetainedVentilationToken,
                 EdgeOffsets = layer.EdgeOffsets is { } offsets
-                    ? (offsets.Direction, ScaleLayerLength(offsets.Start, scale, "start offset"), ScaleLayerLength(offsets.End, scale, "end offset"))
+                    ? (offsets.Direction, ScaleMaterialLength(offsets.Start, scale, "layer start offset"), ScaleMaterialLength(offsets.End, scale, "layer end offset"))
                     : null,
             }))
         {
@@ -551,11 +568,29 @@ public static class IfcPatch
             UnsupportedMemberId = source.UnsupportedMemberId,
         };
 
-    private static double ScaleLayerLength(double length, double scale, string field)
+    private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, double scale)
+    {
+        var set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member =>
+            new IfcMaterialProfile(IfcGeometryScaling.Scale(member.Profile, scale) ??
+                throw new InvalidDataException($"Material profile '{member.Name}' cannot be converted to the merged project's length unit."),
+                member.Material, member.Name)
+            {
+                Category = member.Category,
+                ProfileXAxis = member.ProfileXAxis,
+            }))
+        {
+            Description = source.Description,
+            UnsupportedMemberId = source.UnsupportedMemberId,
+        };
+        set.UnsupportedMemberMaterials.AddRange(source.UnsupportedMemberMaterials);
+        return set;
+    }
+
+    private static double ScaleMaterialLength(double length, double scale, string field)
     {
         double scaled = length * scale;
         if (!double.IsFinite(scaled) || (scaled == 0 && length != 0))
-            throw new InvalidDataException($"Material layer {field} cannot be represented in the merged project's length unit.");
+            throw new InvalidDataException($"Material {field} cannot be represented in the merged project's length unit.");
         return scaled;
     }
 

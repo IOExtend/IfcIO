@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -32,6 +33,37 @@ public sealed class MaterialProfileSchemaTests
         merged.Schema = IfcSchema.Ifc4;
         Assert.Contains("IFCMATERIALPROFILESETUSAGE", merged.ToStepString(), StringComparison.Ordinal);
         Assert.Empty(merged.SaveWarnings);
+    }
+
+    [Fact]
+    public void Merge_ConvertsMaterialProfilesFromAnotherLengthUnit()
+    {
+        var model = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var profile = new IfcRectangleProfileDef(0.2, 0.3) { Position = new IfcVector3(0.025, 0.05, 0) };
+        var set = new IfcMaterialProfileSet("Profile", [new(profile, new IfcMaterial { Name = "Steel" }, "Web") { Category = "Load" }]);
+        foreach (string name in new[] { "Beam A", "Beam B" })
+            model.AddExtrudedRectangle(name, 0.2, 0.3, 1.5, ifcType: "IFCBEAM").MaterialProfileSet = new IfcMaterialProfileSetUsage(set, 8);
+        string source = model.ToStepString();
+        Assert.Contains(",8,$);", source, StringComparison.Ordinal);
+        var opened = IfcModel.Open(new StringReader(source.Replace(",8,$);", ",8,1.5);", StringComparison.Ordinal)));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+
+        string saved = IfcPatch.Merge([target, opened]).ToStepString();
+        Assert.All(StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALPROFILESETUSAGE"),
+            usage => Assert.Equal((8, 1500.0), (usage.GetInt(1), usage.GetReal(2))));
+        var usages = IfcModel.Open(new StringReader(saved)).AllElements.Select(element => element.MaterialProfileSet!).ToArray();
+        Assert.Equal(2, usages.Length);
+        Assert.Same(usages[0].ForProfileSet, usages[1].ForProfileSet);
+        var member = Assert.Single(usages[0].ForProfileSet.MaterialProfiles);
+        Assert.Equal(("Web", "Load", "Steel"), (member.Name, member.Category, member.Material!.Name));
+        var converted = Assert.IsType<IfcRectangleProfileDef>(member.Profile);
+        Assert.Equal((200.0, 300.0), (converted.XDim, converted.YDim));
+        Assert.Equal(new IfcVector3(25, 50, 0), converted.Position);
+
+        var original = Assert.Single(opened.AllElements.First().MaterialProfileSet!.ForProfileSet.MaterialProfiles);
+        Assert.Equal(0.2, Assert.IsType<IfcRectangleProfileDef>(original.Profile).XDim);
     }
 
     [Fact]

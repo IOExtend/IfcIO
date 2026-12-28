@@ -4282,18 +4282,7 @@ public sealed partial class IfcModel
 
         if (element.Solid is { } solid)
         {
-            int? profileId = null;
-            if (Schema == IfcSchema.Ifc4 && element.MaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
-                member => member.ProfileXAxis is null && ReferenceEquals(member.Profile, solid.Profile)) == true)
-            {
-                if (!sharedSweepProfiles.TryGetValue(solid.Profile, out int shared))
-                {
-                    shared = WriteProfileDef(w, solid.Profile, preservePrecision: true);
-                    sharedSweepProfiles.Add(solid.Profile, shared);
-                }
-                profileId = shared;
-            }
-            int solidGeomId = WriteExtrudedAreaSolid(w, solid, profileId);
+            int solidGeomId = WriteExtrudedAreaSolid(w, solid, SharedProfileId(solid.Profile));
             if (styleId.HasValue)
             {
                 w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
@@ -4319,7 +4308,7 @@ public sealed partial class IfcModel
 
         if (element.BooleanResult is not null)
         {
-            int solidGeomId = WriteBooleanResult(w, element.BooleanResult, useTessellation);
+            int solidGeomId = WriteBooleanResult(w, element.BooleanResult, useTessellation, SharedProfileId);
             if (styleId.HasValue)
             {
                 w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
@@ -4349,6 +4338,19 @@ public sealed partial class IfcModel
         }
 
         return 0;
+
+        int? SharedProfileId(IfcProfileDef profile)
+        {
+            if (Schema != IfcSchema.Ifc4 || element.MaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
+                member => member.ProfileXAxis is null && ReferenceEquals(member.Profile, profile)) != true)
+                return null;
+            if (!sharedSweepProfiles.TryGetValue(profile, out int id))
+            {
+                id = WriteProfileDef(w, profile, preservePrecision: true);
+                sharedSweepProfiles.Add(profile, id);
+            }
+            return id;
+        }
     }
 
     private static IEnumerable<IfcMaterialConstituent> ReadProfileInventory(IfcMaterialProfileSet profiles)
@@ -4628,17 +4630,18 @@ public sealed partial class IfcModel
         throw new NotSupportedException($"Profile type {profile.GetType().Name} is not supported.");
     }
 
-    private int WriteBooleanResult(StepWriter w, IfcBooleanResult csg, bool useTessellation)
+    private int WriteBooleanResult(StepWriter w, IfcBooleanResult csg, bool useTessellation,
+        Func<IfcProfileDef, int?> sharedProfileId)
     {
         int firstId = 0;
-        if (csg.FirstSolid is not null)
-            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid);
+        if (csg.FirstSolid is { } firstSolid)
+            firstId = WriteExtrudedAreaSolid(w, firstSolid, sharedProfileId(firstSolid.Profile));
         else if (csg.FirstRevolved is { } revolution && CanWriteRevolution(revolution))
             firstId = WriteRevolvedAreaSolid(w, revolution);
         else if ((csg.FirstMesh ?? csg.FirstRevolved?.ToMesh()) is { } firstMesh)
             firstId = WriteBooleanMesh(w, firstMesh, useTessellation);
         else if (csg.FirstBoolean is { } firstBoolean)
-            firstId = WriteBooleanResult(w, firstBoolean, useTessellation);
+            firstId = WriteBooleanResult(w, firstBoolean, useTessellation, sharedProfileId);
 
         int secondId = 0;
         if (csg.SecondHalfSpace is not null)
@@ -4653,9 +4656,9 @@ public sealed partial class IfcModel
             string flag = hs.AgreementFlag ? ".T." : ".F.";
             secondId = w.Add("IFCHALFSPACESOLID", $"{StepWriter.Ref(planeId)},{flag}");
         }
-        else if (csg.SecondSolid is not null)
+        else if (csg.SecondSolid is { } secondSolid)
         {
-            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid);
+            secondId = WriteExtrudedAreaSolid(w, secondSolid, sharedProfileId(secondSolid.Profile));
         }
         else if (csg.SecondRevolved is { } secondRevolved && CanWriteRevolution(secondRevolved))
         {
@@ -4667,7 +4670,7 @@ public sealed partial class IfcModel
         }
         else if (csg.SecondBoolean is { } secondBoolean)
         {
-            secondId = WriteBooleanResult(w, secondBoolean, useTessellation);
+            secondId = WriteBooleanResult(w, secondBoolean, useTessellation, sharedProfileId);
         }
 
         string op = csg.Operator switch

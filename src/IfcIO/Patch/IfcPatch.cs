@@ -533,9 +533,13 @@ public static class IfcPatch
                             set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, model.LengthUnit, scale, scaledMaterialProfiles);
                             scaledProfileSets.Add(key, set);
                         }
-                        if (elem.Solid is { } sourceSolid && clone.Solid is { } scaledSolid &&
-                            scaledMaterialProfiles.TryGetValue((sourceSolid.Profile, model.LengthUnit), out var sharedProfile))
-                            scaledSolid.Profile = sharedProfile;
+                        ReuseScaledProfile(elem.Solid, clone.Solid, model.LengthUnit, scaledMaterialProfiles);
+                        if (elem.BooleanResult is { } sourceTree && clone.BooleanResult is { } scaledTree &&
+                            ReuseScaledBooleanProfiles(sourceTree, scaledTree, model.LengthUnit, scaledMaterialProfiles))
+                        {
+                            // The converted profile has the same dimensions, but the display snapshot tracks its identity.
+                            clone.SetBooleanDisplay(scaledTree, clone.Mesh, current: true, clone.BooleanPreviewWarning);
+                        }
                         clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, profileUsage.CardinalPoint)
                         {
                             CardinalPointOmitted = profileUsage.CardinalPointOmitted,
@@ -571,6 +575,27 @@ public static class IfcPatch
             LayerSetNameOmitted = source.LayerSetNameOmitted,
             UnsupportedMemberId = source.UnsupportedMemberId,
         };
+
+    private static bool ReuseScaledBooleanProfiles(IfcBooleanResult source, IfcBooleanResult scaled, IfcLengthUnit sourceUnit,
+        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> profiles)
+    {
+        bool changed = ReuseScaledProfile(source.FirstSolid, scaled.FirstSolid, sourceUnit, profiles);
+        changed |= ReuseScaledProfile(source.SecondSolid, scaled.SecondSolid, sourceUnit, profiles);
+        if (source.FirstBoolean is { } first && scaled.FirstBoolean is { } scaledFirst)
+            changed |= ReuseScaledBooleanProfiles(first, scaledFirst, sourceUnit, profiles);
+        if (source.SecondBoolean is { } second && scaled.SecondBoolean is { } scaledSecond)
+            changed |= ReuseScaledBooleanProfiles(second, scaledSecond, sourceUnit, profiles);
+        return changed;
+    }
+
+    private static bool ReuseScaledProfile(IfcExtrudedAreaSolid? source, IfcExtrudedAreaSolid? scaled, IfcLengthUnit sourceUnit,
+        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> profiles)
+    {
+        if (source is null || scaled is null || !profiles.TryGetValue((source.Profile, sourceUnit), out var profile))
+            return false;
+        scaled.Profile = profile;
+        return true;
+    }
 
     private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, IfcLengthUnit sourceUnit, double scale,
         Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> scaledMaterialProfiles)

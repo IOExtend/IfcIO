@@ -67,6 +67,103 @@ public sealed class MaterialProfileSchemaTests
     }
 
     [Theory]
+    [InlineData(0, "save")]
+    [InlineData(0, "merge")]
+    [InlineData(1, "save")]
+    [InlineData(1, "extract")]
+    [InlineData(1, "merge")]
+    [InlineData(2, "merge")]
+    public void RoundTrip_KeepsSharedMaterialAndClippedSweepProfile(int clips, string operation)
+    {
+        var model = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var beam = model.AddExtrudedRectangle("Beam", 0.2, 0.3, 1.5, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(
+            new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]));
+        string source = model.ToStepString();
+        var step = Read(source);
+        var sweep = Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID"));
+        var shape = Assert.Single(step.OfType("IFCSHAPEREPRESENTATION"), r => r.GetString(1) == "Body");
+        int item = sweep.Id;
+        for (int i = 0; i < clips; i++)
+        {
+            int id = step.Entities.Keys.Max() + 1 + 5 * i;
+            string height = i == 0 ? "1.25" : "0.75";
+            source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #{id}=IFCCARTESIANPOINT((0.,0.,{height}));
+                #{id + 1}=IFCAXIS2PLACEMENT3D(#{id},$,$);
+                #{id + 2}=IFCPLANE(#{id + 1});
+                #{id + 3}=IFCHALFSPACESOLID(#{id + 2},.F.);
+                #{id + 4}=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{item},#{id + 3});
+
+                """);
+            item = id + 4;
+        }
+        if (clips != 0)
+            source = source.Replace($"#{shape.Id}=IFCSHAPEREPRESENTATION({shape.RawArgs});",
+                $"#{shape.Id}=IFCSHAPEREPRESENTATION({shape.GetRaw(0)},'Body','Clipping',(#{item}));", StringComparison.Ordinal);
+        Check(source, 1);
+
+        var imported = Open(source);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var result = operation switch
+        {
+            "extract" => IfcPatch.Extract(imported, _ => true),
+            "merge" => IfcPatch.Merge([target, imported]),
+            _ => imported,
+        };
+        double scale = operation == "merge" ? 1000 : 1;
+        string output = result.ToStepString();
+        Assert.Empty(result.SaveWarnings);
+        Check(output, scale);
+        Check(Open(output).ToStepString(), scale);
+
+        void Check(string text, double expectedScale)
+        {
+            var records = Read(text);
+            var product = Assert.Single(records.OfType("IFCBEAM"));
+            var productShape = records.Find(product.GetRef(6))!;
+            var body = Assert.Single(productShape.GetRefList(2).Select(id => records.Find(id)!), r => r.GetString(1) == "Body");
+            var operand = records.Find(Assert.Single(body.GetRefList(3)))!;
+            for (int i = 0; i < clips; i++)
+            {
+                Assert.Equal("IFCBOOLEANCLIPPINGRESULT", operand.Type);
+                operand = records.Find(operand.GetRef(1))!;
+            }
+            Assert.Equal("IFCEXTRUDEDAREASOLID", operand.Type);
+            var association = Assert.Single(records.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(product.Id));
+            var usage = records.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+            var set = records.Find(usage.GetRef(0))!;
+            var member = records.Find(Assert.Single(set.GetRefList(2)))!;
+            Assert.Equal(operand.GetRef(0), member.GetRef(3));
+            var rectangle = records.Find(member.GetRef(3))!;
+            Assert.Equal(0.2 * expectedScale, rectangle.GetReal(3));
+            Assert.Equal(0.3 * expectedScale, rectangle.GetReal(4));
+            var reopened = Open(text);
+            Assert.Equal(expectedScale == 1 ? IfcLengthUnit.Metre : IfcLengthUnit.Millimetre, reopened.LengthUnit);
+            Assert.Empty(reopened.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(reopened.AllElements).GetEffectiveMesh());
+            double height = clips switch { 0 => 1.5, 1 => 1.25, _ => 0.75 };
+            double volume = 0.2 * 0.3 * height * expectedScale * expectedScale * expectedScale;
+            Assert.Equal(volume, BooleanOperandTests.Volume(mesh), volume * 1e-9);
+        }
+
+        static StepFile Read(string text)
+        {
+            using var reader = new StringReader(text);
+            return StepReader.Read(reader);
+        }
+
+        static IfcModel Open(string text)
+        {
+            using var reader = new StringReader(text);
+            return IfcModel.Open(reader);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 1e308, 0, null)]
     [InlineData(IfcLengthUnit.Millimetre, IfcLengthUnit.Metre, double.Epsilon, 0, null)]
     [InlineData(IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 1, 1e308, null)]

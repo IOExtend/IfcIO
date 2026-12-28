@@ -338,7 +338,8 @@ IFC4 saves retain the reference extent of an imported profile usage, including o
 not positive is omitted with a warning in `IfcModel.SaveWarnings`.
 The 2D placement of a supported material profile is preserved on save.
 When an imported extrusion and its material reference the same supported profile, an IFC4 parametric save
-uses that shared definition, including after a length-unit conversion. Replacing either profile separates the definitions.
+uses that shared definition even when the extrusion is an operand in a Boolean tree. Extracting the element or
+merging it into a model with a different length unit preserves the link. Replacing either profile separates the definitions.
 Polyline boundaries are read as complete 2D point lists, including STEP print separators. A missing point
 or coordinate makes the boundary unsupported; the reader does not drop vertices or substitute zero.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction

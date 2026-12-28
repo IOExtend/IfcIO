@@ -355,6 +355,9 @@ public sealed class IfcExtrudedAreaSolid
         Direction = direction ?? IfcVector3.UnitZ;
     }
 
+    // A moved copy: merged models share the solids of their sources.
+    internal IfcExtrudedAreaSolid Translated(IfcVector3 offset) => new(Profile, Depth, Position + offset, Direction);
+
     // The authoring API defines the profile in a plane perpendicular to Direction.
     internal IfcTransform GetProfileFrame()
     {
@@ -823,6 +826,68 @@ public sealed class IfcRevolvedAreaSolid
         Axis = axis ?? new IfcAxis1Placement();
     }
 
+    // A moved copy: merged models share the solids of their sources.
+    internal IfcRevolvedAreaSolid Translated(IfcVector3 offset) => new(Profile, Angle, Position + offset,
+        new IfcAxis1Placement(Axis.Location + offset, Axis.Axis, Axis.DirectionRatios));
+
+    private IfcTransform ProfilePlacement => IfcTransform.Translation(Position).Multiply(Profile.GetPlacementTransform());
+
+    private IfcVector3 StationaryTestDirection(IfcVector3 axisDir)
+    {
+        if (axisDir.Length < 1e-6) return IfcVector3.UnitZ;
+        // Use the original ratios: normalization can move a stationary point off the axis.
+        // Scaling by a power of two keeps the cross product in range.
+        var ratios = Axis.DirectionRatios;
+        double maxRatio = Math.Max(Math.Abs(ratios.X), Math.Max(Math.Abs(ratios.Y), Math.Abs(ratios.Z)));
+        if (!(maxRatio > 0) || !double.IsFinite(maxRatio)) return ratios;
+        int shift = -Math.ILogB(maxRatio);
+        return new(Math.ScaleB(ratios.X, shift), Math.ScaleB(ratios.Y, shift), Math.ScaleB(ratios.Z, shift));
+    }
+
+    private static bool IsStationary(IfcVector3 ratios, IfcVector3 offset) =>
+        IfcVector3.Cross(ratios, offset) == IfcVector3.Zero;
+
+    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcRevolvedAreaSolid reopened, double factor,
+        IfcVector3 offset = default)
+    {
+        // Use the profile resolution used when STEP sweeps are reopened. Winding and closure
+        // duplicates do not affect the classification of individual vertices.
+        var points = Profile.GetLocalBoundaryPoints(16);
+        var scaledPoints = converted.Profile.GetLocalBoundaryPoints(16);
+        var reopenedPoints = ReferenceEquals(reopened.Profile, converted.Profile) ? scaledPoints : reopened.Profile.GetLocalBoundaryPoints(16);
+        if (points.Count < 3 || points.Count != scaledPoints.Count || points.Count != reopenedPoints.Count) return false;
+
+        var placement = ProfilePlacement;
+        var convertedPlacement = converted.ProfilePlacement;
+        var reopenedPlacement = reopened.ProfilePlacement;
+        var ratios = StationaryTestDirection(Axis.Axis.Normalized());
+        var convertedRatios = converted.StationaryTestDirection(converted.Axis.Axis.Normalized());
+        for (int i = 0; i < points.Count; i++)
+        {
+            var p = Place(placement, points[i]);
+            var q = Place(convertedPlacement, scaledPoints[i]);
+            var r = Place(reopenedPlacement, reopenedPoints[i]);
+            var radial = IfcVector3.Cross(ratios, p - Axis.Location);
+            var convertedRadial = IfcVector3.Cross(convertedRatios, q - converted.Axis.Location);
+            var reopenedRadial = IfcVector3.Cross(convertedRatios, r - reopened.Axis.Location);
+            // The radial vector checks both axis contact (zero must stay zero) and a moved
+            // axis on an off-axis sweep. A large sweep origin must not set the tolerance.
+            if (!Matches(radial * factor, convertedRadial) || !Matches(radial * factor, reopenedRadial)) return false;
+            var next = Place(placement, points[(i + 1) % points.Count]);
+            var previous = Place(placement, points[(i + points.Count - 1) % points.Count]);
+            double edgeScale = Math.Max(MaxComponent(next - p), MaxComponent(previous - p)) * factor;
+            var expected = p * factor + offset;
+            if (!(MaxComponent(q - expected) <= edgeScale * 1e-6 &&
+                  MaxComponent(r - expected) <= edgeScale * 1e-6)) return false;
+        }
+        return true;
+
+        static IfcVector3 Place(IfcTransform frame, IfcVector3 point) => frame.Apply(new IfcVector3(point.X, point.Y, 0));
+        static double MaxComponent(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        static bool Matches(IfcVector3 expected, IfcVector3 actual) => (expected == IfcVector3.Zero) == (actual == IfcVector3.Zero) &&
+            MaxComponent(expected - actual) <= MaxComponent(expected) * 1e-6;
+    }
+
     /// <summary>
     /// Converts the revolved swept solid into a triangulated 3D polygon mesh.
     /// </summary>
@@ -844,22 +909,12 @@ public sealed class IfcRevolvedAreaSolid
         double angleStep = (isFullRevolution ? Math.Tau : Angle) / m;
 
         // Axis line
-        var axisDirection = Axis.DirectionRatios;
         var axisDir = Axis.Axis.Normalized();
-        if (axisDir.Length < 1e-6) axisDirection = axisDir = IfcVector3.UnitZ;
-
-        // Scale the original ratios by a power of two to keep the cross product in range
-        // without changing their relative precision.
-        double maxRatio = Math.Max(Math.Abs(axisDirection.X), Math.Max(Math.Abs(axisDirection.Y), Math.Abs(axisDirection.Z)));
-        if (maxRatio > 0 && double.IsFinite(maxRatio))
-        {
-            int shift = -Math.ILogB(maxRatio);
-            axisDirection = new(Math.ScaleB(axisDirection.X, shift), Math.ScaleB(axisDirection.Y, shift),
-                Math.ScaleB(axisDirection.Z, shift));
-        }
+        var axisDirection = StationaryTestDirection(axisDir);
+        if (axisDir.Length < 1e-6) axisDir = IfcVector3.UnitZ;
         var axisLoc = Axis.Location;
 
-        var placement = IfcTransform.Translation(Position).Multiply(Profile.GetPlacementTransform());
+        var placement = ProfilePlacement;
         var basePoints = new List<IfcVector3>(n);
         for (int i = 0; i < n; i++)
         {
@@ -875,8 +930,7 @@ public sealed class IfcRevolvedAreaSolid
         for (int i = 0; i < n; i++)
         {
             var offset = basePoints[i] - axisLoc;
-            // The normalized direction can round a stationary vertex off the axis.
-            extraRingOffsets[i] = IfcVector3.Cross(axisDirection, offset) == IfcVector3.Zero ? -1 : extraRingSize++;
+            extraRingOffsets[i] = IsStationary(axisDirection, offset) ? -1 : extraRingSize++;
             var tangent = IfcVector3.Cross(axisDir, offset);
             // The sweep can start on either side of the profile plane. Match its winding to the motion.
             if (Math.Abs(tangent.Z) > Math.Abs(normalVelocity)) normalVelocity = tangent.Z;

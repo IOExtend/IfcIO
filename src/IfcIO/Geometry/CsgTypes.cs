@@ -74,7 +74,7 @@ public sealed class IfcHalfSpaceSolid
 /// Represents a Constructive Solid Geometry (CSG) boolean result or clipping result
 /// between solid operands, conforming to buildingSMART IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT.
 /// </summary>
-public sealed class IfcBooleanResult
+public sealed partial class IfcBooleanResult
 {
     public IfcBooleanOperator Operator { get; set; } = IfcBooleanOperator.Difference;
 
@@ -96,6 +96,11 @@ public sealed class IfcBooleanResult
     // operands separately so that export and later public mutations remain supported.
     internal IfcMesh? FirstEvaluationMesh { get; set; }
     internal IfcMesh? SecondEvaluationMesh { get; set; }
+    // An approximation of a curved sweep is not an operand authored as planar faces.
+    internal IfcMesh? FirstBakedSweep { get; set; }
+    internal IfcMesh? SecondBakedSweep { get; set; }
+    // An operand could not be read, so the tree does not describe the whole body.
+    internal bool LostOperandsOnImport { get; set; }
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 
@@ -149,6 +154,99 @@ public sealed class IfcBooleanResult
         Operator = op;
     }
 
+    // A moved copy of the whole tree: merged models share the operands of their sources.
+    // A null result means an operand cannot be written reliably at the new position.
+    internal IfcBooleanResult? Translated(IfcVector3 offset)
+    {
+        var translation = IfcTransform.Translation(offset);
+        var moved = (IfcBooleanResult)MemberwiseClone();
+        moved.FirstMesh = Move(FirstMesh);
+        moved.SecondMesh = Move(SecondMesh);
+        moved.FirstBakedSweep = ReferenceEquals(FirstBakedSweep, FirstMesh) ? moved.FirstMesh : null;
+        moved.SecondBakedSweep = ReferenceEquals(SecondBakedSweep, SecondMesh) ? moved.SecondMesh : null;
+        moved.FirstEvaluationMesh = Move(FirstEvaluationMesh);
+        moved.SecondEvaluationMesh = Move(SecondEvaluationMesh);
+        moved.FirstSolid = FirstSolid?.Translated(offset);
+        moved.SecondSolid = SecondSolid?.Translated(offset);
+        moved.FirstRevolved = FirstRevolved?.Translated(offset);
+        moved.SecondRevolved = SecondRevolved?.Translated(offset);
+        moved.FirstBoolean = FirstBoolean?.Translated(offset);
+        moved.SecondBoolean = SecondBoolean?.Translated(offset);
+        if ((FirstBoolean is not null && moved.FirstBoolean is null) ||
+            (SecondBoolean is not null && moved.SecondBoolean is null) ||
+            !PreservesOperand(FirstSolid, moved.FirstSolid, FirstRevolved, moved.FirstRevolved, FirstMesh, moved.FirstMesh) ||
+            (SecondHalfSpace is null && SecondBoundedHalfSpace is null &&
+             !PreservesOperand(SecondSolid, moved.SecondSolid, SecondRevolved, moved.SecondRevolved, SecondMesh, moved.SecondMesh)))
+            return null;
+
+        if (SecondHalfSpace is { } halfSpace)
+        {
+            moved.SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane
+            {
+                Location = halfSpace.BaseSurface.Location + offset, Normal = halfSpace.BaseSurface.Normal,
+            }, halfSpace.AgreementFlag);
+            if (!PreservesHalfSpaceSides(moved)) return null;
+        }
+        if (SecondBoundedHalfSpace is { } bounded)
+        {
+            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary);
+            moved.SecondBoundedHalfSpace.Place(translation);
+        }
+        return moved;
+
+        IfcMesh? Move(IfcMesh? mesh) => mesh is null ? null : translation.ApplyTo(mesh);
+
+        bool PreservesOperand(IfcExtrudedAreaSolid? solid, IfcExtrudedAreaSolid? movedSolid,
+            IfcRevolvedAreaSolid? revolution, IfcRevolvedAreaSolid? movedRevolution, IfcMesh? mesh, IfcMesh? movedMesh)
+        {
+            // Check the representation that the Boolean writer will select.
+            if (solid is not null)
+                return IfcGeometryScaling.PreservesTranslatedExtrusion(solid, movedSolid!, translation, IfcGeometryScaling.BaseProfileSegments, out _);
+            if (revolution is not null && IfcModel.CanWriteRevolution(revolution))
+                return IfcGeometryScaling.PreservesTranslatedRevolution(revolution, movedRevolution!, offset);
+            return mesh is null || IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh!, offset);
+        }
+    }
+
+    internal IfcMesh? EvaluateForOffset(string meshName, Action<string> reportUnevaluated)
+    {
+        // Closure of the preview cannot prove that a curved cut was made: the
+        // tessellated host can miss a cutter that intersects the analytic solid.
+        // Still allow a simple, provably disjoint operation (for example a
+        // stationary-edge sector with a remote cutter that removes nothing).
+        if (HasCurvedOperand && (FirstBoolean is not null || SecondBoolean is not null ||
+            FirstBakedSweep is not null || SecondBakedSweep is not null ||
+            FirstEvaluationMesh is not null || SecondEvaluationMesh is not null ||
+            SecondHalfSpace is not null || SecondBoundedHalfSpace is not null ||
+            !IfcModel.AreSeparated(OperandBounds(FirstSolid, FirstRevolved, FirstMesh),
+                OperandBounds(SecondSolid, SecondRevolved, SecondMesh), IfcVector3.Zero)))
+            return null;
+
+        return ToMesh(meshName, null, reportUnevaluated, consumeEvaluationMeshes: false, useWrittenOperands: true);
+
+        static IfcBoundingBox OperandBounds(IfcExtrudedAreaSolid? extrusion, IfcRevolvedAreaSolid? revolution, IfcMesh? mesh)
+        {
+            if (mesh is not null)
+                return extrusion is null && revolution is null ? mesh.BoundingBox : IfcBoundingBox.Empty;
+            if (extrusion is not null)
+                return revolution is null && HasStraightProfile(extrusion.Profile)
+                    ? extrusion.ToMesh().BoundingBox : IfcBoundingBox.Empty;
+            if (revolution is null || revolution.Profile is not (IfcRectangleProfileDef or IfcArbitraryClosedProfileDef))
+                return IfcBoundingBox.Empty;
+
+            // Use the whole swept envelope, not the box of sampled rings. Rotation
+            // around a line keeps every profile point within a sphere about its axis point.
+            var relative = revolution.Position - revolution.Axis.Location;
+            double radius = 0;
+            foreach (var p in revolution.Profile.GetBoundaryPoints())
+                radius = Math.Max(radius, Math.Abs(p.X) + Math.Abs(p.Y));
+            radius += Math.Abs(relative.X) + Math.Abs(relative.Y) + Math.Abs(relative.Z);
+            if (!(radius > 0) || !double.IsFinite(radius)) return IfcBoundingBox.Empty;
+            var extent = new IfcVector3(radius, radius, radius);
+            return new IfcBoundingBox(revolution.Axis.Location - extent, revolution.Axis.Location + extent);
+        }
+    }
+
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
     /// </summary>
@@ -162,16 +260,23 @@ public sealed class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated)
+    /// <param name="consumeEvaluationMeshes">False to leave the meshes that import kept for the first evaluation.</param>
+    /// <param name="useWrittenOperands">Evaluate the geometry selected for export instead of imported display meshes.</param>
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        bool consumeEvaluationMeshes = true, bool useWrittenOperands = false)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
-        FirstEvaluationMesh = null;
-        SecondEvaluationMesh = null;
+        if (consumeEvaluationMeshes)
+        {
+            FirstEvaluationMesh = null;
+            SecondEvaluationMesh = null;
+        }
         if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
-        var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
-            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+        var baseMesh = useWrittenOperands ? FirstWrittenMesh(meshName, chargeVertices, reportUnevaluated)
+            : firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
+                ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
@@ -206,8 +311,10 @@ public sealed class IfcBooleanResult
             return baseMesh;
         }
 
-        var second = secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
-            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+        var second = useWrittenOperands ? WrittenMesh(SecondSolid, SecondRevolved, SecondMesh, SecondBoolean,
+            meshName, chargeVertices, reportUnevaluated)
+            : secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
+                ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
         if (second is null)
         {
             // A missing second operand is reported when it is read.
@@ -228,6 +335,17 @@ public sealed class IfcBooleanResult
             chargeVertices?.Invoke(mesh.Vertices.Count);
             return IfcMesh.Create(0, meshName, mesh.Vertices, mesh.Indices);
         }
+    }
+
+    private IfcMesh? FirstWrittenMesh(string name = "BooleanResult", Action<int>? charge = null, Action<string>? warn = null) =>
+        WrittenMesh(FirstSolid, FirstRevolved, FirstMesh, FirstBoolean, name, charge, warn);
+
+    private static IfcMesh? WrittenMesh(IfcExtrudedAreaSolid? solid, IfcRevolvedAreaSolid? revolution, IfcMesh? mesh,
+        IfcBooleanResult? nested, string name, Action<int>? charge, Action<string>? warn)
+    {
+        if (solid is not null) return IfcGeometryScaling.ReopenExtrusionMesh(solid, IfcGeometryScaling.BaseProfileSegments);
+        if (revolution is not null && IfcModel.CanWriteRevolution(revolution)) return IfcGeometryScaling.ReopenRevolution(revolution).ToMesh();
+        return mesh ?? revolution?.ToMesh() ?? nested?.ToMesh(name, charge, warn, consumeEvaluationMeshes: false, useWrittenOperands: true);
     }
 
     private static IfcMesh ClipMeshByHalfSpace(

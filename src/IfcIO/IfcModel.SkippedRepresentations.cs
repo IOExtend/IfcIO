@@ -29,6 +29,7 @@ public sealed partial class IfcModel
 
         /// <summary>Items merged into a mesh; a mapped item counts its contents, not itself.</summary>
         public int ImportedItems { get; set; }
+        public bool HasBooleanPreview { get; set; }
 
         /// <summary>Adds an item once however often the same representation map is used.</summary>
         public void AddSkipped(SkippedItem item)
@@ -45,6 +46,7 @@ public sealed partial class IfcModel
         {
             AddSkipped(other);
             ImportedItems += other.ImportedItems;
+            HasBooleanPreview |= other.HasBooleanPreview;
         }
     }
 

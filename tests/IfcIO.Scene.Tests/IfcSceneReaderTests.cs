@@ -335,6 +335,86 @@ public class IfcSceneReaderTests
     }
 
     [Fact]
+    public void Read_SharedComplexPropertyGraph_OmitsWholePropertySetWithWarning()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Proxy", Mm(Triangle), [0, 1, 2], ifcType: "IFCBUILDINGELEMENTPROXY");
+        wall.GetOrCreatePropertySet("Pset_Keep").Add("Name", "Value");
+        wall.GetOrCreatePropertySet("Pset_Small").Properties.Add(SharedComplexGraph(1));
+        var pset = wall.GetOrCreatePropertySet("Pset_Shared");
+        pset.Add("Ordinary", "kept text");
+        pset.Properties.Add(SharedComplexGraph(16));
+
+        string step = model.ToStepString();
+        Assert.True(step.Length < 20_000, $"Compact IFC was {step.Length} characters.");
+        using var input = new StringReader(step);
+        var result = Read(IfcModel.Open(input));
+
+        Assert.Equal(["ifc:Pset_Keep", "ifc:Pset_Small"], result.Document.PropertySets.Select(p => p.Key));
+        var keep = result.Document.PropertySets[0];
+        Assert.Equal("ifc:Pset_Keep.Name", Assert.Single(keep.Properties).Key);
+        Assert.Equal(SceneValue.FromText("Value"), Assert.Single(keep.Properties).Value);
+        var small = result.Document.PropertySets[1];
+        Assert.Equal(["Group.Left0.Left", "Group.Left0.Right", "Group.Right0.Left", "Group.Right0.Right"],
+            small.Properties.Select(p => p.Name));
+        Assert.Equal([keep.Id, small.Id], Assert.Single(ElementsOfKind(result.Document)).PropertySetIds);
+        var warning = Assert.Single(result.Diagnostics);
+        Assert.Equal(SceneSeverity.Warning, warning.Severity);
+        Assert.Equal("property-set-omitted", warning.Code);
+        Assert.Null(warning.SourceId);
+        Assert.Contains("Pset_Shared", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Read_SharedOmittedPropertySet_IsReportedOnce()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var first = model.AddMesh("First", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var second = model.AddMesh("Second", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var pset = first.GetOrCreatePropertySet("Pset_Shared");
+        pset.Properties.Add(SharedComplexGraph(14));
+        second.PropertySets.Add(pset);
+
+        var result = Read(model);
+
+        Assert.Empty(result.Document.PropertySets);
+        Assert.All(ElementsOfKind(result.Document), e => Assert.Empty(e.PropertySetIds));
+        var warning = Assert.Single(result.Diagnostics);
+        Assert.Equal((SceneSeverity.Warning, "property-set-omitted"), (warning.Severity, warning.Code));
+    }
+
+    [Fact]
+    public void Read_DeepComplexPropertyChain_OmitsWholePropertySetWithWarning()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        IfcProperty node = IfcPropertySingleValue.FromText("Leaf", "value");
+        for (int i = 0; i < 40; i++)
+        {
+            node = new IfcComplexProperty { Name = $"Level{i}", UsageName = "Group", Properties = { node } };
+        }
+        wall.GetOrCreatePropertySet("Pset_Deep").Properties.Add(node);
+
+        var result = Read(model);
+
+        Assert.Empty(result.Document.PropertySets);
+        Assert.Equal("property-set-omitted", Assert.Single(result.Diagnostics).Code);
+    }
+
+    private static IfcComplexProperty SharedComplexGraph(int depth)
+    {
+        IfcProperty left = IfcPropertySingleValue.FromText("Left", "value");
+        IfcProperty right = IfcPropertySingleValue.FromText("Right", "value");
+        for (int i = 0; i < depth; i++)
+        {
+            (left, right) = (
+                new IfcComplexProperty { Name = $"Left{i}", UsageName = "Group", Properties = { left, right } },
+                new IfcComplexProperty { Name = $"Right{i}", UsageName = "Group", Properties = { left, right } });
+        }
+        return new IfcComplexProperty { Name = "Group", UsageName = "Group", Properties = { left, right } };
+    }
+
+    [Fact]
     public void Read_SavedModel_KeepsPropertiesQuantitiesGlobalIdsAndReportsElementsWithoutGeometry()
     {
         var model = IfcModel.Create("Properties");

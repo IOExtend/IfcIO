@@ -213,8 +213,7 @@ public static class IfcSceneReader
         };
         foreach (var pset in element.PropertySets)
         {
-            sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name,
-                PropertyValues(pset.Properties)));
+            AddPropertySet(doc, sceneElement, sets, diagnostics, pset);
         }
         foreach (var qset in element.QuantitySets)
         {
@@ -257,6 +256,54 @@ public static class IfcSceneReader
         else instance.Color = DefaultColor(element);
         doc.Instances.Add(instance);
         return null;
+    }
+
+    private static void AddPropertySet(
+        SceneDocument doc,
+        SceneElement sceneElement,
+        Dictionary<object, int> sets,
+        List<SceneDiagnostic> diagnostics,
+        IfcPropertySet pset)
+    {
+        if (sets.TryGetValue(pset, out int existing))
+        {
+            if (existing > 0) sceneElement.PropertySetIds.Add(existing);
+            return;
+        }
+        if (!FitsPropertyDisplayBudget(pset.Properties))
+        {
+            // 0 marks a set omitted for the display budget, so a set shared by elements is reported once.
+            sets.Add(pset, 0);
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "property-set-omitted",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Property set '{pset.Name}' was omitted from the scene: its display projection exceeds {IfcPropertyDisplayLimits.MaxEntries} entries or {IfcPropertyDisplayLimits.MaxDepth} complex property levels."),
+                null));
+            return;
+        }
+        sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name, PropertyValues(pset.Properties)));
+    }
+
+    // Count path visits, not distinct objects or just leaves: even an empty shared subtree takes work to expand.
+    // Stop before allocating flattened keys, paths or values for an over-budget set.
+    private static bool FitsPropertyDisplayBudget(List<IfcProperty> properties)
+    {
+        if (properties.Count > IfcPropertyDisplayLimits.MaxEntries) return false;
+        if (!properties.Exists(p => p is IfcComplexProperty)) return true;
+        var active = new HashSet<IfcComplexProperty>();
+        int remaining = IfcPropertyDisplayLimits.MaxEntries;
+        return Visit(properties, 1);
+
+        bool Visit(List<IfcProperty> children, int depth)
+        {
+            foreach (var child in children)
+            {
+                if (remaining-- == 0) return false;
+                if (child is not IfcComplexProperty complex || !active.Add(complex)) continue;
+                if (depth > IfcPropertyDisplayLimits.MaxDepth || !Visit(complex.Properties, depth + 1)) return false;
+                active.Remove(complex);
+            }
+            return true;
+        }
     }
 
     private static IEnumerable<(string Name, SceneValue Value)> PropertyValues(List<IfcProperty> properties)

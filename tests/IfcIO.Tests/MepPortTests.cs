@@ -413,10 +413,11 @@ public sealed class MepPortTests
     [Theory]
     [InlineData("$", "DUCT", "VENTILATION", null)]
     [InlineData("'Lab Ventilation A'", "USERDEFINED", "USERDEFINED", "Lab Ventilation A")]
+    [InlineData("'Auxiliary circuit'", "USERDEFINED", null, "Auxiliary circuit")]
     [InlineData("$", "DUCT", "VENTILATION", null, true)]
     [InlineData(@"\N\$\F\", "DUCT", "VENTILATION", null)]
     [InlineData(@"\N\'Lab ''A'''\F\", "USERDEFINED", "USERDEFINED", "Lab 'A'")]
-    public void SaveAndOpen_KeepsNativeIfc4PortObjectTypeAndEnums(string objectType, string predefinedType, string systemType,
+    public void SaveAndOpen_KeepsNativeIfc4PortObjectTypeAndEnums(string objectType, string predefinedType, string? systemType,
         string? objectTypeText, bool decorateEnums = false)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
@@ -437,7 +438,7 @@ public sealed class MepPortTests
 
         // GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, FlowDirection, PredefinedType, SystemType
         string typeToken = decorateEnums ? $@"\N\.{predefinedType}." : $".{predefinedType}.";
-        string systemToken = decorateEnums ? $@".{systemType}.\F\" : $".{systemType}.";
+        string systemToken = systemType is null ? "$" : decorateEnums ? $@".{systemType}.\F\" : $".{systemType}.";
         string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,{objectType},#{placementId},$,.SOURCE.,{typeToken},{systemToken});";
         string original = System.Text.RegularExpressions.Regex.Match(saved, $@"#{portId}=IFCDISTRIBUTIONPORT\([^\n]*\);").Value;
         Assert.NotEmpty(original);
@@ -459,7 +460,19 @@ public sealed class MepPortTests
         Assert.Equal(10, resavedPort.Arguments.Count);
         Assert.Equal(objectTypeText, resavedPort.GetString(4));
         Assert.Equal($".{predefinedType}.", resavedPort.GetRaw(8));
-        Assert.Equal($".{systemType}.", resavedPort.GetRaw(9));
+        Assert.Equal(systemType is null ? null : $".{systemType}.", resavedPort.GetRaw(9));
+
+        imported.Schema = IfcSchema.Ifc2x3;
+        string legacy = imported.ToStepString();
+        using var legacyStepReader = new StringReader(legacy);
+        var legacyPort = Assert.Single(StepReader.Read(legacyStepReader).OfType("IFCDISTRIBUTIONPORT"));
+        Assert.Equal(8, legacyPort.Arguments.Count);
+        string? legacyLabel = systemType is null or "USERDEFINED" ? objectTypeText ?? systemType : systemType;
+        Assert.Equal(legacyLabel, legacyPort.GetString(4));
+        using var legacyReader = new StringReader(legacy);
+        var migratedPort = Assert.Single(IfcModel.Open(legacyReader).AllPorts);
+        Assert.Equal(guid, migratedPort.GlobalId);
+        Assert.Equal(legacyLabel, migratedPort.SystemType);
     }
 
     [Theory]

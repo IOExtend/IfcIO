@@ -1561,7 +1561,8 @@ public sealed partial class IfcModel
                         }
                         typeArgs = $",{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(systemType)}";
                     }
-                    else if (port.ObjectType is not null && IfcDistributionSchema.SystemTypeName(port.SystemType) == "USERDEFINED")
+                    else if (port.ObjectType is not null && (string.IsNullOrEmpty(port.SystemType) ||
+                        IfcDistributionSchema.SystemTypeName(port.SystemType) == "USERDEFINED"))
                     {
                         objectType = port.ObjectType;
                     }

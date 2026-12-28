@@ -233,7 +233,7 @@ public static class IfcPatch
 
         AssignReplacementGlobalIds(globalIds, replacements);
         var portWarnings = new List<string>();
-        CopyPorts(elementCopies, globalIds, ref nextId, portWarnings);
+        CopyPorts([elementCopies], globalIds, ref nextId, portWarnings);
         target.UnimportedPortWarnings = portWarnings;
         return target;
     }
@@ -394,8 +394,7 @@ public static class IfcPatch
 
         AssignReplacementGlobalIds(globalIds, replacements);
         var portWarnings = merged.UnimportedPortWarnings.ToList();
-        foreach (var elementCopies in elementCopiesByInput)
-            CopyPorts(elementCopies, globalIds, ref nextId, portWarnings);
+        CopyPorts(elementCopiesByInput, globalIds, ref nextId, portWarnings);
         merged.UnimportedPortWarnings = portWarnings;
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
@@ -414,10 +413,56 @@ public static class IfcPatch
         }
     }
 
-    private static void CopyPorts(Dictionary<IfcElement, IfcElement> elements, HashSet<string> globalIds,
+    private static void CopyPorts(IReadOnlyList<Dictionary<IfcElement, IfcElement>> elementsByInput, HashSet<string> globalIds,
         ref int nextId, List<string> warnings)
     {
-        var ports = new Dictionary<IfcDistributionPort, IfcDistributionPort>();
+        var ports = new Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>>();
+        foreach (var elements in elementsByInput)
+            CopyPortHosts(elements, globalIds, ref nextId, warnings, ports);
+
+        // Match the nth copy of an endpoint to the nth copy of its peer. In particular, supplying the same
+        // input twice creates two independent networks; it must not link the second copy back to the first.
+        foreach (var (source, copies) in ports)
+        {
+            for (int ordinal = 0; ordinal < copies.Count; ordinal++)
+            {
+                var (copy, _) = copies[ordinal];
+                copy.CopyConnectionsFrom(source, link =>
+                {
+                    if (Find(link.Relating) is not { } relating || Find(link.Related) is not { } related)
+                    {
+                        WarnOmittedLink(link.Relating, link.Related);
+                        return null;
+                    }
+                    var realizing = link.RealizingElement is { } element
+                        ? relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element) : null;
+                    if (realizing is null && link.RealizingElementSourceId is int id)
+                    {
+                        string label = link.RealizingElement is { } omitted ? $"'{omitted.Name}' (source #{id})" : $"source #{id}";
+                        warnings.Add($"IFC port connection '{relating.Copy.Name}' to '{related.Copy.Name}' omits RealizingElement {label} because it was not copied.");
+                    }
+                    return link with { Relating = relating.Copy, Related = related.Copy, RealizingElement = realizing,
+                        RealizingElementSourceId = realizing is not null ? link.RealizingElementSourceId : null };
+                }, peer =>
+                {
+                    if (Find(peer) is { } mapped) return mapped.Copy;
+                    WarnOmittedLink(source, peer);
+                    return null;
+                });
+
+                (IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)? Find(IfcDistributionPort port) =>
+                    ports.TryGetValue(port, out var peers) && ordinal < peers.Count ? peers[ordinal] : null;
+            }
+        }
+
+        void WarnOmittedLink(IfcDistributionPort first, IfcDistributionPort second) =>
+            warnings.Add($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
+    }
+
+    private static void CopyPortHosts(Dictionary<IfcElement, IfcElement> elements, HashSet<string> globalIds,
+        ref int nextId, List<string> warnings,
+        Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>> ports)
+    {
         var omittedHosts = new HashSet<IfcElement>();
         foreach (var (source, host) in elements)
         {
@@ -442,7 +487,8 @@ public static class IfcPatch
                     HostElement = host,
                 };
                 host.Ports.Add(copy);
-                ports.Add(port, copy);
+                if (!ports.TryGetValue(port, out var copies)) ports[port] = copies = [];
+                copies.Add((copy, elements));
             }
             // These operations do not copy openings, or fillings that are reachable only through openings.
             foreach (var opening in source.Openings)
@@ -458,35 +504,6 @@ public static class IfcPatch
                 warnings.Add($"IFC ports and connections on '{host.Name}' were omitted because their host was not copied.");
         }
 
-        var omittedLinks = new HashSet<IfcDistributionPort.Connection>();
-        var omittedRealizingElements = new HashSet<IfcDistributionPort.Connection>();
-        foreach (var (source, copy) in ports)
-            copy.CopyConnectionsFrom(source, RemapLink, peer =>
-            {
-                if (ports.TryGetValue(peer, out var mapped)) return mapped;
-                WarnOmittedLink(source, peer);
-                return null;
-            });
-
-        IfcDistributionPort.Connection? RemapLink(IfcDistributionPort.Connection link)
-        {
-            if (ports.TryGetValue(link.Relating, out var relating) && ports.TryGetValue(link.Related, out var related))
-            {
-                var realizing = link.RealizingElement is { } element ? elements.GetValueOrDefault(element) : null;
-                if (realizing is null && link.RealizingElementSourceId is int id && omittedRealizingElements.Add(link))
-                {
-                    string label = link.RealizingElement is { } omitted ? $"'{omitted.Name}' (source #{id})" : $"source #{id}";
-                    warnings.Add($"IFC port connection '{relating.Name}' to '{related.Name}' omits RealizingElement {label} because it was not copied.");
-                }
-                return link with { Relating = relating, Related = related, RealizingElement = realizing,
-                    RealizingElementSourceId = realizing is not null ? link.RealizingElementSourceId : null };
-            }
-            if (omittedLinks.Add(link)) WarnOmittedLink(link.Relating, link.Related);
-            return null;
-        }
-
-        void WarnOmittedLink(IfcDistributionPort first, IfcDistributionPort second) =>
-            warnings.Add($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
     }
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)

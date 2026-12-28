@@ -218,7 +218,8 @@ Ports whose placement chains use an unsupported placement (such as `IfcGridPlace
 instead of being given a partial position or frame.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
-Extract and Merge copy ports on retained occurrences, and keep links between copied ports. `SaveWarnings` reports
+Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
+merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports
 links to omitted ports and ports on openings or opening-only fillings that the copy does not retain.
 Merge rejects an input with retained port hosts in a different length unit from the first model rather than
 reinterpreting its host geometry and port placements in the output unit.

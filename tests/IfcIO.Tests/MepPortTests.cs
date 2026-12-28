@@ -536,6 +536,44 @@ public sealed class MepPortTests
         Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(1, 1, false)]
+    [InlineData(2, 2, false)]
+    [InlineData(2, 1, false)]
+    [InlineData(1, 1, true)]
+    public void Merge_KeepsCrossInputPortLinksWithoutSharingCopies(int sources, int sinks, bool usePeer)
+    {
+        var upstream = IfcModel.Create("Upstream", IfcSchema.Ifc4);
+        var downstream = IfcModel.Create("Downstream", IfcSchema.Ifc4);
+        var source = IfcModel.AddDistributionPort(
+            upstream.AddExtrudedRectangle("Source duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"),
+            "Outlet", IfcFlowDirection.Source);
+        var sink = IfcModel.AddDistributionPort(
+            downstream.AddExtrudedRectangle("Sink duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"),
+            "Inlet", IfcFlowDirection.Sink);
+        if (usePeer) source.ConnectedPort = sink;
+        else IfcModel.ConnectPorts(source, sink);
+
+        var merged = IfcModel.Merge(Enumerable.Repeat(upstream, sources).Concat(Enumerable.Repeat(downstream, sinks)));
+        var output = merged.ToStepString();
+        var links = ReadPortLinks(output);
+        Assert.Equal(sinks, links.Length);
+        Assert.Equal((source.GlobalId, sink.GlobalId), links[0]);
+        Assert.Equal(links.Length, links.Select(link => link.Item1).Distinct().Count());
+        Assert.Equal(links.Length, links.Select(link => link.Item2).Distinct().Count());
+        using var reader = new StringReader(output);
+        var reopened = IfcModel.Open(reader);
+        Assert.Equal(sources + sinks, reopened.AllPorts.Count());
+        Assert.All(reopened.AllPorts.Where(port => port.FlowDirection == IfcFlowDirection.Sink), port =>
+        {
+            Assert.Equal("Sink duct", port.HostElement!.Name);
+            Assert.Equal("Source duct", port.ConnectedPort!.HostElement!.Name);
+            Assert.Same(port, port.ConnectedPort.ConnectedPort);
+        });
+        if (sources == sinks) Assert.Empty(merged.SaveWarnings);
+        else Assert.Single(merged.SaveWarnings, warning => warning.Contains("endpoint was not copied"));
+    }
+
     private static (string?, string?)[] ReadPortLinks(string saved)
     {
         using var reader = new StringReader(saved);

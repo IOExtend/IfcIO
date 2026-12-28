@@ -73,12 +73,7 @@ public sealed partial class IfcModel
                 }
             }
 
-            if (!string.IsNullOrEmpty(targetGuid))
-            {
-                var vp = new Bcf.BcfViewpoint();
-                vp.SelectedElementGuids.Add(targetGuid);
-                topic.Viewpoints.Add(vp);
-            }
+            AddValidationViewpoint(topic, targetGuid);
             topics.Add(topic);
         }
 
@@ -102,16 +97,28 @@ public sealed partial class IfcModel
                 }
             }
 
-            if (!string.IsNullOrEmpty(targetGuid))
-            {
-                var vp = new Bcf.BcfViewpoint();
-                vp.SelectedElementGuids.Add(targetGuid);
-                topic.Viewpoints.Add(vp);
-            }
+            AddValidationViewpoint(topic, targetGuid);
             topics.Add(topic);
         }
 
         SaveBcf(path, topics);
+    }
+
+    // A viewpoint selects the element when its id can be written as a BCF component; otherwise the topic still reports
+    // the issue and names the id it could not select
+    private static void AddValidationViewpoint(Bcf.BcfTopic topic, string? guid)
+    {
+        if (string.IsNullOrEmpty(guid)) return;
+        if (Bcf.BcfZipExporter.CanLinkGlobalId(guid))
+        {
+            var vp = new Bcf.BcfViewpoint();
+            vp.SelectedElementGuids.Add(guid);
+            topic.Viewpoints.Add(vp);
+        }
+        else
+        {
+            topic.Description = $"{topic.Description} (The element's id '{guid}' is not an IFC GlobalId, so no viewpoint selects it.)";
+        }
     }
 
     /// <summary>Loads BCF topics from a BCF 2.1 zip archive (.bcfzip).</summary>

@@ -33,23 +33,65 @@ public sealed partial class IfcModel
         };
     }
 
-    private static PropertyDecimal? ReadProjectPropertyUnitFactor(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
+    private static (PropertyDecimal? Factor, bool IsAbsent) ReadProjectPropertyUnitFactor(
+        StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
-        if (assignment is null) return null;
-        StepEntity? match = null;
-        foreach (int id in assignment.GetRefList(0))
-        {
-            if (step.Find(id) is not { } unit || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
-                continue;
-            // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
-            if (match is not null) return null;
-            match = unit;
-        }
-        return ReadPropertyUnitFactor(step, match, unitType, schema);
+        // IfcUnitAssignment has one attribute, its Units list
+        if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] })
+            return (null, false);
+        // Every member is read: a broken reference does not establish that a default was absent.
+        if (!TryReadUnitReferences(list, out var ids)) return (null, false);
+        var members = ids.Select(id => step.Find(id)).ToList();
+        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, false);
+        // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
+        var matches = members.Where(unit => unit!.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return (matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null, matches.Count == 0);
     }
+
+    // The Units list of an IfcUnitAssignment: a parenthesised list of references
+    private static bool TryReadUnitReferences(string list, out List<int> ids)
+    {
+        ids = [];
+        if (list.Length < 2 || list[0] != '(' || list[^1] != ')' || !TryReadStepMembers(list[1..^1], out var members))
+            return false;
+        foreach (string member in members)
+        {
+            if (StepEntity.ParseRef(member) is not int id) return false;
+            ids.Add(id);
+        }
+        return true;
+    }
+
+    // The members of a record or aggregate without the print control directives around them. False when one is empty,
+    // including the one after a trailing comma, which the argument scanner does not report
+    private static bool TryReadStepMembers(string text, out List<string> members)
+    {
+        members = StepEntity.ParseArguments(text);
+        for (int i = 0; i < members.Count; i++)
+        {
+            members[i] = StepWriter.TrimSeparators(members[i]).ToString();
+            if (members[i].Length == 0) return false;
+        }
+        return !StepWriter.TrimSeparators(text).EndsWith(",");
+    }
+
+    // A record that a property unit factor is read from, with its arguments as bare tokens; null when one is missing
+    private static StepEntity? ReadUnitRecord(StepEntity? entity) =>
+        entity is not null && TryReadStepMembers(entity.RawArgs, out var members)
+            ? new StepEntity { Id = entity.Id, Type = entity.Type, RawArgs = string.Join(',', members), Revision = entity.Revision }
+            : null;
+
+    // IfcUnit SELECT: IfcDerivedUnit, IfcMonetaryUnit or a named unit (IfcSIUnit, IfcConversionBasedUnit, IfcContextDependentUnit)
+    private static bool IsIfcUnitMember(StepEntity? unit, IfcSchema schema) => unit?.Type.ToUpperInvariant() switch
+    {
+        "IFCDERIVEDUNIT" or "IFCMONETARYUNIT" or "IFCSIUNIT" or "IFCCONVERSIONBASEDUNIT" or "IFCCONTEXTDEPENDENTUNIT" => true,
+        "IFCCONVERSIONBASEDUNITWITHOFFSET" => schema != IfcSchema.Ifc2x3,
+        _ => false,
+    };
 
     private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema, int depth = 0)
     {
+        unit = ReadUnitRecord(unit);
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)) return null;
         if (unit.Type == "IFCSIUNIT")
         {
@@ -59,25 +101,32 @@ public sealed partial class IfcModel
                     prefixToken.AsSpan(1, prefixToken.Length - 2).Contains('.')))) return null;
             if (ReadSiUnitPrefix(unit, unitType) is not { } prefix) return null;
             int power = unitType switch { ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 1 };
-            return new PropertyDecimal(1, power * prefix.Exponent);
+            return new PropertyDecimal(1, power * prefix.Exponent - (unitType == ".MASSUNIT." ? 3 : 0));
         }
 
+        bool withOffset = unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET";
         if (unit.Type != "IFCCONVERSIONBASEDUNIT"
-            && !(schema != IfcSchema.Ifc2x3 && unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"
+            && !(schema != IfcSchema.Ifc2x3 && withOffset
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
-        if (!HasPropertyUnitDimensions(step.Find(unit.GetRef(0)), unitType)) return null;
-        var measure = step.Find(unit.GetRef(3));
-        if (measure?.Type != "IFCMEASUREWITHUNIT" || measure.GetRaw(0) is not { } raw) return null;
+        // A conversion unit declares its dimensions, type, required name and factor, and an offset unit its offset too
+        if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetRaw(2) is not { } name || !IsPropertyString(name, unit.Revision))
+            return null;
+        if (!HasPropertyUnitDimensions(ReadUnitRecord(step.Find(unit.GetRef(0))), unitType)) return null;
+        var measure = ReadUnitRecord(step.Find(unit.GetRef(3)));
+        if (measure is not { Type: "IFCMEASUREWITHUNIT", Arguments.Count: 2 } || measure.GetRaw(0) is not { } raw) return null;
+        // The wrapper and its value may carry print control directives around their tokens, as a nominal value may
         int open = raw.IndexOf('(');
         if (open <= 0 || raw[^1] != ')') return null;
-        string type = raw[..open].TrimEnd().ToUpperInvariant();
-        var literal = raw.AsSpan(open + 1, raw.Length - open - 2).Trim();
+        string type = StepWriter.TrimSeparators(raw.AsSpan(0, open)).ToString().ToUpperInvariant();
+        var literal = StepWriter.TrimSeparators(raw.AsSpan(open + 1, raw.Length - open - 2));
         bool valid = type switch
         {
-            "IFCREAL" => IsPropertyReal(literal, out _),
+            "IFCREAL" or "IFCRATIOMEASURE" => IsPropertyReal(literal, out _),
             "IFCINTEGER" => IsPropertyInteger(literal),
             "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPropertyInteger(literal),
             "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),
+            "IFCMASSMEASURE" when unitType == ".MASSUNIT." => IsPropertyReal(literal, out _),
+            "IFCTIMEMEASURE" when unitType == ".TIMEUNIT." => IsPropertyReal(literal, out _),
             _ => PropertyUnitType(type) == unitType && IsPropertyMeasure(literal, type, schema),
         };
         if (!valid || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return null;
@@ -85,13 +134,15 @@ public sealed partial class IfcModel
             ? factor.Multiply(inner) : null;
     }
 
-    // IfcNamedUnit.WR1: a unit's dimensions must be those of its type. Only the length exponent is ever nonzero here.
+    // IfcNamedUnit.WR1: a unit's dimensions must be those of its type.
     private static bool HasPropertyUnitDimensions(StepEntity? dimensions, string unitType)
     {
         if (dimensions is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 }) return false;
         int length = unitType switch { ".LENGTHUNIT." => 1, ".AREAUNIT." => 2, ".VOLUMEUNIT." => 3, _ => 0 };
+        int mass = unitType == ".MASSUNIT." ? 1 : 0;
+        int time = unitType == ".TIMEUNIT." ? 1 : 0;
         for (int i = 0; i < 7; i++)
-            if (dimensions.GetInt(i) != (i == 0 ? length : 0)) return false;
+            if (dimensions.GetInt(i) != (i switch { 0 => length, 1 => mass, 2 => time, _ => 0 })) return false;
         return true;
     }
 }
@@ -125,6 +176,23 @@ internal readonly record struct PropertyDecimal(BigInteger Significand, long Exp
         var significand = BigInteger.Parse(digits[..length], NumberStyles.None, CultureInfo.InvariantCulture);
         long places = (dot < 0 ? mantissa.Length : dot) - last - (dot < 0 || last < dot ? 1 : 0);
         return new PropertyDecimal(negative ? -significand : significand, exponent + places);
+    }
+
+    // Whether this positive value is the other one rounded to the digits this one states. No more than 15 are compared:
+    // the rest is binary64 noise, where IfcIO's degree and π/180 already differ
+    internal bool IsRoundingOf(PropertyDecimal other)
+    {
+        int digits = Math.Min(Significand.ToString(CultureInfo.InvariantCulture).Length, 15);
+        return RoundTo(digits) == other.RoundTo(digits);
+    }
+
+    private PropertyDecimal RoundTo(int digits)
+    {
+        int excess = Significand.ToString(CultureInfo.InvariantCulture).Length - digits;
+        if (excess <= 0) return this;
+        var scale = BigInteger.Pow(10, excess);
+        // Multiplying by one drops the trailing zeros, as in every other value of this type
+        return new PropertyDecimal((Significand + scale / 2) / scale, Exponent + excess).Multiply(new PropertyDecimal(1, 0));
     }
 
     internal PropertyDecimal Multiply(PropertyDecimal other)
@@ -169,5 +237,17 @@ internal readonly record struct PropertyDecimal(BigInteger Significand, long Exp
         if (remainder * 1_000_000_000_000_000L > numerator) return null;
         double result = Math.ScaleB((double)mantissa, lowBit);
         return double.IsFinite(result) ? Math.CopySign(result, Significand.Sign) : null;
+    }
+
+    internal PropertyDecimal? Add(PropertyDecimal other)
+    {
+        if (Significand.IsZero) return other;
+        if (other.Significand.IsZero) return this;
+        long shift = Exponent - other.Exponent;
+        // Bound the amount of decimal alignment work on input with widely separated exponents.
+        if (Math.Abs(shift) > 10 * MaxDigits + 400) return null;
+        return shift >= 0
+            ? new(Significand * BigInteger.Pow(10, (int)shift) + other.Significand, other.Exponent)
+            : new(Significand + other.Significand * BigInteger.Pow(10, (int)-shift), Exponent);
     }
 }

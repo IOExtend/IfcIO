@@ -923,7 +923,7 @@ public sealed partial class IfcModel
             var storey = Storeys[sIdx];
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
+                $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.RealRoundTrip(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
             var storeyElementIds = new List<int>(storey.Elements.Count);
@@ -2105,7 +2105,7 @@ public sealed partial class IfcModel
                     int qId = q switch
                     {
                          IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
-                             $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
+                             $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.RealQuantity(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
                             $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.RealQuantity(qa.AreaValue)}{formula}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",

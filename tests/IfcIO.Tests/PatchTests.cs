@@ -10,6 +10,53 @@ namespace IfcIO.Tests;
 
 public class PatchTests
 {
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_RoundTripsSubMicrometreElevationAndLength(IfcSchema schema)
+    {
+        var target = IfcModel.Create("Metres", schema);
+        target.LengthUnit = IfcLengthUnit.Metre;
+        target.Storeys.Clear();
+        var source = IfcModel.Create("Millimetres", schema);
+        var level = source.AddStorey("Detail", 0.0004);
+        var proxy = new IfcElement { Id = 1, Name = "Detail", IfcType = "IfcBuildingElementProxy" };
+        var dimensions = new IfcQuantitySet("Dimensions");
+        dimensions.AddLength("Length", 0.0004);
+        proxy.QuantitySets.Add(dimensions);
+        level.Elements.Add(proxy);
+
+        var merged = IfcPatch.Merge([target, source]);
+        var reopened = Reopen(merged);
+        Assert.Equal(4e-7, Assert.Single(reopened.Storeys, s => s.Name == "Detail").Elevation, 15);
+        var proxyAfter = Assert.Single(reopened.AllElements);
+        var length = Assert.IsType<IfcQuantityLength>(Assert.Single(Assert.Single(proxyAfter.QuantitySets).Quantities));
+        Assert.Equal(4e-7, length.LengthValue, 15);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_RejectsOverflowingConvertedLengths(IfcSchema schema, bool elevation)
+    {
+        var target = IfcModel.Create("Millimetres", schema);
+        var source = IfcModel.Create("Metres", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var level = source.AddStorey("Detail", elevation ? 1e306 : 1);
+        var proxy = new IfcElement { Id = 1, Name = "Detail", IfcType = "IfcBuildingElementProxy" };
+        var dimensions = new IfcQuantitySet("Dimensions");
+        dimensions.AddLength("Length", elevation ? 1 : 1e306);
+        proxy.QuantitySets.Add(dimensions);
+        level.Elements.Add(proxy);
+
+        var exception = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source]));
+        Assert.Contains(elevation ? "elevation" : "length quantity", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(elevation ? 1e306 : 1, level.Elevation);
+        Assert.Equal(elevation ? 1 : 1e306, Assert.IsType<IfcQuantityLength>(Assert.Single(dimensions.Quantities)).LengthValue);
+    }
+
     [Fact]
     public void Purge_RemovesEmptyPropertySetsAndEmptyStoreys()
     {

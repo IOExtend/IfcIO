@@ -305,7 +305,8 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric when their geometry can be preserved and their profiles can be written in the merged schema; otherwise
     /// they become meshes with 64 segments around a full turn. A Boolean result keeps its converted operands. A complete
-    /// mesh from a multi-item Boolean body can also be converted. A body that would lose operands or its shape is rejected.
+    /// mesh from a multi-item Boolean body can also be converted. A body that would lose operands or its shape, or a
+    /// conversion that produces a non-finite elevation or length quantity, is rejected.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -361,6 +362,13 @@ public static class IfcPatch
         {
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            var elevations = model.Storeys.Select(storey =>
+            {
+                double elevation = storey.Elevation * scale;
+                if (scale != 1 && !storey.ElevationOmitted && !double.IsFinite(elevation))
+                    throw new InvalidDataException($"Converting storey '{storey.Name}' produces a non-finite elevation.");
+                return elevation;
+            }).ToArray();
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -400,7 +408,7 @@ public static class IfcPatch
                 where targets[i] is null && !storey.ElevationOmitted
                 from target in merged.Storeys
                 where !target.ElevationOmitted
-                let distance = Math.Abs(target.Elevation - storey.Elevation * scale)
+                let distance = Math.Abs(target.Elevation - elevations[i])
                 where distance < tolerance
                 orderby distance
                 select (Index: i, Target: target);
@@ -422,7 +430,7 @@ public static class IfcPatch
                     targetStorey = new IfcBuildingStorey
                     {
                         Name = storey.Name,
-                        Elevation = storey.Elevation * scale,
+                        Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
                     };
                     merged.RegisterStorey(targetStorey);
@@ -535,7 +543,12 @@ public static class IfcPatch
         clone.RevolvedSolid = revolution;
         clone.BooleanResult = boolean;
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
-            length.LengthValue *= scale;
+        {
+            double value = length.LengthValue * scale;
+            if (!double.IsFinite(value))
+                throw new InvalidDataException($"Converting element '{source.Name}' produces a non-finite length quantity '{length.Name}'.");
+            length.LengthValue = value;
+        }
         return clone;
     }
 

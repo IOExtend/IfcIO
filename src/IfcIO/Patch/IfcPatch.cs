@@ -204,7 +204,8 @@ public static partial class IfcPatch
         };
         target.Storeys.Clear();
 
-        var copies = new ModelCopy([source]);
+        var ids = new CopyIds();
+        var copies = new ModelCopy(source, ids);
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -230,7 +231,8 @@ public static partial class IfcPatch
             target.RegisterStorey(targetStorey);
         }
 
-        copies.Finish([source], target, keepEmptyGroups: false);
+        copies.Finish(target, keepEmptyGroups: false);
+        ids.Finish();
         return target;
     }
 
@@ -280,7 +282,7 @@ public static partial class IfcPatch
         };
         merged.Storeys.Clear();
 
-        var copies = new ModelCopy(modelList);
+        var ids = new CopyIds();
 
         // Length unit in which each merged storey's elevation was recorded. Elevations are kept as read,
         // so they are only comparable with elevations of the same unit.
@@ -291,6 +293,7 @@ public static partial class IfcPatch
 
         foreach (var model in modelList)
         {
+            var copies = new ModelCopy(model, ids);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -369,9 +372,10 @@ public static partial class IfcPatch
                 foreach (var space in storey.Spaces)
                     targetStorey.AddExistingSpace((IfcSpace)copies.Copy(space));
             }
+            copies.Finish(merged, keepEmptyGroups: true);
         }
 
-        copies.Finish(modelList, merged, keepEmptyGroups: true);
+        ids.Finish();
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;

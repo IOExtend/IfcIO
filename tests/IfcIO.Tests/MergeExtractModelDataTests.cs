@@ -149,6 +149,56 @@ public class MergeExtractModelDataTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Merge_KeepsLinksWithinEachOccurrenceOfARepeatedInput(IfcSchema schema)
+    {
+        var source = Reopen(Source(schema));
+        var merged = IfcPatch.Merge([source, source]);
+        var reopened = Reopen(merged);
+        for (int i = 0; i < 2; i++)
+        {
+            IfcElement Locate(string name) => Assert.Single(reopened.AllElements,
+                e => e.GlobalId == merged.AllElements.Where(m => m.Name == name).ElementAt(i).GlobalId);
+            var wall = Locate("Wall");
+            Assert.Same(Locate("Door"), Assert.Single(wall.Openings).Filling);
+            var pipeA = Locate("PipeA");
+            var pipeB = Locate("PipeB");
+            var portA = Assert.Single(pipeA.Ports);
+            var portB = Assert.Single(pipeB.Ports);
+            Assert.Same(portB, portA.ConnectedPort);
+            Assert.Same(portA, portB.ConnectedPort);
+            var room = Assert.Single(reopened.AllSpaces, s => s.GlobalId == merged.AllSpaces.ElementAt(i).GlobalId);
+            Assert.Same(wall, Assert.Single(room.Boundaries).RelatedBuildingElement);
+            Assert.Same(wall, Assert.Single(reopened.Groups[i].Elements));
+            Assert.Equal([pipeA, pipeB], reopened.Systems[i].Elements.OrderBy(e => e.Name));
+            Assert.Same(room, Assert.Single(reopened.Zones[i].Spaces));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_WritesUniqueRootIdsForSeparatelyOpenedCopies(IfcSchema schema)
+    {
+        var text = Source(schema).ToStepString();
+        using var first = new StringReader(text);
+        using var second = new StringReader(text);
+        var left = IfcModel.Open(first);
+        var right = IfcModel.Open(second);
+        right.Groups[0].GlobalId = left.AllElements.First().GlobalId!;
+        var merged = IfcPatch.Merge([left, right]);
+        using var reader = new StringReader(merged.ToStepString());
+        // No non-root in this fixture has a compressed GUID as its first attribute.
+        var ids = IfcIO.Core.StepReader.Read(reader).Entities.Values.Select(entity => entity.GetString(0))
+            .OfType<string>().Where(id => id.Length == 22).ToArray();
+        Assert.True(ids.Length > 20);
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(left.Systems[0].GlobalId, merged.Systems[0].GlobalId);
+        Assert.Equal(left.Zones[0].GlobalId, merged.Zones[0].GlobalId);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Merge_SavesTheCopiedModelData(IfcSchema schema)
     {
         var other = IfcModel.Create("Other", schema);

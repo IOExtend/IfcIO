@@ -5,36 +5,60 @@ namespace IfcIO.Patch;
 
 public static partial class IfcPatch
 {
-    // The copies made by one Extract or Merge, by their source, so that openings, ports, space boundaries and groups
-    // refer to the copies
-    private sealed class ModelCopy(IEnumerable<IfcModel> sources)
+    // Shared by all inputs. Reserve their retained IDs before allocating any replacements.
+    private sealed class CopyIds
     {
         internal int NextId = 1;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
-        internal readonly Dictionary<IfcElement, IfcElement> Elements = new(ReferenceEqualityComparer.Instance);
+        internal readonly List<IfcDistributionPort> PortReplacements = [];
+        internal readonly List<IfcGroup> Groups = [];
+
+        internal void Finish()
+        {
+            var groupReplacements = new List<IfcGroup>();
+            foreach (var group in Groups)
+                if (string.IsNullOrEmpty(group.GlobalId) || !GlobalIds.Add(group.GlobalId)) groupReplacements.Add(group);
+
+            AssignReplacementGlobalIds(GlobalIds, Replacements);
+            foreach (var port in PortReplacements) port.GlobalId = NewId();
+            foreach (var group in groupReplacements) group.GlobalId = NewId();
+        }
+
+        private string NewId()
+        {
+            string id;
+            do { id = IfcGuid.NewGuid(); }
+            while (!GlobalIds.Add(id));
+            return id;
+        }
+    }
+
+    // Each occurrence of an input needs its own remap, even when the same model object is passed twice.
+    private sealed class ModelCopy(IfcModel sourceModel, CopyIds ids)
+    {
+        private readonly Dictionary<IfcElement, IfcElement> _elements = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<IfcDistributionPort, IfcDistributionPort> _ports = new(ReferenceEqualityComparer.Instance);
-        private readonly List<IfcDistributionPort> _portReplacements = [];
         private readonly List<(IfcOpeningElement Opening, IfcElement Filling)> _fillings = [];
         private readonly List<(IfcSpace Source, IfcSpace Copy)> _spaces = [];
 
         // The elements that the sources' storeys list. A filling among them is copied as that storey's element; any other
         // filling is held only by its opening and is copied with it.
         private readonly HashSet<IfcElement> _listed = new(
-            sources.SelectMany(model => model.Storeys).SelectMany(storey => storey.Elements), ReferenceEqualityComparer.Instance);
+            sourceModel.AllElements, ReferenceEqualityComparer.Instance);
 
         // Copies an element of a storey, or a space, with its openings and ports
         internal IfcElement Copy(IfcElement source)
         {
-            var copy = CloneElement(source, NextId++, GlobalIds, Replacements);
-            Elements[source] = copy;
+            var copy = CloneElement(source, ids.NextId++, ids.GlobalIds, ids.Replacements);
+            _elements[source] = copy;
             foreach (var opening in source.Openings)
             {
-                var openingCopy = (IfcOpeningElement)CloneElement(opening, NextId++, GlobalIds, Replacements);
+                var openingCopy = (IfcOpeningElement)CloneElement(opening, ids.NextId++, ids.GlobalIds, ids.Replacements);
                 if (opening.Filling is { } filling)
                 {
                     if (_listed.Contains(filling)) _fillings.Add((openingCopy, filling));
-                    else openingCopy.Filling = CloneElement(filling, NextId++, GlobalIds, Replacements);
+                    else openingCopy.Filling = CloneElement(filling, ids.NextId++, ids.GlobalIds, ids.Replacements);
                 }
                 copy.Openings.Add(openingCopy);
             }
@@ -53,19 +77,19 @@ public static partial class IfcPatch
                     HostElement = copy,
                 };
                 _ports[port] = portCopy;
-                if (string.IsNullOrEmpty(portCopy.GlobalId) || !GlobalIds.Add(portCopy.GlobalId)) _portReplacements.Add(portCopy);
+                if (string.IsNullOrEmpty(portCopy.GlobalId) || !ids.GlobalIds.Add(portCopy.GlobalId)) ids.PortReplacements.Add(portCopy);
                 copy.Ports.Add(portCopy);
             }
             if (source is IfcSpace space) _spaces.Add((space, (IfcSpace)copy));
             return copy;
         }
 
-        // Links the copies once every element is copied, and gives repeated GlobalIds new values. Fillings, connected
+        // Links the copies once every element of this input is copied. Fillings, connected
         // ports, space boundaries and group members that were not copied are left out.
-        internal void Finish(IEnumerable<IfcModel> groupSources, IfcModel target, bool keepEmptyGroups)
+        internal void Finish(IfcModel target, bool keepEmptyGroups)
         {
             foreach (var (opening, filling) in _fillings)
-                opening.Filling = Elements.GetValueOrDefault(filling);
+                opening.Filling = _elements.GetValueOrDefault(filling);
             foreach (var (source, copy) in _ports)
                 copy.ConnectedPort = source.ConnectedPort is { } connected ? _ports.GetValueOrDefault(connected) : null;
             foreach (var (source, copy) in _spaces)
@@ -73,7 +97,7 @@ public static partial class IfcPatch
                 foreach (var boundary in source.Boundaries)
                 {
                     IfcElement? related = null;
-                    if (boundary.RelatedBuildingElement is { } element && !Elements.TryGetValue(element, out related)) continue;
+                    if (boundary.RelatedBuildingElement is { } element && !_elements.TryGetValue(element, out related)) continue;
                     copy.Boundaries.Add(new IfcSpaceBoundary
                     {
                         Name = boundary.Name,
@@ -86,26 +110,14 @@ public static partial class IfcPatch
                 }
             }
 
-            foreach (var model in groupSources)
+            CopyGroups(sourceModel.Groups, target.Groups, group => new IfcGroup(group.Name, group.Description), keepEmptyGroups);
+            CopyGroups(sourceModel.Systems, target.Systems, system => new IfcSystem(system.Name, system.SystemType)
             {
-                CopyGroups(model.Groups, target.Groups, group => new IfcGroup(group.Name, group.Description), keepEmptyGroups);
-                CopyGroups(model.Systems, target.Systems, system => new IfcSystem(system.Name, system.SystemType)
-                {
-                    Description = system.Description,
-                    PredefinedType = system.PredefinedType,
-                }, keepEmptyGroups);
-                CopyGroups(model.Zones, target.Zones, zone => new IfcZone(zone.Name, zone.ZoneType) { Description = zone.Description },
-                    keepEmptyGroups);
-            }
-
-            AssignReplacementGlobalIds(GlobalIds, Replacements);
-            foreach (var port in _portReplacements)
-            {
-                string id;
-                do { id = IfcGuid.NewGuid(); }
-                while (!GlobalIds.Add(id));
-                port.GlobalId = id;
-            }
+                Description = system.Description,
+                PredefinedType = system.PredefinedType,
+            }, keepEmptyGroups);
+            CopyGroups(sourceModel.Zones, target.Zones, zone => new IfcZone(zone.Name, zone.ZoneType) { Description = zone.Description },
+                keepEmptyGroups);
         }
 
         private void CopyGroups<T>(List<T> sources, List<T> targets, Func<T, T> create, bool keepEmpty) where T : IfcGroup
@@ -115,13 +127,14 @@ public static partial class IfcPatch
                 var copy = create(group);
                 copy.GlobalId = group.GlobalId;
                 foreach (var element in group.Elements)
-                    if (Elements.TryGetValue(element, out var member)) copy.Elements.Add(member);
+                    if (_elements.TryGetValue(element, out var member)) copy.Elements.Add(member);
                 if (group is IfcZone zone && copy is IfcZone zoneCopy)
                     foreach (var space in zone.Spaces)
-                        if (Elements.TryGetValue(space, out var member)) zoneCopy.Spaces.Add((IfcSpace)member);
+                        if (_elements.TryGetValue(space, out var member)) zoneCopy.Spaces.Add((IfcSpace)member);
                 // An extract keeps a group only when it keeps one of its members; a merge keeps every group
                 if (!keepEmpty && copy.Elements.Count == 0 && copy is not IfcZone { Spaces.Count: > 0 }) continue;
                 foreach (var pset in group.PropertySets) copy.PropertySets.Add(ClonePropertySet(pset));
+                ids.Groups.Add(copy);
                 targets.Add(copy);
             }
         }

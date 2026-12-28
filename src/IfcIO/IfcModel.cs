@@ -859,8 +859,13 @@ public sealed partial class IfcModel
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
 
+        string trueNorth = ModelTrueNorth is { } north
+            ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealRoundTrip(north.X), StepWriter.RealRoundTrip(north.Y))))
+            : "$";
+        if (ModelTrueNorthUnavailable)
+            saveWarnings.Add("Omitted IfcGeometricRepresentationContext.TrueNorth because the source direction or its frame cannot be preserved.");
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
-            $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},$");
+            $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},{trueNorth}");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
             $"'Body','Model',*,*,*,*,{StepWriter.Ref(mainContextId)},$,.MODEL_VIEW.,$");
 
@@ -887,9 +892,9 @@ public sealed partial class IfcModel
         }
 
         var siteOrigin = SiteOrigin ?? IfcVector3.Zero;
-        bool keepSiteReference = SiteOrigin.HasValue;
+        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable;
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
-            saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement cannot be preserved.");
+            saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
         string siteLatitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLatitude, Schema) : "$";
         string siteLongitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLongitude, Schema) : "$";
         string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";

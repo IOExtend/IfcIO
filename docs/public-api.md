@@ -16,8 +16,9 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
 An opened site's geographic reference is kept at its original origin when its placement is a world-aligned
-translation. If the source frame cannot be preserved, saving omits the site's latitude, longitude and reference
-elevation and reports the omission in `SaveWarnings`.
+translation and the model context's north direction can be preserved. An explicit `TrueNorth` in an unchanged
+world frame is written back. If the source frame or north direction cannot be preserved, saving omits the site's
+latitude, longitude and reference elevation and reports the omission in `SaveWarnings`.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
 a new GlobalId and saving reports the collision in `SaveWarnings`.
 

@@ -390,6 +390,8 @@ public static class IfcPatch
         target.SiteRefLongitude = source.SiteRefLongitude;
         target.SiteRefElevation = source.SiteRefElevation;
         target.SiteOrigin = source.SiteOrigin;
+        target.ModelTrueNorth = source.ModelTrueNorth;
+        target.ModelTrueNorthUnavailable = source.ModelTrueNorthUnavailable;
         target.SiteLandTitleNumber = source.SiteLandTitleNumber;
         target.BuildingGlobalId = source.BuildingGlobalId;
         target.BuildingDescription = source.BuildingDescription;

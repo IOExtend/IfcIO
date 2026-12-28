@@ -296,6 +296,53 @@ public class SpatialContextTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsExplicitTrueNorthWithTranslatedSite(IfcSchema schema)
+    {
+        string step = WithTrueNorth(TranslatedSite(schema), "\\N\\ #900006 \\F\\");
+        var opened = Open(step);
+        var sourceVertices = Assert.Single(opened.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+        foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = model.ToStepString();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var file = Read(saved);
+                var site = Assert.Single(file.OfType("IFCSITE"));
+                Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+                Assert.Equal("117.", site.GetRaw(11));
+                var context = Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+                var direction = file.Find(context.GetRef(5));
+                Assert.NotNull(direction);
+                Assert.Equal("IFCDIRECTION", direction.Type);
+                Assert.Equal("(1.,0.)", direction.GetRaw(0));
+                var reopened = Open(saved);
+                Assert.Equal(sourceVertices, Assert.Single(reopened.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+                saved = reopened.ToStepString();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DoesNotPublishSiteReferenceWithInvalidTrueNorth(IfcSchema schema)
+    {
+        // TrueNorth requires a 2D direction; a 3D +X is not one.
+        var model = Open(WithTrueNorth(TranslatedSite(schema), "#900005"));
+        var file = Read(model.ToStepString());
+        Assert.Equal(["$", "$", "$"], Args(Assert.Single(file.OfType("IFCSITE")), 9, 10, 11));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("TrueNorth", StringComparison.Ordinal));
+    }
+
+    private static string WithTrueNorth(string step, string reference)
+    {
+        var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        return ReplaceEntity(step, context, string.Join(',', context.Arguments.Take(5).Append(reference)));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Merge_ReservesWallIdentityBeforeChoosingSiteIdentity(IfcSchema schema)
     {
         var other = IfcModel.Create("Other", schema);

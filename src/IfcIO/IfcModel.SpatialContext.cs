@@ -63,6 +63,8 @@ public sealed partial class IfcModel
 
     // Null means the source site frame cannot be written without changing its geographic reference.
     internal IfcVector3? SiteOrigin { get; set; } = IfcVector3.Zero;
+    internal IfcVector3? ModelTrueNorth { get; set; }
+    internal bool ModelTrueNorthUnavailable { get; set; }
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
@@ -87,9 +89,20 @@ public sealed partial class IfcModel
             model.ProjectPhase = Text(project, 6);
         }
 
+        var context = FindModelGeometricContext(step);
+        bool worldAligned = context is null || ReadAlignedTranslation(step, ReadPlacementRef(context, 4)) == IfcVector3.Zero;
+        if (context is not null && !context.GetToken(5).SequenceEqual("$"))
+        {
+            if (worldAligned && ReadSpatialRatios(step, ReadPlacementRef(context, 5), "IFCDIRECTION", 2) is { } north &&
+                (north[0] != 0 || north[1] != 0))
+                model.ModelTrueNorth = new IfcVector3(north[0], north[1], 0);
+            else
+                model.ModelTrueNorthUnavailable = true;
+        }
+
         if (step.IndexedOfType("IFCSITE").FirstOrDefault() is { } site)
         {
-            model.SiteOrigin = ReadSiteOrigin(step, site, geometryScale);
+            model.SiteOrigin = worldAligned ? ReadSiteOrigin(step, site, geometryScale) : null;
             model.SiteGlobalId = Text(site, 0);
             model.SiteName = Text(site, 2) ?? model.SiteName;
             model.SiteDescription = Text(site, 3);
@@ -115,35 +128,38 @@ public sealed partial class IfcModel
     {
         // The geometry writer uses a world-aligned frame. Preserve a translation by putting the
         // inverse translation on the building, without moving any of the already placed bodies.
-        if (FindModelGeometricContext(step) is { } context && ReadTranslation(ReadPlacementRef(context, 4)) != IfcVector3.Zero)
-            return null;
         if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
         if (step.Find(ReadPlacementRef(site, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
             return null;
-        if (ReadTranslation(ReadPlacementRef(placement, 1)) is not { } translation) return null;
+        if (ReadAlignedTranslation(step, ReadPlacementRef(placement, 1)) is not { } translation) return null;
         var origin = translation * geometryScale;
         return double.IsFinite(origin.X) && double.IsFinite(origin.Y) && double.IsFinite(origin.Z) ? origin : null;
+    }
 
-        IfcVector3? ReadTranslation(int? axisId)
-        {
-            if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis ||
-                !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) || !HasDefaultDirection(axis, 2, IfcVector3.UnitX)) return null;
-            return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
-        }
+    private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId)
+    {
+        if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis ||
+            !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) || !HasDefaultDirection(axis, 2, IfcVector3.UnitX)) return null;
+        return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
 
         bool HasDefaultDirection(StepEntity axis, int slot, IfcVector3 expected) => axis.GetToken(slot).SequenceEqual("$") ||
             (ReadTriple(ReadPlacementRef(axis, slot), "IFCDIRECTION") is { } direction && NormalizeDirection(direction) == expected);
 
-        IfcVector3? ReadTriple(int? id, string type)
-        {
-            if (step.Find(id) is not { } entity || entity.Type != type) return null;
-            var raw = entity.GetToken(0);
-            if (raw.Length < 2 || raw[0] != '(' || raw[^1] != ')') return null;
-            var parts = StepEntity.ParseArguments(raw[1..^1].ToString());
-            return parts.Count == 3 && TryFiniteReal(StepWriter.TrimSeparators(parts[0]), out double x) &&
-                TryFiniteReal(StepWriter.TrimSeparators(parts[1]), out double y) &&
-                TryFiniteReal(StepWriter.TrimSeparators(parts[2]), out double z) ? new IfcVector3(x, y, z) : null;
-        }
+        IfcVector3? ReadTriple(int? id, string type) => ReadSpatialRatios(step, id, type, 3) is { } ratios
+            ? new IfcVector3(ratios[0], ratios[1], ratios[2]) : null;
+    }
+
+    private static double[]? ReadSpatialRatios(StepFile step, int? id, string type, int count)
+    {
+        if (step.Find(id) is not { } entity || entity.Type != type) return null;
+        var raw = entity.GetToken(0);
+        if (raw.Length < 2 || raw[0] != '(' || raw[^1] != ')') return null;
+        var parts = StepEntity.ParseArguments(raw[1..^1].ToString());
+        if (parts.Count != count) return null;
+        var ratios = new double[count];
+        for (int i = 0; i < count; i++)
+            if (!TryFiniteReal(StepWriter.TrimSeparators(parts[i]), out ratios[i])) return null;
+        return ratios;
     }
 
     private static int? ReadPlacementRef(StepEntity entity, int slot) => StepEntity.ParseRef(entity.GetToken(slot));

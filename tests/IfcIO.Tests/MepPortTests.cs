@@ -143,6 +143,33 @@ public sealed class MepPortTests
         Assert.Empty(StepReader.Read(disconnected).OfType("IFCRELCONNECTSPORTS"));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ConnectedPort_AssigningExistingPeerKeepsDirectedLink(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var sinkHost = model.AddExtrudedRectangle("Sink", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var sourceHost = model.AddExtrudedRectangle("Source", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var sink = IfcModel.AddDistributionPort(sinkHost, "Inlet", IfcFlowDirection.Sink);
+        var source = IfcModel.AddDistributionPort(sourceHost, "Outlet", IfcFlowDirection.Source);
+        IfcModel.ConnectPorts(sink, source);
+        sink.ConnectedPort = sink.ConnectedPort;
+
+        Assert.Same(sink, source.ConnectedPort);
+        Assert.Same(source, sink.ConnectedPort);
+        Assert.Contains(sinkHost, IfcModel.TraceConnectedElements(sourceHost));
+        Assert.Equal((source.GlobalId, sink.GlobalId), Assert.Single(ReadPortLinks(model.ToStepString())));
+    }
+
+    private static (string?, string?)[] ReadPortLinks(string saved)
+    {
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        return step.OfType("IFCRELCONNECTSPORTS").Select(rel =>
+            (step.Find(rel.GetRef(4))!.GetString(0), step.Find(rel.GetRef(5))!.GetString(0))).ToArray();
+    }
+
     // A port's placement is relative to its host's placement, and its axis needs a reference direction beside it
     // (IfcAxis2Placement3D). Small and large nonzero scales must give the same unit axis as the written one
     [Theory]

@@ -117,8 +117,18 @@ public sealed class IfcDistributionPort
     internal void AddConnection(IfcDistributionPort related, bool imported,
         IfcElement? realizingElement = null, int? realizingElementSourceId = null)
     {
-        if (!imported && _connections is { } links && links.Exists(link => ReferenceEquals(OppositeEnd(link), related)))
+        if (!imported && _connections is { } links &&
+            links.FindIndex(link => ReferenceEquals(OppositeEnd(link), related)) is >= 0 and var index)
+        {
+            // The pair stays linked once, and ConnectedPort gives the pair that was connected last.
+            var existing = links[index];
+            links.RemoveAt(index);
+            links.Add(existing);
+            if (ReferenceEquals(this, related)) return;
+            related._connections!.Remove(existing);
+            related._connections.Add(existing);
             return;
+        }
         _connectedPort = null;
         related._connectedPort = null;
         var link = new Connection(this, related, imported, realizingElement, realizingElementSourceId);

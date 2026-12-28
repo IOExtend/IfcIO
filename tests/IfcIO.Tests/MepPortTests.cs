@@ -318,6 +318,23 @@ public sealed class MepPortTests
         Assert.Equal((source.GlobalId, sink.GlobalId), Assert.Single(ReadPortLinks(model.ToStepString())));
     }
 
+    [Fact]
+    public void ConnectPorts_RepeatedPairIsTheConnectedPortAgainWithoutASecondLink()
+    {
+        var model = IfcModel.Create("Ports");
+        IfcDistributionPort Port(string name) =>
+            IfcModel.AddDistributionPort(model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name);
+        var (a, b, c, d) = (Port("A"), Port("B"), Port("C"), Port("D"));
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(a, c);
+        IfcModel.ConnectPorts(d, b);
+
+        IfcModel.ConnectPorts(b, a);
+        Assert.Same(b, a.ConnectedPort);
+        Assert.Same(a, b.ConnectedPort);
+        Assert.Equal(3, ReadPortLinks(model.ToStepString()).Length);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, false)]

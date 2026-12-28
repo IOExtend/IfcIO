@@ -320,6 +320,21 @@ public class IdsPropertyKindTests
         Assert.False(Passes(model, "Value", ".U.", "IFCLOGICAL"));
     }
 
+    [Fact]
+    public void EditedLengthList_KeepsTheImportedTypeAndUnitBeforeAndAfterSave()
+    {
+        var model = Wall("#9101=IFCPROPERTYLISTVALUE('Value',$,(IFCLENGTHMEASURE(2500.),IFCLENGTHMEASURE(5000.)),#9001);\n", 9101);
+        var property = Assert.IsType<IfcPropertyListValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        property.Values[0].Value = "3000";
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "3", "IFCLENGTHMEASURE"));
+            Assert.False(Passes(candidate, "Value", "3000"));
+            Assert.False(Passes(candidate, "Value", "2.5", "IFCLENGTHMEASURE"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

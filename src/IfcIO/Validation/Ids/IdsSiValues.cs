@@ -11,22 +11,22 @@ internal static class IdsSiValues
 
     // Null means there was a unit, but its SI value could not be determined. Preserve the original spelling for an
     // identity conversion so that an INTEGER never passes through binary64 just to compare it with another INTEGER.
-    internal static string? Text(IfcValue value, out bool converted)
+    internal static string? Text(IfcValue value, string? literal, out bool converted)
     {
         converted = false;
-        if (value.UneditedNominalType is null) return value.Value;
+        if (value.ImportedNominalType is null || (literal is null && value.Value != value.ImportedValue)) return value.Value;
         if (value.ImportedUnitUnresolved) return null;
         if (value.ImportedUnitFactor is { } factor)
         {
-            if (value.ImportedStepValue is not { } literal || PropertyDecimal.Parse(Inner(literal)) is not { } nominal) return null;
-            return nominal.Multiply(factor).DivideAndRound(One)?.ToString("R", CultureInfo.InvariantCulture);
+            if (literal is null || PropertyDecimal.Parse(Inner(literal)) is not { } length) return null;
+            return length.Multiply(factor).DivideAndRound(One)?.ToString("R", CultureInfo.InvariantCulture);
         }
 
         if (value.ImportedUnit is not { } unit) return value.Value;
         if (Conversion(unit.Records, unit.Records.Count - 1, 0) is not var (scale, offset)
-            || !double.IsFinite(scale) || scale <= 0 || !double.IsFinite(offset) || value.ImportedStepValue is null) return null;
+            || !double.IsFinite(scale) || scale <= 0 || !double.IsFinite(offset) || literal is null) return null;
         if (scale == 1 && offset == 0) return value.Value;
-        if (!double.TryParse(value.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) return null;
+        if (!double.TryParse(Inner(literal), NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) return null;
         double si = Math.FusedMultiplyAdd(number, scale, offset);
         if (!double.IsFinite(si) || (si == 0 && offset == 0 && number != 0)) return null;
         converted = true;

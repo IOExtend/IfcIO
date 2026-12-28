@@ -69,7 +69,7 @@ public sealed partial class IfcModel
         return $"{nominalType}({text})";
     }
 
-    private static string? ImportedLiteral(IfcValue value, string nominalType, bool allowEdit)
+    internal static string? ImportedLiteral(IfcValue value, string nominalType, bool allowEdit)
     {
         if (value.Value == value.ImportedValue || value.ImportedStepValue is null) return value.ImportedStepValue;
         if (!allowEdit) return null;

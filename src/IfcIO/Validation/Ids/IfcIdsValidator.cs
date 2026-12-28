@@ -385,17 +385,17 @@ public static class IfcIdsValidator
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
             // them equals it in SI units
-            foreach (var value in FacetValues(found, dataType))
+            foreach (var (value, type, literal) in FacetValues(found, dataType))
             {
-                if (string.IsNullOrWhiteSpace(value.Value) || (ValueType(value).Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
+                if (string.IsNullOrWhiteSpace(value.Value) || (type.Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
                     && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
                 if (string.IsNullOrEmpty(expectedVal)) return true;
-                if (IdsSiValues.Text(value, out bool converted) is not { } actual)
+                if (IdsSiValues.Text(value, literal, out bool converted) is not { } actual)
                 {
                     unconvertible = true;
                     continue;
                 }
-                if (PropertyValuesEqual(ValueType(value), expectedVal, actual, converted)) return true;
+                if (PropertyValuesEqual(type, expectedVal, actual, converted)) return true;
             }
             return false;
         }
@@ -403,26 +403,45 @@ public static class IfcIdsValidator
         return false;
     }
 
-    private static string ValueType(IfcValue value) => value.UneditedNominalType ?? value.Type;
-
     // The values that a property facet compares, as IfcTester takes them: the nominal value, the enumerated or list
     // values, or the bounds and set point, when the first of them has the facet's data type or the facet gives none;
     // of a table, the columns whose first value has the facet's data type, so a table needs one. A complex property
     // has none, as IDS 1.0 does not cover it
-    private static List<IfcValue> FacetValues(IfcProperty property, string? dataType)
+    private static IEnumerable<(IfcValue Value, string Type, string? Literal)> FacetValues(IfcProperty property, string? dataType)
     {
-        bool OfType(IfcValue value) => dataType is null || ValueType(value).Equals(dataType, StringComparison.OrdinalIgnoreCase);
-        List<IfcValue> values = property switch
+        bool allowEdit = property is not IfcPropertySingleValue;
+        (IfcValue Value, string Type, string? Literal) Read(IfcValue value)
         {
-            IfcPropertySingleValue single => [single.Nominal],
-            IfcPropertyEnumeratedValue enumerated => enumerated.Values,
-            IfcPropertyListValue list => list.Values,
-            IfcPropertyBoundedValue bounded => new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList(),
-            IfcPropertyTableValue table => dataType is null ? []
-                : new[] { table.DefiningValues, table.DefinedValues }.Where(c => c.Count > 0 && OfType(c[0])).SelectMany(c => c).ToList(),
+            if (value.ImportedNominalType is { } type)
+            {
+                string? literal = IfcModel.ImportedLiteral(value, type, allowEdit);
+                if (literal is not null || value.Value == value.ImportedValue) return (value, type, literal);
+                return (value, "IFCTEXT", null);
+            }
+            return (value, value.Type, null);
+        }
+
+        IEnumerable<List<IfcValue>> slots = property switch
+        {
+            IfcPropertySingleValue single => [[single.Nominal]],
+            IfcPropertyEnumeratedValue enumerated => [enumerated.Values],
+            IfcPropertyListValue list => [list.Values],
+            IfcPropertyBoundedValue bounded => [new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList()],
+            IfcPropertyTableValue table when dataType is not null => [table.DefiningValues, table.DefinedValues],
             _ => [],
         };
-        return values.Count > 0 && OfType(values[0]) ? values : [];
+        foreach (var slot in slots)
+        {
+            if (slot.Count == 0) continue;
+            var first = Read(slot[0]);
+            if (dataType is not null && !first.Type.Equals(dataType, StringComparison.OrdinalIgnoreCase)) continue;
+            yield return first;
+            for (int i = 1; i < slot.Count; i++)
+            {
+                var candidate = Read(slot[i]);
+                if (dataType is null || candidate.Type.Equals(dataType, StringComparison.OrdinalIgnoreCase)) yield return candidate;
+            }
+        }
     }
 
     private static bool PropertyValuesEqual(string? type, string expected, string actual, bool converted)

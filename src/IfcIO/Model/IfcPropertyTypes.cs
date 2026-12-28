@@ -61,7 +61,6 @@ public sealed class IfcValue
     internal string? ImportedStepValue { get; set; }
     internal string? ImportedValue { get; set; }
     internal IfcSchema ImportedSchema { get; set; }
-    internal string? UneditedNominalType => string.Equals(Value, ImportedValue, StringComparison.Ordinal) ? ImportedNominalType : null;
     // A supported dimensional measure keeps the source unit's factor to SI; a measure of another kind keeps a copy of
     // its unit, written as the Unit of the property or table column that holds it
     internal PropertyDecimal? ImportedUnitFactor { get; set; }

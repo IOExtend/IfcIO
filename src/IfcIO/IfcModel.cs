@@ -964,7 +964,7 @@ public sealed partial class IfcModel
                 }
 
                 // Property sets & Quantity sets
-                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId, projectCurrency is not null);
             }
 
             // Spaces within this storey
@@ -1001,7 +1001,7 @@ public sealed partial class IfcModel
                 elementEntityMap[space] = spaceId;
                 elementPlacementMap[space] = spacePlacementId;
 
-                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectCurrency is not null);
             }
 
             // Space boundaries
@@ -1863,7 +1863,7 @@ public sealed partial class IfcModel
         return $"{prop.ImportedNominalType}({converted})";
     }
 
-    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
+    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, bool hasProjectCurrency)
     {
         // Property sets
         if (element.PropertySets.Count > 0)
@@ -1874,6 +1874,9 @@ public sealed partial class IfcModel
                 foreach (var prop in pset.Properties)
                 {
                     string? imported = WriteImportedPropertyValue(prop);
+                    // Leaving Unit omitted would bind this previously unitless value to the written project currency.
+                    if (hasProjectCurrency && prop.ImportedNominalType == "IFCMONETARYMEASURE" && prop.ImportedUnit is null)
+                        imported = null;
                     string unit = imported is not null && prop.ImportedUnit is { } ownUnit ? WriteImportedPropertyUnit(w, ownUnit) : "$";
                     string typeWrapper = imported ?? prop.Type switch
                     {

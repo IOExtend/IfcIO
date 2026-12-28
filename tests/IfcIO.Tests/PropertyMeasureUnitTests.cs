@@ -34,9 +34,9 @@ public class PropertyMeasureUnitTests
         return IfcModel.Open(reader);
     }
 
-    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records)
+    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records, IfcModel? model = null)
     {
-        var model = IfcModel.Create("Units", schema);
+        model ??= IfcModel.Create("Units", schema);
         var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
         element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
         string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},{unit});", StringComparison.Ordinal);
@@ -85,6 +85,36 @@ public class PropertyMeasureUnitTests
         "IFCDERIVEDUNIT((IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.POWERUNIT.,$,.WATT.),1)," +
         "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.),-2)," +
         "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.),-1)),.THERMALTRANSMITTANCEUNIT.,$)";
+
+    [Theory]
+    [InlineData("none", false)]
+    [InlineData("added", false)]
+    [InlineData("imported", false)]
+    [InlineData("added", true)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessMeasureANewCurrency(string schedule, bool explicitUnit)
+    {
+        var model = Opened(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", explicitUnit ? "#9020" : "$",
+            records: "#9020=IFCMONETARYUNIT('USD');\n");
+        if (schedule == "added") model.AddCostSchedule("Estimate", "EUR");
+        if (schedule == "imported")
+        {
+            var estimate = IfcModel.Create("Estimate", IfcSchema.Ifc4);
+            estimate.AddCostSchedule("Estimate", "EUR");
+            string source = Source(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", "$", "", "", estimate);
+            int currencyId = Assert.Single(Read(source).OfType("IFCMONETARYUNIT")).Id;
+            using var reader = new StringReader(source.Replace($",#{currencyId}));", "));", StringComparison.Ordinal));
+            model = IfcModel.Open(reader);
+            Assert.Single(model.CostSchedules);
+        }
+
+        var file = Read(model.ToStepString());
+        var assignment = file.Find(Assert.Single(file.OfType("IFCPROJECT")).GetRef(8))!;
+        var currencies = assignment.GetRefList(0).Select(id => file.Find(id)).Where(u => u?.Type == "IFCMONETARYUNIT").ToList();
+        if (schedule == "none") Assert.Empty(currencies);
+        else Assert.Equal(schedule == "added" ? "EUR" : "USD", Assert.Single(currencies)!.GetString(0));
+        AssertKeeps(model, schedule == "none" || explicitUnit ? "IFCMONETARYMEASURE(8.)" : "IFCTEXT('8.')",
+            explicitUnit ? "IFCMONETARYUNIT('USD')" : null);
+    }
 
     [Theory]
     [InlineData("IFCPOSITIVEINTEGER(0)", false)]

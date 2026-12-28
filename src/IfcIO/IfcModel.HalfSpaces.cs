@@ -67,24 +67,34 @@ public sealed partial class IfcModel
         }
 
         // Only straight segments: arcs (IfcArcIndex) are not sampled here.
+        int firstIndex = 0, lastIndex = 0;
+        bool anySegment = false, validSegments = true;
         foreach (string segment in ParseStepList(curve.GetRaw(1)))
         {
             const string lineIndex = "IFCLINEINDEX";
             if (!segment.StartsWith(lineIndex, StringComparison.OrdinalIgnoreCase)) return null;
             var wrapper = ParseStepList(segment[lineIndex.Length..].TrimStart());
             if (wrapper.Count != 1) return null;
-            bool segmentStart = true;
+            var indices = new List<int>();
             foreach (string token in ParseStepList(wrapper[0]))
             {
                 if (!int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)
                     || index <= 0 || index > coordinates.Length) return null;
-                if (segmentStart && points.Count > 0 && points[^1] != coordinates[index - 1]) continuous = false;
-                segmentStart = false;
-                // Consecutive segments share their end points; the ring builder drops the repeats.
-                points.Add(coordinates[index - 1]);
+                indices.Add(index);
             }
+            // The Consecutive rule joins segments by point index, and requires at least two indices per segment.
+            if (indices.Count < 2) validSegments = false;
+            if (indices.Count > 0)
+            {
+                if (!anySegment) firstIndex = indices[0];
+                else if (indices[0] != lastIndex) continuous = false;
+                lastIndex = indices[^1];
+                anySegment = true;
+            }
+            // Consecutive segments share their end points; the ring builder drops the repeats.
+            foreach (int index in indices) points.Add(coordinates[index - 1]);
         }
-        closed2D = planar && continuous && points.Count > 0 && points[0] == points[^1];
+        closed2D = planar && continuous && validSegments && anySegment && firstIndex == lastIndex;
         return points;
 
         // Reads "(x,y)" or "(x,y,z)" and keeps x and y; a third value clears planar.

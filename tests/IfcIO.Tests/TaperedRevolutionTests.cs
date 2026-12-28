@@ -1491,6 +1491,7 @@ public sealed class TaperedRevolutionTests
     [Theory]
     [InlineData(null)]
     [InlineData("(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,1)))")]
+    [InlineData("(IFCLINEINDEX((1,2,3,4,1)))")]
     public void Open_ClosedIndexedSecondCutterKeepsEmptyTaper(string? segments)
     {
         var body = new StepBody();
@@ -1522,6 +1523,10 @@ public sealed class TaperedRevolutionTests
     [InlineData("open indexed")]
     [InlineData("3D indexed")]
     [InlineData("disconnected segments")]
+    [InlineData("coincident join indices")]
+    [InlineData("open duplicate closure")]
+    [InlineData("empty line index")]
+    [InlineData("single index line index")]
     public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(string defect)
     {
         var body = new StepBody();
@@ -1542,7 +1547,17 @@ public sealed class TaperedRevolutionTests
             "3D" => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)),
             "open indexed" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))", "$"),
             "3D indexed" => Indexed("((-20.,-20.,0.),(20.,-20.,0.),(20.,20.,0.),(-20.,20.,0.),(-20.,-20.,0.))", "$"),
-            _ => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))", "(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4,1)))"),
+            "disconnected segments" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4,1)))"),
+            "coincident join indices" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.),(20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((5,4,1)))"),
+            "open duplicate closure" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.),(0.,0.),(-20.,-20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,6)))"),
+            "empty line index" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX(()),IFCLINEINDEX((3,4,1)))"),
+            "single index line index" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3)),IFCLINEINDEX((3,4,1)))"),
+            _ => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)),
         };
         int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
         int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");

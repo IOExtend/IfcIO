@@ -118,8 +118,8 @@ public sealed partial class IfcModel
     private static bool IsOtherMeasure(ReadOnlySpan<char> literal, string type) => type switch
     {
         "IFCINTEGERCOUNTRATEMEASURE" => IsPropertyInteger(literal),
-        "IFCHEATINGVALUEMEASURE" => IsPropertyReal(literal, out bool zero) && !zero && literal[0] != '-',
-        _ => IsPropertyReal(literal, out _),
+        "IFCHEATINGVALUEMEASURE" => TryReadPropertyReal(literal, out double value) && value > 0,
+        _ => TryReadPropertyReal(literal, out _),
     };
 
     // The project's default unit for a retained measure. Found is false when the unit
@@ -160,8 +160,11 @@ public sealed partial class IfcModel
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
     private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
     {
-        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind
-            || (kind != unitType && kind != ".USERDEFINED.")) return null;
+        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
+        // IFC4 measures sound power in watts and sound pressure in pascals, which IfcSIUnit lists as power and pressure.
+        // The dimension check below refuses them in IFC2X3, where both measures have no dimensions.
+        if (kind != unitType && kind != ".USERDEFINED."
+            && (unitType, kind) is not ((".SOUNDPOWERUNIT.", ".POWERUNIT.") or (".SOUNDPRESSUREUNIT.", ".PRESSUREUNIT."))) return null;
         var copy = new PropertyUnitCopy(step, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
         // The unit's own dimensions decide, not its label: a derived unit labelled with the measure's kind but built of
@@ -326,7 +329,7 @@ public sealed partial class IfcModel
 
         private static ImportedUnitToken? Integer(string token) => IsPropertyInteger(token) ? new(token) : null;
 
-        private static ImportedUnitToken? Real(string token) => IsPropertyReal(token, out _) ? new(token) : null;
+        private static ImportedUnitToken? Real(string token) => TryReadPropertyReal(token, out _) ? new(token) : null;
 
         // IfcMeasureWithUnit.ValueComponent: a measure, or a REAL or INTEGER, that the conversion factor is given in
         private ImportedUnitToken? Value(string raw)
@@ -348,7 +351,8 @@ public sealed partial class IfcModel
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
             };
-            return valid ? new($"{type}({literal})") : null;
+            // A factor that a double rounds to zero or infinity would give another unit
+            return valid && (IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _)) ? new($"{type}({literal})") : null;
         }
     }
 

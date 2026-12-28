@@ -211,6 +211,36 @@ public class PropertyMeasureUnitTests
         AssertKeeps(model, "IFCTEXT('0.24')", null);
     }
 
+    // IFC4 measures sound power in watts and sound pressure in pascals. IfcSIUnit gives those the kinds of power and
+    // pressure. A sound level has no dimensions, and neither do both measures in IFC2X3.
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPOWERMEASURE", "IFCSIUNIT(*,.POWERUNIT.,$,.WATT.)", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPRESSUREMEASURE", "IFCSIUNIT(*,.PRESSUREUNIT.,.MICRO.,.PASCAL.)", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPOWERMEASURE", "IFCSIUNIT(*,.PRESSUREUNIT.,$,.PASCAL.)", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPOWERLEVELMEASURE", "IFCSIUNIT(*,.POWERUNIT.,$,.WATT.)", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCSOUNDPRESSURELEVELMEASURE", "IFCSIUNIT(*,.PRESSUREUNIT.,$,.PASCAL.)", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERMEASURE", "IFCSIUNIT(*,.POWERUNIT.,$,.WATT.)", false)]
+    public void Save_KeepsTheSiUnitOfAnAcousticMeasure(IfcSchema schema, string measure, string unit, bool kept)
+    {
+        string records = $"#9030={unit};\n";
+        AssertKeeps(Opened(schema, $"{measure}(0.5)", "#9030", records: records), kept ? $"{measure}(0.5)" : "IFCTEXT('0.5')", kept ? unit : null);
+        // As a project unit it is the default of power or pressure, not of the acoustic measure
+        AssertKeeps(Opened(schema, "IFCSOUNDPOWERMEASURE(0.5)", projectUnits: "#9030", records: records), "IFCSOUNDPOWERMEASURE(0.5)", null);
+    }
+
+    // A reader that keeps numbers as doubles gets zero or infinity from these, so the value is not the same measure
+    [Theory]
+    [InlineData("IFCHEATINGVALUEMEASURE", "1.E-400", false)]
+    [InlineData("IFCHEATINGVALUEMEASURE", "1.E-300", true)]
+    [InlineData("IFCPOWERMEASURE", "1.E+400", false)]
+    [InlineData("IFCPOWERMEASURE", "-1.E-400", false)]
+    [InlineData("IFCPOWERMEASURE", "0.E-400", true)]
+    public void Save_KeepsOnlyMeasuresThatADoubleHolds(string measure, string value, bool kept)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+            AssertKeeps(Opened(schema, $"{measure}({value})"), kept ? $"{measure}({value})" : $"IFCTEXT('{value}')", null);
+    }
+
     // IfcMeasureWithUnit.UnitComponent gives the factor's unit, so its ValueComponent may be a context-dependent number
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
@@ -245,6 +275,8 @@ public class PropertyMeasureUnitTests
     [InlineData("IFCPOSITIVEINTEGER(2)", true)]
     [InlineData("IFCNORMALISEDRATIOMEASURE(0.45359237)", true)]
     [InlineData("IFCNORMALISEDRATIOMEASURE(1.00000000000000001)", false)]
+    [InlineData("IFCRATIOMEASURE(1.E-400)", false)]
+    [InlineData("IFCMASSMEASURE(1.E+400)", false)]
     public void Save_ChecksConstrainedConversionFactors(string factor, bool valid)
     {
         const string nominal = "IFCMASSMEASURE(3.)";

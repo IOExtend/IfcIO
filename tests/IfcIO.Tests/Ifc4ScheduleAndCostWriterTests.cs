@@ -878,6 +878,40 @@ public class Ifc4ScheduleAndCostWriterTests
         Assert.Equal("$", step.Find(basis.GetRef(1))!.Arguments[2]);
     }
 
+    [Theory]
+    [InlineData(".ESTIMATE.")]
+    [InlineData(".SCHEDULEOFRATES.")]
+    public void SaveOpenSave_KeepsAStandardRateBeforeTheTakeoffIsKnown(string scheduleType)
+    {
+        var model = Open(File("""
+            #2=IFCUNITASSIGNMENT((#3,#4));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Kerb',$,$,$,$,(#23),$);
+            #23=IFCCOSTVALUE('UnitRate','Supply only',IFCMONETARYMEASURE(100.),#24,$,$,'UnitRate',$,$,$);
+            #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            """).Replace(".ESTIMATE.", scheduleType, StringComparison.Ordinal));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal((50.0, "m", (double?)null, 0.0), (item.UnitRate!.Value, item.UnitBasis, item.Quantity, item.TotalCost));
+            Assert.Empty(model.CostImportWarnings);
+
+            string text = model.ToStepString();
+            var step = Step(text);
+            var saved = Assert.Single(step.OfType("IFCCOSTITEM"));
+            Assert.Empty(saved.GetRefList(8));
+            var price = step.Find(Assert.Single(saved.GetRefList(7)))!;
+            Assert.Equal(("UnitRate", "Supply only", "IFCMONETARYMEASURE(100.)", "UnitRate"),
+                (price.GetString(0), price.GetString(1), price.GetRaw(2), price.GetString(6)));
+            var basis = step.Find(price.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(2.)", basis.GetRaw(0));
+            Assert.Equal("*,.LENGTHUNIT.,$,.METRE.", step.Find(basis.GetRef(1))!.RawArgs);
+            Assert.DoesNotContain(step.OfType("IFCPROPERTYSET"), set => set.GetString(2) == "IfcIO_CostItem");
+            model = Open(text);
+        }
+    }
+
     [Fact]
     public void Open_ReportsALinePricedByAnotherCostItem()
     {
@@ -969,7 +1003,7 @@ public class Ifc4ScheduleAndCostWriterTests
         string text = model.ToStepString();
         var step = Step(text);
         var rate = Assert.Single(step.OfType("IFCCOSTVALUE"));
-        Assert.Equal("IFCLENGTHMEASURE(1.)", step.Find(rate.GetRef(3))!.GetRaw(0));
+        Assert.Equal("IFCLENGTHMEASURE(2.)", step.Find(rate.GetRef(3))!.GetRaw(0));
         Assert.All(Open(text).CostSchedules, schedule =>
             Assert.Equal((62.5, "m"), (Assert.Single(schedule.RootCostItems).UnitRate!.Value, schedule.RootCostItems[0].UnitBasis)));
     }
@@ -1380,16 +1414,17 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData("$", 0.0)]
-    [InlineData("(#23)", 100.0)]
-    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected)
+    [InlineData("$", 0.0, "")]
+    [InlineData("(#23)", 100.0, "")]
+    [InlineData("(#23)", 100.0, @"\N\")]
+    public void SaveOpenSave_PreservesTinyQuantitiesInConversionUnits(string values, double expected, string separator)
     {
         var model = Open(File($"""
             #2=IFCUNITASSIGNMENT((#3));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
             #4=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
             #5=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-308),#3);
-            #6=IFCCONVERSIONBASEDUNIT(#4,.LENGTHUNIT.,'Tiny unit',#5);
+            #6=IFCCONVERSIONBASEDUNIT(#4{separator},.LENGTHUNIT.,'Tiny unit',#5);
             #21=IFCCOSTITEM('0000000000000000000021',$,'Length',$,$,$,$,{values},(#25));
             #23=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#24,$,$,$,$,$,$);
             #24=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-20),#6);
@@ -1405,6 +1440,7 @@ public class Ifc4ScheduleAndCostWriterTests
             Assert.Equal("1.E-20", quantity.GetRaw(3));
             var unit = step.Find(quantity.GetRef(2))!;
             Assert.Equal(("IFCCONVERSIONBASEDUNIT", "Tiny unit"), (unit.Type, unit.GetString(2)));
+            Assert.Equal("1,0,0,0,0,0,0", step.Find(unit.GetRef(0))!.RawArgs);
             var factor = step.Find(unit.GetRef(3))!;
             Assert.Equal("IFCLENGTHMEASURE(1.E-308)", factor.GetRaw(0));
             Assert.Equal(".METRE.", step.Find(factor.GetRef(1))?.GetRaw(3));
@@ -1413,21 +1449,110 @@ public class Ifc4ScheduleAndCostWriterTests
     }
 
     [Fact]
-    public void Save_RefusesAnUnrepresentableLocalPriceOnATinyRollupQuantity()
+    public void SaveOpenSave_KeepsALocalPriceOnATinyRollupQuantity()
     {
         var model = Open(File("""
             #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
             #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23,#24),(#27));
             #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
-            #24=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#26,$,$,$,$,$,$);
+            #24=IFCCOSTVALUE('Price',$,IFCMONETARYMEASURE(100.),#26,$,$,'Material',$,$,$);
             #25=IFCCOSTITEM('0000000000000000000025',$,'Child',$,$,$,$,$,$);
             #26=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E-323),#3);
             #27=IFCQUANTITYLENGTH('Length',$,#3,1.E-323,$);
             #28=IFCRELNESTS('0000000000000000000028',$,$,$,#21,(#25));
             """));
-        Assert.Equal(100, Assert.Single(model.CostSchedules).GetTotalCost());
-        Assert.Contains("per original summary quantity", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message,
-            StringComparison.Ordinal);
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Assert.Equal(100, Assert.Single(model.CostSchedules).GetTotalCost());
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var value = Assert.Single(step.OfType("IFCCOSTVALUE"), v => v.GetString(6) == "Material");
+            Assert.Equal("IFCMONETARYMEASURE(100.)", value.GetRaw(2));
+            var basis = step.Find(value.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(1.E-323)", basis.GetRaw(0));
+            Assert.Equal(".MILLI.", step.Find(basis.GetRef(1))!.GetRaw(2));
+            model = Open(text);
+        }
+    }
+
+    [Theory]
+    [InlineData("'Material'", "$", "4.", false)]
+    [InlineData("$", "$", "4.", false)]
+    [InlineData("'Material'", ".MILLI.", "4000.", false)]
+    [InlineData("'Material'", "$", "4.", true)]
+    public void SaveOpenSave_KeepsALocalQuoteSeparateFromTheSummaryRollup(string category, string prefix, string quantity, bool edit)
+    {
+        var model = Open(File($"""
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,{prefix},.METRE.);
+            #4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT('USD');
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Summary',$,$,$,$,(#23,#24),(#27));
+            #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+            #24=IFCCOSTVALUE('Quote',$,IFCMONETARYMEASURE(100.),#26,$,$,{category},$,$,$);
+            #25=IFCCOSTITEM('0000000000000000000025',$,'Child',$,$,$,$,(#29),$);
+            #26=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#4);
+            #27=IFCQUANTITYLENGTH('Length',$,#3,{quantity},$);
+            #28=IFCRELNESTS('0000000000000000000028',$,$,$,#21,(#25));
+            #29=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(50.),$,$,$,'Labour',$,$,$);
+            """));
+        double subtotal = prefix == "$" ? 200 : 200_000;
+        if (edit)
+        {
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            item.Quantity = 8;
+            Assert.Single(item.CostValues).Amount = 600;
+            subtotal = 400;
+        }
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            var schedule = Assert.Single(model.CostSchedules);
+            Assert.Equal((subtotal + (edit ? 600 : 200), "USD"), (schedule.GetTotalCost(out var currency), currency));
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var summary = Assert.Single(step.OfType("IFCCOSTITEM"), c => c.GetString(2) == "Summary");
+            Assert.Equal(edit ? 8 : prefix == "$" ? 4 : 4000, step.Find(Assert.Single(summary.GetRefList(8)))!.GetReal(3));
+            var values = summary.GetRefList(7).Select(id => step.Find(id)!).ToList();
+            Assert.Single(values, v => v.GetString(6) == "*");
+            var quote = Assert.Single(values, v => v.GetString(0) == "Quote");
+            Assert.Equal(category == "$" ? null : "Material", quote.GetString(6));
+            Assert.Equal(edit ? "IFCMONETARYMEASURE(150.)" : "IFCMONETARYMEASURE(100.)", quote.GetRaw(2));
+            var basis = step.Find(quote.GetRef(3))!;
+            Assert.Equal("IFCLENGTHMEASURE(2.)", basis.GetRaw(0));
+            Assert.Equal("*,.LENGTHUNIT.,$,.METRE.", step.Find(basis.GetRef(1))!.RawArgs);
+            model = Open(text);
+        }
+    }
+
+    [Fact]
+    public void SaveOpenSave_KeepsALocalQuoteInANamedCountUnitOnAParentWithoutARollup()
+    {
+        var model = Open(File("""
+            #3=IFCCONTEXTDEPENDENTUNIT(#4,.USERDEFINED.,'Carton');
+            #4=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#24),(#27));
+            #24=IFCCOSTVALUE('Quote',$,IFCMONETARYMEASURE(120.),#26,$,$,'Material',$,$,$);
+            #25=IFCCOSTITEM('0000000000000000000025',$,'Child',$,$,$,$,$,$);
+            #26=IFCMEASUREWITHUNIT(IFCCOUNTMEASURE(12),#3);
+            #27=IFCQUANTITYCOUNT('Takeoff',$,#3,24,$);
+            #28=IFCRELNESTS('0000000000000000000028',$,$,$,#21,(#25));
+            """));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Assert.Equal(240, Assert.Single(model.CostSchedules).GetTotalCost());
+            Assert.Empty(model.CostImportWarnings);
+            string text = model.ToStepString();
+            var step = Step(text);
+            var parent = Assert.Single(step.OfType("IFCCOSTITEM"), c => c.GetString(2) == "Parent");
+            var quote = step.Find(Assert.Single(parent.GetRefList(7)))!;
+            var basis = step.Find(quote.GetRef(3))!;
+            Assert.Equal("IFCCOUNTMEASURE(12)", basis.GetRaw(0));
+            Assert.Equal("Carton", step.Find(basis.GetRef(1))!.GetString(2));
+            Assert.Equal(24, step.Find(Assert.Single(parent.GetRefList(8)))!.GetReal(3));
+            model = Open(text);
+        }
     }
 
     [Theory]

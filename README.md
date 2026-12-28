@@ -138,7 +138,8 @@ See the [public API](docs/public-api.md) for the supported surface and [getting 
 New IFC4 cost items with children are written as wildcard roll-ups; their local amounts are informational.
 Imported cost items preserve their individual roll-up categories, direct quantity multipliers, and billed
 local amounts. Roll-ups use the nested subtotal and warn if a cached amount disagrees. Rates use the explicit
-quantity unit, or the project unit when no override is given. Count-based
+quantity unit, or the project unit when no override is given. Local quotes on summaries retain their price and unit
+basis, and an imported rate can remain a standard cost value before a takeoff quantity is known. Count-based
 catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
 Quantities in context-dependent units with the same name, unit type and dimensions retain that unit and their
@@ -215,6 +216,7 @@ an incomplete `Body`, and the skipped-item diagnostics still list what the `Body
 | `IfcAdvancedBrep`, `IfcAdvancedBrepWithVoids` (IFC4 and later) | Faces on planes, cylinders and cones follow the surface, with circular and elliptical edges at most 15° per segment. Faces on other surfaces become the polygon of their bounds and are listed in `IfcModel.GeometryImportWarnings`. | [`advanced-brep.ifc`](tests/IfcIO.Tests/Fixtures/Representations/advanced-brep.ifc) |
 | `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
 | `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
+| `IfcRevolvedAreaSolidTapered` (IFC4 and later) | Equally oriented rectangular area profiles wholly on one side of a coplanar axis; 24 angular intervals in a partial turn, refined up to 6144 to avoid crossing side faces and keep volume within 1%. Saved as mesh geometry. | |
 | `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
 | `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
 

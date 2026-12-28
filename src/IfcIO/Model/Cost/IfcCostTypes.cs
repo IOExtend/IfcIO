@@ -44,6 +44,8 @@ public sealed class IfcCostValue
     // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
     internal double? Ifc4BasisQuantity { get; set; }
     internal bool Ifc4ContextCountBasis { get; set; }
+    internal bool Ifc4ListedQuoteRequired { get; set; }
+    internal IfcModel.ListedCostQuote? Ifc4ListedQuote { get; set; }
 
     // Set for a value read in a schedule of rates with a unit basis and no quantity to price: a rate, not a charge
     internal bool IsCatalogueRate { get; set; }
@@ -102,6 +104,9 @@ public sealed class IfcCostItem
     // sets afterwards is billed like one of a new item
     internal bool Ifc4RateInformational { get; set; }
 
+    // Native price behind the per-unit projection, when the item had no takeoff.
+    internal (double Amount, double BasisQuantity, double Rate, string Label, string? Description)? Ifc4StandaloneQuote { get; set; }
+
     // Whether the unit rate times the quantity is billed when the item has no cost values: always for an item built in
     // the model, and for one read from IFC4 when the rate was billed there or set since
     internal bool UnitRateBilled => !Ifc4BillsOwnValues || Ifc4RateBilled || !Ifc4RateInformational;
@@ -136,7 +141,7 @@ public sealed class IfcCostItem
     internal (double? Quantity, string? UnitBasis)? Ifc2x3PricedQuantity { get; set; }
     // A context-unit rate keeps its original denominator and amount when exposed per unit as UnitRate.
     internal (string Unit, double Denominator, double Amount, double NormalizedRate, string? PhysicalMeasure)? Ifc2x3ContextRate { get; set; }
-    // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.
+    // The imported direct quantity extends roll-ups and unbased local values in its original numeric unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }
 
     internal double? DirectRollupQuantity => Ifc4DirectRollupQuantity is { } source && Quantity is double quantity

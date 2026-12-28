@@ -136,6 +136,63 @@ public class SpatialContextTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Open_IgnoresPrintSeparatorsAroundSpatialAttributes(IfcSchema schema)
+    {
+        string plain = Described(schema).ToStepString();
+        string decorated = plain.Replace($"'{SiteGuid}'", $"\\N\\ '{SiteGuid}'", StringComparison.Ordinal)
+            .Replace("'Main Site'", "'Main Site' \\F\\", StringComparison.Ordinal)
+            .Replace("(44,48,20,0)", "\\N\\ (44,48 \\F\\,20,0)", StringComparison.Ordinal)
+            .Replace("117000.", "117000. \\F\\", StringComparison.Ordinal)
+            .Replace("'Block A'", "\\F\\ 'Block A'", StringComparison.Ordinal)
+            .Replace("'Proj'", "'Proj' \\N\\", StringComparison.Ordinal);
+        AssertWritten(Open(plain).ToStepString(), schema);
+        AssertWritten(Open(decorated).ToStepString(), schema);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, -360, 0, 0, true)]
+    [InlineData(IfcSchema.Ifc2x3, 360, 0, 0, false)]
+    [InlineData(IfcSchema.Ifc2x3, -361, 0, 0, false)]
+    [InlineData(IfcSchema.Ifc2x3, -20, -60, -60, true)]
+    [InlineData(IfcSchema.Ifc2x3, -20, -61, 0, false)]
+    [InlineData(IfcSchema.Ifc2x3, 20, 60, 0, false)]
+    [InlineData(IfcSchema.Ifc2x3, 20, 0, 60, false)]
+    [InlineData(IfcSchema.Ifc4, 361, 0, 0, true)]
+    [InlineData(IfcSchema.Ifc4, -361, 0, 0, true)]
+    [InlineData(IfcSchema.Ifc4, -20, -60, 0, false)]
+    [InlineData(IfcSchema.Ifc4, 20, 60, 0, false)]
+    [InlineData(IfcSchema.Ifc4, -20, 0, -60, false)]
+    [InlineData(IfcSchema.Ifc4, 20, 0, 60, false)]
+    [InlineData(IfcSchema.Ifc4, -20, -59, -59, true)]
+    public void SpatialAngles_FollowTheSchemaOnReadAndWrite(IfcSchema schema, int degrees, int minutes, int seconds, bool valid)
+    {
+        string angle = FormattableString.Invariant($"({degrees},{minutes},{seconds})");
+        var model = Described(schema);
+        string raw = model.ToStepString().Replace("(44,48,20,0)", angle, StringComparison.Ordinal);
+        Assert.Equal(valid ? new[] { degrees, minutes, seconds } : null, Open(raw).SiteRefLatitude?.ToArray());
+
+        model.SiteRefLatitude = [degrees, minutes, seconds];
+        Assert.Equal(valid ? angle : "$", Assert.Single(Read(model.ToStepString()).OfType("IFCSITE")).Arguments[9]);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_PreservesRoundTripPrecisionOfSpatialElevations(IfcSchema schema)
+    {
+        string raw = Described(schema, metres: true).ToStepString()
+            .Replace("117000.", "117.123456789", StringComparison.Ordinal)
+            .Replace("117500.", "0.0000004", StringComparison.Ordinal)
+            .Replace("116800.", "-0.0000004", StringComparison.Ordinal);
+        var reopened = Open(Open(raw).ToStepString());
+        Assert.Equal(117.123456789, reopened.SiteRefElevation);
+        Assert.Equal(0.0000004, reopened.BuildingElevationOfRefHeight);
+        Assert.Equal(-0.0000004, reopened.BuildingElevationOfTerrain);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Save_KeepsGeographicReferenceAtTheSiteOrigin(IfcSchema schema)
     {
         string step = Described(schema, metres: true).ToStepString();

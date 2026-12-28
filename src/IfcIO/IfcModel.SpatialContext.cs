@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
@@ -31,8 +32,8 @@ public sealed partial class IfcModel
     public string? SiteLongName { get; set; }
 
     /// <summary>
-    /// IfcSite.RefLatitude as degrees, minutes, seconds and optionally millionths of a second, all with the same sign.
-    /// A value that IfcCompoundPlaneAngleMeasure does not allow is not written.
+    /// IfcSite.RefLatitude as degrees, minutes, seconds and optionally millionths of a second.
+    /// A value outside the target schema's IfcCompoundPlaneAngleMeasure rules is not written.
     /// </summary>
     public IReadOnlyList<int>? SiteRefLatitude { get; set; }
 
@@ -67,34 +68,46 @@ public sealed partial class IfcModel
     // storey elevations are.
     private static void ReadSpatialContext(IfcModel model, StepFile step, StepEntity? project, double geometryScale)
     {
+        static string? Text(StepEntity entity, int slot)
+        {
+            var token = entity.GetToken(slot);
+            return token.IsEmpty ? null : StepEntity.DecodeString(token, entity.Revision);
+        }
+
+        double? Elevation(StepEntity entity, int slot) =>
+            TryFiniteReal(entity.GetToken(slot), out double value) && double.IsFinite(value * geometryScale)
+                ? value * geometryScale : null;
+
         if (project is not null)
         {
-            model.ProjectGlobalId = project.GetString(0);
-            model.ProjectDescription = project.GetString(3);
-            model.ProjectLongName = project.GetString(5);
-            model.ProjectPhase = project.GetString(6);
+            model.ProjectGlobalId = Text(project, 0);
+            model.ProjectName = Text(project, 2) ?? model.ProjectName;
+            model.ProjectDescription = Text(project, 3);
+            model.ProjectLongName = Text(project, 5);
+            model.ProjectPhase = Text(project, 6);
         }
 
         if (step.IndexedOfType("IFCSITE").FirstOrDefault() is { } site)
         {
             model.SiteOrigin = ReadSiteOrigin(step, site, geometryScale);
-            model.SiteGlobalId = site.GetString(0);
-            model.SiteName = site.GetString(2) ?? model.SiteName;
-            model.SiteDescription = site.GetString(3);
-            model.SiteLongName = site.GetString(7);
-            model.SiteRefLatitude = ReadCompoundPlaneAngle(site.GetRaw(9));
-            model.SiteRefLongitude = ReadCompoundPlaneAngle(site.GetRaw(10));
-            model.SiteRefElevation = site.GetReal(11) * geometryScale;
-            model.SiteLandTitleNumber = site.GetString(12);
+            model.SiteGlobalId = Text(site, 0);
+            model.SiteName = Text(site, 2) ?? model.SiteName;
+            model.SiteDescription = Text(site, 3);
+            model.SiteLongName = Text(site, 7);
+            model.SiteRefLatitude = ReadCompoundPlaneAngle(site.GetToken(9), model.Schema);
+            model.SiteRefLongitude = ReadCompoundPlaneAngle(site.GetToken(10), model.Schema);
+            model.SiteRefElevation = Elevation(site, 11);
+            model.SiteLandTitleNumber = Text(site, 12);
         }
 
         if (step.IndexedOfType("IFCBUILDING").FirstOrDefault() is { } building)
         {
-            model.BuildingGlobalId = building.GetString(0);
-            model.BuildingDescription = building.GetString(3);
-            model.BuildingLongName = building.GetString(7);
-            model.BuildingElevationOfRefHeight = building.GetReal(9) * geometryScale;
-            model.BuildingElevationOfTerrain = building.GetReal(10) * geometryScale;
+            model.BuildingGlobalId = Text(building, 0);
+            model.BuildingName = Text(building, 2) ?? model.BuildingName;
+            model.BuildingDescription = Text(building, 3);
+            model.BuildingLongName = Text(building, 7);
+            model.BuildingElevationOfRefHeight = Elevation(building, 9);
+            model.BuildingElevationOfTerrain = Elevation(building, 10);
         }
     }
 
@@ -134,35 +147,41 @@ public sealed partial class IfcModel
     private static bool TryFiniteReal(ReadOnlySpan<char> token, out double value) =>
         double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
 
-    private static System.Collections.ObjectModel.ReadOnlyCollection<int>? ReadCompoundPlaneAngle(string? raw)
+    private static System.Collections.ObjectModel.ReadOnlyCollection<int>? ReadCompoundPlaneAngle(ReadOnlySpan<char> raw, IfcSchema schema)
     {
         if (raw is not { Length: >= 2 } || raw[0] != '(' || raw[^1] != ')') return null;
-        var parts = StepEntity.ParseArguments(raw[1..^1]);
+        var parts = StepEntity.ParseArguments(raw[1..^1].ToString());
         var values = new List<int>(parts.Count);
         foreach (string part in parts)
         {
-            if (!int.TryParse(StepWriter.TrimSeparators(part), System.Globalization.NumberStyles.AllowLeadingSign,
-                    System.Globalization.CultureInfo.InvariantCulture, out int value)) return null;
+            if (!int.TryParse(StepWriter.TrimSeparators(part), NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out int value)) return null;
             values.Add(value);
         }
-        return IsCompoundPlaneAngle(values) ? values.AsReadOnly() : null;
+        return IsCompoundPlaneAngle(values, schema) ? values.AsReadOnly() : null;
     }
 
-    // IfcCompoundPlaneAngleMeasure in IFC2X3 and IFC4: three or four components with one sign, minutes and seconds
-    // below 60, millionths of a second below a million, and degrees within ±360 (IFC2X3 WR1)
-    private static bool IsCompoundPlaneAngle(IReadOnlyList<int>? value) =>
-        value is { Count: 3 or 4 }
-        && Math.Abs((long)value[0]) <= 360 && Math.Abs((long)value[1]) < 60 && Math.Abs((long)value[2]) < 60
-        && (value.Count == 3 || Math.Abs((long)value[3]) < 1_000_000)
-        && (value.All(component => component >= 0) || value.All(component => component <= 0));
+    // IFC2X3 TC1 WR1–WR4 constrain only the first three components. IFC4 removes the degree
+    // bound, excludes both minute and second endpoints, and includes the fourth in its rules.
+    private static bool IsCompoundPlaneAngle(IReadOnlyList<int>? value, IfcSchema schema)
+    {
+        if (value is not { Count: 3 or 4 }) return false;
+        bool legacy = schema == IfcSchema.Ifc2x3;
+        int minimum = legacy ? -60 : -59;
+        if ((legacy && value[0] is < -360 or >= 360) ||
+            value[1] < minimum || value[1] >= 60 || value[2] < minimum || value[2] >= 60) return false;
+        if (!legacy && value.Count == 4 && value[3] is <= -1_000_000 or >= 1_000_000) return false;
+        var signed = legacy ? value.Take(3) : value;
+        return signed.All(component => component >= 0) || signed.All(component => component <= 0);
+    }
 
-    private static string WriteCompoundPlaneAngle(IReadOnlyList<int>? value) =>
-        IsCompoundPlaneAngle(value)
-            ? StepWriter.List(value!.Select(component => component.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+    private static string WriteCompoundPlaneAngle(IReadOnlyList<int>? value, IfcSchema schema) =>
+        IsCompoundPlaneAngle(value, schema)
+            ? StepWriter.List(value!.Select(component => component.ToString(CultureInfo.InvariantCulture)))
             : "$";
 
     private static string WriteOptionalLength(double? value) =>
-        value is double length && double.IsFinite(length) ? StepWriter.Real(length) : "$";
+        value is double length && double.IsFinite(length) ? StepWriter.RealRoundTrip(length) : "$";
 
     // The GlobalIds of the project, site and building, each kept when it is a valid IFC GUID unlike the ones before it
     private (string Project, string Site, string Building) SpatialContextGuids()

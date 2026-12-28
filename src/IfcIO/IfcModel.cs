@@ -879,8 +879,8 @@ public sealed partial class IfcModel
         bool keepSiteReference = SiteOrigin.HasValue;
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
             saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement cannot be preserved.");
-        string siteLatitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLatitude) : "$";
-        string siteLongitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLongitude) : "$";
+        string siteLatitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLatitude, Schema) : "$";
+        string siteLongitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLongitude, Schema) : "$";
         string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";
         int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
         int siteId = w.Add("IFCSITE",
@@ -2502,17 +2502,8 @@ public sealed partial class IfcModel
         };
         model.Storeys.Clear(); // Clear default storey
 
-        // 1. Parse Project, Building
+        // 1. Locate the project for its unit assignment and spatial metadata.
         var projectEntity = step.IndexedOfType("IFCPROJECT").FirstOrDefault();
-        if (projectEntity is not null)
-        {
-            model.ProjectName = projectEntity.GetString(2) ?? model.ProjectName;
-        }
-        var buildingEntity = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
-        if (buildingEntity is not null)
-        {
-            model.BuildingName = buildingEntity.GetString(2) ?? model.BuildingName;
-        }
 
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.

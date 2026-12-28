@@ -858,18 +858,19 @@ public sealed partial class IfcModel
         int axisXId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(1), StepWriter.Real(0), StepWriter.Real(0)));
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
+        var (contextPlacementId, siteAxisPlacementId) = WriteMapFrame(w, worldPlacement3dId);
 
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
-            $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},$");
+            $"$,'Model',3,1.E-05,{StepWriter.Ref(contextPlacementId)},$");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
             $"'Body','Model',*,*,*,*,{StepWriter.Ref(mainContextId)},$,.MODEL_VIEW.,$");
-        WriteMapConversion(w, mainContextId);
+        WriteMapConversion(w, mainContextId, saveWarnings);
 
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(worldPlacement3dId)}");
+        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(siteAxisPlacementId)}");
         int siteId = w.Add("IFCSITE",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
 
@@ -2791,7 +2792,18 @@ public sealed partial class IfcModel
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
-        model.MapConversion = ReadMapConversion(step, geometryScale);
+        var projectContext = FindModelContext(projectEntity?.GetTokenRefList(7)
+            .Select(id => step.Find(id)).OfType<StepEntity>() ?? []);
+        // Keep reading geometry in files with an absent project context list, but never attach an unbound operation.
+        var geometryContext = projectContext ?? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        var worldFrame = geometryContext is null ? IfcTransform.Identity
+            : ParseAxis2Placement(step, StepEntity.ParseRef(geometryContext.GetToken(4)));
+        if (schema == IfcSchema.Ifc4 && projectContext is not null)
+        {
+            model.MapConversion = ReadMapConversion(step, projectContext.Id, geometryScale);
+            if (model.MapConversion is not null)
+                model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
+        }
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -3020,7 +3032,7 @@ public sealed partial class IfcModel
         var geometry = new GeometryReadContext(
             step,
             geomToMaterialMap,
-            IfcTransform.Scale(geometryScale).Multiply(ParseWorldCoordinateSystem(step)),
+            IfcTransform.Scale(geometryScale).Multiply(worldFrame),
             radiansPerAngleUnit,
             schema,
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
@@ -5220,13 +5232,20 @@ public sealed partial class IfcModel
         return world;
     }
 
-    /// <summary>WorldCoordinateSystem of the 3D 'Model' context: absolute placements are relative to it.</summary>
-    private static IfcTransform ParseWorldCoordinateSystem(StepFile step)
+    /// <summary>3D geometry context whose WorldCoordinateSystem anchors absolute placements.</summary>
+    private static StepEntity? FindModelContext(IEnumerable<StepEntity> contexts)
     {
-        var contexts = step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
-        var model = contexts.FirstOrDefault(c => string.Equals(c.GetString(1), "Model", StringComparison.OrdinalIgnoreCase))
-            ?? contexts.FirstOrDefault(c => c.GetInt(2) == 3);
-        return model is null ? IfcTransform.Identity : ParseAxis2Placement(step, model.GetRef(4));
+        StepEntity? fallback = null;
+        foreach (var context in contexts)
+        {
+            if (context.Type != "IFCGEOMETRICREPRESENTATIONCONTEXT"
+                || !int.TryParse(context.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimension)
+                || dimension != 3) continue;
+            string? type = context.GetTokenString(1);
+            if (string.Equals(type, "Model", StringComparison.OrdinalIgnoreCase)) return context;
+            if (!string.Equals(type, "Plan", StringComparison.OrdinalIgnoreCase)) fallback ??= context;
+        }
+        return fallback;
     }
 
     /// <summary>IfcAxis2Placement3D / IfcAxis2Placement2D as a rigid transform (identity when absent).</summary>
@@ -5374,7 +5393,7 @@ public sealed partial class IfcModel
     /// <summary>Factor of a named unit relative to metres, square/cubic metres, kilograms, seconds or radians.</summary>
     private static double? ParseUnitFactor(StepFile step, StepEntity? unit, string unitType, int depth)
     {
-        if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
+        if (unit is null || depth > 8 || !unit.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase))
             return null;
 
         if (unit.Type.Equals("IFCSIUNIT", StringComparison.OrdinalIgnoreCase))
@@ -5391,13 +5410,13 @@ public sealed partial class IfcModel
         }
 
         if (unit.Type.Equals("IFCCONVERSIONBASEDUNIT", StringComparison.OrdinalIgnoreCase)
-            || unit.Type.Equals("IFCCONVERSIONBASEDUNITWITHOFFSET", StringComparison.OrdinalIgnoreCase) && unit.GetReal(4) == 0)
+            || unit.Type.Equals("IFCCONVERSIONBASEDUNITWITHOFFSET", StringComparison.OrdinalIgnoreCase) && ReadTokenReal(unit, 4) == 0)
         {
-            var measure = step.Find(unit.GetRef(3));
+            var measure = step.Find(StepEntity.ParseRef(unit.GetToken(3)));
             if (measure is null || !measure.Type.Equals("IFCMEASUREWITHUNIT", StringComparison.OrdinalIgnoreCase)) return null;
-            if (!double.TryParse(ExtractNominalValue(measure.GetRaw(0)), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+            if (!double.TryParse(ExtractNominalValue(measure.GetToken(0).ToString()), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
                 || !double.IsFinite(value) || value <= 0) return null;
-            return value * ParseUnitFactor(step, step.Find(measure.GetRef(1)), unitType, depth + 1);
+            return value * ParseUnitFactor(step, step.Find(StepEntity.ParseRef(measure.GetToken(1))), unitType, depth + 1);
         }
 
         return null;
@@ -5414,10 +5433,11 @@ public sealed partial class IfcModel
             ".TIMEUNIT." => ".SECOND.",
             _ => ".RADIAN.",
         };
-        if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-        return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
+        if (!unit.GetToken(3).Equals(baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
+        var prefix = unit.GetToken(2);
+        if (prefix.SequenceEqual("$") || prefix.SequenceEqual("*")) return (1.0, 0);
+        return prefix.Trim('.').ToString().ToUpperInvariant() switch
         {
-            null => (1.0, 0),
             "EXA" => (1e18, 18),
             "PETA" => (1e15, 15),
             "TERA" => (1e12, 12),

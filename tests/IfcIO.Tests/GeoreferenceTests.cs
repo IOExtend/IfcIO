@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -93,9 +94,15 @@ public class GeoreferenceTests
     [Fact]
     public void Save_DoesNotWriteAMapConversionToIfc2x3()
     {
-        string step = Georeferenced(IfcSchema.Ifc2x3).ToStepString();
+        var model = Open(Georeferenced().ToStepString());
+        model.Schema = IfcSchema.Ifc2x3;
+        string step = model.ToStepString();
         Assert.DoesNotContain("IFCMAPCONVERSION", step, StringComparison.Ordinal);
         Assert.DoesNotContain("IFCPROJECTEDCRS", step, StringComparison.Ordinal);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
+        var unmapped = IfcModel.Create("Unmapped", IfcSchema.Ifc2x3);
+        unmapped.ToStepString();
+        Assert.DoesNotContain(unmapped.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -154,6 +161,134 @@ public class GeoreferenceTests
         Assert.Equal(458000.125, Open(step).MapConversion!.Eastings);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void OpenAndSave_PreserveMapPositionWhenEitherUnitIsNormalized(bool centimetreProject, bool explicitScale)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var map = model.MapConversion!;
+        map.Eastings = centimetreProject ? 458000 : 45800000;
+        map.XAxisAbscissa = map.XAxisOrdinate = null;
+        map.Scale = explicitScale ? (centimetreProject ? 0.01 : 100) : null;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var assignment = file.Find(file.OfType("IFCPROJECT").Single().GetRef(8))!;
+        int unit = centimetreProject ? assignment.GetRefList(0).Select(id => file.Find(id)!)
+                .Single(u => u.GetRaw(1) == ".LENGTHUNIT.").Id
+            : file.OfType("IFCPROJECTEDCRS").Single().GetRef(6)!.Value;
+        step = step.Replace($"#{unit}=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);",
+            $"#{unit}=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);", StringComparison.Ordinal);
+        Assert.Contains(".CENTI.", step, StringComparison.Ordinal);
+        var imported = Open(step);
+        var point = Bounds(imported).Max;
+        Assert.True(point.X > 0);
+        double sourceEasting = (map.Eastings + point.X / (centimetreProject ? 0.01 : 1) * (map.Scale ?? 1))
+            * (centimetreProject ? 1 : 0.01);
+
+        string saved = imported.ToStepString();
+        var reopened = Open(saved);
+        Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
+        AssertPoint(point, Bounds(reopened).Max);
+        Assert.Equal(sourceEasting, MapPoint(saved, Bounds(reopened).Max).X, 8);
+        Assert.Equal(explicitScale ? 1.0 : 100.0, reopened.MapConversion!.Scale);
+    }
+
+    [Theory]
+    [InlineData("Identity")]
+    [InlineData("Translated")]
+    [InlineData("Rotated")]
+    [InlineData("Tilted")]
+    public void OpenAndSave_PreserveWorldAndMapPosition(string placement)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var context = file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single();
+        if (placement != "Identity")
+        {
+            var contextArgs = context.Arguments.ToArray();
+            contextArgs[4] = "#9001";
+            step = ReplaceEntity(step, context, contextArgs);
+            step = Append(step, placement switch
+            {
+                "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));",
+                "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,$);\n#9003=IFCDIRECTION((0.,1.,0.));",
+                _ => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,$);",
+            } + "\n#9002=IFCCARTESIANPOINT((100.,30.,5.));");
+        }
+
+        var source = Open(step);
+        var world = Centre(source);
+        var expectedMap = MapPoint(step, world);
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = source.ToStepString();
+            source = Open(saved);
+            AssertPoint(world, Centre(source));
+            AssertPoint(expectedMap, MapPoint(saved, Centre(source)));
+        }
+    }
+
+    [Theory]
+    [InlineData("CRS")]
+    [InlineData("Plan")]
+    [InlineData("UnreferencedModel")]
+    public void Open_DoesNotPromoteAnOperationFromAnotherFrame(string sourceKind)
+    {
+        string step = Georeferenced().ToStepString();
+        var file = Read(step);
+        var operation = file.OfType("IFCMAPCONVERSION").Single();
+        var args = operation.Arguments.ToArray();
+        args[0] = "#9001";
+        step = ReplaceEntity(step, operation, args);
+        int wcs = file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single().GetRef(4)!.Value;
+        if (sourceKind == "Plan")
+        {
+            var project = file.OfType("IFCPROJECT").Single();
+            var projectArgs = project.Arguments.ToArray();
+            projectArgs[7] = $"({string.Join(',', project.GetRefList(7).Select(StepWriter.Ref))},#9001)";
+            step = ReplaceEntity(step, project, projectArgs);
+        }
+        step = Append(step, sourceKind switch
+        {
+            "CRS" => "#9001=IFCPROJECTEDCRS('EPSG:32635',$,$,$,$,$,$);",
+            "Plan" => "#9001=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Plan',2,1.E-05,#9002,$);\n"
+                + "#9002=IFCAXIS2PLACEMENT2D(#9003,$);\n#9003=IFCCARTESIANPOINT((0.,0.));",
+            _ => $"#9001=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#{wcs},$);",
+        });
+        var reopened = Open(step);
+        Assert.Null(reopened.MapConversion);
+        Assert.Empty(Read(reopened.ToStepString()).OfType("IFCMAPCONVERSION"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(IfcLengthUnit.Foot)]
+    public void Open_IgnoresPrintSeparatorsAroundMapConversionTokens(IfcLengthUnit? unit)
+    {
+        var model = Georeferenced(mapUnit: unit);
+        model.MapConversion!.TargetCrs.Description = "Map's description";
+        model.MapConversion.Scale = null;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var entities = file.OfType("IFCMAPCONVERSION").Concat(file.OfType("IFCPROJECTEDCRS"));
+        if (unit.HasValue)
+        {
+            var namedUnit = file.Find(file.OfType("IFCPROJECTEDCRS").Single().GetRef(6))!;
+            var factor = file.Find(namedUnit.GetRef(3))!;
+            entities = entities.Concat([namedUnit, factor, file.Find(factor.GetRef(1))!]);
+        }
+        foreach (var entity in entities)
+            step = ReplaceEntity(step, entity, entity.Arguments.Select(arg => $@"\F\{arg}\N\").ToArray());
+        var imported = Open(step);
+        AssertSame(model.MapConversion, imported.MapConversion);
+        AssertSame(model.MapConversion, Open(imported.ToStepString()).MapConversion);
+    }
+
     [Fact]
     public void ExtractAndMerge_KeepTheMapConversionOfTheSourceOrFirstModel()
     {
@@ -161,5 +296,55 @@ public class GeoreferenceTests
         AssertSame(source.MapConversion!, Open(IfcPatch.Extract(source, _ => true).ToStepString()).MapConversion);
         AssertSame(source.MapConversion!, Open(IfcPatch.Merge([source, IfcModel.Create("Other")]).ToStepString()).MapConversion);
         Assert.Null(IfcPatch.Merge([IfcModel.Create("Other"), source]).MapConversion);
+    }
+
+    private static string Append(string step, string records) =>
+        step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
+
+    private static string ReplaceEntity(string step, StepEntity entity, string[] args) =>
+        step.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});",
+            $"#{entity.Id}={entity.Type}({string.Join(',', args)});", StringComparison.Ordinal);
+
+    private static IfcVector3 Centre(IfcModel model)
+    {
+        var bounds = Bounds(model);
+        return (bounds.Min + bounds.Max) * 0.5;
+    }
+
+    private static IfcBoundingBox Bounds(IfcModel model) =>
+        Assert.Single(model.AllElements).GetEffectiveMesh()!.BoundingBox;
+
+    private static void AssertPoint(IfcVector3 expected, IfcVector3 actual)
+    {
+        Assert.Equal(expected.X, actual.X, 8);
+        Assert.Equal(expected.Y, actual.Y, 8);
+        Assert.Equal(expected.Z, actual.Z, 8);
+    }
+
+    // Evaluate the written operation against the point in its declared context, not the imported MapConversion object.
+    private static IfcVector3 MapPoint(string step, IfcVector3 world)
+    {
+        var file = Read(step);
+        var op = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+        var context = file.Find(op.GetRef(0))!;
+        var wcs = file.Find(context.GetRef(4))!;
+        IfcVector3 Vector(int? id, IfcVector3 fallback)
+        {
+            if (file.Find(id) is not { } entity) return fallback;
+            var v = StepEntity.ParseArguments(entity.Arguments[0][1..^1]);
+            return new IfcVector3(double.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(v[2], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var xAxis = Vector(wcs.GetRef(2), IfcVector3.UnitX).Normalized();
+        var zAxis = Vector(wcs.GetRef(1), IfcVector3.UnitZ).Normalized();
+        var translated = world - Vector(wcs.GetRef(0), IfcVector3.Zero);
+        double scale = op.GetReal(7) ?? 1;
+        double x = scale * IfcVector3.Dot(translated, xAxis);
+        double y = scale * IfcVector3.Dot(translated, IfcVector3.Cross(zAxis, xAxis));
+        double z = scale * IfcVector3.Dot(translated, zAxis);
+        var direction = new IfcVector3(op.GetReal(5) ?? 1, op.GetReal(6) ?? 0, 0).Normalized();
+        return new IfcVector3(op.GetReal(2)!.Value + direction.X * x - direction.Y * y,
+            op.GetReal(3)!.Value + direction.Y * x + direction.X * y, op.GetReal(4)!.Value + z);
     }
 }

@@ -1,4 +1,6 @@
+using System.Globalization;
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Schema;
 
@@ -12,63 +14,101 @@ public sealed partial class IfcModel
     /// </summary>
     public IfcMapConversion? MapConversion { get; set; }
 
-    // The map conversion of the file's 3D model context, or else its first one. Map coordinates without a map unit are in
+    // The source frame in model length units (geometry has already been placed in this frame on import).
+    private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
+
+    // Only read the operation of the project's 3D geometry context. Map coordinates without a map unit are in
     // the project's length unit and are converted as geometry is; a map unit that IfcIO has no IfcLengthUnit for is
     // converted to metres. A conversion with an unreadable map unit or value is not read.
-    private static IfcMapConversion? ReadMapConversion(StepFile step, double geometryScale)
+    private static IfcMapConversion? ReadMapConversion(StepFile step, int contextId, double geometryScale)
     {
-        var conversions = step.IndexedOfType("IFCMAPCONVERSION").ToList();
-        if (conversions.Count == 0) return null;
-        var conversion = conversions.FirstOrDefault(c => step.Find(c.GetRef(0)) is
-                { Type: "IFCGEOMETRICREPRESENTATIONCONTEXT" } context
-            && string.Equals(context.GetString(1), "Model", StringComparison.OrdinalIgnoreCase)
-            && context.GetInt(2) == 3) ?? conversions[0];
+        var conversion = step.IndexedOfType("IFCMAPCONVERSION")
+            .FirstOrDefault(c => StepEntity.ParseRef(c.GetToken(0)) == contextId);
+        if (conversion is null) return null;
 
-        if (step.Find(conversion.GetRef(1)) is not { Type: "IFCPROJECTEDCRS" } crs || crs.GetString(0) is not { } name) return null;
-        if (conversion.GetReal(2) is not double eastings || conversion.GetReal(3) is not double northings
-            || conversion.GetReal(4) is not double height) return null;
+        if (step.Find(StepEntity.ParseRef(conversion.GetToken(1))) is not { Type: "IFCPROJECTEDCRS" } crs
+            || crs.GetTokenString(0) is not { } name) return null;
+        if (ReadTokenReal(conversion, 2) is not double eastings || ReadTokenReal(conversion, 3) is not double northings
+            || ReadTokenReal(conversion, 4) is not double height) return null;
 
-        double scale = geometryScale;
+        double mapNormalization = geometryScale;
         IfcLengthUnit? mapUnit = null;
-        if (!crs.IsNullParameter(6))
+        if (!crs.GetToken(6).SequenceEqual("$"))
         {
-            if (PositiveUnitFactor(step, step.Find(crs.GetRef(6)), ".LENGTHUNIT.") is not double metresPerMapUnit) return null;
-            mapUnit = ToLengthUnit(metresPerMapUnit) ?? IfcLengthUnit.Metre;
-            scale = ToLengthUnit(metresPerMapUnit) is null ? metresPerMapUnit : 1.0;
+            var sourceUnit = step.Find(StepEntity.ParseRef(crs.GetToken(6)));
+            if (PositiveUnitFactor(step, sourceUnit, ".LENGTHUNIT.") is not double metresPerMapUnit) return null;
+            var knownUnit = ToLengthUnit(metresPerMapUnit);
+            mapUnit = knownUnit ?? IfcLengthUnit.Metre;
+            mapNormalization = knownUnit is null ? metresPerMapUnit : 1.0;
         }
 
-        double? Optional(int index) => conversion.IsNullParameter(index) ? null : conversion.GetReal(index);
-        var result = new IfcMapConversion
+        double? x = ReadTokenReal(conversion, 5), y = ReadTokenReal(conversion, 6);
+        double? storedScale = ReadTokenReal(conversion, 7);
+        if ((x is null && !conversion.GetToken(5).SequenceEqual("$"))
+            || (y is null && !conversion.GetToken(6).SequenceEqual("$"))
+            || (storedScale is null && !conversion.GetToken(7).SequenceEqual("$"))) return null;
+        double scale = (storedScale ?? 1.0) * (mapNormalization / geometryScale);
+        if (!double.IsFinite(scale) || scale <= 0) return null;
+
+        return new IfcMapConversion
         {
             TargetCrs = new IfcProjectedCrs
             {
                 Name = name,
-                Description = crs.GetString(1),
-                GeodeticDatum = crs.GetString(2),
-                VerticalDatum = crs.GetString(3),
-                MapProjection = crs.GetString(4),
-                MapZone = crs.GetString(5),
+                Description = crs.GetTokenString(1),
+                GeodeticDatum = crs.GetTokenString(2),
+                VerticalDatum = crs.GetTokenString(3),
+                MapProjection = crs.GetTokenString(4),
+                MapZone = crs.GetTokenString(5),
                 MapUnit = mapUnit,
             },
-            Eastings = eastings * scale,
-            Northings = northings * scale,
-            OrthogonalHeight = height * scale,
-            XAxisAbscissa = Optional(5),
-            XAxisOrdinate = Optional(6),
-            Scale = Optional(7),
+            Eastings = eastings * mapNormalization,
+            Northings = northings * mapNormalization,
+            OrthogonalHeight = height * mapNormalization,
+            XAxisAbscissa = x,
+            XAxisOrdinate = y,
+            Scale = storedScale is null && scale == 1.0 ? null : scale,
         };
-        // An optional value given but unreadable leaves the conversion out rather than changing its meaning
-        if (!conversion.IsNullParameter(5) && result.XAxisAbscissa is null || !conversion.IsNullParameter(6) && result.XAxisOrdinate is null
-            || !conversion.IsNullParameter(7) && result.Scale is null) return null;
-        return result;
+    }
+
+    private static double? ReadTokenReal(StepEntity entity, int index) =>
+        double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+        && double.IsFinite(value) ? value : null;
+
+    // The writer keeps geometry in model coordinates. Cancel the retained WCS once at the root of the
+    // product placement hierarchy so the exported product coordinates are relative to that WCS.
+    private (int ContextPlacement, int SitePlacement) WriteMapFrame(StepWriter w, int identityPlacement)
+    {
+        var frame = _mapConversionWorldFrame;
+        if (Schema != IfcSchema.Ifc4 || MapConversion is null || frame.IsExactIdentity)
+            return (identityPlacement, identityPlacement);
+
+        int WritePlacement(IfcVector3 origin, IfcVector3 z, IfcVector3 x)
+        {
+            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(origin.X),
+                StepWriter.RealRoundTrip(origin.Y), StepWriter.RealRoundTrip(origin.Z)));
+            return w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(point)},"
+                + $"{StepWriter.Ref(WriteDirection(w, z, preservePrecision: true))},{StepWriter.Ref(WriteDirection(w, x, preservePrecision: true))}");
+        }
+
+        var inverseOrigin = new IfcVector3(-IfcVector3.Dot(frame.X, frame.Origin),
+            -IfcVector3.Dot(frame.Y, frame.Origin), -IfcVector3.Dot(frame.Z, frame.Origin));
+        var inverseZ = new IfcVector3(frame.X.Z, frame.Y.Z, frame.Z.Z);
+        var inverseX = new IfcVector3(frame.X.X, frame.Y.X, frame.Z.X);
+        return (WritePlacement(frame.Origin, frame.Z, frame.X), WritePlacement(inverseOrigin, inverseZ, inverseX));
     }
 
     // Writes the map conversion of the model context, in IFC4 only. A conversion with a value that is not finite, a zero
     // x axis or a scale that is not positive is not written.
-    private void WriteMapConversion(StepWriter w, int contextId)
+    private void WriteMapConversion(StepWriter w, int contextId, List<string> warnings)
     {
-        if (Schema != IfcSchema.Ifc4 || MapConversion is not { } conversion || conversion.TargetCrs is not { } crs
-            || string.IsNullOrEmpty(crs.Name)) return;
+        if (MapConversion is not { } conversion) return;
+        if (Schema == IfcSchema.Ifc2x3)
+        {
+            warnings.Add("IfcMapConversion was omitted: IFC2x3 does not support projected map placement.");
+            return;
+        }
+        if (Schema != IfcSchema.Ifc4 || conversion.TargetCrs is not { } crs || string.IsNullOrEmpty(crs.Name)) return;
         double?[] optional = [conversion.XAxisAbscissa, conversion.XAxisOrdinate, conversion.Scale];
         if (!double.IsFinite(conversion.Eastings) || !double.IsFinite(conversion.Northings) || !double.IsFinite(conversion.OrthogonalHeight)
             || optional.Any(value => value is double v && !double.IsFinite(v))) return;

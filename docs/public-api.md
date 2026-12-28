@@ -22,6 +22,10 @@ Representations and ports with unsupported placements are omitted and counted in
 IFC output and schema migration are not supported for these models, including after extraction.
 Unknown, missing or multiple schema identifiers fail model import.
 
+`MapConversion` is read only from the project's 3D geometry context. IFC4 export preserves that context's
+world frame. When import normalizes project or map units, it adjusts the map scale to keep the same
+projected positions. Saving as IFC2x3 omits the map conversion and reports it in `SaveWarnings`.
+
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.

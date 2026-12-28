@@ -437,6 +437,155 @@ public class PatchTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ResetCoordinates_MovesTheSavedSweepsOfAMergedModel(IfcSchema schema)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        var far = new IfcVector3(500_000_000, 0, 0);
+        second.AddExtrudedRectangle("Stock", 1000, 500, 2000, position: far, ifcType: "IfcBuildingElementProxy");
+        second.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(200, 400, new IfcVector3(1000, 0, 0)), Math.PI, position: far,
+            axis: new IfcAxis1Placement(far, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+
+        var merged = IfcPatch.Merge([first, second]);
+        Assert.True(merged.ResetCoordinates(out _));
+        var moved = merged.AllElements.ToDictionary(e => e.Name, e => e.GetEffectiveMesh()!);
+        var reopened = Reopen(merged);
+        Assert.NotNull(reopened.AllElements.Single(e => e.Name == "Stock").Solid);
+        Assert.NotNull(reopened.AllElements.Single(e => e.Name == "Ring").RevolvedSolid);
+        foreach (var element in reopened.AllElements)
+        {
+            AssertSameBounds(moved[element.Name], element.GetEffectiveMesh()!, element.Name);
+            Assert.InRange(element.GetEffectiveMesh()!.BoundingBox.Max.X, -2, 2);
+        }
+        Assert.False(reopened.ResetCoordinates(out _));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void OffsetCoordinates_MovesEverySavedBody(IfcSchema schema, bool reopenFirst)
+    {
+        var model = CreateBodies(schema);
+        if (reopenFirst) model = Reopen(model);
+        // The merged elements share their bodies with the model they come from.
+        var merged = IfcPatch.Merge([model, IfcModel.Create("Empty", schema)]);
+        var before = Bodies(model);
+        merged.OffsetCoordinates(new IfcVector3(1, 2, 3));
+        foreach (var (name, body) in Bodies(model)) Assert.Equal(before[name].Vertices, body.Vertices);
+
+        model.OffsetCoordinates(new IfcVector3(10, -20, 30));
+        AssertBodies(before, model, v => v + new IfcVector3(10, -20, 30));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ScaleModel_ScalesEverySavedBody(IfcSchema schema, bool reopenFirst)
+    {
+        var model = CreateBodies(schema);
+        if (reopenFirst) model = Reopen(model);
+        var before = Bodies(model);
+        IfcPatch.ScaleModel(model, 2);
+        AssertBodies(before, model, v => v * 2);
+
+        var wall = Reopen(model).AllElements.Single(e => e.Name == "Wall");
+        Assert.NotNull(wall.Solid);
+        Assert.NotNull(Assert.Single(wall.Openings).Solid);
+        double cut = GeometryItemFile.SignedVolume(wall.GetCutMesh(out int uncut)!);
+        Assert.Equal(0, uncut);
+        Assert.Equal(16, cut, 9);
+    }
+
+    [Fact]
+    public void ScaleModel_UsesTheEditedSweepAndKeepsTheCoarseMeshOfACut()
+    {
+        var model = Reopen(CreateBodies(IfcSchema.Ifc4));
+        var wall = model.AllElements.Single(e => e.Name == "Wall");
+        wall.Solid!.Depth = 6;
+        Assert.Single(wall.Openings).Solid!.Profile = new IfcCircleProfileDef(0.5);
+        model.AddExtrudedCircle("Column", 0.5, 3);
+        IfcPatch.ScaleModel(model, 2);
+        Assert.Equal(12, wall.GetEffectiveMesh()!.BoundingBox.Size.Z);
+        Assert.Equal(2 * 16, wall.Openings[0].GetEffectiveMesh()!.Vertices.Count);
+        Assert.Equal(2 * 64, model.AllElements.Single(e => e.Name == "Column").GetEffectiveMesh()!.Vertices.Count);
+        Assert.Equal(12, Reopen(model).AllElements.Single(e => e.Name == "Wall").GetEffectiveMesh()!.BoundingBox.Size.Z);
+    }
+
+    [Fact]
+    public void ScaleModel_LeavesTheModelUnchangedWhenABooleanCannotBeEvaluated()
+    {
+        var model = CreateBodies(IfcSchema.Ifc4);
+        model.Storeys[0].Elevation = 5;
+        model.AddClippedSolid("Union", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 1),
+            new IfcPlane(IfcVector3.Zero, IfcVector3.UnitZ)).BooleanResult!.Operator = IfcBooleanOperator.Union;
+        var before = Bodies(model);
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 2));
+        Assert.Contains("'Union'", error.Message, StringComparison.Ordinal);
+        Assert.Equal(5, model.Storeys[0].Elevation);
+        foreach (var (name, body) in Bodies(model)) Assert.Equal(before[name].Vertices, body.Vertices);
+    }
+
+    [Fact]
+    public void ScaleModel_MirrorsASweepAsItsMesh()
+    {
+        var model = IfcModel.Create("Mirror", IfcSchema.Ifc4);
+        var box = model.AddExtrudedRectangle("Box", 1, 1, 2);
+        IfcPatch.ScaleModel(model, -1);
+        Assert.Null(box.Solid);
+        Assert.Equal(-2, box.Mesh!.BoundingBox.Min.Z);
+    }
+
+    // A 4 x 0.2 x 3 m wall with a 1 x 2 m door opening, a space, a clipped box, a box with a slot and a ring
+    private static IfcModel CreateBodies(IfcSchema schema)
+    {
+        var model = CreateBooleanBox(schema, throughSlot: true);
+        var wall = model.AddExtrudedRectangle("Wall", 4, 0.2, 3, position: new IfcVector3(20, 0, 0));
+        model.AddOpening(wall, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 0.4), 2, new IfcVector3(20, 0, 0)),
+            filling: new IfcElement
+            {
+                Id = 50, Name = "Door", IfcType = "IfcDoor",
+                Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 0.1), 2, new IfcVector3(20, 0, 0)),
+            });
+        model.AddSpace("Room").Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(4, 3), 3, new IfcVector3(20, 2, 0));
+        model.AddClippedSolid("Clipped", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 4, new IfcVector3(30, 0, 0)),
+            new IfcPlane(new IfcVector3(30, 0, 3), IfcVector3.UnitZ), agreementFlag: false);
+        model.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(0.2, 0.4, new IfcVector3(1, 0, 0)), Math.PI,
+            position: new IfcVector3(40, 0, 0), axis: new IfcAxis1Placement(new IfcVector3(40, 0, 0), IfcVector3.UnitY));
+        return model;
+    }
+
+    private static Dictionary<string, IfcMesh> Bodies(IfcModel model) =>
+        model.AllElements.Concat(model.AllSpaces).Concat(model.AllOpenings).Concat(model.AllOpenings.Select(o => o.Filling!))
+            .DistinctBy(e => e.Name).ToDictionary(e => e.Name, e => e.GetEffectiveMesh()!);
+
+    private static void AssertBodies(Dictionary<string, IfcMesh> before, IfcModel model, Func<IfcVector3, IfcVector3> map)
+    {
+        Assert.Equal(7, before.Count);
+        foreach (var bodies in new[] { Bodies(model), Bodies(Reopen(model)) })
+        {
+            Assert.Equal(before.Keys.Order(), bodies.Keys.Order());
+            foreach (var (name, body) in bodies)
+            {
+                // The ring is converted with more segments, which only affect its curved extent.
+                if (name == "Ring")
+                {
+                    var (box, old) = (body.BoundingBox, before[name].BoundingBox);
+                    Assert.True((box.Center - map(old.Center)).Length < 0.01 * box.Size.Length, $"{name}: {box} from {old}");
+                    continue;
+                }
+                AssertSameBounds(IfcMesh.Create(0, name, before[name].Vertices.Select(map).ToList(), before[name].Indices), body, name);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

@@ -80,7 +80,8 @@ public static class IfcPatch
     }
 
     /// <summary>
-    /// Offsets all 3D mesh vertices across all elements in the model by a specified translation vector.
+    /// Offsets the bodies of all elements, spaces, openings and their fillings by a specified translation vector:
+    /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
     /// </summary>
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
@@ -90,23 +91,27 @@ public static class IfcPatch
             return;
         }
 
-        foreach (var element in model.AllElements)
+        foreach (var element in ElementsWithBodies(model))
         {
-            if (element.Mesh is not null && element.Mesh.Vertices.Count > 0)
-            {
-                var newVerts = new List<IfcVector3>(element.Mesh.Vertices.Count);
-                for (int i = 0; i < element.Mesh.Vertices.Count; i++)
-                {
-                    newVerts.Add(element.Mesh.Vertices[i] + offset);
-                }
-
-                element.Mesh = IfcMesh.Create(
-                    element.Mesh.Id,
-                    element.Mesh.Name,
-                    newVerts,
-                    element.Mesh.Indices);
-            }
+            if (element.Mesh is { } mesh) element.Mesh = IfcTransform.Translation(offset).ApplyTo(mesh);
+            element.Solid = element.Solid?.Translated(offset);
+            element.RevolvedSolid = element.RevolvedSolid?.Translated(offset);
+            element.BooleanResult = element.BooleanResult?.Translated(offset);
         }
+    }
+
+    // AllElements lists neither the spaces nor the openings and their fillings. Each element is returned once.
+    private static HashSet<IfcElement> ElementsWithBodies(IfcModel model)
+    {
+        var found = new HashSet<IfcElement>();
+        var pending = new Stack<IfcElement>(model.AllElements.Concat(model.AllSpaces));
+        while (pending.TryPop(out var element))
+        {
+            if (!found.Add(element)) continue;
+            foreach (var opening in element.Openings) pending.Push(opening);
+            if (element is IfcOpeningElement { Filling: { } filling }) pending.Push(filling);
+        }
+        return found;
     }
 
     /// <summary>
@@ -468,6 +473,20 @@ public static class IfcPatch
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         double scale, IfcSchema schema)
     {
+        var (mesh, solid, revolution) = ScaleBody(source, newId, scale, schema);
+        var clone = CloneElement(source, newId, globalIds, replacements, mesh);
+        clone.Solid = solid;
+        clone.RevolvedSolid = revolution;
+        clone.BooleanResult = null;
+        foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
+            length.LengthValue *= scale;
+        return clone;
+    }
+
+    // The body with its lengths multiplied by the scale: a mesh, and the sweep where it still describes that mesh
+    private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution) ScaleBody(
+        IfcElement source, int meshId, double scale, IfcSchema schema)
+    {
         if (source.BooleanMeshFallback == IfcBooleanMeshFallback.Incomplete && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
 
@@ -479,22 +498,18 @@ public static class IfcPatch
             ?? writableRevolution?.ToMesh(segments, segments)
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
             ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
-        var clone = CloneElement(source, newId, globalIds, replacements, body is null ? null : ScaledMesh(body, newId, scale));
-        clone.Solid = source.Solid is { } extrusion && clone.Mesh is { } mesh &&
-            IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
-            IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
-            ? converted : null;
-        clone.RevolvedSolid = source.Solid is null && writableRevolution is not null && clone.Mesh is { } revolvedMesh &&
-            IfcGeometryScaling.Scale(writableRevolution, scale, revolvedMesh) is { } convertedRevolution &&
-            IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null;
-        clone.BooleanResult = null;
-        foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
-            length.LengthValue *= scale;
-        return clone;
+        if (body is null) return default;
+        var mesh = IfcMesh.Create(meshId, body.Name, body.Vertices.Select(v => v * scale).ToList(), new List<int>(body.Indices));
+        // A negative scale mirrors the body, which a sweep with positive dimensions cannot describe.
+        if (!(scale > 0)) return (mesh, null, null);
+        if (source.Solid is { } extrusion)
+            return (mesh, IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
+                IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
+                ? converted : null, null);
+        return (mesh, null, writableRevolution is not null &&
+            IfcGeometryScaling.Scale(writableRevolution, scale, mesh) is { } convertedRevolution &&
+            IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null);
     }
-
-    private static IfcMesh ScaledMesh(IfcMesh mesh, int id, double scale) =>
-        IfcMesh.Create(id, mesh.Name, mesh.Vertices.Select(v => v * scale).ToList(), new List<int>(mesh.Indices));
 
     private static IfcMesh GetBooleanMeshForConversion(IfcElement source, IfcBooleanResult boolean)
     {
@@ -527,32 +542,29 @@ public static class IfcPatch
     }
 
     /// <summary>
-    /// Uniformly scales all 3D mesh vertices across all elements in the model by a specified scaling factor (e.g. 0.001 to convert mm to m).
-    /// When an element's mesh is scaled, its retained sweep is discarded so that saving uses the scaled mesh.
+    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, and the storey elevations, by a
+    /// specified scaling factor (e.g. 0.001 to convert mm to m).
     /// </summary>
+    /// <remarks>
+    /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: extrusions and
+    /// revolutions stay parametric when their geometry can be preserved, and other bodies become triangulated meshes.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">A Boolean body cannot be evaluated. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
-        foreach (var element in model.AllElements)
+        // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.
+        var scaled = ElementsWithBodies(model)
+            .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema))).ToList();
+        foreach (var (element, (mesh, solid, revolution)) in scaled)
         {
-            if (element.Mesh is not null && element.Mesh.Vertices.Count > 0)
-            {
-                var newVerts = new List<IfcVector3>(element.Mesh.Vertices.Count);
-                for (int i = 0; i < element.Mesh.Vertices.Count; i++)
-                {
-                    newVerts.Add(element.Mesh.Vertices[i] * scaleFactor);
-                }
-
-                element.Mesh = IfcMesh.Create(
-                    element.Mesh.Id,
-                    element.Mesh.Name,
-                    newVerts,
-                    element.Mesh.Indices);
-                element.Solid = null;
-                element.RevolvedSolid = null;
-            }
+            element.Mesh = element.TakesPartInCut && (solid?.ToMesh() ?? revolution?.ToMesh()) is { } coarse ? coarse : mesh;
+            element.Solid = solid;
+            element.RevolvedSolid = revolution;
+            element.BooleanResult = null;
+            element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
 
         // Also scale storey elevations; an omitted one stays omitted

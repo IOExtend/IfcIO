@@ -9,6 +9,63 @@ namespace IfcIO.Tests;
 
 public sealed class SweepImportBudgetTests
 {
+    private const string Header = """
+        ISO-10303-21;
+        HEADER;
+        FILE_SCHEMA(('IFC4'));
+        ENDSEC;
+        DATA;
+        #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
+        #2=IFCUNITASSIGNMENT((#3));
+        #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+        #5=IFCCARTESIANPOINT((0.,0.,0.));
+        #6=IFCAXIS2PLACEMENT3D(#5,$,$);
+        #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
+        #8=IFCLOCALPLACEMENT($,#6);
+        """;
+
+    // A cut needs matching facets on the host and its openings, and its cost grows with their number.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_KeepsTheBaseResolutionOfOpeningsAndTheirHosts(bool mapped)
+    {
+        var body = new StepBody();
+        int up = body.Direction(0, 0, 1);
+        int Product(string type, string name, double radius, int placement, bool map)
+        {
+            int profile = body.Add($"IFCCIRCLEPROFILEDEF(.AREA.,$,$,{StepBody.Real(radius)})");
+            int item = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{up},3.)");
+            string kind = "SweptSolid";
+            if (map)
+            {
+                int source = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{item}))");
+                item = body.Add($"IFCMAPPEDITEM(#{body.Add($"IFCREPRESENTATIONMAP(#6,#{source})")}," +
+                    $"#{body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)")})");
+                kind = "MappedRepresentation";
+            }
+            int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','{kind}',(#{item}))");
+            int shape = body.Add($"IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}))");
+            return body.Add($"{type}('{IfcGuid.NewGuid()}',$,'{name}',$,$,#8,#{shape},$,$)");
+        }
+
+        int host = Product("IFCBUILDINGELEMENTPROXY", "Host", 0.5, 6, false);
+        int opening = Product("IFCOPENINGELEMENT", "Opening", 0.25, body.Axis(new IfcVector3(0, 0, 1), IfcVector3.UnitZ), mapped);
+        Product("IFCBUILDINGELEMENTPROXY", "Column", 0.5, 6, false);
+        body.Add($"IFCRELVOIDSELEMENT('{IfcGuid.NewGuid()}',$,$,$,#{host},#{opening})");
+
+        var opened = IfcModel.Open(new StringReader($"{Header}\n{body}ENDSEC;\nEND-ISO-10303-21;\n"));
+        var column = opened.AllElements.Single(e => e.Name == "Column");
+        var wall = opened.AllElements.Single(e => e.Name == "Host");
+        Assert.Equal(2 * 64, column.Mesh!.Vertices.Count);
+        Assert.Equal(2 * 16, wall.Mesh!.Vertices.Count);
+        Assert.Equal(2 * 16, Assert.Single(wall.Openings).Mesh!.Vertices.Count);
+        double area = 8 * Math.Sin(Math.Tau / 16);
+        double cut = GeometryItemFile.SignedVolume(wall.GetCutMesh(out int uncut)!);
+        Assert.Equal(0, uncut);
+        Assert.Equal(area * (0.25 * 3 - 0.0625 * 2), cut, 9);
+    }
+
     [Theory]
     [InlineData(100, false, true)]
     [InlineData(249, false, false)]
@@ -23,20 +80,7 @@ public sealed class SweepImportBudgetTests
             .Select(i => body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#6,#{direction},{i + 1}.)"))
             .Select(id => $"#{id}").ToArray();
         var sharedItems = string.Join(',', items);
-        var step = new StringBuilder("""
-            ISO-10303-21;
-            HEADER;
-            FILE_SCHEMA(('IFC4'));
-            ENDSEC;
-            DATA;
-            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
-            #2=IFCUNITASSIGNMENT((#3));
-            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
-            #5=IFCCARTESIANPOINT((0.,0.,0.));
-            #6=IFCAXIS2PLACEMENT3D(#5,$,$);
-            #7=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#6,$);
-            #8=IFCLOCALPLACEMENT($,#6);
-            """).AppendLine();
+        var step = new StringBuilder(Header).AppendLine();
         for (int i = 0; i < sharedBodies + 60; i++)
         {
             bool shared = i < sharedBodies;

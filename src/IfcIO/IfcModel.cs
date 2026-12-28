@@ -658,7 +658,7 @@ public sealed partial class IfcModel
     /// <summary>Purges unreferenced, empty, and duplicate property sets, quantity sets, and empty building storeys.</summary>
     public Patch.IfcPurgeStats Purge() => Patch.IfcPatch.Purge(this);
 
-    /// <summary>Offsets all 3D mesh vertices in the model by a translation vector.</summary>
+    /// <summary>Offsets the bodies of all elements, spaces, openings and their fillings by a translation vector.</summary>
     public void OffsetCoordinates(Geometry.IfcVector3 offset) => Patch.IfcPatch.OffsetCoordinates(this, offset);
 
     /// <summary>
@@ -2159,17 +2159,6 @@ public sealed partial class IfcModel
             }
         }
 
-        // Refine standalone sweeps only after all required geometry has been charged. Optional
-        // display detail must not exhaust the budget needed by a later product or Boolean.
-        foreach (var (element, sweep, placement) in geometry.SweepRefinements)
-        {
-            var refined = ParseSweptSolid(geometry, sweep, element.Name, out _, out _, placement, refineSweep: true);
-            if (refined is not { TriangleCount: > 0 }) continue;
-            geometry.ChargeVertices(refined.Vertices.Count);
-            if (SweepSurvivesPlacement(refined, null)) element.Mesh = refined;
-        }
-        geometry.SweepRefinements.Clear();
-
         // 7. Parse Voids (IFCRELVOIDSELEMENT) and Fillings (IFCRELFILLSELEMENT)
         foreach (var relVoids in step.IndexedOfType("IFCRELVOIDSELEMENT"))
         {
@@ -2186,6 +2175,18 @@ public sealed partial class IfcModel
                 }
             }
         }
+
+        // Refine standalone sweeps only after all required geometry has been charged. Optional
+        // display detail must not exhaust the budget needed by a later product or Boolean.
+        foreach (var (element, sweep, placement) in geometry.SweepRefinements)
+        {
+            if (element.TakesPartInCut) continue;
+            var refined = ParseSweptSolid(geometry, sweep, element.Name, out _, out _, placement, refineSweep: true);
+            if (refined is not { TriangleCount: > 0 }) continue;
+            geometry.ChargeVertices(refined.Vertices.Count);
+            if (SweepSurvivesPlacement(refined, null)) element.Mesh = refined;
+        }
+        geometry.SweepRefinements.Clear();
 
         foreach (var relFills in step.IndexedOfType("IFCRELFILLSELEMENT"))
         {

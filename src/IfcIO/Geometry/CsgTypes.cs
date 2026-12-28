@@ -154,6 +154,36 @@ public sealed class IfcBooleanResult
         Operator = op;
     }
 
+    // A moved copy of the whole tree: merged models share the operands of their sources.
+    internal IfcBooleanResult Translated(IfcVector3 offset)
+    {
+        var translation = IfcTransform.Translation(offset);
+        var moved = (IfcBooleanResult)MemberwiseClone();
+        moved.FirstMesh = Move(FirstMesh);
+        moved.SecondMesh = Move(SecondMesh);
+        moved.FirstEvaluationMesh = Move(FirstEvaluationMesh);
+        moved.SecondEvaluationMesh = Move(SecondEvaluationMesh);
+        moved.FirstSolid = FirstSolid?.Translated(offset);
+        moved.SecondSolid = SecondSolid?.Translated(offset);
+        moved.FirstRevolved = FirstRevolved?.Translated(offset);
+        moved.SecondRevolved = SecondRevolved?.Translated(offset);
+        moved.FirstBoolean = FirstBoolean?.Translated(offset);
+        moved.SecondBoolean = SecondBoolean?.Translated(offset);
+        if (SecondHalfSpace is { } halfSpace)
+            moved.SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane
+            {
+                Location = halfSpace.BaseSurface.Location + offset, Normal = halfSpace.BaseSurface.Normal,
+            }, halfSpace.AgreementFlag);
+        if (SecondBoundedHalfSpace is { } bounded)
+        {
+            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary);
+            moved.SecondBoundedHalfSpace.Place(translation);
+        }
+        return moved;
+
+        IfcMesh? Move(IfcMesh? mesh) => mesh is null ? null : translation.ApplyTo(mesh);
+    }
+
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
     /// </summary>

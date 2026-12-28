@@ -355,6 +355,9 @@ public sealed class IfcExtrudedAreaSolid
         Direction = direction ?? IfcVector3.UnitZ;
     }
 
+    // A moved copy: merged models share the solids of their sources.
+    internal IfcExtrudedAreaSolid Translated(IfcVector3 offset) => new(Profile, Depth, Position + offset, Direction);
+
     // The authoring API defines the profile in a plane perpendicular to Direction.
     internal IfcTransform GetProfileFrame()
     {
@@ -822,6 +825,10 @@ public sealed class IfcRevolvedAreaSolid
         Position = position ?? IfcVector3.Zero;
         Axis = axis ?? new IfcAxis1Placement();
     }
+
+    // A moved copy: merged models share the solids of their sources.
+    internal IfcRevolvedAreaSolid Translated(IfcVector3 offset) => new(Profile, Angle, Position + offset,
+        new IfcAxis1Placement(Axis.Location + offset, Axis.Axis, Axis.DirectionRatios));
 
     private IfcTransform ProfilePlacement => IfcTransform.Translation(Position).Multiply(Profile.GetPlacementTransform());
 

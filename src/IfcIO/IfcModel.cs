@@ -1936,6 +1936,10 @@ public sealed partial class IfcModel
                                     throw new InvalidDataException($"Material constituent '{constituent.Name}' must have a finite fraction between 0 and 1, or omit it.");
                                 fractionValue = StepWriter.RealRoundTrip(fraction);
                             }
+                            else if (constituent.InvalidFractionOmitted)
+                            {
+                                saveWarnings.Add($"The fraction of material constituent '{constituent.Name}' is omitted because it is not between 0 and 1.");
+                            }
                             constituentIds.Add(w.Add("IFCMATERIALCONSTITUENT",
                                 $"{StepWriter.Str(constituent.Name)},{StepWriter.Str(constituent.Description)},{StepWriter.Ref(WriteMaterial(constituent.Material))},{fractionValue},{StepWriter.Str(constituent.Category)}"));
                         }
@@ -3843,14 +3847,18 @@ public sealed partial class IfcModel
                     constituent.Type.Equals("IFCMATERIALCONSTITUENT", StringComparison.OrdinalIgnoreCase) &&
                     StepEntity.ParseRef(constituent.GetToken(2)) is int materialId && materialMap.TryGetValue(materialId, out var material))
                 {
-                    set.Constituents.Add(new IfcMaterialConstituent
+                    double? fraction = constituent.GetTokenReal(3);
+                    bool invalidFraction = fraction is double value && (!double.IsFinite(value) || value < 0 || value > 1);
+                    var member = new IfcMaterialConstituent
                     {
                         Name = constituent.GetTokenString(0),
                         Description = constituent.GetTokenString(1),
                         Material = material,
-                        Fraction = constituent.GetTokenReal(3),
+                        Fraction = invalidFraction ? null : fraction,
                         Category = constituent.GetTokenString(4),
-                    });
+                    };
+                    if (invalidFraction) member.InvalidFractionOmitted = true;
+                    set.Constituents.Add(member);
                 }
             }
             constituentSetMap[setEnt.Id] = set;

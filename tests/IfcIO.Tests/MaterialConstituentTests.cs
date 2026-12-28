@@ -122,6 +122,37 @@ public class MaterialConstituentTests
         Assert.Equal("Existing content", destination.ToString());
     }
 
+    [Theory]
+    [InlineData("40.")]
+    [InlineData("-0.25")]
+    [InlineData("1.5")]
+    public void OpenAndSave_Ifc4_OmitsAndReportsAnInvalidImportedFraction(string fraction)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        string source = model.ToStepString();
+        var frame = Assert.Single(StepReader.Read(new StringReader(source)).OfType("IFCMATERIALCONSTITUENT"),
+            c => c.GetString(0) == "Frame");
+        var args = frame.Arguments.ToArray();
+        args[3] = fraction;
+        source = source.Replace(EntityLine(frame), $"#{frame.Id}=IFCMATERIALCONSTITUENT({string.Join(",", args)});",
+            StringComparison.Ordinal);
+        var opened = IfcModel.Open(new StringReader(source));
+
+        foreach (var candidate in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened]) })
+        {
+            string saved = candidate.ToStepString();
+            var members = StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALCONSTITUENT")
+                .ToDictionary(c => c.GetString(0)!);
+            Assert.Equal("$", members["Frame"].Arguments[3]);
+            Assert.Equal(0.7, members["Glazing"].GetReal(3)!.Value, 12);
+            Assert.Contains("'Frame'", Assert.Single(candidate.SaveWarnings), StringComparison.Ordinal);
+            var reopened = IfcModel.Open(new StringReader(saved));
+            Assert.Null(reopened.AllElements.First().MaterialConstituentSet!.Constituents.Single(c => c.Name == "Frame").Fraction);
+            Assert.Equal(0.7,
+                reopened.AllElements.First().MaterialConstituentSet!.Constituents.Single(c => c.Name == "Glazing").Fraction!.Value, 12);
+        }
+    }
+
     // IFC2X3 has no constituents: the materials are written as a list, and read back without names or fractions
     [Fact]
     public void SaveAndOpen_Ifc2x3_WritesTheMaterialsAsAList()

@@ -246,8 +246,19 @@ public sealed class IfcMaterialConstituent
     public string? Name { get; set; }
     public string? Description { get; set; }
     public required IfcMaterial Material { get; set; }
+    private double? _fraction;
+    // An imported fraction outside 0..1 is omitted, but the next save reports it.
+    internal bool InvalidFractionOmitted { get; set; }
     /// <summary>The share of the element made of this material, from 0 to 1.</summary>
-    public double? Fraction { get; set; }
+    public double? Fraction
+    {
+        get => _fraction;
+        set
+        {
+            _fraction = value;
+            InvalidFractionOmitted = false;
+        }
+    }
     /// <summary>The part of the element the material is used for, such as <c>Frame</c> or <c>Glazing</c>.</summary>
     public string? Category { get; set; }
 }

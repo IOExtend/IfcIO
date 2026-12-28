@@ -217,6 +217,44 @@ public class MaterialConstituentTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SaveAndOpen_ExtractAndMergeKeepOverridingMaterialAssignments(bool merge, bool useProfile)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var element = model.AllElements.First();
+        var steel = new IfcMaterial { Name = "Steel" };
+        if (useProfile)
+            element.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profile", [new(element.Solid!.Profile, steel)]), 8);
+        else
+            element.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Layer", [new(steel, 100)]), 12);
+
+        var result = merge ? IfcPatch.Merge([IfcModel.Create("Other project", IfcSchema.Ifc4), model])
+            : IfcPatch.Extract(model, _ => true);
+        foreach (var candidate in new[] { model, result })
+        {
+            var elements = IfcModel.Open(new StringReader(candidate.ToStepString())).AllElements.ToDictionary(e => e.Name);
+            var withOverride = elements["Window A"];
+            Assert.Null(withOverride.MaterialConstituentSet);
+            if (useProfile)
+            {
+                var usage = Assert.IsType<IfcMaterialProfileSetUsage>(withOverride.MaterialProfileSet);
+                Assert.Equal(8, usage.CardinalPoint);
+                Assert.Equal("Steel", Assert.Single(usage.ForProfileSet.MaterialProfiles).Material?.Name);
+            }
+            else
+            {
+                var usage = Assert.IsType<IfcMaterialLayerSetUsage>(withOverride.MaterialLayerSet);
+                Assert.Equal(12, usage.OffsetFromReferenceLine);
+                Assert.Equal("Steel", Assert.Single(usage.ForLayerSet.Layers).Material.Name);
+            }
+            Assert.Equal(["Aluminium", "Glass"], elements["Window B"].MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4)]
     [InlineData(IfcSchema.Ifc2x3)]
     public void Ids_MatchesConstituentMaterialsInApplicabilityAndRequirements(IfcSchema schema)

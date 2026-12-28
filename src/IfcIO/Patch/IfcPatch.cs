@@ -312,6 +312,8 @@ public static class IfcPatch
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
+            MaterialLayerSet = source.MaterialLayerSet,
+            MaterialProfileSet = source.MaterialProfileSet,
             MaterialConstituentSet = source.MaterialConstituentSet,
             SurfaceMaterial = source.SurfaceMaterial,
             Mesh = source.Mesh is not null ? IfcMesh.Create(

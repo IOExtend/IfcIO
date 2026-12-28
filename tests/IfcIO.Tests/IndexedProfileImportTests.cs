@@ -29,8 +29,23 @@ public class IndexedProfileImportTests
     public void Open_ExtrudesAnOpenIndexedBoundaryAsClosed(bool explicitSegments, string segments, string? points)
     {
         var model = IfcModel.Open(new StringReader(ProfileFixture(explicitSegments, segments, points)));
+        Assert.Empty(model.SkippedRepresentationItems);
         AssertPrism(model);
         AssertPrism(IfcModel.Open(new StringReader(model.ToStepString())));
+    }
+
+    [Theory]
+    [InlineData("$", "((0.,0.),(4.,0.),(0.,4.),(5.,4.))")]
+    [InlineData("(IFCLINEINDEX((1,2,3,4)))", "((0.,0.),(4.,0.),(0.,4.),(5.,4.))")]
+    [InlineData("$", "((0.,0.),(2.,0.),(4.,0.))")]
+    public void Open_SkipsAnIndexedBoundaryThatCannotBeClosedIntoASimpleArea(string segments, string points)
+    {
+        var model = IfcModel.Open(new StringReader(ProfileFixture(false, segments, points)));
+        var element = Assert.Single(model.AllElements);
+        Assert.Null(element.Solid);
+        Assert.Null(element.Mesh);
+        Assert.Equal("IFCEXTRUDEDAREASOLID", Assert.Single(model.SkippedRepresentationItems).ItemType);
+        Assert.DoesNotContain("IFCEXTRUDEDAREASOLID", model.ToStepString());
     }
 
     [Fact]

@@ -26,7 +26,12 @@ public sealed class IfcDistributionPort
     public string? Description { get; set; }
     public string GlobalId { get; set; } = IfcGuid.NewGuid();
     public IfcFlowDirection FlowDirection { get; set; } = IfcFlowDirection.SourceAndSink;
+    /// <summary>IFC4 IfcDistributionSystemEnum name, or an IFC2x3 system label.</summary>
     public string? SystemType { get; set; }
+    /// <summary>IFC4 ObjectType label, separate from the standard port and system types.</summary>
+    public string? ObjectType { get; set; }
+    /// <summary>IFC4 IfcDistributionPortTypeEnum name, such as PIPE or DUCT.</summary>
+    public string? PredefinedType { get; set; }
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
     public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
 

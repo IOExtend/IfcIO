@@ -330,6 +330,56 @@ public class MergeExtractModelDataTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Copies_WriteThePortAttributesDeclaredByTheSchema(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Port attributes", schema);
+        var inlet = model.AddExtrudedCircle("Inlet", 50, 1000, ifcType: "IFCPIPESEGMENT");
+        var outlet = model.AddExtrudedCircle("Outlet", 50, 1000, ifcType: "IFCPIPESEGMENT");
+        var sourcePort = IfcModel.AddDistributionPort(inlet, "Supply", IfcFlowDirection.Source, systemType: "Legacy water loop");
+        var sinkPort = IfcModel.AddDistributionPort(outlet, "Return", IfcFlowDirection.Sink, systemType: "Legacy water loop");
+        IfcModel.ConnectPorts(sourcePort, sinkPort);
+        string text = model.ToStepString();
+        if (schema == IfcSchema.Ifc4)
+        {
+            using var original = new StringReader(text);
+            foreach (var port in IfcIO.Core.StepReader.Read(original).OfType("IFCDISTRIBUTIONPORT"))
+            {
+                var args = port.Arguments.Take(8).ToArray();
+                args[4] = "'Water connection'";
+                text = text.Replace(port.RawArgs, string.Join(',', args) + ",.PIPE.,.DOMESTICCOLDWATER.", StringComparison.Ordinal);
+            }
+        }
+        using var input = new StringReader(text);
+        var source = IfcModel.Open(input);
+        Assert.Equal(2, source.AllPorts.Count());
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            using var output = new StringReader(copy.ToStepString());
+            var step = IfcIO.Core.StepReader.Read(output);
+            var ports = step.OfType("IFCDISTRIBUTIONPORT").ToArray();
+            Assert.Equal(2, ports.Length);
+            foreach (var port in ports)
+            {
+                Assert.Equal(schema == IfcSchema.Ifc4 ? 10 : 8, port.Arguments.Count);
+                Assert.Equal(schema == IfcSchema.Ifc4 ? "Water connection" : "Legacy water loop", port.GetString(4));
+                if (schema == IfcSchema.Ifc4)
+                {
+                    Assert.Equal(".PIPE.", port.GetRaw(8));
+                    Assert.Equal(".DOMESTICCOLDWATER.", port.GetRaw(9));
+                }
+                var attachment = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"), rel => rel.GetRef(4) == port.Id);
+                Assert.Equal(port.GetString(2) == "Supply" ? "Inlet" : "Outlet", step.Find(attachment.GetRef(5))?.GetString(2));
+            }
+            var link = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"));
+            Assert.Equal("Supply", step.Find(link.GetRef(4))?.GetString(2));
+            Assert.Equal("Return", step.Find(link.GetRef(5))?.GetString(2));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Merge_SavesTheCopiedModelData(IfcSchema schema)
     {
         var other = IfcModel.Create("Other", schema);

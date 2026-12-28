@@ -1958,8 +1958,22 @@ public sealed partial class IfcModel
                     };
 
                     string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
+                    string? objectType = port.ObjectType ?? port.SystemType;
+                    string typeArgs = "";
+                    if (Schema == IfcSchema.Ifc4)
+                    {
+                        objectType = port.ObjectType;
+                        string? systemType = IfcDistributionSchema.SystemTypeName(port.SystemType);
+                        // IFC2x3 and older IfcIO IFC4 exports stored a free-text system label in ObjectType.
+                        if (systemType is null && !string.IsNullOrWhiteSpace(port.SystemType) && objectType is null)
+                        {
+                            objectType = port.SystemType;
+                            systemType = "USERDEFINED";
+                        }
+                        typeArgs = $",{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(systemType)}";
+                    }
                     int portId = w.Add("IFCDISTRIBUTIONPORT",
-                        $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(port.SystemType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}");
+                        $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}{typeArgs}");
                     portEntityMap[port] = portId;
 
                     w.Add("IFCRELCONNECTSPORTTOELEMENT",
@@ -3393,7 +3407,10 @@ public sealed partial class IfcModel
             string portGuid = portEnt.GetString(0) ?? IfcGuid.NewGuid();
             string portName = portEnt.GetString(2) ?? "Port";
             string? desc = portEnt.GetString(3);
-            string? sysType = portEnt.GetString(4);
+            // Older IfcIO IFC4 exports used the eight-field IFC2x3 layout.
+            bool hasNativeTypes = model.Schema == IfcSchema.Ifc4x3 || (model.Schema == IfcSchema.Ifc4 && portEnt.Arguments.Count >= 10);
+            string? objectType = DecodeStepLabel(portEnt.GetRaw(4), portEnt.Revision);
+            string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(TrimStepSeparators(portEnt.GetRaw(9))) : objectType;
             if (ResolveObjectPlacement(geometry, portEnt.GetRef(5)) is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
@@ -3417,6 +3434,8 @@ public sealed partial class IfcModel
                 Id = portEnt.Id,
                 GlobalId = portGuid,
                 Description = desc,
+                ObjectType = hasNativeTypes ? objectType : null,
+                PredefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(TrimStepSeparators(portEnt.GetRaw(8))) : null,
             };
             portMap[portEnt.Id] = port;
         }

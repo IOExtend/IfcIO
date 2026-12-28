@@ -96,6 +96,8 @@ public static partial class IfcPatch
                     GlobalId = port.GlobalId,
                     FlowDirection = port.FlowDirection,
                     SystemType = port.SystemType,
+                    ObjectType = port.ObjectType,
+                    PredefinedType = port.PredefinedType,
                     Position = port.Position,
                     Direction = port.Direction,
                     HostElement = copy,

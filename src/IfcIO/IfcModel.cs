@@ -4614,6 +4614,7 @@ public sealed partial class IfcModel
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
         public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
+        public Dictionary<int, (bool HasAxis, List<IfcVector3>? Points)> AxisCurves { get; } = [];
         public List<(IfcElement Element, StepEntity Sweep, IfcTransform Placement)> SweepRefinements { get; } = [];
 
         /// <summary>Why an item was left out, by STEP ID, for the readers that know.</summary>
@@ -5361,6 +5362,18 @@ public sealed partial class IfcModel
     private const int MaxAxisPoints = 65536;
 
     private static List<IfcVector3>? ReadAxisCurvePoints(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
+    {
+        if (shapeId is int id && ctx.AxisCurves.TryGetValue(id, out var cached))
+        {
+            hasAxis = cached.HasAxis;
+            return cached.Points;
+        }
+        var points = ReadAxisCurvePointsCore(ctx, shapeId, out hasAxis);
+        if (shapeId is int key) ctx.AxisCurves[key] = (hasAxis, points);
+        return points;
+    }
+
+    private static List<IfcVector3>? ReadAxisCurvePointsCore(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
     {
         hasAxis = false;
         if (ctx.Step.Find(shapeId) is not { } shape ||

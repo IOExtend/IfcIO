@@ -855,6 +855,40 @@ public class ProductOccurrenceTests
         static string Repeat(string value, int count) => string.Join(',', Enumerable.Repeat(value, count));
     }
 
+    [Fact]
+    public void Open_WallsSharingOneLongAxis_DecodesItOnce()
+    {
+        const int wallCount = 160, axisPointCount = 12_000;
+        string points = string.Join('\n', Enumerable.Range(0, axisPointCount)
+            .Select(i => $"#{10000 + i}=IFCCARTESIANPOINT(({i}.,0.));"));
+        string pointIds = string.Join(',', Enumerable.Range(0, axisPointCount).Select(i => $"#{10000 + i}"));
+        string instances = string.Join('\n', Enumerable.Range(0, wallCount).Select(i => $$"""
+            #{{100 + i}}=IFCWALL('{{IfcGuid.NewGuid()}}',$,'Wall {{i}}',$,$,#{{1000 + i}},#14,$,$);
+            #{{1000 + i}}=IFCLOCALPLACEMENT($,#5);
+            #{{2000 + i}}=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-60.,$);
+            #{{3000 + i}}=IFCRELASSOCIATESMATERIAL('{{IfcGuid.NewGuid()}}',$,$,$,(#{{100 + i}}),#{{2000 + i}});
+            """));
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Body',$,$,#6,#14,$,$);
+            #23=IFCPOLYLINE(({{pointIds}}));
+            #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#23));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            {{points}}
+            #30=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#26);
+            {{instances}}
+            """).Replace("$,$,(#13)", "$,$,(#29,#13)", StringComparison.Ordinal);
+
+        _ = IfcModel.Open(new StringReader(ifc));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = IfcModel.Open(new StringReader(ifc));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(wallCount + 1, model.AllElements.Count());
+        Assert.All(model.AllElements, wall => Assert.NotNull(wall.Mesh));
+        Assert.True(allocated < 64 * 1024 * 1024, $"Open allocated {allocated} bytes.");
+    }
+
     [Theory]
     [InlineData(".AXIS2.", "5000.,0.,0.", 0)]
     [InlineData(".AXIS2.", "0.,300.,0.", 2)]

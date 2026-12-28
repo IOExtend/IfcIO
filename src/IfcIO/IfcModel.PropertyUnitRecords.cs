@@ -266,9 +266,10 @@ public sealed partial class IfcModel
             {
                 "IFCREAL" or "IFCRATIOMEASURE" or "IFCPARAMETERVALUE" => IsPropertyReal(literal, out _),
                 "IFCINTEGER" => IsPropertyInteger(literal),
-                "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPropertyInteger(literal) && literal[0] != '-',
+                "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPositivePropertyInteger(literal),
                 "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),
-                "IFCPOSITIVERATIOMEASURE" => IsPropertyReal(literal, out bool zero) && !zero && literal[0] != '-',
+                "IFCPOSITIVERATIOMEASURE" => IsPositivePropertyRatio(literal),
+                "IFCNORMALISEDRATIOMEASURE" => IsNormalisedPropertyRatio(literal),
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
             };

@@ -87,6 +87,21 @@ public class PropertyMeasureUnitTests
         "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.),-1)),.THERMALTRANSMITTANCEUNIT.,$)";
 
     [Theory]
+    [InlineData("IFCPOSITIVEINTEGER(0)", false)]
+    [InlineData("IFCPOSITIVEINTEGER(+000)", false)]
+    [InlineData("IFCPOSITIVEINTEGER(2)", true)]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(0.45359237)", true)]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(1.00000000000000001)", false)]
+    public void Save_ChecksConstrainedConversionFactors(string factor, bool valid)
+    {
+        const string nominal = "IFCMASSMEASURE(3.)";
+        var model = Opened(IfcSchema.Ifc4, nominal, "#9013", records: MassUnits.Replace("IFCMASSMEASURE(0.45359237)", factor, StringComparison.Ordinal));
+        AssertKeeps(model, valid ? nominal : "IFCTEXT('3.')", valid
+            ? $"IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT({factor},IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))"
+            : null);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_WritesAProjectDerivedUnitAsThePropertyUnit(IfcSchema schema)

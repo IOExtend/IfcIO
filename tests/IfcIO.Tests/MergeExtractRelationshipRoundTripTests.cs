@@ -9,6 +9,33 @@ namespace IfcIO.Tests;
 public class MergeExtractRelationshipRoundTripTests
 {
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SpaceMaterialAssociationIsWrittenOnlyInIfc2x3(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc2x3);
+        var room = source.AddSpace("Room");
+        var product = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        room.Material = product.Material = new IfcMaterial { Name = "Limestone" };
+        var input = Open(source.ToStepString());
+        Assert.Equal("Limestone", Assert.Single(input.AllSpaces).Material?.Name);
+
+        var extracted = input.Extract(_ => true);
+        extracted.Schema = schema;
+        foreach (var model in new[] { extracted, IfcModel.Merge([IfcModel.Create("Other", schema), input]) })
+        {
+            var step = Read(model.ToStepString());
+            int roomId = Assert.Single(step.OfType("IFCSPACE")).Id;
+            int productId = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+            var targets = step.OfType("IFCRELASSOCIATESMATERIAL").SelectMany(relation => relation.GetRefList(4)).ToArray();
+            Assert.Contains(productId, targets);
+            Assert.Equal(schema == IfcSchema.Ifc2x3, targets.Contains(roomId));
+            Assert.Equal(schema == IfcSchema.Ifc4, model.SaveWarnings.Any(w => w.Contains("'Room'", StringComparison.Ordinal) &&
+                w.Contains("IFCSPACE", StringComparison.Ordinal)));
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

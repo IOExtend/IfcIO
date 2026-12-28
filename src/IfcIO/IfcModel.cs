@@ -1991,10 +1991,17 @@ public sealed partial class IfcModel
         foreach (var material in Materials) WriteMaterial(material);
         foreach (var (element, id) in elementEntityMap)
         {
-            // IFC allows no material on an opening.
-            if (element is IfcOpeningElement || element.AssignedMaterial is not { } material ||
+            if (element.AssignedMaterial is not { } material ||
                 element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
                 continue;
+            // The space loop always emits IFCSPACE. Other products can be written as a different class than requested.
+            string writtenClass = element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
+            if (writtenClass is "IFCOPENINGELEMENT" or "IFCVIRTUALELEMENT") continue;
+            if (Schema == IfcSchema.Ifc4 && writtenClass == "IFCSPACE")
+            {
+                saveWarnings.Add($"Material '{material.Name}' on space '{element.Name}' is not associated: IFC4 does not allow material associations with IFCSPACE.");
+                continue;
+            }
             int matId = WriteMaterial(material);
             w.Add("IFCRELASSOCIATESMATERIAL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");

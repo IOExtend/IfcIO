@@ -1430,6 +1430,61 @@ public class PatchTests
         Assert.Equal(500_000, SignedVolume(saved, new(0, 0, start * 1000)), 8);
     }
 
+    // A face of the operand on the clipping plane is a rounding error away from it, on a side that conversion can change.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Patch_KeepsAWallWithAFaceOnItsClippingPlane(bool endFace, bool distant)
+    {
+        var origin = distant ? new IfcVector3(500_123.456, 5_812_345.678, 57.89) : IfcVector3.Zero;
+        for (int i = 0; i < 60; i++)
+        {
+            var (sin, cos) = Math.SinCos(0.37 * i);
+            IfcVector3 At(double along, double across, double up) => new(along * cos - across * sin, along * sin + across * cos, up);
+            IfcBooleanResult Clipped()
+            {
+                var wall = new IfcExtrudedAreaSolid(new IfcArbitraryClosedProfileDef(
+                    [At(0, -0.15, 0), At(6, -0.15, 0), At(6, 0.15, 0), At(0, 0.15, 0)]), 3, origin);
+                if (endFace)
+                    return new IfcBooleanResult(wall, new IfcHalfSpaceSolid(new IfcPlane(origin + At(6, 0, 0), At(-1, 0, 0))));
+                // A roof cuts off the part above it, and does so again.
+                var roof = new IfcPlane(origin + At(0, 0, 1.5), At(0.2, 0, -1).Normalized());
+                return new IfcBooleanResult
+                {
+                    FirstBoolean = new IfcBooleanResult(wall, new IfcHalfSpaceSolid(roof)),
+                    SecondHalfSpace = new IfcHalfSpaceSolid(roof),
+                    Operator = IfcBooleanOperator.Difference,
+                };
+            }
+            IfcModel Metres()
+            {
+                var model = IfcModel.Create("Metres", IfcSchema.Ifc4);
+                model.LengthUnit = IfcLengthUnit.Metre;
+                model.Storeys[0].Elements.Add(new IfcElement { Id = 1, Name = "Wall", IfcType = "IfcWall", BooleanResult = Clipped() });
+                return model;
+            }
+            // 6 x 0.3 m, 3 m high or cut from 1.5 m up to 2.7 m
+            double volume = endFace ? 5.4 : 3.78;
+
+            AssertWall(IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), Metres()]), 1000, origin * 1000);
+            var scaled = Metres();
+            IfcPatch.ScaleModel(scaled, 0.3048);
+            AssertWall(scaled, 0.3048, origin * 0.3048);
+            var moved = Metres();
+            moved.OffsetCoordinates(new(12.3, 45.6, 7.8));
+            AssertWall(moved, 1, origin + new IfcVector3(12.3, 45.6, 7.8));
+
+            void AssertWall(IfcModel model, double scale, IfcVector3 at)
+            {
+                var saved = Assert.Single(Reopen(model).AllElements);
+                Assert.NotNull(saved.BooleanResult?.SecondHalfSpace);
+                Assert.Equal(1, SignedVolume(saved.Mesh!, at) / (volume * scale * scale * scale), 6);
+            }
+        }
+    }
+
     // Far from the origin the metres cannot hold the 0.75 mm depth, so the operand is converted as its mesh.
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
@@ -1587,6 +1642,37 @@ public class PatchTests
         var mesh = Assert.Single(merged.AllElements).Mesh!;
         Assert.Equal(body.TriangleCount, mesh.TriangleCount);
         Assert.Equal(1, SignedVolume(mesh) / (SignedVolume(body) * 1e9), 9);
+    }
+
+    // The volume computed for a flat shell is a rounding error whose sign conversion can change.
+    [Fact]
+    public void Patch_ConvertsAMeshWithAFlatClosedShell()
+    {
+        int nonzero = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            var u = new IfcVector3(Math.Cos(0.37 * i), Math.Sin(0.37 * i), 0.3).Normalized();
+            var v = IfcVector3.Cross(u, IfcVector3.UnitZ).Normalized();
+            var corner = new IfcVector3(20.1, 3.3, 7.7);
+            var flat = IfcMesh.Create(0, "Flat", [corner, corner + u * 0.042, corner + u * 0.013 + v * 0.037, corner + u * 0.031 + v * 0.029],
+                [0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2]);
+            if (SignedVolume(flat, corner) != 0) nonzero++;
+            var body = Join(Box(IfcVector3.Zero, new(1, 1, 1)), flat);
+            IfcModel Metres()
+            {
+                var model = IfcModel.Create("Metres", IfcSchema.Ifc4);
+                model.LengthUnit = IfcLengthUnit.Metre;
+                model.Storeys[0].Elements.Add(new IfcElement { Id = 1, Name = "Fitting", IfcType = "IfcBuildingElementProxy", Mesh = body });
+                return model;
+            }
+
+            var merged = IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), Metres()]);
+            Assert.Equal(1e9, SignedVolume(Assert.Single(Reopen(merged).AllElements).Mesh!), 0);
+            var scaled = Metres();
+            IfcPatch.ScaleModel(scaled, 0.3048);
+            Assert.Equal(Math.Pow(0.3048, 3), SignedVolume(Assert.Single(Reopen(scaled).AllElements).Mesh!), 9);
+        }
+        Assert.NotEqual(0, nonzero);
     }
 
     [Fact]

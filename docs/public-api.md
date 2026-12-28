@@ -70,7 +70,8 @@ of the geometry's length unit.
 
 Mixed-unit merge rejects non-finite converted storey elevations or length quantities, and void shells
 that would touch another shell (including a solid island) after rounding. It also refuses conversions that
-would round an operand onto a clipping plane and erase its cut or intersection. `IfcPatch.OffsetCoordinates`
+would round an operand onto a clipping plane and erase its cut or intersection. These checks do not cover every
+detail as thin as the rounding of its coordinates. `IfcPatch.OffsetCoordinates`
 leaves the model unchanged if an extrusion, revolution or Boolean body cannot be moved safely. An overlapping
 curved Boolean is not replaced by a tessellated preview when its operands cannot be retained: the preview can
 miss a cut even when its mesh is closed.

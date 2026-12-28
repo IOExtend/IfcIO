@@ -45,6 +45,8 @@ public sealed partial class IfcModel
         for (int i = 0; i < parts.Count; i++)
         {
             volumes[i] = SignedShellVolume(mesh.Vertices, parts[i].Indices);
+            // The volume of a flat shell is a rounding error with either sign: it has nothing to lose and is no void.
+            if (Math.Abs(volumes[i]) <= 1e-12 * Math.Pow(Box(mesh.Vertices, parts[i].Indices).Size.Length, 3)) volumes[i] = 0;
             if (!parts[i].Closed || volumes[i] == 0) continue;
             double after = SignedShellVolume(scaled.Vertices, scaledParts[i].Indices);
             if (after == 0 || (after < 0) != (volumes[i] < 0)) return BooleanSeparation.Lost;
@@ -185,13 +187,13 @@ public sealed partial class IfcModel
             }
             return trees[part] = (faces, BuildFaceTree(faces, 0, faces.Length));
         }
+    }
 
-        static IfcBoundingBox Box(IReadOnlyList<IfcVector3> points, IReadOnlyList<int> indices)
-        {
-            var box = new IfcBoundingBox(points[indices[0]], points[indices[0]]);
-            foreach (int index in indices) box = EncloseBoth(box, new(points[index], points[index]));
-            return box;
-        }
+    private static IfcBoundingBox Box(IReadOnlyList<IfcVector3> points, List<int> indices)
+    {
+        var box = new IfcBoundingBox(points[indices[0]], points[indices[0]]);
+        foreach (int index in indices) box = EncloseBoth(box, new(points[index], points[index]));
+        return box;
     }
 
     private static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>

@@ -111,20 +111,28 @@ public sealed partial class IfcBooleanResult
 
         // Compare support relative to each plane, not world-coordinate projections. Absolute
         // rounding may leave the solid and plane valid separately but bring a cap onto the plane.
-        return Sides(before, FirstWrittenMesh()) == Sides(after, converted.FirstWrittenMesh());
+        // A face on the plane is a rounding error away from it, on either side, so only a part of the
+        // operand that reached further than such noise can be lost or appear.
+        var source = Sides(before, FirstWrittenMesh());
+        var result = Sides(after, converted.FirstWrittenMesh());
+        return SameSide(source.Positive, source.Noise, result.Positive, result.Noise) &&
+            SameSide(source.Negative, source.Noise, result.Negative, result.Noise);
 
-        static (bool Negative, bool Positive) Sides(IfcPlane plane, IfcMesh? mesh)
+        static bool SameSide(double before, double beforeNoise, double after, double afterNoise) =>
+            !(before > beforeNoise && after <= 0) && !(after > afterNoise && before <= 0);
+
+        // How far the operand reaches from the plane along its normal and against it, 0 when it does not
+        static (double Negative, double Positive, double Noise) Sides(IfcPlane plane, IfcMesh? mesh)
         {
-            bool negative = false, positive = false;
-            if (mesh is not null)
-                foreach (var vertex in mesh.Vertices)
-                {
-                    double distance = IfcVector3.Dot(plane.Normal, vertex - plane.Location);
-                    negative |= distance < 0;
-                    positive |= distance > 0;
-                    if (negative && positive) break;
-                }
-            return (negative, positive);
+            if (mesh is null) return default;
+            double negative = 0, positive = 0;
+            foreach (var vertex in mesh.Vertices)
+            {
+                double distance = IfcVector3.Dot(plane.Normal, vertex - plane.Location);
+                negative = Math.Max(negative, -distance);
+                positive = Math.Max(positive, distance);
+            }
+            return (negative, positive, 1e-9 * IfcBoundingBox.FromPoints(mesh.Vertices).Size.Length);
         }
     }
 

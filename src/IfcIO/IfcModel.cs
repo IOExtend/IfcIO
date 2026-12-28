@@ -3691,8 +3691,10 @@ public sealed partial class IfcModel
             int? lsId = StepEntity.ParseRef(usageEnt.GetToken(0));
             if (lsId.HasValue && layerSetMap.TryGetValue(lsId.Value, out var ls))
             {
-                string dir = usageEnt.GetRaw(1) ?? ".AXIS2.";
-                string sense = usageEnt.GetRaw(2) ?? ".POSITIVE.";
+                string dir = usageEnt.GetToken(1).ToString();
+                if (dir is "$" or "*" or "") dir = ".AXIS2.";
+                string sense = usageEnt.GetToken(2).ToString();
+                if (sense is "$" or "*" or "") sense = ".POSITIVE.";
                 double offset = usageEnt.GetTokenReal(3) ?? 0.0;
                 layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
             }
@@ -3731,7 +3733,7 @@ public sealed partial class IfcModel
             int? psId = StepEntity.ParseRef(usageEnt.GetToken(0));
             if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
             {
-                int card = usageEnt.GetInt(1) ?? 5;
+                int card = int.TryParse(usageEnt.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : 5;
                 profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, card);
             }
         }
@@ -5208,7 +5210,7 @@ public sealed partial class IfcModel
     {
         var step = geometry.Step;
         var aspects = step.IndexedOfType("IFCSHAPEASPECT")
-            .Select(aspect => (aspect.Id, Owner: step.Find(aspect.GetRef(4)), Name: aspect.GetString(1)))
+            .Select(aspect => (aspect.Id, Owner: step.Find(StepEntity.ParseRef(aspect.GetToken(4))), Name: aspect.GetTokenString(1)))
             .Where(aspect => aspect.Owner is not null && !string.IsNullOrEmpty(aspect.Name)).ToArray();
         if (aspects.Length == 0) return;
 
@@ -5221,7 +5223,8 @@ public sealed partial class IfcModel
         foreach (var (id, element) in elements)
         {
             if (element.GetActiveMaterialConstituentSet(schema) is not { } set ||
-                step.Find(step.Find(id)?.GetRef(6)) is not { } shape ||
+                step.Find(id) is not { } product ||
+                step.Find(StepEntity.ParseRef(product.GetToken(6))) is not { } shape ||
                 !shape.Type.Equals("IFCPRODUCTDEFINITIONSHAPE", StringComparison.OrdinalIgnoreCase)) continue;
 
             if (!namesBySet.TryGetValue(set, out var names))
@@ -5234,14 +5237,14 @@ public sealed partial class IfcModel
             if (!hasMappedAspects) continue;
 
             // Check each map against the effective set of an occurrence that actually instantiates it.
-            foreach (int representationId in shape.GetRefList(2)) QueueMaps(representationId);
+            foreach (int representationId in shape.GetTokenRefList(2)) QueueMaps(representationId);
             while (pendingMaps.TryPop(out int mapId))
             {
                 if (!visitedMaps.Add((mapId, set)) || step.Find(mapId) is not { } map ||
                     !map.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase)) continue;
 
                 MatchAspects(mapId, names);
-                if (map.GetRef(1) is int representationId) QueueMaps(representationId);
+                if (StepEntity.ParseRef(map.GetToken(1)) is int representationId) QueueMaps(representationId);
             }
         }
 
@@ -5259,9 +5262,9 @@ public sealed partial class IfcModel
         void QueueMaps(int representationId)
         {
             if (step.Find(representationId) is not { } representation) return;
-            foreach (int itemId in representation.GetRefList(3))
+            foreach (int itemId in representation.GetTokenRefList(3))
                 if (step.Find(itemId) is { } item && item.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
-                    item.GetRef(0) is int mapId) pendingMaps.Push(mapId);
+                    StepEntity.ParseRef(item.GetToken(0)) is int mapId) pendingMaps.Push(mapId);
         }
     }
 

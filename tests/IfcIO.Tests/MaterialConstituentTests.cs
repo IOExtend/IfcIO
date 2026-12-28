@@ -173,38 +173,43 @@ public class MaterialConstituentTests
         var model = WindowModel(IfcSchema.Ifc4, out _);
         var steel = new IfcMaterial { Name = "Steel", Category = "Metal" };
         model.AddExtrudedRectangle("Layered", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").MaterialLayerSet =
-            new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Layers", [new(steel, 12.5, name: "Plate") { Category = "Skin" }]), 7.5);
+            new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Layers", [new(steel, 12.5, name: "Plate") { Category = "Skin" }]),
+                7.5, ".AXIS3.", ".NEGATIVE.");
         var profiled = model.AddExtrudedRectangle("Profiled", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
         profiled.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
-            [new(profiled.Solid!.Profile, steel, "Frame")]));
+            [new(profiled.Solid!.Profile, steel, "Frame")]), 8);
         string source = model.ToStepString();
         string decorated = source;
         foreach (string type in new[]
         {
             "IFCMATERIAL", "IFCMATERIALCONSTITUENT", "IFCMATERIALCONSTITUENTSET", "IFCMATERIALLAYER", "IFCMATERIALLAYERSET",
-            "IFCMATERIALPROFILE", "IFCMATERIALPROFILESET", "IFCRELASSOCIATESMATERIAL",
+            "IFCMATERIALLAYERSETUSAGE", "IFCMATERIALPROFILE", "IFCMATERIALPROFILESET", "IFCMATERIALPROFILESETUSAGE",
+            "IFCRELASSOCIATESMATERIAL",
         })
             foreach (var record in StepReader.Read(new StringReader(source)).OfType(type))
                 decorated = decorated.Replace(EntityLine(record),
                     $"#{record.Id}={type}({string.Join(",", record.Arguments.Select(a => $"\\N\\{a}\\N\\"))});", StringComparison.Ordinal);
-        foreach (var record in StepReader.Read(new StringReader(source)).OfType("IFCMATERIALLAYERSETUSAGE"))
-            decorated = decorated.Replace(EntityLine(record),
-                $"#{record.Id}=IFCMATERIALLAYERSETUSAGE(\\N\\{record.Arguments[0]},{record.Arguments[1]},{record.Arguments[2]},\\N\\{record.Arguments[3]},$);", StringComparison.Ordinal);
         Assert.NotEqual(source, decorated);
 
         var opened = IfcModel.Open(new StringReader(decorated));
-        var set = opened.AllElements.Single(e => e.Name == "Window A").MaterialConstituentSet!;
-        Assert.Equal(("Window materials", "Frame and glazing"), (set.Name, set.Description));
-        Assert.Equal(
-            [("Frame", "Aluminium", 0.3, "Framing"), ("Glazing", "Glass", 0.7, "Glazing")],
-            set.Constituents.Select(c => (c.Name, c.Material.Name, c.Fraction, c.Category)).ToArray());
-        var usage = opened.AllElements.Single(e => e.Name == "Layered").MaterialLayerSet!;
-        Assert.Equal((7.5, "Layers"), (usage.OffsetFromReferenceLine, usage.ForLayerSet.LayerSetName));
-        var layer = Assert.Single(usage.ForLayerSet.Layers);
-        Assert.Equal(("Steel", "Metal", 12.5, "Plate", "Skin"),
-            (layer.Material.Name, layer.Material.Category, layer.LayerThickness, layer.Name, layer.Category));
-        var profile = Assert.Single(opened.AllElements.Single(e => e.Name == "Profiled").MaterialProfileSet!.ForProfileSet.MaterialProfiles);
-        Assert.Equal(("Frame", "Steel"), (profile.Name, profile.Material!.Name));
+        foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(opened.ToStepString())) })
+        {
+            var set = candidate.AllElements.Single(e => e.Name == "Window A").MaterialConstituentSet!;
+            Assert.Equal(("Window materials", "Frame and glazing"), (set.Name, set.Description));
+            Assert.Equal(
+                [("Frame", "Aluminium", 0.3, "Framing"), ("Glazing", "Glass", 0.7, "Glazing")],
+                set.Constituents.Select(c => (c.Name, c.Material.Name, c.Fraction, c.Category)).ToArray());
+            var usage = candidate.AllElements.Single(e => e.Name == "Layered").MaterialLayerSet!;
+            Assert.Equal((7.5, "Layers", ".AXIS3.", ".NEGATIVE."),
+                (usage.OffsetFromReferenceLine, usage.ForLayerSet.LayerSetName, usage.LayerSetDirection, usage.DirectionSense));
+            var layer = Assert.Single(usage.ForLayerSet.Layers);
+            Assert.Equal(("Steel", "Metal", 12.5, "Plate", "Skin"),
+                (layer.Material.Name, layer.Material.Category, layer.LayerThickness, layer.Name, layer.Category));
+            var profileUsage = candidate.AllElements.Single(e => e.Name == "Profiled").MaterialProfileSet!;
+            Assert.Equal(8, profileUsage.CardinalPoint);
+            var profile = Assert.Single(profileUsage.ForProfileSet.MaterialProfiles);
+            Assert.Equal(("Frame", "Steel"), (profile.Name, profile.Material!.Name));
+        }
     }
 
     [Fact]
@@ -645,6 +650,92 @@ public class MaterialConstituentTests
         Assert.Equal(["Aluminium", "Glass"], element.MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
         Assert.Equal(24 * 3, element.GetEffectiveMesh()!.Indices.Count);
         Assert.Equal("Timber", reopened.AllElements.Single(e => e.Name == "Window B").Material?.Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReportsShapeAspectLossThroughPrintSeparators(bool mapped)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var timber = model.AllElements.Single(e => e.Name == "Window B");
+        timber.MaterialConstituentSet = null;
+        timber.Material = new IfcMaterial { Name = "Timber" };
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var products = step.OfType("IFCBUILDINGELEMENTPROXY").ToDictionary(p => p.GetString(2)!);
+        var shape = step.Find(products["Window A"].GetRef(6))!;
+        var body = step.Find(Assert.Single(shape.GetRefList(2)))!;
+        var frame = step.Find(Assert.Single(body.GetRefList(3)))!;
+        int id = step.Entities.Keys.Max() + 1;
+        string context = body.GetRaw(0)!;
+        int frameOwner = mapped ? id + 10 : shape.Id;
+        source = source.Replace(EntityLine(body),
+            $"#{body.Id}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id},#{id + 2}));", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{id}=IFCCARTESIANPOINT((2000.,0.,0.));
+            #{id + 1}=IFCAXIS2PLACEMENT3D(#{id},$,$);
+            #{id + 2}=IFCEXTRUDEDAREASOLID({frame.GetRaw(0)},#{id + 1},{frame.GetRaw(2)},{frame.GetRaw(3)});
+            #{id + 3}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id}));
+            #{id + 4}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{id + 2}));
+            #{id + 5}=IFCSHAPEASPECT((#{id + 3}),'Frame',$,.T.,#{frameOwner});
+            #{id + 6}=IFCSHAPEASPECT((#{id + 4}),'Glazing',$,.T.,#{frameOwner});
+
+            """);
+        if (mapped)
+            source = MapShape(source, shape, body.Id, context, frameOwner);
+
+        var originalWarnings = IfcModel.Open(new StringReader(source)).Validate().Issues
+            .Where(issue => issue.RuleId == "IFC_GEOMETRY_IMPORT").Select(issue => issue.Message).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(2, originalWarnings.Length);
+        Assert.Contains(originalWarnings, message => message.Contains($"IFCSHAPEASPECT #{id + 5} 'Frame'", StringComparison.Ordinal));
+        Assert.Contains(originalWarnings, message => message.Contains($"IFCSHAPEASPECT #{id + 6} 'Glazing'", StringComparison.Ordinal));
+
+        var records = StepReader.Read(new StringReader(source));
+        string Decorate(string separator)
+        {
+            string decorated = source;
+            string Wrap(StepEntity record, Func<int, bool> choose)
+            {
+                var args = record.Arguments.ToArray();
+                for (int i = 0; i < args.Length; i++)
+                    if (choose(i)) args[i] = $"{separator}{args[i]}{separator}";
+                return $"#{record.Id}={record.Type}({string.Join(",", args)});";
+            }
+            foreach (var aspect in records.OfType("IFCSHAPEASPECT"))
+                decorated = decorated.Replace(EntityLine(aspect), Wrap(aspect, _ => true), StringComparison.Ordinal);
+            foreach (var product in records.OfType("IFCBUILDINGELEMENTPROXY"))
+                decorated = decorated.Replace(EntityLine(product), Wrap(product, i => i == 6), StringComparison.Ordinal);
+            foreach (var shapeDef in records.OfType("IFCPRODUCTDEFINITIONSHAPE"))
+                decorated = decorated.Replace(EntityLine(shapeDef), Wrap(shapeDef, i => i == 2), StringComparison.Ordinal);
+            foreach (var representation in records.OfType("IFCSHAPEREPRESENTATION"))
+                decorated = decorated.Replace(EntityLine(representation), Wrap(representation, i => i == 3), StringComparison.Ordinal);
+            foreach (var map in records.OfType("IFCREPRESENTATIONMAP"))
+                decorated = decorated.Replace(EntityLine(map), Wrap(map, i => i == 1), StringComparison.Ordinal);
+            foreach (var item in records.OfType("IFCMAPPEDITEM"))
+                decorated = decorated.Replace(EntityLine(item), Wrap(item, i => i == 0), StringComparison.Ordinal);
+            return decorated;
+        }
+
+        foreach (string separator in new[] { "\\N\\", "\\F\\" })
+        {
+            string decorated = Decorate(separator);
+            Assert.NotEqual(source, decorated);
+            var opened = IfcModel.Open(new StringReader(decorated));
+            var warnings = opened.Validate().Issues
+                .Where(issue => issue.RuleId == "IFC_GEOMETRY_IMPORT").Select(issue => issue.Message).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(originalWarnings, warnings);
+
+            string saved = opened.ToStepString();
+            Assert.Empty(StepReader.Read(new StringReader(saved)).OfType("IFCSHAPEASPECT"));
+            var reopened = IfcModel.Open(new StringReader(saved));
+            foreach (var candidate in new[] { opened, reopened })
+            {
+                var element = Assert.Single(candidate.AllElements, e => e.Name == "Window A");
+                Assert.Equal(["Aluminium", "Glass"], element.MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
+                Assert.Equal("Timber", candidate.AllElements.Single(e => e.Name == "Window B").Material?.Name);
+            }
+        }
     }
 
     private static string MapShape(string source, StepEntity shape, int bodyId, string context, int mapId)

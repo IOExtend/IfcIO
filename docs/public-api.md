@@ -24,8 +24,8 @@ Unknown, missing or multiple schema identifiers fail model import.
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 
@@ -349,8 +349,11 @@ has the image but it is damaged. An unreadable or truncated snapshot is skipped 
 the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 
-BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
-inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` greater than 0 and less than
+180 degrees (60 when omitted), as in BCF 3.0. The BCF 2.1 schema limits the angle to 45 to 60 degrees, but its
+documentation tells programs to expect other values, and other programs write them. IfcIO keeps such a value as it
+is, so a strict check against the 2.1 schema reports it. Component IDs written for selection and visibility
+exceptions must be
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
 Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit

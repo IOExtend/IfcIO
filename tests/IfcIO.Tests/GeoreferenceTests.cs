@@ -380,6 +380,7 @@ public class GeoreferenceTests
     public void Save_OnlyRequiresAnInvertibleContextPlacementWhenWritingProducts(bool hasProduct)
     {
         var model = Georeferenced();
+        model.BuildingName = "NaN and Infinity are labels here";
         model.LengthUnit = IfcLengthUnit.Metre;
         if (!hasProduct) Assert.Single(model.Storeys).Elements.Clear();
         string step = WithWorldFrame(model.ToStepString(), "Tilted")
@@ -398,8 +399,17 @@ public class GeoreferenceTests
         else
         {
             string saved = imported.ToStepString();
-            Assert.DoesNotContain("Infinity", saved, StringComparison.Ordinal);
-            Assert.DoesNotContain("NaN", saved, StringComparison.Ordinal);
+            var file = Read(saved);
+            foreach (string type in new[] { "IFCCARTESIANPOINT", "IFCDIRECTION" })
+            {
+                var vectors = file.OfType(type).ToArray();
+                Assert.NotEmpty(vectors);
+                foreach (var vector in vectors)
+                    Assert.All(StepEntity.ParseArguments(vector.Arguments[0][1..^1]), component =>
+                        Assert.True(double.IsFinite(double.Parse(component, System.Globalization.CultureInfo.InvariantCulture)),
+                            $"{type} #{vector.Id} has a non-finite component: {component}"));
+            }
+            Assert.Equal(model.BuildingName, Assert.Single(file.OfType("IFCBUILDING")).GetString(2));
             var original = imported.MapConversion!.SourceFrame!.Value;
             var actual = Open(saved).MapConversion!.SourceFrame!.Value;
             Assert.Equal(original.Origin, actual.Origin);

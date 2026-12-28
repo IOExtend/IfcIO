@@ -61,10 +61,20 @@ public static partial class IfcPatch
 
         private IfcElement CopyProduct(IfcElement source)
         {
-            if (sourceModel.LengthUnit != output.LengthUnit &&
-                (source.Ports.Count != 0 || source.MaterialLayerSet is not null || source.MaterialProfileSet is not null))
-                throw new NotSupportedException(
-                    $"Cannot merge ports or material layer/profile usages from length unit {sourceModel.LengthUnit} into {output.LengthUnit}.");
+            if (sourceModel.LengthUnit != output.LengthUnit)
+            {
+                string? retainedData = source switch
+                {
+                    IfcSpace => "space",
+                    IfcOpeningElement => "opening and its filling",
+                    _ when source.Ports.Count != 0 || source.MaterialLayerSet is not null || source.MaterialProfileSet is not null
+                        => "ports or material layer/profile usages",
+                    _ => null,
+                };
+                if (retainedData is not null)
+                    throw new NotSupportedException(
+                        $"Cannot merge {retainedData} for '{source.Name}' from length unit {sourceModel.LengthUnit} into {output.LengthUnit}.");
+            }
             var copy = CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements);
             output.RegisterMaterials(copy);
             return copy;

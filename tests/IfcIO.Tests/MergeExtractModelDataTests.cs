@@ -1,5 +1,5 @@
-using IfcIO.Geometry;
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -148,6 +148,59 @@ public class MergeExtractModelDataTests
                 var profile = Assert.Single(retained.MaterialProfileSet!.ForProfileSet.MaterialProfiles);
                 Assert.Equal(0.1, Assert.IsType<IfcRectangleProfileDef>(profile.Profile).XDim);
                 break;
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Merge_RefusesUnconvertedSpaceOrOpeningLengths(IfcSchema schema, bool space)
+    {
+        var source = IfcModel.Create("Metre source", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        if (space)
+        {
+            var room = source.AddSpace("Room");
+            room.Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(4, 3), 3);
+            var area = new IfcQuantitySet("Room quantities");
+            area.AddArea("GrossFloorArea", 12);
+            room.QuantitySets.Add(area);
+        }
+        else
+        {
+            var wall = source.AddExtrudedRectangle("Wall", 0.3, 4, 3, ifcType: "IFCWALL");
+            var panel = new IfcElement
+            {
+                Id = 900,
+                Name = "Panel",
+                IfcType = "IFCBUILDINGELEMENTPROXY",
+                Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.08, 0.98), 2.08),
+            };
+            source.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.3, 1), 2.1), filling: panel);
+        }
+
+        var target = IfcModel.Create("Target", schema);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([target, source]));
+        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(space ? "Room" : "Opening", error.Message, StringComparison.Ordinal);
+
+        target.LengthUnit = IfcLengthUnit.Metre;
+        var saved = Reopen(IfcModel.Merge([target, source]));
+        Assert.Equal(IfcLengthUnit.Metre, saved.LengthUnit);
+        if (space)
+        {
+            var room = Assert.Single(saved.AllSpaces);
+            Assert.Equal(12, room.GrossFloorArea);
+            Assert.Equal(4, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(room.Solid).Profile).XDim);
+        }
+        else
+        {
+            var opening = Assert.Single(saved.AllOpenings);
+            Assert.Equal(1, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(opening.Solid).Profile).YDim);
+            Assert.Equal(0.98, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(opening.Filling!.Solid).Profile).YDim);
         }
     }
 

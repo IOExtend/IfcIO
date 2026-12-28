@@ -245,7 +245,8 @@ public static partial class IfcPatch
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
-    /// <exception cref="NotSupportedException">A retained port or material layer/profile usage uses a different length unit from the first model.</exception>
+    /// <exception cref="NotSupportedException">A retained space, opening (and its filling), port or material layer/profile usage
+    /// uses a different length unit from the first model.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);

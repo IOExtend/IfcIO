@@ -559,19 +559,48 @@ public class ProductOccurrenceTests
     private static string SavedAttributes(IfcModel model, string type) =>
         string.Join(",", Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(type)).Arguments.Skip(8));
 
-    [Fact]
-    public void Save_Ifc4WallStandardCaseWithLayerSetUsage_UsesIfcWall()
+    [Theory]
+    [InlineData(false, "SweptSolid")]
+    [InlineData(true, "Tessellation")]
+    public void Save_Ifc4WallWithoutWrittenAxis_KeepsTheLayersWithoutUsage(bool meshOnly, string bodyType)
     {
-        var model = IfcModel.Create("Walls", IfcSchema.Ifc4);
-        var wall = model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALLSTANDARDCASE");
-        var layers = model.AddMaterialLayerSet("Wall layers");
-        layers.AddLayer(new IfcIO.Model.IfcMaterial { Name = "Concrete" }, 200);
-        wall.MaterialLayerSet = new IfcIO.Model.IfcMaterialLayerSetUsage(layers);
-        var step = StepReader.Read(new StringReader(model.ToStepString()));
-        Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
-        var written = Assert.Single(step.OfType("IFCWALL"));
-        var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
-        Assert.Equal("IFCMATERIALLAYERSETUSAGE", step.Find(association.GetRef(5))!.Type);
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
+            #21=IFCCARTESIANPOINT((20.,0.));
+            #22=IFCPOLYLINE((#8,#21));
+            #23=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#22));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-5.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            """).Replace("$,$,(#13)", "$,$,(#23,#13)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        Assert.NotNull(original.MaterialLayerSet);
+        Assert.NotNull(original.Solid);
+        if (meshOnly) original.Solid = null;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            Assert.Equal(save == 0, model.SaveWarnings.Any(warning => warning.Contains("layer set usage", StringComparison.OrdinalIgnoreCase)));
+            var step = StepReader.Read(new StringReader(saved));
+            Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
+            var written = Assert.Single(step.OfType("IFCWALL"));
+            var body = Assert.Single(step.Find(written.GetRef(6))!.GetRefList(2).Select(id => step.Find(id)!));
+            Assert.Equal("Body", body.GetString(1));
+            Assert.Equal(bodyType, body.GetString(2));
+            var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
+            var layers = step.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALLAYERSET", layers.Type);
+            var layer = step.Find(Assert.Single(layers.GetRefList(0)))!;
+            Assert.Equal("Concrete", step.Find(layer.GetRef(0))!.GetString(0));
+            Assert.Equal(10, layer.GetReal(1));
+            model = IfcModel.Open(new StringReader(saved));
+            var reopened = Assert.Single(model.AllElements);
+            Assert.Equal(original.GlobalId, reopened.GlobalId);
+            Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+        }
     }
 
     [Theory]

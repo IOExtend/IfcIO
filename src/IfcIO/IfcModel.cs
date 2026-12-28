@@ -951,6 +951,16 @@ public sealed partial class IfcModel
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
+        var geometricLayeredWalls = new HashSet<int>();
+        int WriteOccurrence(IfcElement element, string entity, string guid, int placementId, int shapeId)
+        {
+            int id = AddIfcProduct(w, entity, guid, ownerHistoryId, element, placementId, shapeId, saveWarnings, WrittenType(element));
+            TrackTypeAssignment(element, id);
+            if (Schema == IfcSchema.Ifc4 && shapeId > 0 && element.MaterialLayerSet is not null &&
+                w.EntityAt(w.EntityCount - 1).Type == "IFCWALL")
+                geometricLayeredWalls.Add(id);
+            return id;
+        }
         int nextCollision = 2;
 
         string ProductGuid(IfcElement element, string domain)
@@ -1009,8 +1019,7 @@ public sealed partial class IfcModel
                     ? element.IfcType
                     : ClassifyElement(element.Name, element.Material?.Name);
 
-                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, saveWarnings, WrittenType(element));
-                TrackTypeAssignment(element, elemId);
+                int elemId = WriteOccurrence(element, ifcType, elemGuid, prodPlacementId, prodShapeId);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;
@@ -1058,8 +1067,7 @@ public sealed partial class IfcModel
                                     ? filling.IfcType
                                     : ClassifyElement(filling.Name, filling.Material?.Name);
 
-                                fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling, fillPlacementId, fillShapeId, saveWarnings, WrittenType(filling));
-                                TrackTypeAssignment(filling, fillElemId);
+                                fillElemId = WriteOccurrence(filling, fillType, fillGuid, fillPlacementId, fillShapeId);
                                 storeyElementIds.Add(fillElemId);
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
@@ -1921,10 +1929,19 @@ public sealed partial class IfcModel
                     layerSetMap[usage.ForLayerSet] = lsId;
                 }
 
-                int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                int materialId = lsId;
+                if (!usage.IsInventoryOnly)
+                {
+                    // IFC4 geometric walls with a layer usage need an Axis as well as a swept or clipped Body.
+                    // The writer emits only Body. Keep the layer inventory rather than inventing a reference axis.
+                    if (geometricLayeredWalls.Contains(elemId))
+                        saveWarnings.Add($"Layer set usage of wall '{elem.Name}' was saved as a layer set without placement because its Axis is not written.");
+                    else
+                        materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
+                            $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                }
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
             }
         }
 
@@ -3725,7 +3742,7 @@ public sealed partial class IfcModel
                     }
                     else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
                     {
-                        elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset);
+                        elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset) { IsInventoryOnly = true };
                     }
                     else if (profileSetUsageMap.TryGetValue(matRelId.Value, out var pu))
                     {

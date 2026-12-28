@@ -350,6 +350,78 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData("Identity")]
+    [InlineData("Rotated")]
+    [InlineData("Tilted")]
+    public void ResetCoordinates_KeepsTheProjectedWallCorner(string placement)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        Assert.Single(model.AllElements).Solid!.Position = new(20000, 3000, 1500);
+        string step = WithWorldFrame(model.ToStepString(), placement);
+        var imported = Open(step);
+        var corner = WallVertices(imported)[0];
+        var projected = MapPoint(step, corner);
+        double oldHeight = imported.MapConversion!.OrthogonalHeight;
+
+        Assert.True(imported.ResetCoordinates(out var offset));
+        var shifted = corner + offset;
+        Assert.Equal(0, Centre(imported).X, 8);
+        Assert.Equal(0, Centre(imported).Y, 8);
+        Assert.Equal(corner.Z, shifted.Z);
+        if (placement == "Tilted") Assert.NotEqual(oldHeight, imported.MapConversion!.OrthogonalHeight);
+        AssertPoint(projected, imported.MapConversion!.ToMapCoordinates(shifted));
+        Assert.False(imported.ResetCoordinates(out _));
+
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = imported.ToStepString();
+            imported = Open(saved);
+            var vertex = WallVertices(imported).MinBy(v => (v - shifted).Length);
+            AssertPoint(shifted, vertex);
+            AssertPoint(projected, MapPoint(saved, vertex));
+        }
+    }
+
+    [Fact]
+    public void OffsetCoordinates_MovesTheWallOnTheMap()
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        string step = WithWorldFrame(model.ToStepString(), "Rotated");
+        var imported = Open(step);
+        var corner = WallVertices(imported)[0];
+        var shifted = corner + new IfcVector3(23, -41, 7);
+        var projected = MapPoint(step, shifted);
+        Assert.NotEqual(MapPoint(step, corner), projected);
+        var offsets = imported.MapConversion!.Offsets;
+        imported.OffsetCoordinates(shifted - corner);
+        Assert.Equal(offsets, imported.MapConversion.Offsets);
+        string saved = imported.ToStepString();
+        var vertex = WallVertices(Open(saved)).MinBy(v => (v - shifted).Length);
+        AssertPoint(shifted, vertex);
+        AssertPoint(projected, MapPoint(saved, vertex));
+    }
+
+    [Fact]
+    public void ResetCoordinates_LeavesTheWallUnchangedWhenMapOffsetsWouldOverflow()
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        Assert.Single(model.AllElements).Solid!.Position = new(20000, 3000, 1500);
+        model.MapConversion!.Scale = double.MaxValue;
+        var corner = WallVertices(model)[0];
+        var offsets = model.MapConversion.Offsets;
+        var error = Assert.Throws<InvalidDataException>(() => model.ResetCoordinates(out _));
+        Assert.Contains("map", error.Message, StringComparison.Ordinal);
+        Assert.Equal(corner, WallVertices(model)[0]);
+        Assert.Equal(offsets, model.MapConversion.Offsets);
+    }
+
+    private static IReadOnlyList<IfcVector3> WallVertices(IfcModel model) =>
+        Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices;
+
     private static string WithWorldFrame(string step, string placement)
     {
         if (placement == "Identity") return step;

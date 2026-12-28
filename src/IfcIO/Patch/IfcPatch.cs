@@ -82,6 +82,7 @@ public static class IfcPatch
     /// <summary>
     /// Offsets the bodies of all elements, spaces, openings and their fillings by a specified translation vector:
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
+    /// The map conversion is unchanged, so georeferenced bodies also move on the map.
     /// </summary>
     /// <remarks>When a sweep cannot retain its geometry after translation, its body is moved as a mesh.</remarks>
     /// <exception cref="InvalidDataException">An extrusion, revolution or Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
@@ -92,13 +93,14 @@ public static class IfcPatch
     }
 
     // Reset rebuilds stale displays from the moved bodies, not from their former placement.
-    private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
+    private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies, bool preserveMapPositions = false)
     {
         if (Math.Abs(offset.X) < 1e-9 && Math.Abs(offset.Y) < 1e-9 && Math.Abs(offset.Z) < 1e-9)
         {
             return;
         }
 
+        var mapOffsets = preserveMapPositions ? model.MapOffsetsAfterRecentering(offset) : null;
         var translation = IfcTransform.Translation(offset);
         var bodies = new List<(IfcElement Element, IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid,
             IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean, IfcBooleanMeshFallback Fallback,
@@ -190,6 +192,7 @@ public static class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = fallback;
         }
+        if (mapOffsets is { } offsets) model.MapConversion!.Offsets = offsets;
 
         static InvalidDataException CannotMoveBoolean(IfcElement element) =>
             new($"Element '{element.Name}' has a Boolean body that cannot be moved without losing geometry.");
@@ -213,6 +216,7 @@ public static class IfcPatch
     /// Detects large absolute coordinate offsets (e.g. Revit/Civil UTM coordinates exceeding <paramref name="thresholdDistance"/> meters)
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
+    /// An IFC4 map conversion is adjusted to keep the moved bodies at the same projected positions.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -259,7 +263,7 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        MoveBodies(model, offset, remeshRetainedBodies: true);
+        MoveBodies(model, offset, remeshRetainedBodies: true, preserveMapPositions: true);
         return true;
     }
 

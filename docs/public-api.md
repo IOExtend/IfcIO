@@ -98,6 +98,9 @@ displays when it moves them. It translates a Boolean mesh known to match the cur
 remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
 updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
+`ResetCoordinates` (`ifcio patch --reset-coords`) adjusts the IFC4 map conversion so the moved bodies keep
+their projected positions. It refuses a reset that would overflow the map offsets. `OffsetCoordinates`
+(`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted
 Boolean operands are still saved.

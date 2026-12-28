@@ -110,6 +110,17 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
+    internal IfcVector3? MapOffsetsAfterRecentering(IfcVector3 offset)
+    {
+        if (Schema != IfcSchema.Ifc4 || MapConversion is not { } conversion || MapConversionWriteProblem(conversion) is not null)
+            return null;
+        // The point moved by +offset. Move its image back by the same vector expressed in map axes and units.
+        var offsets = conversion.Offsets - conversion.ToMapVector(offset);
+        if (!double.IsFinite(offsets.X) || !double.IsFinite(offsets.Y) || !double.IsFinite(offsets.Z))
+            throw new InvalidDataException("Cannot recenter the model without overflowing the map conversion offsets.");
+        return offsets;
+    }
+
     // Shapes are already in model coordinates. Cancel the written context on their placements, not the spatial datums.
     private (int Context, int Product, IfcMapConversion? Conversion) WriteMapFrame(StepWriter w, int identityPlacement)
     {

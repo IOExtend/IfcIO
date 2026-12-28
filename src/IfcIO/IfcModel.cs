@@ -6314,7 +6314,7 @@ public sealed partial class IfcModel
         if (retainedTail is not null) return w.Add(entityName, commonArgs + retainedTail);
 
         // In IFC4 a type that sets the predefined type sets it for its occurrences.
-        string Predefined(string value) => WrittenTypeSuppliesPredefined(entityName, type) ? StepWriter.Null : value;
+        string Predefined(string value) => WrittenTypeSupplies(entityName, type, "PredefinedType") ? StepWriter.Null : value;
         return entityName switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
@@ -6369,31 +6369,42 @@ public sealed partial class IfcModel
         entity.Equals("IFCREINFORCINGMESH", StringComparison.OrdinalIgnoreCase) ||
         entity.Equals("IFCTENDON", StringComparison.OrdinalIgnoreCase);
 
-    private bool WrittenTypeSuppliesPredefined(string occurrenceEntity, (int Id, string Entity, string Tail)? type)
+    private bool WrittenTypeSupplies(string occurrenceEntity, (int Id, string Entity, string Tail)? type, string attribute)
     {
         if (Schema != IfcSchema.Ifc4 || type is not { } written || written.Tail.Length == 0 ||
             !CanAssignProductType(Schema, occurrenceEntity, written.Entity) ||
             !IfcTypeAttributes.TryGetLayout(Schema, written.Entity, out var layout))
             return false;
-        int predefined = Array.FindIndex(layout.Attributes, attribute => attribute.Name == "PredefinedType");
-        if (predefined < 0) return false;
+        int index = Array.FindIndex(layout.Attributes, field => field.Name == attribute);
+        if (index < 0) return false;
         var fields = StepEntity.ParseArguments(written.Tail[1..]);
-        return predefined < fields.Count && fields[predefined] != StepWriter.Null &&
-            !fields[predefined].Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase);
+        return index < fields.Count && fields[index] != StepWriter.Null &&
+            !fields[index].Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase);
     }
+
+    // The enumerations besides PredefinedType that an IFC4 occurrence and its type both declare, with the positions
+    // after Tag of the value and of the label that names a user-defined one (-1 when there is none).
+    private static (string Attribute, int Value, int Label)? TypedEnumeration(string entity) => entity switch
+    {
+        "IFCDOOR" => ("OperationType", 3, 4),
+        "IFCWINDOW" => ("PartitioningType", 3, 4),
+        "IFCREINFORCINGBAR" => ("BarSurface", 5, -1),
+        _ => null,
+    };
 
     private string? WrittenOccurrenceTail(IfcElement element, string entityName,
         (int Id, string Entity, string Tail)? type)
     {
         string tail = element.ImportedTail!;
-        bool clearPredefined = WrittenTypeSuppliesPredefined(entityName, type);
+        bool clearPredefined = WrittenTypeSupplies(entityName, type, "PredefinedType");
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
-        if (!clearPredefined && !missingLabel) return tail;
+        var typed = Schema == IfcSchema.Ifc4 ? TypedEnumeration(entityName) : null;
+        if (!clearPredefined && !missingLabel && typed is null) return tail;
         var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
         missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
         clearPredefined &= marks.AsSpan().ContainsAny('P', 'p');
-        if (!clearPredefined && !missingLabel) return tail;
+        if (!clearPredefined && !missingLabel && typed is null) return tail;
 
         var fields = StepEntity.ParseArguments(tail[1..]);
         bool changed = false;
@@ -6414,6 +6425,12 @@ public sealed partial class IfcModel
                     fields[i] = StepWriter.Null;
                     changed = true;
                 }
+        }
+        if (typed is var (attribute, value, label) && WrittenTypeSupplies(entityName, type, attribute))
+        {
+            fields[value] = StepWriter.Null;
+            if (label >= 0) fields[label] = StepWriter.Null;
+            changed = true;
         }
         return changed ? "," + string.Join(',', fields) : tail;
     }

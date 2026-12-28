@@ -891,6 +891,35 @@ public class ProductOccurrenceTests
         Assert.DoesNotContain(model.SaveWarnings, warning => warning.Contains("occurrence lengths", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("IFCDOOR", "2100.,900.,.DOOR.,.USERDEFINED.,'Custom'", "IFCDOORTYPE", ".DOOR.,.SINGLE_SWING_RIGHT.,$,$", "2100.,900.,$,$,$")]
+    [InlineData("IFCDOOR", "2100.,900.,.DOOR.,.USERDEFINED.,'Custom'", "IFCDOORTYPE", ".NOTDEFINED.,.REVOLVING.,$,$", "2100.,900.,.DOOR.,$,$")]
+    [InlineData("IFCDOOR", "2100.,900.,.DOOR.,.USERDEFINED.,'Custom'", "IFCDOORTYPE", ".DOOR.,.NOTDEFINED.,$,$", "2100.,900.,$,.USERDEFINED.,'Custom'")]
+    [InlineData("IFCDOORSTANDARDCASE", "2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", "IFCDOORTYPE", ".NOTDEFINED.,.NOTDEFINED.,$,$", "2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$")]
+    [InlineData("IFCDOOR", "2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", "IFCWINDOWTYPE", ".WINDOW.,.SINGLE_PANEL.,$,$", "2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$")]
+    [InlineData("IFCWINDOW", "2100.,900.,.WINDOW.,.DOUBLE_PANEL_VERTICAL.,$", "IFCWINDOWTYPE", ".WINDOW.,.SINGLE_PANEL.,$,$", "2100.,900.,$,$,$")]
+    [InlineData("IFCWINDOW", "2100.,900.,.WINDOW.,.USERDEFINED.,'Custom'", "IFCWINDOWTYPE", ".NOTDEFINED.,.SINGLE_PANEL.,$,$", "2100.,900.,.WINDOW.,$,$")]
+    [InlineData("IFCREINFORCINGBAR", "'B500',12.,113.,1000.,.MAIN.,.TEXTURED.", "IFCREINFORCINGBARTYPE", ".MAIN.,$,$,$,.PLAIN.,$,$", "'B500',12.,113.,1000.,$,$")]
+    [InlineData("IFCREINFORCINGBAR", "'B500',12.,113.,1000.,.MAIN.,.TEXTURED.", "IFCREINFORCINGBARTYPE", ".NOTDEFINED.,$,$,$,$,$,$", "'B500',12.,113.,1000.,.MAIN.,.TEXTURED.")]
+    public void Save_RetainedEnumerations_YieldToTheWrittenTypeOnlyOnTheAssignedElement(
+        string entity, string attributes, string typeEntity, string typeAttributes, string assigned)
+    {
+        string ifc = BuildIfc("IFC4", $"""
+            #20={entity}('1YvctVUKr0kugbFTf53O9L',$,'Assigned',$,$,#6,#14,$,{attributes});
+            #21={entity}('2YvctVUKr0kugbFTf53O9L',$,'Unassigned',$,$,#6,#14,$,{attributes});
+            #22={typeEntity}('3YvctVUKr0kugbFTf53O9L',$,'Type',$,$,$,$,$,'Family',{typeAttributes});
+            #23=IFCRELDECLARES('0XvctVUKr0kugbFTf53O9L',$,$,$,#1,(#22));
+            """);
+        using var reader = new StringReader(ifc);
+        var model = IfcModel.Open(reader);
+        model.AllElements.Single(element => element.Name == "Assigned").TypeProduct = Assert.Single(model.TypeProducts);
+        using var saved = new StringReader(model.ToStepString());
+        var written = StepReader.Read(saved).OfType(entity.Replace("STANDARDCASE", "", StringComparison.Ordinal))
+            .ToDictionary(occurrence => occurrence.GetString(2)!, occurrence => string.Join(",", occurrence.Arguments.Skip(8)));
+        Assert.Equal(assigned, written["Assigned"]);
+        Assert.Equal(attributes, written["Unassigned"]);
+    }
+
     [Fact]
     public void Save_Ifc2x3OpeningHasNoPredefinedTypeArgument()
     {

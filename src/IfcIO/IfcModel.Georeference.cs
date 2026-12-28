@@ -75,9 +75,9 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
-    // The writer keeps geometry in model coordinates. Cancel the retained WCS once at the root of the
-    // product placement hierarchy so the exported product coordinates are relative to that WCS.
-    private (int ContextPlacement, int SitePlacement) WriteMapFrame(StepWriter w, int identityPlacement)
+    // Shapes are already in model coordinates. Cancel the retained WCS on their placements,
+    // not the spatial datums that locate the site, building and storeys within the context.
+    private (int ContextPlacement, int ProductPlacement) WriteMapFrame(StepWriter w, int identityPlacement)
     {
         var frame = _mapConversionWorldFrame;
         if (Schema != IfcSchema.Ifc4 || MapConversion is null || frame.IsExactIdentity)
@@ -115,7 +115,7 @@ public sealed partial class IfcModel
             && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
             && (crsA.MapUnit ?? LengthUnit) == (crsB.MapUnit ?? other.LengthUnit)
             && a.Eastings == b.Eastings && a.Northings == b.Northings && a.OrthogonalHeight == b.OrthogonalHeight
-            && (a.XAxisAbscissa ?? 1) == (b.XAxisAbscissa ?? 1) && (a.XAxisOrdinate ?? 0) == (b.XAxisOrdinate ?? 0)
+            && a.XAxisAbscissa == b.XAxisAbscissa && a.XAxisOrdinate == b.XAxisOrdinate
             && (a.Scale ?? 1) == (b.Scale ?? 1);
     }
 

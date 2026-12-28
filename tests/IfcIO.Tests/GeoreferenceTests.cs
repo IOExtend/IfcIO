@@ -224,6 +224,8 @@ public class GeoreferenceTests
         var source = Open(step);
         var world = Centre(source);
         var expectedMap = MapPoint(step, world);
+        string[] spatialTypes = ["IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
+        var datums = spatialTypes.Select(type => SpatialDatum(step, type)).ToArray();
         if (placement != "Identity")
             Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([source, model]));
         var extracted = IfcPatch.Extract(source, _ => true).ToStepString();
@@ -234,6 +236,8 @@ public class GeoreferenceTests
             source = Open(saved);
             AssertPoint(world, Centre(source));
             AssertPoint(expectedMap, MapPoint(saved, Centre(source)));
+            for (int j = 0; j < spatialTypes.Length; j++)
+                AssertPoint(datums[j], SpatialDatum(saved, spatialTypes[j]));
         }
     }
 
@@ -322,6 +326,23 @@ public class GeoreferenceTests
         Assert.Equal(2, IfcPatch.Merge([first, second]).AllElements.Count());
     }
 
+    [Fact]
+    public void Merge_DoesNotEquateAPartialAxisWithAnExplicitDiagonal()
+    {
+        var first = Georeferenced();
+        first.MapConversion!.XAxisAbscissa = null;
+        first.MapConversion.XAxisOrdinate = 1;
+        var second = Georeferenced();
+        second.MapConversion!.XAxisAbscissa = 1;
+        second.MapConversion.XAxisOrdinate = 1;
+        var point = new IfcVector3(2, 0, 0);
+        Assert.Equal(first.MapConversion.Eastings, MapPoint(first.ToStepString(), point).X);
+        Assert.True(MapPoint(second.ToStepString(), point).X > second.MapConversion.Eastings + 1);
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([first, second]));
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([second, first]));
+        Assert.Equal(2, IfcPatch.Merge([first, Open(first.ToStepString())]).AllElements.Count());
+    }
+
     private static string Append(string step, string records) =>
         step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
 
@@ -345,29 +366,55 @@ public class GeoreferenceTests
         Assert.Equal(expected.Z, actual.Z, 8);
     }
 
+    private static IfcVector3 SpatialDatum(string step, string type)
+    {
+        var file = Read(step);
+        var spatial = Assert.Single(file.OfType(type));
+        var point = IfcVector3.Zero;
+        for (int? id = spatial.GetRef(5); id.HasValue;)
+        {
+            var placement = file.Find(id)!;
+            var frame = ReadFrame(file, placement.GetRef(1));
+            point = frame.Origin + frame.X * point.X + frame.Y * point.Y + frame.Z * point.Z;
+            id = placement.GetRef(0);
+        }
+        return ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), point);
+    }
+
+    private static IfcTransform ReadFrame(StepFile file, int? id)
+    {
+        var axis = file.Find(id)!;
+        IfcVector3 Vector(int? vectorId, IfcVector3 fallback)
+        {
+            if (file.Find(vectorId) is not { } entity) return fallback;
+            var v = StepEntity.ParseArguments(entity.Arguments[0][1..^1]);
+            return new IfcVector3(double.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(v[2], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var x = Vector(axis.GetRef(2), IfcVector3.UnitX).Normalized();
+        var z = Vector(axis.GetRef(1), IfcVector3.UnitZ).Normalized();
+        return new IfcTransform(x, IfcVector3.Cross(z, x), z, Vector(axis.GetRef(0), IfcVector3.Zero));
+    }
+
     // Evaluate the written operation against the point in its declared context, not the imported MapConversion object.
     private static IfcVector3 MapPoint(string step, IfcVector3 world)
     {
         var file = Read(step);
         var op = Assert.Single(file.OfType("IFCMAPCONVERSION"));
         var context = file.Find(op.GetRef(0))!;
-        var wcs = file.Find(context.GetRef(4))!;
-        IfcVector3 Vector(int? id, IfcVector3 fallback)
-        {
-            if (file.Find(id) is not { } entity) return fallback;
-            var v = StepEntity.ParseArguments(entity.Arguments[0][1..^1]);
-            return new IfcVector3(double.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture),
-                double.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture),
-                double.Parse(v[2], System.Globalization.CultureInfo.InvariantCulture));
-        }
-        var xAxis = Vector(wcs.GetRef(2), IfcVector3.UnitX).Normalized();
-        var zAxis = Vector(wcs.GetRef(1), IfcVector3.UnitZ).Normalized();
-        var translated = world - Vector(wcs.GetRef(0), IfcVector3.Zero);
+        var frame = ReadFrame(file, context.GetRef(4));
+        var translated = world - frame.Origin;
+        return ApplyMap(op, new IfcVector3(IfcVector3.Dot(translated, frame.X),
+            IfcVector3.Dot(translated, frame.Y), IfcVector3.Dot(translated, frame.Z)));
+    }
+
+    private static IfcVector3 ApplyMap(StepEntity op, IfcVector3 local)
+    {
         double scale = op.GetReal(7) ?? 1;
-        double x = scale * IfcVector3.Dot(translated, xAxis);
-        double y = scale * IfcVector3.Dot(translated, IfcVector3.Cross(zAxis, xAxis));
-        double z = scale * IfcVector3.Dot(translated, zAxis);
-        var direction = new IfcVector3(op.GetReal(5) ?? 1, op.GetReal(6) ?? 0, 0).Normalized();
+        var (x, y, z) = (scale * local.X, scale * local.Y, scale * local.Z);
+        double? ordinate = op.GetReal(6);
+        var direction = new IfcVector3(op.GetReal(5) ?? (ordinate is null ? 1 : 0), ordinate ?? 0, 0).Normalized();
         return new IfcVector3(op.GetReal(2)!.Value + direction.X * x - direction.Y * y,
             op.GetReal(3)!.Value + direction.Y * x + direction.X * y, op.GetReal(4)!.Value + z);
     }

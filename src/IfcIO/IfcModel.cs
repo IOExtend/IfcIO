@@ -863,7 +863,7 @@ public sealed partial class IfcModel
         int axisXId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(1), StepWriter.Real(0), StepWriter.Real(0)));
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
-        var (contextPlacementId, siteAxisPlacementId) = WriteMapFrame(w, worldPlacement3dId);
+        var (contextPlacementId, bakedProductAxisPlacementId) = WriteMapFrame(w, worldPlacement3dId);
 
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
             $"$,'Model',3,1.E-05,{StepWriter.Ref(contextPlacementId)},$");
@@ -875,7 +875,7 @@ public sealed partial class IfcModel
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(siteAxisPlacementId)}");
+        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(worldPlacement3dId)}");
         int siteId = w.Add("IFCSITE",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
 
@@ -1008,7 +1008,7 @@ public sealed partial class IfcModel
 
                 int prodPlacementId = fillingPlacements.TryGetValue(element, out var placement)
                     ? placement.Id
-                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(bakedProductAxisPlacementId)}");
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -1090,7 +1090,7 @@ public sealed partial class IfcModel
             {
                 var space = storey.Spaces[spIdx];
                 int spacePlacementId = w.Add("IFCLOCALPLACEMENT",
-                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(bakedProductAxisPlacementId)}");
 
                 int spaceShapeId = 0;
                 if (space.GetEffectiveMesh() is not null)

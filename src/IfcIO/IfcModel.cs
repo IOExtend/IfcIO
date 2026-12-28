@@ -903,8 +903,14 @@ public sealed partial class IfcModel
             $"{StepWriter.Str(spatialGuids.Site)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(sitePlacementId)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
+        string buildingRefHeight = WriteOptionalLength(BuildingElevationOfRefHeight);
+        if (!BuildingFrameAtOrigin && buildingRefHeight != "$")
+        {
+            buildingRefHeight = "$";
+            saveWarnings.Add("Omitted IfcBuilding.ElevationOfRefHeight because the source building datum frame cannot be preserved.");
+        }
         int buildingId = w.Add("IFCBUILDING",
-            $"{StepWriter.Str(spatialGuids.Building)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},{StepWriter.Str(BuildingDescription)},$,{StepWriter.Ref(buildingPlacementId)},$,{StepWriter.Str(BuildingLongName)},.ELEMENT.,{WriteOptionalLength(BuildingElevationOfRefHeight)},{WriteOptionalLength(BuildingElevationOfTerrain)},$");
+            $"{StepWriter.Str(spatialGuids.Building)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},{StepWriter.Str(BuildingDescription)},$,{StepWriter.Ref(buildingPlacementId)},$,{StepWriter.Str(BuildingLongName)},.ELEMENT.,{buildingRefHeight},{WriteOptionalLength(BuildingElevationOfTerrain)},$");
 
         w.Add("IFCRELAGGREGATES",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");

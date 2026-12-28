@@ -19,6 +19,8 @@ An opened site's geographic reference is kept at its original origin when its pl
 translation and the model context's north direction can be preserved. An explicit `TrueNorth` in an unchanged
 world frame is written back. If the source frame or north direction cannot be preserved, saving omits the site's
 latitude, longitude and reference elevation and reports the omission in `SaveWarnings`.
+The writer places the building at world zero without shifting the geometry. If it cannot keep an imported
+building's datum frame, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
 a new GlobalId and saving reports the collision in `SaveWarnings`.
 

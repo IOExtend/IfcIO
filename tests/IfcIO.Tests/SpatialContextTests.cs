@@ -343,6 +343,48 @@ public class SpatialContextTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_OmitsReferenceHeightWhenBuildingDatumMoves(IfcSchema schema)
+    {
+        string step = TranslatedSite(schema);
+        var source = Read(step);
+        var sourceBuilding = Assert.Single(source.OfType("IFCBUILDING"));
+        var sourceStorey = Assert.Single(source.OfType("IFCBUILDINGSTOREY"));
+        Assert.Equal((32d, 48d, 8d), PlacementOrigin(source, sourceBuilding.GetRef(5)));
+        Assert.Equal((32d, 48d, 8d), PlacementOrigin(source, sourceStorey.GetRef(5)));
+        Assert.Equal("0.", sourceStorey.GetRaw(9));
+        var opened = Open(step);
+        Assert.Equal(119d, opened.BuildingElevationOfRefHeight);
+        var original = Assert.Single(opened.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+        Assert.Equal(8d, original.Min(v => v.Z));
+        foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var building = Assert.Single(file.OfType("IFCBUILDING"));
+            Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+            Assert.Equal("117.", site.GetRaw(11));
+            Assert.Equal("$", building.Arguments[9]);
+            Assert.Equal("116800.", building.GetRaw(10));
+            Assert.Contains(model.SaveWarnings, warning => warning.Contains("ElevationOfRefHeight", StringComparison.Ordinal));
+            var reopened = Open(saved);
+            Assert.Null(reopened.BuildingElevationOfRefHeight);
+            Assert.Equal(original, Assert.Single(reopened.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+            Assert.Null(Open(reopened.ToStepString()).BuildingElevationOfRefHeight);
+        }
+
+        // A translated site with an equal and opposite building offset keeps its original datum at zero.
+        var control = Open(step.Replace("((0.,0.,2.))", "((-32.,-48.,-6.))", StringComparison.Ordinal));
+        var writtenControl = Read(control.ToStepString());
+        var unchanged = Assert.Single(writtenControl.OfType("IFCBUILDING"));
+        Assert.Equal((0d, 0d, 0d), PlacementOrigin(writtenControl, unchanged.GetRef(5)));
+        Assert.Equal("119.", unchanged.GetRaw(9));
+        Assert.DoesNotContain(control.SaveWarnings, warning => warning.Contains("ElevationOfRefHeight", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Merge_ReservesWallIdentityBeforeChoosingSiteIdentity(IfcSchema schema)
     {
         var other = IfcModel.Create("Other", schema);

@@ -65,6 +65,7 @@ public sealed partial class IfcModel
     internal IfcVector3? SiteOrigin { get; set; } = IfcVector3.Zero;
     internal IfcVector3? ModelTrueNorth { get; set; }
     internal bool ModelTrueNorthUnavailable { get; set; }
+    internal bool BuildingFrameAtOrigin { get; set; } = true;
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
@@ -100,9 +101,13 @@ public sealed partial class IfcModel
                 model.ModelTrueNorthUnavailable = true;
         }
 
-        if (step.IndexedOfType("IFCSITE").FirstOrDefault() is { } site)
+        var site = step.IndexedOfType("IFCSITE").FirstOrDefault();
+        var sourceSiteOrigin = worldAligned && site is not null ? ReadSiteOrigin(step, site) : null;
+        if (site is not null)
         {
-            model.SiteOrigin = worldAligned ? ReadSiteOrigin(step, site, geometryScale) : null;
+            var scaled = sourceSiteOrigin * geometryScale;
+            model.SiteOrigin = scaled is { } origin && double.IsFinite(origin.X) && double.IsFinite(origin.Y) &&
+                double.IsFinite(origin.Z) ? origin : null;
             model.SiteGlobalId = Text(site, 0);
             model.SiteName = Text(site, 2) ?? model.SiteName;
             model.SiteDescription = Text(site, 3);
@@ -115,6 +120,7 @@ public sealed partial class IfcModel
 
         if (step.IndexedOfType("IFCBUILDING").FirstOrDefault() is { } building)
         {
+            model.BuildingFrameAtOrigin = worldAligned && HasBuildingFrameAtOrigin(step, building, site, sourceSiteOrigin);
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -124,16 +130,25 @@ public sealed partial class IfcModel
         }
     }
 
-    private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site, double geometryScale)
+    private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site)
     {
         // The geometry writer uses a world-aligned frame. Preserve a translation by putting the
         // inverse translation on the building, without moving any of the already placed bodies.
         if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
         if (step.Find(ReadPlacementRef(site, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
             return null;
-        if (ReadAlignedTranslation(step, ReadPlacementRef(placement, 1)) is not { } translation) return null;
-        var origin = translation * geometryScale;
-        return double.IsFinite(origin.X) && double.IsFinite(origin.Y) && double.IsFinite(origin.Z) ? origin : null;
+        return ReadAlignedTranslation(step, ReadPlacementRef(placement, 1));
+    }
+
+    private static bool HasBuildingFrameAtOrigin(StepFile step, StepEntity building, StepEntity? site, IfcVector3? siteOrigin)
+    {
+        // The writer places the building at world zero. Check its original frame in source units,
+        // before scaling can round a nonzero offset to zero.
+        if (step.Find(ReadPlacementRef(building, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement ||
+            ReadAlignedTranslation(step, ReadPlacementRef(placement, 1)) is not { } offset) return false;
+        if (placement.GetToken(0).SequenceEqual("$")) return offset == IfcVector3.Zero;
+        return siteOrigin is { } origin && site is not null && ReadPlacementRef(site, 5) is int sitePlacement &&
+            ReadPlacementRef(placement, 0) == sitePlacement && offset == -origin;
     }
 
     private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId)

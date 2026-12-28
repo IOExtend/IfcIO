@@ -176,13 +176,15 @@ internal static class IfcHalfSpaceBody
         return ring;
     }
 
+    // Measured from the first point: products of coordinates far from the origin can cancel to nothing.
     private static double SignedArea(List<(double X, double Y)> ring)
     {
+        var (x, y) = ring[0];
         double sum = 0;
-        for (int i = 0; i < ring.Count; i++)
+        for (int i = 1; i + 1 < ring.Count; i++)
         {
-            var (x0, y0) = ring[i];
-            var (x1, y1) = ring[(i + 1) % ring.Count];
+            double x0 = ring[i].X - x, y0 = ring[i].Y - y;
+            double x1 = ring[i + 1].X - x, y1 = ring[i + 1].Y - y;
             sum += x0 * y1 - x1 * y0;
         }
         return sum / 2;

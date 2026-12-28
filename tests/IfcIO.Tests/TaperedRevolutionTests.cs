@@ -1359,13 +1359,19 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
     }
 
-    private static int BoundedHalfSpace(StepBody body, IfcVector3 point, IfcVector3 normal, bool agreement)
+    // A shift moves the boundary coordinates one way and Position the other, so the corners stay where they are.
+    // It assumes a +Y axis, where local X is world +X and local Y is world -Z.
+    private static int BoundedHalfSpace(StepBody body, IfcVector3 point, IfcVector3 normal, bool agreement,
+        double shift = 0, bool clockwise = false)
     {
         int placement = body.Axis(point, normal);
         int plane = body.Add($"IFCPLANE(#{placement})");
-        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20), p3 = body.Point(20, 20), p4 = body.Point(-20, 20);
+        int position = shift == 0 ? placement : body.Axis(point + new IfcVector3(-shift, 0, shift), normal);
+        int p1 = body.Point(shift - 20, shift - 20), p2 = body.Point(shift + 20, shift - 20);
+        int p3 = body.Point(shift + 20, shift + 20), p4 = body.Point(shift - 20, shift + 20);
+        if (clockwise) (p2, p4) = (p4, p2);
         int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p1}))");
-        return body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},{(agreement ? ".T." : ".F.")},#{placement},#{boundary})");
+        return body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},{(agreement ? ".T." : ".F.")},#{position},#{boundary})");
     }
 
     private static int Cube(StepBody body, double x, double y, double baseZ, double size)
@@ -1446,6 +1452,39 @@ public sealed class TaperedRevolutionTests
         Assert.NotNull(reopenedMesh);
         Assert.Equal(0.125, SignedVolume(reopenedMesh), 9);
         AssertBox(reopenedMesh, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    // At 2^40 the shoelace sum of the raw boundary coordinates rounds to zero.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Open_BoundedCutterFarFromItsPositionStillClips(bool shiftSecond, bool clockwise)
+    {
+        const double shift = 1099511627776;
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false,
+            shiftSecond ? 0 : shift, clockwise);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        if (shiftSecond)
+        {
+            int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true, shift, clockwise);
+            clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clipped},#{second})");
+        }
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(0.125, SignedVolume(reopened), 9);
     }
 
     [Theory]

@@ -118,7 +118,7 @@ public sealed partial class IfcModel
         SiteAngleMillionths(_siteLongitude, longitude: true) == SiteAngleMillionths(other._siteLongitude, longitude: true);
 
     private static IfcVector3? NorthDirection(IfcVector3? direction) =>
-        direction is { } north ? NormalizeDirection(north) : null;
+        direction is { } north ? NormalizeDirection(north) : IfcVector3.UnitY;
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.

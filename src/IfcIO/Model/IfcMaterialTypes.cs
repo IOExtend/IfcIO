@@ -9,7 +9,13 @@ namespace IfcIO.Model;
 /// </summary>
 public sealed class IfcMaterialLayer
 {
-    public required IfcMaterial Material { get; set; }
+    private IfcMaterial _material = null!;
+    public required IfcMaterial Material
+    {
+        get => _material;
+        set { _material = value; MaterialOmitted = false; }
+    }
+    internal bool MaterialOmitted { get; set; }
     public double LayerThickness { get; set; }
     public bool IsVentilated { get; set; }
     public string? Name { get; set; }

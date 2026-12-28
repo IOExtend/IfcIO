@@ -49,7 +49,7 @@ public sealed partial class IfcModel
         {
             if (type.MaterialLayerSet is { } layers)
                 return $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(layers.Layers.Select(layer =>
-                    $"({model.MaterialLayerArgs(0, layer)},{Material(layer.Material)})"))})";
+                    $"({model.MaterialLayerArgs(layer.MaterialOmitted ? null : 0, layer)},{Material(layer.MaterialOmitted ? null : layer.Material)})"))})";
             if (type.MaterialProfileSet is { } profiles)
             {
                 if (model.Schema == IfcSchema.Ifc2x3)

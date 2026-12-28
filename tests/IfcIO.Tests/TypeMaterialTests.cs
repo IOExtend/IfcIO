@@ -82,6 +82,48 @@ public class TypeMaterialTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_NormalizesDecoratedLayerMaterialAndUsageOffset(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Layer dimensions", schema);
+        var layers = new IfcMaterialLayerSet("Layers", [new IfcMaterialLayer(new IfcMaterial { Name = "Brick" }, 20, true)]);
+        var wall = model.AddExtrudedRectangle("Wall", 100, 20, 300, ifcType: "IFCWALL");
+        wall.MaterialLayerSet = new IfcMaterialLayerSetUsage(layers, -10);
+        string input = model.ToStepString().Replace(".LENGTHUNIT.,.MILLI.,.METRE.", ".LENGTHUNIT.,.CENTI.,.METRE.");
+        var original = StepReader.Read(new StringReader(input));
+        var layer = Assert.Single(original.OfType("IFCMATERIALLAYER"));
+        var usage = Assert.Single(original.OfType("IFCMATERIALLAYERSETUSAGE"));
+        string layerRef = layer.GetRaw(0)!;
+        string WithLayerRef(string token) => input.Replace($"IFCMATERIALLAYER({layerRef},", $"IFCMATERIALLAYER({token},");
+
+        foreach (string source in new[] { input, WithLayerRef($"\\F\\{layerRef}\\N\\").Replace(",.POSITIVE.,-10.", ",.POSITIVE.,\\N\\-10.\\F\\") })
+        {
+            var saved = IfcModel.Open(new StringReader(source)).ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            Assert.Contains(step.OfType("IFCSIUNIT"), unit => unit.GetRaw(1) == ".LENGTHUNIT." && unit.GetRaw(2) is null);
+            var writtenUsage = Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE"));
+            Assert.Equal(-0.1, writtenUsage.GetReal(3));
+            var writtenLayer = step.Find(Assert.Single(step.Find(writtenUsage.GetRef(0))!.GetRefList(0)))!;
+            Assert.Equal("Brick", step.Find(writtenLayer.GetRef(0))!.GetString(0));
+            Assert.Equal(0.2, writtenLayer.GetReal(1));
+        }
+
+        var omitted = IfcModel.Open(new StringReader(WithLayerRef("\\N\\$\\F\\")));
+        var omittedStep = StepReader.Read(new StringReader(omitted.ToStepString()));
+        Assert.Null(Assert.Single(omittedStep.OfType("IFCMATERIALLAYER")).GetRaw(0));
+        Assert.Empty(omitted.SaveWarnings);
+
+        foreach (string invalid in new[] { WithLayerRef("#999999"), input.Replace(",.POSITIVE.," + usage.GetRaw(3), ",.POSITIVE.,$") })
+        {
+            var reopened = IfcModel.Open(new StringReader(invalid));
+            var step = StepReader.Read(new StringReader(reopened.ToStepString()));
+            Assert.Empty(step.OfType("IFCMATERIALLAYERSETUSAGE"));
+            Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("incomplete layer set or usage"));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_OmitsTheEntireProfileSetWhenAMemberHasUnsupportedOffsets(bool hasOrdinarySibling)

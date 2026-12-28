@@ -46,7 +46,9 @@ unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`) is om
 usage of that set, and reported in `TypeProductWriteWarnings` (types) or `SaveWarnings` (occurrences).
 IFC2x3 profile sets with multiple
 materials are exported as an ordered `IfcMaterialList`; existing material lists are retained on types and occurrences.
-Layer thickness and usage offsets follow the output length unit. A source layer set with unsupported or missing
+Layer thickness and usage offsets follow the output length unit. An omitted layer material stays omitted until
+assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
+A source layer set with unsupported or missing
 members is omitted as a whole;
 type and occurrence omissions are reported in `TypeProductWriteWarnings` and `SaveWarnings`, respectively.
 Types that share a `GlobalId` are written as one entity only when these agree too.

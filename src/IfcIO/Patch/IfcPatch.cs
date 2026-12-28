@@ -84,7 +84,7 @@ public static class IfcPatch
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
     /// </summary>
     /// <remarks>When a sweep cannot retain its geometry after translation, its body is moved as a mesh.</remarks>
-    /// <exception cref="InvalidDataException">A revolution or Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">An extrusion, revolution or Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -108,6 +108,8 @@ public static class IfcPatch
                 int segments = element.TakesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
                 if (!IfcGeometryScaling.PreservesTranslatedExtrusion(extrusion, solid!, translation, segments, out var movedMesh))
                 {
+                    if (!IfcGeometryScaling.PreservesMovedShape(extrusion.ToMesh(segments), movedMesh))
+                        throw new InvalidDataException($"Element '{element.Name}' has an extrusion that cannot be moved without losing geometry.");
                     // A lower-priority representation must not replace the moved mesh on save.
                     bodies.Add((element, movedMesh, null, null, null, fallback));
                     continue;

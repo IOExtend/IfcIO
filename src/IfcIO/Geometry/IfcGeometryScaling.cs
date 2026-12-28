@@ -28,7 +28,8 @@ internal static class IfcGeometryScaling
         expected = translation.ApplyTo(original);
         if (original.TriangleCount == 0) return true;
         var reopened = ReopenExtrusionMesh(moved, segments);
-        if (!PreservesMesh(reopened, expected)) return false;
+        // The expected mesh is rounded at the new position too, so it cannot show what that rounding flattened.
+        if (!PreservesMesh(reopened, expected) || !PreservesMovedShape(original, reopened)) return false;
 
         for (int i = 0; i < original.Vertices.Count; i++)
         {
@@ -153,6 +154,36 @@ internal static class IfcGeometryScaling
         var faces = FacesWithArea(original);
         return IfcModel.IsNondegenerateSolidMesh(IfcMesh.Create(0, translated.Name, translated.Vertices, faces)) &&
             IfcExtrudedAreaSolid.TranslationPreservesEdges(translated.Vertices, faces, i => original.Vertices[i], origin: offset);
+    }
+
+    // For a sweep, whose reopened vertices round the position and the profile separately: false where a face was
+    // flattened, or an edge changed by more than the rounding of its coordinates explains. That excuse ends at a
+    // thousandth of the edge; an edge negligible on its face may also move by a hundred-millionth of the face.
+    internal static bool PreservesMovedShape(IfcMesh original, IfcMesh moved)
+    {
+        var faces = FacesWithArea(original);
+        for (int i = 0; i < faces.Count; i += 3)
+        {
+            int p = faces[i], q = faces[i + 1], r = faces[i + 2];
+            double longest = Math.Max(Length(p, q), Math.Max(Length(q, r), Length(r, p)));
+            if (IfcVector3.Cross(moved.Vertices[q] - moved.Vertices[p], moved.Vertices[r] - moved.Vertices[p]) == IfcVector3.Zero ||
+                !Kept(p, q, longest) || !Kept(q, r, longest) || !Kept(r, p, longest))
+                return false;
+        }
+        return true;
+
+        double Length(int from, int to) => Largest(original.Vertices[to] - original.Vertices[from]);
+
+        bool Kept(int from, int to, double longest)
+        {
+            var edge = original.Vertices[to] - original.Vertices[from];
+            double length = Largest(edge);
+            double coordinate = Math.Max(Math.Max(Largest(original.Vertices[from]), Largest(original.Vertices[to])),
+                Math.Max(Largest(moved.Vertices[from]), Largest(moved.Vertices[to])));
+            double tolerance = Math.Max(length * 1e-6,
+                Math.Min(Spacing(coordinate) * 4, Math.Max(length * 1e-3, longest * 1e-8)));
+            return Largest(moved.Vertices[to] - moved.Vertices[from] - edge) <= tolerance;
+        }
     }
 
     // A move cannot damage a triangle that had no area to begin with: one that is flat within the rounding of its

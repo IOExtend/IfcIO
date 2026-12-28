@@ -1455,6 +1455,58 @@ public class PatchTests
         Assert.Equal(volume, SignedVolume(Assert.IsType<IfcMesh>(moved.Mesh), new(10, 0, 0)), 9);
     }
 
+    // At 2^49 m coordinates are 0.125 m apart, which flattens the thinner plate and thickens the other to 0.25 m.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.03125)]
+    [InlineData(IfcSchema.Ifc4, 0.03125)]
+    [InlineData(IfcSchema.Ifc4, 0.1875)]
+    public void OffsetCoordinates_RejectsAnExtrusionThatRoundingDistorts(IfcSchema schema, double thickness)
+    {
+        var model = IfcModel.Create("Plate", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var control = model.AddExtrudedRectangle("Stock", 4, 2, 2, ifcType: "IfcBuildingElementProxy");
+        var stock = control.Solid;
+        var plate = model.AddExtrudedRectangle("Plate", 2, 2, thickness, ifcType: "IfcBuildingElementProxy");
+        var extrusion = plate.Solid;
+
+        var error = Assert.Throws<InvalidDataException>(() => model.OffsetCoordinates(new(0, 0, Math.ScaleB(1, 49))));
+
+        Assert.Contains("'Plate'", error.Message, StringComparison.Ordinal);
+        Assert.Same(stock, control.Solid);
+        Assert.Same(extrusion, plate.Solid);
+        Assert.Null(plate.Mesh);
+        model.OffsetCoordinates(new(0, 0, 10));
+        var moved = Reopen(model).AllElements.Single(e => e.Name == "Plate");
+        Assert.NotNull(moved.Solid);
+        Assert.Equal(4 * thickness, SignedVolume(Assert.IsType<IfcMesh>(moved.Mesh), new(0, 0, 10)), 9);
+    }
+
+    // Rounding at site coordinates changes the short chords of a small circle by more than a millionth, and an edge
+    // between two almost equal profile points by far more: neither is a collapse.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OffsetCoordinates_MovesASweepWithShortEdgesToSiteCoordinates(bool nearDuplicatePoint)
+    {
+        var model = IfcModel.Create("Site", IfcSchema.Ifc4);
+        var rod = model.AddExtrudedCircle("Rod", 2, 1000);
+        if (nearDuplicatePoint)
+        {
+            rod.Solid!.Profile = new IfcArbitraryClosedProfileDef([
+                new(0, 0, 0), new(1000, 0, 0), new(1000, 999.9999, 0), new(1000, 1000, 0), new(0, 1000, 0),
+            ]);
+        }
+        double volume = SignedVolume(rod.Solid!.ToMesh(64));
+        var offset = new IfcVector3(500_000_123, 6_400_000_456, 57_789);
+
+        model.OffsetCoordinates(offset);
+
+        var moved = Assert.Single(Reopen(model).AllElements);
+        var mesh = moved.GetEffectiveMesh()!;
+        AssertNondegenerate(mesh);
+        Assert.Equal(1, SignedVolume(mesh, offset) / volume, 2);
+    }
+
     private static IfcMesh Box(IfcVector3 min, IfcVector3 max, bool inward = false)
     {
         IfcVector3[] vertices =

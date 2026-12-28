@@ -608,24 +608,25 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
-    [InlineData(false, "SweptSolid")]
-    [InlineData(true, "Tessellation")]
-    public void Save_Ifc4BeamStandardCaseWithoutWrittenAxis_UsesIfcBeam(bool meshOnly, string bodyType)
+    [InlineData("IFCBEAMSTANDARDCASE", false, "SweptSolid")]
+    [InlineData("IFCBEAMSTANDARDCASE", true, "Tessellation")]
+    [InlineData("IFCBEAM", false, "SweptSolid")]
+    public void Save_Ifc4BeamWithoutWrittenAxis_KeepsItsCardinalPoint(string sourceClass, bool meshOnly, string bodyType)
     {
-        string ifc = BuildIfc("IFC4", """
-            #20=IFCBEAMSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Beam',$,$,#6,#14,$,.BEAM.);
+        string ifc = BuildIfc("IFC4", $$"""
+            #20={{sourceClass}}('1YvctVUKr0kugbFTf53O9L',$,'Beam',$,$,#6,#14,$,.BEAM.);
             #21=IFCCARTESIANPOINT((0.,0.,100.));
             #22=IFCPOLYLINE((#4,#21));
             #23=IFCSHAPEREPRESENTATION(#7,'Axis','Curve3D',(#22));
             #24=IFCMATERIAL('Steel',$,$);
             #25=IFCMATERIALPROFILE('Steel profile',$,#24,#10,$,$);
             #26=IFCMATERIALPROFILESET('Beam profile',$,(#25),$);
-            #27=IFCMATERIALPROFILESETUSAGE(#26,5,100.);
+            #27=IFCMATERIALPROFILESETUSAGE(#26,8,100.);
             #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
             """).Replace("$,$,(#13)", "$,$,(#23,#13)", StringComparison.Ordinal);
         var model = IfcModel.Open(new StringReader(ifc));
         var original = Assert.Single(model.AllElements);
-        Assert.Equal("IFCBEAMSTANDARDCASE", original.IfcType);
+        Assert.Equal(sourceClass, original.IfcType);
         Assert.NotNull(original.MaterialProfileSet);
         Assert.NotNull(original.Solid);
         if (meshOnly) original.Solid = null;
@@ -640,15 +641,16 @@ public class ProductOccurrenceTests
             Assert.Equal("Body", body.GetString(1));
             Assert.Equal(bodyType, body.GetString(2));
             var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(beam.Id));
-            var profileSet = step.Find(association.GetRef(5))!;
-            Assert.Equal("IFCMATERIALPROFILESET", profileSet.Type);
+            var usage = step.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+            var profileSet = step.Find(usage.GetRef(0))!;
             var profile = step.Find(Assert.Single(profileSet.GetRefList(2)))!;
             Assert.Equal("Steel", step.Find(profile.GetRef(2))!.GetString(0));
             model = IfcModel.Open(new StringReader(saved));
             var reopened = Assert.Single(model.AllElements);
             Assert.Equal(original.GlobalId, reopened.GlobalId);
             Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
-            Assert.NotNull(reopened.MaterialProfileSet);
+            Assert.Equal(8, reopened.MaterialProfileSet?.CardinalPoint);
         }
     }
 

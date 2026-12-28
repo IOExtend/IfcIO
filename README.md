@@ -205,8 +205,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
 IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0.
 Exports write standard-case elements as their ordinary parent class, for example `IfcWall` or `IfcBeam`, because
-the writer does not emit their required representations. IFC4 beams, columns and members keep their material
-profile sets without the axis-dependent usage.
+the writer does not emit their required representations.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
 written. `SaveWarnings` reports these class changes.
 IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when their required attributes can

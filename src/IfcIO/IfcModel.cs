@@ -1921,13 +1921,9 @@ public sealed partial class IfcModel
                     profileSetMap[usage.ForProfileSet] = psId;
                 }
 
-                // Without an Axis representation we can retain the material profile inventory, not its geometric usage.
-                string occurrence = WrittenClass(elem.IfcType.ToUpperInvariant());
-                int materialId = Schema == IfcSchema.Ifc4 && occurrence is "IFCBEAM" or "IFCCOLUMN" or "IFCMEMBER"
-                    ? psId
-                    : w.Add("IFCMATERIALPROFILESETUSAGE", $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
+                int usageId = w.Add("IFCMATERIALPROFILESETUSAGE", $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
             }
         }
 

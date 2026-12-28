@@ -294,6 +294,87 @@ public class MaterialConstituentTests
     }
 
     [Theory]
+    [InlineData("Glass", "Window A,Window B")]
+    [InlineData("Foam Glass", "Foam")]
+    [InlineData("Glazing", "Window A,Window B")]
+    [InlineData("glazing", "Window A,Window B")]
+    [InlineData("Silicate", "Window A,Window B")]
+    [InlineData("glass", "")]
+    [InlineData(" Glass ", "")]
+    public void Ids_MatchesExactMaterialAndConstituentNamesAndCategories(string value, string expected)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out var set);
+        set.Constituents[1].Category = "glazing";
+        model.AddExtrudedRectangle("Foam", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").MaterialConstituentSet =
+            new IfcMaterialConstituentSet { Constituents = { new() { Material = new IfcMaterial { Name = "Foam Glass" } } } };
+        string source = model.ToStepString().Replace("IFCMATERIAL('Glass',$,$)", "IFCMATERIAL('Glass',$,'Silicate')", StringComparison.Ordinal);
+        var opened = IfcModel.Open(new StringReader(source));
+        var matches = expected.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        string[] names = ["Foam", "Window A", "Window B"];
+        string literal = $"<value><simpleValue>{value}</simpleValue></value>";
+        foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(opened.ToStepString())) })
+        {
+            var applicable = candidate.ValidateIds(MaterialIds($"<material>{literal}</material>", ""));
+            Assert.Equal(matches.Length, applicable.TotalApplicableElements);
+            var prohibited = candidate.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{literal}</material>"));
+            Assert.Equal(matches, prohibited.Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
+            var required = candidate.ValidateIds(MaterialIds("", $"<material>{literal}</material>"));
+            Assert.Equal(names.Except(matches),
+                required.Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void Ids_RequiresEachMaterialApplicabilityFacetToMatch()
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        model.AddExtrudedRectangle("Glass only", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").Material =
+            new IfcMaterial { Name = "Glass" };
+        const string glass = "<material><value><simpleValue>Glass</simpleValue></value></material>";
+        const string aluminium = "<material><value><simpleValue>Aluminium</simpleValue></value></material>";
+        var opened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal(3, opened.ValidateIds(MaterialIds(glass, "")).TotalApplicableElements);
+        Assert.Equal(2, opened.ValidateIds(MaterialIds(glass + aluminium, "")).TotalApplicableElements);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void Ids_DistinguishesOmittedLayerMaterialFromExplicitDefaultMaterial(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Layer materials", schema);
+        foreach (var name in new[] { "Ventilated gap", "Assigned layer" })
+        {
+            var element = model.AddExtrudedRectangle(name, 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+            element.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet(name,
+                [new(new IfcMaterial { Name = "DefaultMaterial" }, 100, isVentilated: name == "Ventilated gap")]));
+        }
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var gap = Assert.Single(step.OfType("IFCMATERIALLAYER"), layer => layer.GetRaw(2) == ".T.");
+        source = source.Replace(EntityLine(gap),
+            $"#{gap.Id}=IFCMATERIALLAYER($,{string.Join(",", gap.Arguments.Skip(1))});", StringComparison.Ordinal);
+
+        const string value = "<value><simpleValue>DefaultMaterial</simpleValue></value>";
+        var opened = IfcModel.Open(new StringReader(source));
+        string saved = opened.ToStepString();
+        foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(saved)) })
+        {
+            Assert.Equal(1, candidate.ValidateIds(MaterialIds($"<material>{value}</material>", "")).TotalApplicableElements);
+            Assert.Equal("Ventilated gap", Assert.Single(candidate.ValidateIds(MaterialIds("", $"<material>{value}</material>")).Failures).ElementName);
+            Assert.Equal("Assigned layer", Assert.Single(candidate.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{value}</material>")).Failures).ElementName);
+            Assert.Equal("Ventilated gap", Assert.Single(candidate.ValidateIds(MaterialIds("", "<material/>")).Failures).ElementName);
+        }
+        var layers = StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALLAYER").ToArray();
+        Assert.All(layers, layer => Assert.Equal(schema == IfcSchema.Ifc4 ? 7 : 3, layer.Arguments.Count));
+        Assert.Equal("$", Assert.Single(layers, layer => layer.GetRaw(2) == ".T.").Arguments[0]);
+
+        var edited = opened.AllElements.Single(e => e.Name == "Ventilated gap");
+        Assert.Single(edited.MaterialLayerSet!.ForLayerSet.Layers).Material = new IfcMaterial { Name = "DefaultMaterial" };
+        Assert.Equal(2, opened.ValidateIds(MaterialIds($"<material>{value}</material>", "")).TotalApplicableElements);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Ids_IgnoresConstituentsReplacedByLayerOrProfileAssignments(bool useProfile)

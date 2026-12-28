@@ -1310,7 +1310,7 @@ public sealed partial class IfcModel
         int WriteMaterial(IfcMaterial material)
         {
             if (materialEntityMap.TryGetValue(material, out int existing)) return existing;
-            string attributes = StepWriter.Str(material.Name) + (Schema == IfcSchema.Ifc4 ? ",$,$" : "");
+            string attributes = StepWriter.Str(material.Name) + (Schema == IfcSchema.Ifc4 ? $",$,{StepWriter.Str(material.Category)}" : "");
             int id = w.Add("IFCMATERIAL", attributes);
             materialEntityMap.Add(material, id);
             if ((material.R, material.G, material.B, material.Alpha) != (0.8, 0.8, 0.8, 1.0))
@@ -1371,20 +1371,25 @@ public sealed partial class IfcModel
         }
 
         var layerSetMap = new Dictionary<IfcMaterialLayerSet, int>();
-        foreach (var ls in MaterialLayerSets)
+        foreach (var layerSet in MaterialLayerSets) WriteLayerSet(layerSet);
+
+        int WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
+            if (layerSetMap.TryGetValue(layerSet, out int existing)) return existing;
             var layerIds = new List<int>();
-            foreach (var layer in ls.Layers)
+            foreach (var layer in layerSet.Layers)
             {
-                int matId = WriteMaterial(layer.Material);
+                string materialRef = layer.HasMaterialPlaceholder ? "$" : StepWriter.Ref(WriteMaterial(layer.Material));
                 string isVent = layer.IsVentilated ? ".T." : ".F.";
-                int layId = w.Add("IFCMATERIALLAYER",
-                    $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
-                layerIds.Add(layId);
+                string layerTail = Schema == IfcSchema.Ifc4
+                    ? $",{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : "";
+                layerIds.Add(w.Add("IFCMATERIALLAYER", $"{materialRef},{StepWriter.Real(layer.LayerThickness)},{isVent}{layerTail}"));
             }
+            string setTail = Schema == IfcSchema.Ifc4 ? $",{StepWriter.Str(layerSet.Description)}" : "";
             int lsId = w.Add("IFCMATERIALLAYERSET",
-                $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(ls.LayerSetName)},{StepWriter.Str(ls.Description)}");
-            layerSetMap[ls] = lsId;
+                $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.LayerSetName)}{setTail}");
+            layerSetMap[layerSet] = lsId;
+            return lsId;
         }
 
         foreach (var elem in AllElements)
@@ -1392,24 +1397,10 @@ public sealed partial class IfcModel
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
-                if (!layerSetMap.TryGetValue(usage.ForLayerSet, out int lsId))
-                {
-                    var layerIds = new List<int>();
-                    foreach (var layer in usage.ForLayerSet.Layers)
-                    {
-                        int matId = WriteMaterial(layer.Material);
-                        string isVent = layer.IsVentilated ? ".T." : ".F.";
-                        int layId = w.Add("IFCMATERIALLAYER",
-                            $"{StepWriter.Ref(matId)},{StepWriter.Real(layer.LayerThickness)},{isVent},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)}");
-                        layerIds.Add(layId);
-                    }
-                    lsId = w.Add("IFCMATERIALLAYERSET",
-                        $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(usage.ForLayerSet.LayerSetName)},{StepWriter.Str(usage.ForLayerSet.Description)}");
-                    layerSetMap[usage.ForLayerSet] = lsId;
-                }
-
+                int lsId = WriteLayerSet(usage.ForLayerSet);
+                string usageTail = Schema == IfcSchema.Ifc4 ? ",$" : "";
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}");
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{usageTail}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
             }
@@ -2449,6 +2440,7 @@ public sealed partial class IfcModel
             var material = materialAppearances.TryGetValue(matEnt.Id, out var appearance)
                 ? new IfcMaterial { Name = name, R = appearance.R, G = appearance.G, B = appearance.B, Alpha = appearance.Alpha }
                 : new IfcMaterial { Name = name };
+            material.Category = matEnt.GetString(2);
             model.Materials.Add(material);
             materialMap.Add(matEnt.Id, material);
         }
@@ -2457,15 +2449,17 @@ public sealed partial class IfcModel
         foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER"))
         {
             int? matId = layEnt.GetRef(0);
-            IfcMaterial mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m))
-                ? m
-                : new IfcMaterial { Name = "DefaultMaterial" };
+            var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
             double thick = layEnt.GetReal(1) ?? 0.0;
             string? isVentStr = layEnt.GetRaw(2);
             bool isVent = isVentStr?.Contains(".T.", StringComparison.OrdinalIgnoreCase) == true;
             string? lName = layEnt.GetString(3);
             string? lDesc = layEnt.GetString(4);
-            layerMap[layEnt.Id] = new IfcMaterialLayer(mat, thick, isVent, lName) { Description = lDesc };
+            layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, isVent, lName)
+            {
+                Description = lDesc,
+                HasMaterialPlaceholder = material is null,
+            };
         }
 
         var layerSetMap = new Dictionary<int, IfcMaterialLayerSet>();

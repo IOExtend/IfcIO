@@ -9,7 +9,18 @@ namespace IfcIO.Model;
 /// </summary>
 public sealed class IfcMaterialLayer
 {
-    public required IfcMaterial Material { get; set; }
+    private IfcMaterial _material = null!;
+    public required IfcMaterial Material
+    {
+        get => _material;
+        set
+        {
+            _material = value;
+            HasMaterialPlaceholder = false;
+        }
+    }
+    // The public layer API expects a material even for a gap imported without one.
+    internal bool HasMaterialPlaceholder { get; set; }
     public double LayerThickness { get; set; }
     public bool IsVentilated { get; set; }
     public string? Name { get; set; }

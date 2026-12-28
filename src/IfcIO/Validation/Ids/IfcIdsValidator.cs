@@ -129,7 +129,8 @@ public static class IfcIdsValidator
 
         var entityElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("entity", StringComparison.OrdinalIgnoreCase)).ToList();
         var propElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase)).ToList();
-        var matElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase)).ToList();
+        var materialFilters = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase))
+            .Select(GetMaterialFacetValue).ToArray();
 
         var result = new List<IfcElement>();
 
@@ -169,20 +170,10 @@ public static class IfcIdsValidator
             }
             if (!matchesProps) continue;
 
-            // If material filter specified
-            if (matElems.Count > 0)
+            if (materialFilters.Length > 0)
             {
-                bool matchesMat = false;
-                foreach (var me in matElems)
-                {
-                    string? matVal = GetFacetValue(me.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
-                    if (GetAssignedMaterials(elem, schema).Any(material => MatchesMaterial(material, matVal)))
-                    {
-                        matchesMat = true;
-                        break;
-                    }
-                }
-                if (!matchesMat) continue;
+                var values = GetAssignedMaterialValues(elem, schema).ToHashSet(StringComparer.Ordinal);
+                if (values.Count == 0 || !materialFilters.All(value => value is null || values.Contains(value))) continue;
             }
 
             result.Add(elem);
@@ -223,14 +214,14 @@ public static class IfcIdsValidator
         var matReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase));
         foreach (var mr in matReqs)
         {
-            string? expectedMat = GetFacetValue(mr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
+            string? expectedMat = GetMaterialFacetValue(mr);
             bool hasMaterials = false;
-            IfcMaterial? matchingMaterial = null;
-            foreach (var material in GetAssignedMaterials(elem, schema))
+            string? matchingMaterial = null;
+            foreach (string value in GetAssignedMaterialValues(elem, schema))
             {
                 hasMaterials = true;
-                if (!MatchesMaterial(material, expectedMat)) continue;
-                matchingMaterial = material;
+                if (expectedMat is not null && !string.Equals(value, expectedMat, StringComparison.Ordinal)) continue;
+                matchingMaterial = value;
                 break;
             }
 
@@ -240,9 +231,9 @@ public static class IfcIdsValidator
                     $"Element lacks required material assignment (expected '{expectedMat ?? "Any"}')",
                 IdsCardinality.Required or IdsCardinality.Optional when hasMaterials && matchingMaterial is null =>
                     $"No assigned material matches required '{expectedMat}'",
-                IdsCardinality.Prohibited when matchingMaterial is not null => string.IsNullOrEmpty(expectedMat)
-                    ? $"Element has material '{matchingMaterial.Name}' where materials are prohibited"
-                    : $"Material '{matchingMaterial.Name}' matches prohibited '{expectedMat}'",
+                IdsCardinality.Prohibited when matchingMaterial is not null => expectedMat is null
+                    ? $"Element has material '{matchingMaterial}' where materials are prohibited"
+                    : $"Material '{matchingMaterial}' matches prohibited '{expectedMat}'",
                 _ => null,
             };
 
@@ -296,29 +287,42 @@ public static class IfcIdsValidator
         Message = message,
     };
 
-    private static bool MatchesMaterial(IfcMaterial material, string? expected) =>
-        string.IsNullOrEmpty(expected) || material.Name.Contains(expected, StringComparison.OrdinalIgnoreCase);
+    private static string? GetMaterialFacetValue(XElement facet)
+    {
+        var value = facet.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase));
+        return value?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("simpleValue", StringComparison.OrdinalIgnoreCase))?.Value
+            ?? value?.Value;
+    }
 
-    private static IEnumerable<IfcMaterial> GetAssignedMaterials(IfcElement element, IfcSchema schema)
+    private static IEnumerable<string> GetAssignedMaterialValues(IfcElement element, IfcSchema schema)
     {
         // Match the associations written for the element; a surface style is not a physical material.
+        static IEnumerable<string> Values(IfcMaterial material, string? name = null, string? category = null)
+        {
+            yield return material.Name;
+            if (material.Category is not null) yield return material.Category;
+            if (name is not null) yield return name;
+            if (category is not null) yield return category;
+        }
+
         if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
         {
             if (element.MaterialLayerSet is { } layers)
                 foreach (var layer in layers.ForLayerSet.Layers)
-                    yield return layer.Material;
+                    if (!layer.HasMaterialPlaceholder)
+                        foreach (string value in Values(layer.Material, layer.Name)) yield return value;
             if (element.MaterialProfileSet is { } profiles)
                 foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
                     if (profile.Material is { } material)
-                        yield return material;
+                        foreach (string value in Values(material, profile.Name)) yield return value;
         }
         else if (element.GetActiveMaterialConstituentSet(schema) is { } set)
         {
             foreach (var member in set.Constituents)
-                yield return member.Material;
+                foreach (string value in Values(member.Material, member.Name, member.Category)) yield return value;
         }
         else if (element.AssignedMaterial is { } material)
-            yield return material;
+            foreach (string value in Values(material)) yield return value;
     }
 
     private enum IdsCardinality

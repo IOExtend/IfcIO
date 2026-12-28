@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -480,6 +481,42 @@ public class SpatialContextTests
         Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
         Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
         Assert.Equal(expected, Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_KeepsTheSiteFrameWithDecoratedPlacementAndUnitReferences(IfcSchema schema, bool decorateUnit)
+    {
+        string plain = TranslatedSite(schema).Replace(".LENGTHUNIT.,$,.METRE.", ".LENGTHUNIT.,.CENTI.,.METRE.", StringComparison.Ordinal);
+        var input = Read(plain);
+        var wall = Assert.Single(input.OfType("IFCWALL"));
+        var unit = Assert.Single(input.OfType("IFCSIUNIT"), entity => entity.GetRaw(1) == ".LENGTHUNIT.");
+        var assignment = Assert.Single(input.OfType("IFCUNITASSIGNMENT"));
+        var arguments = wall.Arguments.ToArray();
+        arguments[5] += " \\N\\";
+        string decorated = decorateUnit
+            ? ReplaceEntity(plain, assignment, assignment.RawArgs.Replace($"#{unit.Id},", $"#{unit.Id} \\F\\,", StringComparison.Ordinal))
+            : ReplaceEntity(plain, wall, string.Join(',', arguments));
+        Assert.NotEqual(plain, decorated);
+
+        var expected = RelativeVertices(plain);
+        Assert.Equal(expected, RelativeVertices(decorated));
+
+        IfcVector3[] RelativeVertices(string step)
+        {
+            var model = Open(step);
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            Assert.Equal(1.17, site.GetReal(11)!.Value * (model.LengthUnit == IfcLengthUnit.Millimetre ? 0.001 : 1), 12);
+            var (x, y, z) = PlacementOrigin(file, site.GetRef(5));
+            Assert.Equal((0.32, 0.48, 0.06), (x, y, z));
+            return Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!.Vertices
+                .Select(vertex => vertex - new IfcVector3(x, y, z)).ToArray();
+        }
     }
 
     [Theory]

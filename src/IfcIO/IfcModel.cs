@@ -2881,7 +2881,8 @@ public sealed partial class IfcModel
 
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.
-        var projectAssignment = step.Find(projectEntity?.GetRef(8));
+        var projectUnitToken = projectEntity is null ? default : projectEntity.GetToken(8);
+        var projectAssignment = step.Find(StepEntity.ParseRef(projectUnitToken));
         var assignment = projectAssignment ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
         double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.", out _);
         double geometryScale = 1.0;
@@ -2949,8 +2950,7 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
-        var projectUnitToken = projectEntity is null ? default : projectEntity.GetToken(8);
-        var propertyAssignment = step.Find(StepEntity.ParseRef(projectUnitToken));
+        var propertyAssignment = projectAssignment;
         var projectPropertyUnits = PropertyUnitTypes
             .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
         // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
@@ -3284,7 +3284,7 @@ public sealed partial class IfcModel
             }
 
             // Parse Mesh / Solid Geometry
-            if (shapeDefId.HasValue && ResolveObjectPlacement(geometry, entity.GetRef(5)) is { } placement)
+            if (shapeDefId.HasValue && ResolveObjectPlacement(geometry, ReadPlacementRef(entity, 5)) is { } placement)
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
@@ -5513,7 +5513,7 @@ public sealed partial class IfcModel
     }
 
     private static StepEntity? FindProjectUnit(StepFile step, StepEntity? assignment, string unitType) =>
-        assignment?.GetRefList(0).Select(id => step.Find(id))
+        assignment?.GetTokenRefList(0).Select(id => step.Find(id))
             .FirstOrDefault(u => string.Equals(u?.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase));
 
     private static double? PositiveUnitFactor(StepFile step, StepEntity? unit, string unitType) =>
@@ -5541,11 +5541,11 @@ public sealed partial class IfcModel
         if (unit.Type.Equals("IFCCONVERSIONBASEDUNIT", StringComparison.OrdinalIgnoreCase)
             || unit.Type.Equals("IFCCONVERSIONBASEDUNITWITHOFFSET", StringComparison.OrdinalIgnoreCase) && unit.GetReal(4) == 0)
         {
-            var measure = step.Find(unit.GetRef(3));
+            var measure = step.Find(StepEntity.ParseRef(unit.GetToken(3)));
             if (measure is null || !measure.Type.Equals("IFCMEASUREWITHUNIT", StringComparison.OrdinalIgnoreCase)) return null;
             if (!double.TryParse(ExtractNominalValue(measure.GetRaw(0)), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
                 || !double.IsFinite(value) || value <= 0) return null;
-            return value * ParseUnitFactor(step, step.Find(measure.GetRef(1)), unitType, depth + 1);
+            return value * ParseUnitFactor(step, step.Find(StepEntity.ParseRef(measure.GetToken(1))), unitType, depth + 1);
         }
 
         return null;

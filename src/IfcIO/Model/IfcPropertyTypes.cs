@@ -127,13 +127,14 @@ public sealed class IfcPropertyEnumeratedValue : IfcProperty
 public sealed class IfcPropertyListValue : IfcProperty
 {
     public List<IfcValue> Values { get; } = [];
+    internal ImportedPropertyUnit? DeclaredUnit { get; set; }
 
     /// <summary>The values as text, separated by "; ".</summary>
     public override string ToString() => Join(Values);
 
     internal override IfcProperty Clone()
     {
-        var copy = new IfcPropertyListValue { Name = Name, Description = Description };
+        var copy = new IfcPropertyListValue { Name = Name, Description = Description, DeclaredUnit = DeclaredUnit };
         copy.Values.AddRange(Values.Select(v => v.Clone()));
         return copy;
     }

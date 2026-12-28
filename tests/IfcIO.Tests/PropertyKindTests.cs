@@ -709,6 +709,32 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void EmptyIfc4List_KeepsItsDeclaredUnitAcrossCopiesAndSaves()
+    {
+        var source = Opened(IfcSchema.Ifc4,
+            "#9101=IFCPROPERTYLISTVALUE('Empty',$,$,#9002\\N\\);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Filled',$,(IFCPOWERMEASURE(3.)),#9002);\n" +
+            "#9103=IFCPROPERTYLISTVALUE('No unit',$,$,$);\n", 9101, 9102, 9103);
+        var extracted = IfcPatch.Extract(source, _ => true);
+        var merged = IfcPatch.Merge([source, IfcModel.Create("Empty", IfcSchema.Ifc4)]);
+        foreach (var model in new[] { source, extracted, merged })
+        {
+            var current = model;
+            for (int save = 0; save < 2; save++)
+            {
+                var file = Read(current.ToStepString());
+                var lists = file.OfType("IFCPROPERTYLISTVALUE").ToDictionary(e => e.GetString(0)!);
+                Assert.True(lists["Empty"].IsNullParameter(2));
+                Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, lists["Empty"].GetRef(3)));
+                Assert.Equal("(IFCPOWERMEASURE(3.))", lists["Filled"].GetRaw(2));
+                Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, lists["Filled"].GetRef(3)));
+                Assert.True(lists["No unit"].IsNullParameter(3));
+                current = Reopened(current);
+            }
+        }
+    }
+
+    [Fact]
     public void EmptyIfc4RangeAndTable_KeepTheirDeclaredUnitsAcrossCopiesAndSaves()
     {
         var source = Opened(IfcSchema.Ifc4,

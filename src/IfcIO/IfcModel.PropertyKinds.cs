@@ -360,7 +360,7 @@ public sealed partial class IfcModel
             case IfcPropertyListValue list:
             {
                 if (list.Values.Count == 0 && ifc2x3) return null;
-                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, projectOtherUnitTypes);
+                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, projectOtherUnitTypes, emptyUnit: list.DeclaredUnit);
                 return w.Add("IFCPROPERTYLISTVALUE", $"{head},{(literals.Count == 0 ? "$" : StepWriter.List(literals))},{unit}");
             }
             case IfcPropertyBoundedValue bounded:

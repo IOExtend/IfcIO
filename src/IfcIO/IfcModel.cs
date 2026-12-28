@@ -3005,7 +3005,7 @@ public sealed partial class IfcModel
                 }
                 case "IFCPROPERTYLISTVALUE":
                 {
-                    var list = new IfcPropertyListValue { Name = name, Description = description };
+                    var list = new IfcPropertyListValue { Name = name, Description = description, DeclaredUnit = ReadDeclaredUnit(3) };
                     ReadPropertyValues(list.Values, entity, 2, entity.GetToken(3));
                     return list;
                 }

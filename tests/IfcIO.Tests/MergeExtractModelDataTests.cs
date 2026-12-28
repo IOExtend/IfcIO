@@ -247,9 +247,13 @@ public class MergeExtractModelDataTests
     public void Copies_KeepTheIfc4SpaceSubtype(string token, string? label)
     {
         var source = IfcModel.Create("Space subtypes", IfcSchema.Ifc4);
-        source.AddSpace("Room").ImportedIfc4PredefinedType = (token, label);
+        var authored = source.AddSpace("Room");
+        authored.ImportedIfc4PredefinedType = token;
+        authored.ObjectType = label;
         source = Reopen(source);
-        Assert.Equal((token, label), Assert.Single(source.AllSpaces).ImportedIfc4PredefinedType);
+        var imported = Assert.Single(source.AllSpaces);
+        Assert.Equal(token, imported.ImportedIfc4PredefinedType);
+        Assert.Equal(label, imported.ObjectType);
         foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", IfcSchema.Ifc4), source]) })
         {
             using var reader = new StringReader(copy.ToStepString());

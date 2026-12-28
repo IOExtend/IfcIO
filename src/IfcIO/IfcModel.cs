@@ -2085,7 +2085,6 @@ public sealed partial class IfcModel
 
         var relatingPorts = new HashSet<int>();
         var relatedPorts = new HashSet<int>();
-        var overlinkedPorts = new HashSet<int>();
         var connectedPairs = new HashSet<(int, int)>();
         var flexibleLinks = new List<(int Relating, int Related, string RelatingName, string RelatedName)>();
         foreach (var (port, id) in portEntityMap)
@@ -2177,7 +2176,6 @@ public sealed partial class IfcModel
                     queued[next.Index] = false;
                     if (written[next.Index]) continue;
                     var (relating, related, relatingName, relatedName) = flexibleLinks[next.Index];
-                    // A port with too many links takes a role twice whichever way they go; its peers should not.
                     int taken = TakenRoles(relating, related);
                     int reverseTaken = TakenRoles(related, relating);
                     if (reverseTaken < taken || next.Reverse && reverseTaken == taken)
@@ -2197,12 +2195,10 @@ public sealed partial class IfcModel
         {
             if (relating == related)
                 throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
-            // IFC allows one link in each role. A further link is already part of the model, so it is written and
-            // reported, once per port, instead of refusing to save the model.
-            if (!relatingPorts.Add(relating) && overlinkedPorts.Add(relating))
-                saveWarnings.Add($"IFC port '{relatingName}' has more than one ConnectedTo relationship; IFC allows one. All of them are written.");
-            if (!relatedPorts.Add(related) && overlinkedPorts.Add(related))
-                saveWarnings.Add($"IFC port '{relatedName}' has more than one ConnectedFrom relationship; IFC allows one. All of them are written.");
+            if (!relatingPorts.Add(relating))
+                throw new InvalidDataException($"IFC port '{relatingName}' has more than one ConnectedTo relationship; IFC allows one.");
+            if (!relatedPorts.Add(related))
+                throw new InvalidDataException($"IFC port '{relatedName}' has more than one ConnectedFrom relationship; IFC allows one.");
             string realizingRef = "$";
             if (link is { RealizingElementSourceId: int sourceId } imported)
             {

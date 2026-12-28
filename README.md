@@ -218,8 +218,8 @@ A port link keeps its realizing element when that occurrence is written; otherwi
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
 determined by the port flows.
-A port that still has more than one link in a role, which IFC does not allow, is saved with all of them, and
-`SaveWarnings` names it once. Only a port linked to itself is refused.
+Saving refuses a port linked to itself or a port that still has more than one incoming or outgoing link after
+orientation. The destination is not overwritten.
 `AllPorts` includes ports attached to openings and to the elements that fill them.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained

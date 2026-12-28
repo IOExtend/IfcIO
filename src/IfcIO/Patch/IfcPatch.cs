@@ -425,6 +425,7 @@ public static partial class IfcPatch
                 LongName = space.LongName,
                 SpaceNumber = space.SpaceNumber,
                 InteriorOrExteriorSpace = space.InteriorOrExteriorSpace,
+                ImportedIfc4PredefinedType = space.ImportedIfc4PredefinedType,
                 GrossFloorArea = space.GrossFloorArea,
                 NetFloorArea = space.NetFloorArea,
                 GrossPerimeter = space.GrossPerimeter,

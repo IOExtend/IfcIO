@@ -150,6 +150,24 @@ public class MergeExtractModelDataTests
         }
     }
 
+    [Theory]
+    [InlineData(".PARKING.", null)]
+    [InlineData(".USERDEFINED.", "Loading vestibule")]
+    public void Copies_KeepTheIfc4SpaceSubtype(string token, string? label)
+    {
+        var source = IfcModel.Create("Space subtypes", IfcSchema.Ifc4);
+        source.AddSpace("Room").ImportedIfc4PredefinedType = (token, label);
+        source = Reopen(source);
+        Assert.Equal((token, label), Assert.Single(source.AllSpaces).ImportedIfc4PredefinedType);
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", IfcSchema.Ifc4), source]) })
+        {
+            using var reader = new StringReader(copy.ToStepString());
+            var space = Assert.Single(IfcIO.Core.StepReader.Read(reader).OfType("IFCSPACE"));
+            Assert.Equal(token, space.GetRaw(9));
+            Assert.Equal(label, space.GetString(4));
+        }
+    }
+
     // A reopened door is a storey element and its opening's filling; the copies keep both roles in one copy
     [Fact]
     public void ExtractAndMerge_KeepAReopenedFillingOnce()

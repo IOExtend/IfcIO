@@ -1366,7 +1366,7 @@ public sealed class TaperedRevolutionTests
     {
         int placement = body.Axis(point, normal);
         int plane = body.Add($"IFCPLANE(#{placement})");
-        int position = shift == 0 ? placement : body.Axis(point + new IfcVector3(-shift, 0, shift), normal);
+        int position = body.Axis(point + new IfcVector3(-shift, 0, shift), normal);
         int p1 = body.Point(shift - 20, shift - 20), p2 = body.Point(shift + 20, shift - 20);
         int p3 = body.Point(shift + 20, shift + 20), p4 = body.Point(shift - 20, shift + 20);
         if (clockwise) (p2, p4) = (p4, p2);
@@ -1482,7 +1482,8 @@ public sealed class TaperedRevolutionTests
         Assert.NotNull(mesh);
         AssertClosed(mesh);
         Assert.Equal(0.125, SignedVolume(mesh), 9);
-        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        using var saved = new StringReader(SaveText(model));
+        var reopened = Mesh(IfcModel.Open(saved));
         Assert.NotNull(reopened);
         Assert.Equal(0.125, SignedVolume(reopened), 9);
     }

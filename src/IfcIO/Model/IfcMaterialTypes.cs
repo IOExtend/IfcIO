@@ -104,8 +104,18 @@ public sealed class IfcMaterialLayerSetUsage
 public sealed class IfcMaterialProfile
 {
     public string? Name { get; set; }
+    public string? Description { get; set; }
+    public string? Category { get; set; }
+    public int? Priority { get; set; }
     public IfcMaterial? Material { get; set; }
-    public required IfcProfileDef Profile { get; set; }
+    private IfcProfileDef _profile = null!;
+    public required IfcProfileDef Profile
+    {
+        get => _profile;
+        set { _profile = value; PlacementReference = null; }
+    }
+    // Some profile types store only their position; their IFC planar reference direction is separate.
+    internal IfcVector3? PlacementReference { get; set; }
 
     public IfcMaterialProfile() { }
 
@@ -158,7 +168,14 @@ public sealed class IfcMaterialProfileSetUsage
     /// <summary>
     /// Cardinal point alignment (1 = bottom-left, 5 = centroid/center, 8 = top-center, etc., 1..9).
     /// </summary>
-    public int CardinalPoint { get; set; } = 5;
+    public int CardinalPoint
+    {
+        get => StoredCardinalPoint ?? 5;
+        set => StoredCardinalPoint = value;
+    }
+    internal int? StoredCardinalPoint { get; set; } = 5;
+    /// <summary>Optional longitudinal extent of the usage, in the model's length unit.</summary>
+    public double? ReferenceExtent { get; set; }
 
     public IfcMaterialProfileSetUsage() { }
 

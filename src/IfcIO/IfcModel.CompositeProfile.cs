@@ -600,13 +600,15 @@ public sealed partial class IfcModel
         var placement = step.Find(entity.GetRef(index));
         string type = dimensions == 2 ? "IFCAXIS2PLACEMENT2D" : "IFCAXIS2PLACEMENT3D";
         if (placement is null || !placement.Type.Equals(type, StringComparison.OrdinalIgnoreCase) ||
-            ReadProfileVector(step.Find(placement.GetRef(0)), "IFCCARTESIANPOINT", dimensions) is null)
+            ReadProfileVector(step.Find(dimensions == 2 ? placement.GetTokenRef(0) : placement.GetRef(0)),
+                "IFCCARTESIANPOINT", dimensions) is null)
             return false;
 
         return HasValidDirection(1) && (dimensions == 2 || HasValidDirection(2));
 
-        bool HasValidDirection(int argument) => placement.IsNullParameter(argument) ||
-            ReadCompositeDirection(step, placement.GetRef(argument), dimensions) is not null;
+        bool HasValidDirection(int argument) => dimensions == 2
+            ? placement.GetToken(argument).SequenceEqual("$") || ReadCompositeDirection(step, placement.GetTokenRef(argument), 2) is not null
+            : placement.IsNullParameter(argument) || ReadCompositeDirection(step, placement.GetRef(argument), dimensions) is not null;
     }
 
     private static IfcVector3? ReadCompositeDirection(StepFile step, int? id, int dimensions) =>

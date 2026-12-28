@@ -16,7 +16,7 @@ public sealed partial class IfcModel
     {
         private readonly Dictionary<(string Type, string Arguments), int> _classificationValues = [];
         private readonly Dictionary<IfcTypeProduct, string> _materialValues = [];
-        private readonly Dictionary<IfcProfileDef, string> _profileValues = [];
+        private readonly Dictionary<(IfcProfileDef Profile, IfcVector3? Reference), string> _profileValues = [];
         private Func<IfcClassificationReference, int>? _classificationTarget;
 
         internal bool Agree(IfcTypeProduct first, IfcTypeProduct second)
@@ -58,35 +58,36 @@ public sealed partial class IfcModel
                     return materials.Length switch { 0 => "$", 1 => Material(materials[0]), _ => MaterialList(materials) };
                 }
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
-                    profiles.MaterialProfiles.Select(profile => $"({StepWriter.Str(profile.Name)},{Material(profile.Material)},{Profile(profile.Profile)})"))})";
+                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), Profile(profile))})"))})";
             }
             return type.Material is null && type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
         }
 
-        private static string MaterialList(IEnumerable<IfcMaterial> materials) => "LIST" + StepWriter.List(materials.Select(Material));
+        private string MaterialList(IEnumerable<IfcMaterial> materials) => "LIST" + StepWriter.List(materials.Select(Material));
 
-        private static string Material(IfcMaterial? material)
+        private string Material(IfcMaterial? material)
         {
             if (material is null) return "$";
-            string name = StepWriter.Str(material.Name);
+            string name = model.MaterialArgs(material);
             if ((material.R, material.G, material.B, material.Alpha) == (0.8, 0.8, 0.8, 1.0)) return $"MATERIAL({name})";
             return $"MATERIAL({name},{StepWriter.Real(material.R)},{StepWriter.Real(material.G)},{StepWriter.Real(material.B)}," +
                 (material.Alpha == 1.0 ? "$)" : $"{StepWriter.Real(1.0 - material.Alpha)})");
         }
 
-        private string Profile(IfcProfileDef profile)
+        private string Profile(IfcMaterialProfile member)
         {
-            if (_profileValues.TryGetValue(profile, out string? value)) return value;
+            var key = (member.Profile, member.PlacementReference);
+            if (_profileValues.TryGetValue(key, out string? value)) return value;
             // A material profile's shape is emitted as a self-contained subtree. Number it locally from 1.
             var step = new StepWriter(8);
-            model.WriteProfileDef(step, profile, preservePrecision: true);
+            model.WriteMaterialProfileDef(step, member);
             var records = new StringBuilder();
             for (int i = 0; i < step.EntityCount; i++)
             {
                 var (_, type, arguments) = step.EntityAt(i);
                 records.Append(type).Append('(').Append(arguments).Append(");");
             }
-            _profileValues.Add(profile, value = records.ToString());
+            _profileValues.Add(key, value = records.ToString());
             return value;
         }
     }

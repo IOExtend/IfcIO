@@ -41,15 +41,22 @@ No empty property set is written. IFC4 requires unique names among a type's prop
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
 A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
-or material profile set; unsupported type material associations are reported. An imported profile set with an
-unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`) is omitted in full, including any
-usage of that set, and reported in `TypeProductWriteWarnings` (types) or `SaveWarnings` (occurrences).
+or material profile set; unsupported type material associations are reported. `SaveWarnings` also identifies
+unsupported occurrence material overrides, which can leave the occurrence inheriting its type's material.
+An imported profile set with an unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`)
+is omitted in full, including any usage of that set. The omission is reported in `TypeProductWriteWarnings`
+(types) or `SaveWarnings` (occurrences).
 IFC2x3 profile sets with multiple materials are exported as an ordered `IfcMaterialList`. Existing material lists
 are retained on types and occurrences until the caller sets their `Material` property.
-Merge converts material profile dimensions and offsets to the first model's length unit without changing the
-source models. It refuses a merge if a retained profile cannot be converted to that unit.
+IFC4 retains the profile's planar placement, the separate descriptions and categories of material profiles
+and their materials, and the profile member's optional priority. Usages retain omitted cardinal points
+(the API getter returns 5 until set) and optional `ReferenceExtent`. Merge converts profile dimensions, offsets
+and extents to the first model's length unit without changing the source models. It refuses a merge if these
+values cannot be converted.
 Layer thickness and usage offsets follow the output length unit. An omitted layer material stays omitted until
 assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
+Unknown and omitted layer ventilation values are retained until `IsVentilated` is set. IFC2x3 requires strictly
+positive layer thicknesses; saving a set containing an IFC4 zero-thickness membrane to IFC2x3 is refused.
 A source layer set with unsupported or missing
 members is omitted as a whole;
 type and occurrence omissions are reported in `TypeProductWriteWarnings` and `SaveWarnings`, respectively.

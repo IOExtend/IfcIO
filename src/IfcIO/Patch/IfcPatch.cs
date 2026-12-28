@@ -453,7 +453,13 @@ public static class IfcPatch
                     set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member => new IfcMaterialProfile(
                         IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentable: true) ??
                             throw new InvalidDataException($"Unsupported profile type {member.Profile.GetType().Name}."),
-                        member.Material, member.Name))) { Description = source.Description };
+                        member.Material, member.Name)
+                    {
+                        Description = member.Description,
+                        Category = member.Category,
+                        Priority = member.Priority,
+                        PlacementReference = member.PlacementReference,
+                    })) { Description = source.Description };
                 }
                 catch (InvalidDataException ex)
                 {
@@ -561,8 +567,12 @@ public static class IfcPatch
                             clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
                                 ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense);
                         if (elem.MaterialProfileSet is { } profileUsage)
-                            clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet),
-                                profileUsage.CardinalPoint);
+                            clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet))
+                            {
+                                StoredCardinalPoint = profileUsage.StoredCardinalPoint,
+                                ReferenceExtent = profileUsage.ReferenceExtent is double extent
+                                    ? ScaleMaterialLength(extent, scale, elem.Name) : null,
+                            };
                     }
                     merged.AddElement(clone, targetStorey);
                     elementCopies.TryAdd(elem, clone);

@@ -1,0 +1,208 @@
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public class TypeProfilePreservationTests
+{
+    [Theory]
+    [InlineData("circle boundary")]
+    [InlineData("zero width")]
+    public void Save_OmitsAnIncompleteMaterialProfileSetIncludingItsWritableSibling(string defect)
+    {
+        string input = Source(withSibling: true);
+        var step = Parse(input);
+        var profile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
+        int pos = profile.GetRef(2)!.Value;
+        int extra = step.Entities.Keys.Max() + 1;
+        if (defect == "circle boundary")
+        {
+            input = Replace(input, profile, "IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,'Circle outline',#{extra}");
+            input = Append(input, $"#{extra}=IFCCIRCLE(#{pos},0.1);");
+        }
+        else
+            input = Replace(input, profile, profile.Type, $".AREA.,'Zero width',#{pos},0.,0.1");
+
+        var imported = Open(input);
+        var output = Parse(imported.ToStepString());
+        Assert.Empty(output.OfType("IFCMATERIALPROFILESET"));
+        Assert.Empty(output.OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Contains(imported.TypeProductWriteWarnings, w => w.Contains("Beam type") && w.Contains("profile set"));
+        Assert.Contains(imported.SaveWarnings, w => w.Contains("'Beam'") && w.Contains("profile set"));
+    }
+
+    [Fact]
+    public void Save_RetainsDecoratedRectangleDimensionsAndPlacement()
+    {
+        string source = Source();
+        var step = Parse(source);
+        var profile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
+        var pos = step.Find(profile.GetRef(2))!;
+        var point = step.Find(pos.GetRef(0))!;
+        int direction = step.Entities.Keys.Max() + 1;
+        string input = Replace(source, profile, profile.Type, $"\\N\\.AREA.,'Profile',\\F\\#{pos.Id}\\N\\,\\N\\0.2\\F\\,0.1");
+        input = Replace(input, pos, pos.Type, $"\\N\\#{point.Id}\\F\\,\\F\\#{direction}\\N\\");
+        input = Replace(input, point, point.Type, "\\F\\(\\N\\0.025\\F\\,-0.015)\\N\\");
+        input = Append(input, $"#{direction}=IFCDIRECTION(\\F\\(0.,\\N\\1.\\F\\)\\N\\);");
+        foreach (var output in Twice(Open(input)))
+            CheckRectangle(output, Assert.Single(output.OfType("IFCBEAMTYPE")), 1, rotated: true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_KeepsDecoratedClosedMaterialProfileAsAnExplicitPolyline(bool indexed)
+    {
+        string input = Source();
+        var step = Parse(input);
+        var profile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
+        int id = step.Entities.Keys.Max() + 1;
+        input = Replace(input, profile, "IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,$,{Decorate($"#{id}")}");
+        input = indexed
+            ? Append(input, $"#{id}=IFCINDEXEDPOLYCURVE({Decorate($"#{id + 1}")},({Decorate("IFCLINEINDEX((1,2,3,1))")}),{Decorate("$")});\n" +
+                $"#{id + 1}=IFCCARTESIANPOINTLIST2D(({Decorate("(-0.1,0.)")},(0.1,0.),(0.,{Decorate("0.1")})));")
+            : Append(input, $"#{id}=IFCPOLYLINE({Decorate($"(#{id + 1},{Decorate($"#{id + 2}")},#{id + 3},#{id + 1})")});\n" +
+                $"#{id + 1}=IFCCARTESIANPOINT(({Decorate("-0.1")},0.));\n" +
+                $"#{id + 2}=IFCCARTESIANPOINT((0.1,0.));\n#{id + 3}=IFCCARTESIANPOINT((0.,0.1));");
+        foreach (var output in Twice(Open(input)))
+        {
+            var written = AssignedProfile(output, Assert.Single(output.OfType("IFCBEAMTYPE")));
+            var boundary = output.Find(written.GetRef(2))!;
+            Assert.Equal("IFCPOLYLINE", boundary.Type);
+            var refs = boundary.GetRefList(0);
+            Assert.Equal(refs[0], refs[^1]);
+            Assert.Equal(["(-0.1,0.)", "(0.1,0.)", "(0.,0.1)", "(-0.1,0.)"], refs.Select(i => output.Find(i)!.GetRaw(0)));
+        }
+
+        static string Decorate(string token) => $"\\N\\{token}\\F\\";
+    }
+
+    [Fact]
+    public void Merge_DoesNotCoalesceRotatedAndUnrotatedSectionsOfTheSameType()
+    {
+        string input = Source();
+        var step = Parse(input);
+        var profile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
+        var pos = step.Find(profile.GetRef(2))!;
+        int direction = step.Entities.Keys.Max() + 1;
+        string rotated = Replace(input, pos, pos.Type, $"#{pos.GetRef(0)},#{direction}");
+        rotated = Append(rotated, $"#{direction}=IFCDIRECTION((0.,1.));");
+        var first = Open(input);
+        var second = Open(rotated);
+        Assert.Single(second.AllElements).Name = "Rotated beam";
+        var target = IfcModel.Create("Millimetre target", IfcSchema.Ifc4);
+        foreach (var output in Twice(IfcPatch.Merge([target, first, second])))
+        {
+            Assert.Equal(2, output.OfType("IFCBEAMTYPE").Count());
+            foreach (var beam in output.OfType("IFCBEAM"))
+            {
+                var assignment = Assert.Single(output.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(beam.Id));
+                var type = output.Find(assignment.GetRef(5))!;
+                CheckRectangle(output, type, 1000, beam.GetString(2) == "Rotated beam");
+                Assert.Equal(Target(output, type).Id, Target(output, beam).GetRef(0));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("$", null)]
+    [InlineData("5", 5)]
+    [InlineData("8", 8)]
+    public void Merge_ConvertsProfileUsageExtentWithoutInventingCardinalAlignment(string cardinalToken, int? cardinal)
+    {
+        string input = Source();
+        var usage = Assert.Single(Parse(input).OfType("IFCMATERIALPROFILESETUSAGE"));
+        input = Replace(input, usage, usage.Type, $"#{usage.GetRef(0)},\\N\\{cardinalToken}\\F\\,\\F\\1.5\\N\\");
+        var imported = Open(input);
+        var target = IfcModel.Create("Millimetre target", IfcSchema.Ifc4);
+        foreach (var output in Twice(IfcPatch.Merge([target, imported])))
+        {
+            var written = Target(output, Assert.Single(output.OfType("IFCBEAM")));
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", written.Type);
+            Assert.Equal(cardinal, written.GetInt(1));
+            Assert.Equal(1500, written.GetReal(2));
+        }
+        Assert.Single(imported.AllElements).MaterialProfileSet!.CardinalPoint = 5;
+        Assert.Equal(5, Assert.Single(Parse(imported.ToStepString()).OfType("IFCMATERIALPROFILESETUSAGE")).GetInt(1));
+        // The unedited authored source has no reference extent.
+        Assert.Null(Assert.Single(Parse(Open(Source()).ToStepString()).OfType("IFCMATERIALPROFILESETUSAGE")).GetReal(2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_KeepsDistinctIfc4ProfileMemberAndMaterialMetadata(bool changeMaterial)
+    {
+        string input = Source();
+        var step = Parse(input);
+        var member = Assert.Single(step.OfType("IFCMATERIALPROFILE"));
+        var material = step.Find(member.GetRef(2))!;
+        input = Replace(input, member, member.Type, $"'Section','Member description',#{material.Id},#{member.GetRef(3)},90,'Load Bearing'");
+        input = Replace(input, material, material.Type, "'Steel','Material description','Metal'");
+        string other = changeMaterial ? input.Replace("'Metal'", "'Alloy'", StringComparison.Ordinal)
+            : input.Replace("'Load Bearing'", "'Secondary'", StringComparison.Ordinal);
+        var target = IfcModel.Create("Millimetre target", IfcSchema.Ifc4);
+        foreach (var output in Twice(IfcPatch.Merge([target, Open(input), Open(other)])))
+        {
+            var types = output.OfType("IFCBEAMTYPE").ToArray();
+            Assert.Equal(2, types.Length);
+            foreach (var type in types)
+            {
+                var written = output.Find(Assert.Single(Target(output, type).GetRefList(2)))!;
+                var writtenMaterial = output.Find(written.GetRef(2))!;
+                Assert.Equal("Member description", written.GetString(1));
+                Assert.Equal(90, written.GetInt(4));
+                Assert.Equal("Material description", writtenMaterial.GetString(1));
+                bool first = type.Id == types[0].Id;
+                Assert.Equal(first || changeMaterial ? "Load Bearing" : "Secondary", written.GetString(5));
+                Assert.Equal(first || !changeMaterial ? "Metal" : "Alloy", writtenMaterial.GetString(2));
+            }
+        }
+    }
+
+    private static string Source(bool withSibling = false)
+    {
+        var model = IfcModel.Create("Sections", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var set = new IfcMaterialProfileSet("Cross section", [new(new IfcRectangleProfileDef(0.2, 0.1, new(0.025, -0.015, 0)), new() { Name = "Steel" }, "Section")]);
+        if (withSibling) set.AddProfile(new IfcRectangleProfileDef(0.05, 0.05, new(0.4, 0, 0)));
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", GlobalId = IfcGuid.NewGuid(), MaterialProfileSet = set };
+        var beam = model.AddExtrudedRectangle("Beam", 0.2, 0.1, 1.5, ifcType: "IFCBEAM");
+        model.TypeProducts.Add(type);
+        beam.TypeProduct = type;
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, 8);
+        return model.ToStepString();
+    }
+
+    private static void CheckRectangle(StepFile step, StepEntity type, double factor, bool rotated)
+    {
+        var profile = AssignedProfile(step, type);
+        Assert.Equal("IFCRECTANGLEPROFILEDEF", profile.Type);
+        Assert.Equal(0.2 * factor, profile.GetReal(3)!.Value, 12);
+        Assert.Equal(0.1 * factor, profile.GetReal(4)!.Value, 12);
+        var pos = step.Find(profile.GetRef(2))!;
+        Assert.Equal($"({StepWriter.RealRoundTrip(0.025 * factor)},{StepWriter.RealRoundTrip(-0.015 * factor)})", step.Find(pos.GetRef(0))!.GetRaw(0));
+        if (!rotated) Assert.Null(pos.GetRef(1));
+        else Assert.Equal("(0.,1.)", step.Find(pos.GetRef(1))!.GetRaw(0));
+    }
+
+    private static StepEntity Target(StepFile step, StepEntity product) => step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"),
+        r => r.GetRefList(4).Contains(product.Id)).GetRef(5))!;
+    private static StepEntity AssignedProfile(StepFile step, StepEntity type) =>
+        step.Find(step.Find(Target(step, type).GetRefList(2)[0])!.GetRef(3))!;
+    private static string Replace(string input, StepEntity record, string type, string args) =>
+        input.Replace($"#{record.Id}={record.Type}({record.RawArgs});", $"#{record.Id}={type}({args});", StringComparison.Ordinal);
+    private static string Append(string input, string record) => input.Insert(input.LastIndexOf("ENDSEC;", StringComparison.Ordinal), record + "\n");
+    private static IfcModel Open(string input) => IfcModel.Open(new StringReader(input));
+    private static StepFile Parse(string input) => StepReader.Read(new StringReader(input));
+    private static IEnumerable<StepFile> Twice(IfcModel model)
+    {
+        string saved = model.ToStepString();
+        yield return Parse(saved);
+        yield return Parse(Open(saved).ToStepString());
+    }
+}

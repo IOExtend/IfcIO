@@ -10,6 +10,8 @@ namespace IfcIO.Model;
 public sealed class IfcMaterial
 {
     public required string Name { get; set; }
+    public string? Description { get; set; }
+    public string? Category { get; set; }
     public double R { get; set; } = 0.8;
     public double G { get; set; } = 0.8;
     public double B { get; set; } = 0.8;

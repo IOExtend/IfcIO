@@ -32,9 +32,10 @@ public sealed partial class IfcModel
         if (curve is null || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
             return ReadClosedProfilePolyline(ctx.Step, id, ref remaining);
 
-        if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
-            ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
-            ReadIndexedLinearCurve(curve, points, closeRing: true) is not { Count: >= 4 } ring ||
+        var selfIntersect = curve.GetToken(2);
+        if (ctx.Schema == IfcSchema.Ifc2x3 || (!selfIntersect.SequenceEqual("$") && !selfIntersect.Equals(".F.", StringComparison.OrdinalIgnoreCase)) ||
+            ReadCartesianPointList(ctx, curve.GetTokenRef(0), is2D: true) is not { Length: >= 3 } points ||
+            ReadIndexedLinearCurve(curve, points, closeRing: true, maxPoints: remaining + 1) is not { Count: >= 4 } ring ||
             ring.Count - 1 > remaining)
             return null;
 
@@ -47,7 +48,7 @@ public sealed partial class IfcModel
     {
         var curve = step.Find(id);
         if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
-            ReadCompleteRefs(curve, 0) is not { Count: >= 3 } ids || ids.Count - 1 > remaining)
+            curve.GetTokenRefList(0, requireAll: true) is not { Count: >= 3 } ids || ids.Count - 1 > remaining)
             return null;
 
         var points = new List<IfcVector3>(ids.Count);
@@ -68,7 +69,7 @@ public sealed partial class IfcModel
     {
         if (entity is null || !entity.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
 
-        var coordinates = ParseStepList(entity.GetRaw(0));
+        var coordinates = ParseStepList(entity.GetToken(0).ToString());
         double z = 0;
         return coordinates.Count == dimensions
             && TryCoordinate(coordinates[0], out double x)
@@ -78,7 +79,7 @@ public sealed partial class IfcModel
             : null;
 
         static bool TryCoordinate(string value, out double coordinate) =>
-            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
+            double.TryParse(StepWriter.TrimSeparators(value), NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
     }
 
     private static List<int>? ReadCompleteRefs(StepEntity record, int index)

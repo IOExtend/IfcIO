@@ -1930,8 +1930,7 @@ public sealed partial class IfcModel
         int WriteMaterial(IfcMaterial material)
         {
             if (materialEntityMap.TryGetValue(material, out int existing)) return existing;
-            string attributes = StepWriter.Str(material.Name) + (Schema == IfcSchema.Ifc4 ? ",$,$" : "");
-            int id = w.Add("IFCMATERIAL", attributes);
+            int id = w.Add("IFCMATERIAL", MaterialArgs(material));
             materialEntityMap.Add(material, id);
             if ((material.R, material.G, material.B, material.Alpha) != (0.8, 0.8, 0.8, 1.0))
             {
@@ -2011,10 +2010,10 @@ public sealed partial class IfcModel
             foreach (var mp in ps.MaterialProfiles)
             {
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                int profDefId = WriteProfileDef(w, mp.Profile, preservePrecision: true);
+                int profDefId = WriteMaterialProfileDef(w, mp);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
-                    $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
+                    MaterialProfileArgs(mp, matRef, StepWriter.Ref(profDefId)));
                 mpIds.Add(mpId);
             }
             int psId = w.Add("IFCMATERIALPROFILESET",
@@ -2054,8 +2053,18 @@ public sealed partial class IfcModel
                 if (Schema == IfcSchema.Ifc4)
                 {
                     int psId = ProfileSetId(profileSet);
+                    if (usage.StoredCardinalPoint is <= 0)
+                        throw new InvalidDataException($"Element '{elem.Name}': material profile usage requires a positive cardinal point when specified.");
+                    string cardinal = usage.StoredCardinalPoint?.ToString(CultureInfo.InvariantCulture) ?? "$";
+                    string extent = "$";
+                    if (usage.ReferenceExtent is double length)
+                    {
+                        if (!(length > 0) || !double.IsFinite(length))
+                            throw new InvalidDataException($"Element '{elem.Name}': material profile usage requires a positive finite reference extent.");
+                        extent = StepWriter.RealRoundTrip(length);
+                    }
                     relatingId = w.Add("IFCMATERIALPROFILESETUSAGE",
-                        $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
+                        $"{StepWriter.Ref(psId)},{cardinal},{extent}");
                 }
                 else relatingId = ProfileSetMaterialId(profileSet);
                 if (relatingId is int relating)
@@ -3978,10 +3987,12 @@ public sealed partial class IfcModel
         var materialMap = new Dictionary<int, IfcMaterial>();
         foreach (var matEnt in step.IndexedOfType("IFCMATERIAL"))
         {
-            string name = matEnt.GetString(0) ?? "Material";
+            string name = matEnt.GetTokenString(0) ?? "Material";
             var material = materialAppearances.TryGetValue(matEnt.Id, out var appearance)
                 ? new IfcMaterial { Name = name, R = appearance.R, G = appearance.G, B = appearance.B, Alpha = appearance.Alpha }
                 : new IfcMaterial { Name = name };
+            material.Description = matEnt.GetTokenString(1);
+            material.Category = matEnt.GetTokenString(2);
             model.Materials.Add(material);
             materialMap.Add(matEnt.Id, material);
         }
@@ -4055,21 +4066,27 @@ public sealed partial class IfcModel
         var materialProfileMap = new Dictionary<int, IfcMaterialProfile>();
         foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
         {
-            string? mpName = mpEnt.GetString(0);
+            string? mpName = mpEnt.GetTokenString(0);
             int? matId = mpEnt.GetTokenRef(2);
             IfcMaterial? mat = null;
             if (!mpEnt.GetToken(2).SequenceEqual("$") &&
                 (matId is not int id || !materialMap.TryGetValue(id, out mat))) continue;
-            int? profId = mpEnt.GetTokenRef(3);
-            var prof = ParseProfile(geometry, profId, out _);
-            if (prof is not null && geometryScale != 1)
+            var priorityToken = mpEnt.GetToken(4);
+            int? priority = null;
+            if (!priorityToken.SequenceEqual("$"))
             {
-                try { prof = IfcGeometryScaling.Scale(prof, geometryScale, requireRepresentable: true); }
-                catch (InvalidDataException) { prof = null; }
+                if (!int.TryParse(priorityToken, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value)) continue;
+                priority = value;
             }
-            if (prof is not null)
+            if (ReadMaterialProfile(geometry, mpEnt.GetTokenRef(3), geometryScale, out var reference) is { } prof)
             {
-                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName);
+                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName)
+                {
+                    PlacementReference = reference,
+                    Description = mpEnt.GetTokenString(1),
+                    Category = mpEnt.GetTokenString(5),
+                    Priority = priority,
+                };
             }
         }
 
@@ -4095,10 +4112,10 @@ public sealed partial class IfcModel
         foreach (var usageEnt in step.IndexedOfType("IFCMATERIALPROFILESETUSAGE"))
         {
             int? psId = usageEnt.GetTokenRef(0);
-            if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
+            if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps) &&
+                TryReadProfileUsage(usageEnt, ps, geometryScale) is { } profileUsage)
             {
-                int card = usageEnt.GetInt(1) ?? 5;
-                profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, card);
+                profileSetUsageMap[usageEnt.Id] = profileUsage;
             }
             else
                 omittedProfileSets.Add(usageEnt.Id, psId ?? usageEnt.Id);
@@ -4526,7 +4543,10 @@ public sealed partial class IfcModel
         return 0;
     }
 
-    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
+    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false) =>
+        WriteProfileDef(w, profile, preservePrecision, null);
+
+    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision, IfcVector3? placementReference)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
         // Swept profiles, including Boolean operands, must not change dimensions when written.
@@ -4536,12 +4556,13 @@ public sealed partial class IfcModel
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
             double offsetTolerance = exactOffset || preservePrecision ? 0 : 1e-9;
             bool hasOffset = Math.Abs(position.X) > offsetTolerance || Math.Abs(position.Y) > offsetTolerance;
-            bool hasRotation = rotationRadians != 0.0;
+            bool hasRotation = placementReference.HasValue || rotationRadians != 0.0;
             if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
             int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(FormatOffset(position.X), FormatOffset(position.Y)));
             string direction = hasRotation
                 ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(
-                    StepWriter.RealRoundTrip(Math.Cos(rotationRadians)), StepWriter.RealRoundTrip(Math.Sin(rotationRadians)))))
+                    StepWriter.RealRoundTrip(placementReference?.X ?? Math.Cos(rotationRadians)),
+                    StepWriter.RealRoundTrip(placementReference?.Y ?? Math.Sin(rotationRadians)))))
                 : "$";
             return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
 
@@ -6307,11 +6328,13 @@ public sealed partial class IfcModel
         };
     }
 
-    private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
+    private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation) =>
+        ParseProfile(ctx, ctx.Step.Find(profileId), out rotation);
+
+    private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, StepEntity? profEnt, out IfcTransform rotation)
     {
         var step = ctx.Step;
         rotation = IfcTransform.Identity;
-        var profEnt = step.Find(profileId);
         if (profEnt is null) return null;
 
         string pName = profEnt.GetString(1) ?? "Profile";

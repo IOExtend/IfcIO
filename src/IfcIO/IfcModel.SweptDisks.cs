@@ -249,7 +249,7 @@ public sealed partial class IfcModel
     {
         if (coordinates.Length < 2) return null;
         var points = new List<IfcVector3>();
-        if (curve.IsNullParameter(1))
+        if (curve.GetToken(1).SequenceEqual("$"))
         {
             if (coordinates.Length > maxPoints) return null;
             foreach (var point in coordinates)
@@ -262,19 +262,20 @@ public sealed partial class IfcModel
         if (implicitOnly) return null; // The polygonal swept disk subtype requires Segments to be omitted.
 
         int firstIndex = -1, lastIndex = -1;
-        var segments = ParseStepList(curve.GetRaw(1));
+        var segments = ParseStepList(curve.GetToken(1).ToString());
         if (segments.Count == 0 || segments.Count >= maxPoints) return null;
-        foreach (string segment in segments)
+        foreach (string raw in segments)
         {
             const string lineIndex = "IFCLINEINDEX";
+            var segment = StepWriter.TrimSeparators(raw);
             if (!segment.StartsWith(lineIndex, StringComparison.OrdinalIgnoreCase)) return null;
-            var wrapper = ParseStepList(segment[lineIndex.Length..].TrimStart());
+            var wrapper = ParseStepList(StepWriter.TrimSeparators(segment[lineIndex.Length..]).ToString());
             if (wrapper.Count != 1) return null;
-            var indices = ParseStepList(wrapper[0]);
+            var indices = ParseStepList(StepWriter.TrimSeparators(wrapper[0]).ToString());
             if (indices.Count < 2 || indices.Count - (lastIndex == -1 ? 0 : 1) > maxPoints - points.Count) return null;
             for (int i = 0; i < indices.Count; i++)
             {
-                if (!int.TryParse(indices[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)
+                if (!int.TryParse(StepWriter.TrimSeparators(indices[i]), NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)
                     || index <= 0 || index > coordinates.Length || coordinates[index - 1] is not IfcVector3 point)
                     return null;
                 if (firstIndex == -1) firstIndex = index;

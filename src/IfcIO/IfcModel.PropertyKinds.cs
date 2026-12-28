@@ -251,6 +251,12 @@ public sealed partial class IfcModel
     {
         if (enumeration.Values.Count == 0) return null;
         var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
+        for (int i = 0; i < literals.Count; i++)
+        {
+            var member = enumeration.Values[i];
+            if (HasImportedUnit(member) && LiteralType(literals[i]) != member.ImportedNominalType)
+                throw new InvalidOperationException($"Cannot write enumeration '{enumeration.Name}': its allowed values' units and types cannot be preserved in the written schema and units.");
+        }
         var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
         for (int i = 0; i < literals.Count; i++)

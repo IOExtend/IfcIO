@@ -597,6 +597,42 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesToTurnMeasuredEnumerationChoicesIntoText(IfcSchema schema)
+    {
+        IfcModel Lengths(string large, string selected) => Opened(schema,
+            $"#9011=IFCPROPERTYENUMERATION('Lengths',(IFCLENGTHMEASURE(2.),IFCLENGTHMEASURE({large})),#9001);\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('Span',$,(IFCLENGTHMEASURE({selected})),#9011);\n", 9101);
+        foreach (string selected in new[] { "1.E+306", "2." })
+        {
+            var model = Lengths("1.E+306", selected);
+            Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+            using var target = new StringWriter();
+            target.Write("unchanged");
+            Assert.Contains("Lengths", Assert.Throws<InvalidOperationException>(() => model.Save(target)).Message, StringComparison.Ordinal);
+            Assert.Equal("unchanged", target.ToString());
+            model.LengthUnit = IfcLengthUnit.Metre;
+            Check(model, "2.", "1.E+306", selected);
+        }
+
+        Check(Lengths("3.", "3."), "2000.", "3000.", "3000.");
+
+        static void Check(IfcModel model, string first, string second, string selected)
+        {
+            var file = Read(model.ToStepString());
+            var value = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+            var allowed = Assert.IsType<StepEntity>(file.Find(value.GetRef(3)));
+            Assert.Equal($"(IFCLENGTHMEASURE({first}),IFCLENGTHMEASURE({second}))", allowed.GetRaw(1));
+            Assert.Equal($"(IFCLENGTHMEASURE({selected}))", value.GetRaw(2));
+            Assert.True(allowed.IsNullParameter(2));
+            var assignment = Assert.Single(file.OfType("IFCUNITASSIGNMENT"));
+            var unit = Assert.Single(assignment.GetRefList(0).Select(id => file.Find(id)), e => e?.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.Equal(model.LengthUnit == IfcLengthUnit.Metre ? "$" : ".MILLI.", unit!.GetToken(2).ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Save_RefusesToCollapseDistinctBoundsWhenConvertingUnits(IfcSchema schema)
     {
         string setPoint = schema == IfcSchema.Ifc4 ? ",$" : "";

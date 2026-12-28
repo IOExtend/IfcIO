@@ -885,19 +885,30 @@ public class ProductOccurrenceTests
         static string Repeat(string value, int count) => string.Join(',', Enumerable.Repeat(value, count));
     }
 
-    [Fact]
-    public void Open_WallsSharingOneLongAxis_DecodesItOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_WallsSharingOneLongAxis_DecodesItOnce(bool distinctShapes)
     {
         const int wallCount = 160, axisPointCount = 12_000;
         string points = string.Join('\n', Enumerable.Range(0, axisPointCount)
-            .Select(i => $"#{10000 + i}=IFCCARTESIANPOINT(({i}.,0.));"));
+            .Select(i => $"#{10000 + i}=IFCCARTESIANPOINT(({6400000 + i}.,0.));"));
         string pointIds = string.Join(',', Enumerable.Range(0, axisPointCount).Select(i => $"#{10000 + i}"));
-        string instances = string.Join('\n', Enumerable.Range(0, wallCount).Select(i => $$"""
-            #{{100 + i}}=IFCWALL('{{IfcGuid.NewGuid()}}',$,'Wall {{i}}',$,$,#{{1000 + i}},#14,$,$);
-            #{{1000 + i}}=IFCLOCALPLACEMENT($,#5);
-            #{{2000 + i}}=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-60.,$);
-            #{{3000 + i}}=IFCRELASSOCIATESMATERIAL('{{IfcGuid.NewGuid()}}',$,$,$,(#{{100 + i}}),#{{2000 + i}});
-            """));
+        string instances = string.Join('\n', Enumerable.Range(0, wallCount).Select(i =>
+        {
+            string shape = distinctShapes ? $$"""
+                #{{4000 + i}}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{{5000 + i}},#{{6000 + i}}));
+                #{{5000 + i}}=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#23));
+                #{{6000 + i}}=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#12));
+                """ : "";
+            return $$"""
+                #{{100 + i}}=IFCWALL('{{IfcGuid.NewGuid()}}',$,'Wall {{i}}',$,$,#{{1000 + i}},#{{(distinctShapes ? 4000 + i : 14)}},$,$);
+                #{{1000 + i}}=IFCLOCALPLACEMENT($,#{{(i == wallCount - 1 ? 41 : 5)}});
+                #{{2000 + i}}=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-60.,$);
+                #{{3000 + i}}=IFCRELASSOCIATESMATERIAL('{{IfcGuid.NewGuid()}}',$,$,$,(#{{100 + i}}),#{{2000 + i}});
+                {{shape}}
+                """;
+        }));
         string ifc = BuildIfc("IFC4", $$"""
             #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Body',$,$,#6,#14,$,$);
             #23=IFCPOLYLINE(({{pointIds}}));
@@ -905,6 +916,8 @@ public class ProductOccurrenceTests
             #24=IFCMATERIAL('Concrete',$,$);
             #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
             #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #41=IFCAXIS2PLACEMENT3D(#4,#11,#42);
+            #42=IFCDIRECTION((1.,5.E-10,0.));
             {{points}}
             #30=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#26);
             {{instances}}
@@ -917,6 +930,8 @@ public class ProductOccurrenceTests
         Assert.Equal(wallCount + 1, model.AllElements.Count());
         Assert.All(model.AllElements, wall => Assert.NotNull(wall.Mesh));
         Assert.True(allocated < 64 * 1024 * 1024, $"Open allocated {allocated} bytes.");
+        model.ToStepString();
+        Assert.Contains($"'Wall {wallCount - 1}' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
     }
 
     [Theory]

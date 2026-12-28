@@ -4614,7 +4614,8 @@ public sealed partial class IfcModel
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
         public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
-        public Dictionary<int, (bool HasAxis, List<IfcVector3>? Points)> AxisCurves { get; } = [];
+        public Dictionary<int, (bool HasAxis, List<List<IfcVector3>>? Curves)> ShapeAxes { get; } = [];
+        public Dictionary<int, List<IfcVector3>?> AxisCurvePoints { get; } = [];
         public List<(IfcElement Element, StepEntity Sweep, IfcTransform Placement)> SweepRefinements { get; } = [];
 
         /// <summary>Why an item was left out, by STEP ID, for the readers that know.</summary>
@@ -5353,7 +5354,7 @@ public sealed partial class IfcModel
         double originOffset = Math.Abs(IfcVector3.Dot(frame.Origin, world));
         if (!(tilt.Length <= 1e-9 && originOffset <= 1e-6)) return false;
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
-        var axisPoints = ReadAxisCurvePoints(ctx, element?.GetRef(6), out bool hasAxis);
+        var curves = ReadShapeAxes(ctx, element?.GetRef(6), out bool hasAxis);
         if (!hasAxis)
         {
             if (tilt == IfcVector3.Zero) return true;
@@ -5365,33 +5366,37 @@ public sealed partial class IfcModel
                                 + Math.Abs(tilt.Y) * Math.Max(Math.Abs(min.Y), Math.Abs(max.Y))
                                 + Math.Abs(tilt.Z) * Math.Max(Math.Abs(min.Z), Math.Abs(max.Z)) <= 1e-6;
         }
-        if (axisPoints is not { Count: >= 2 }) return false;
+        if (curves is not { Count: > 0 }) return false;
         // A rotation below the angular tolerance still moves a distant reference point off the written plane.
         if (ResolveObjectPlacement(ctx, placementId) is not { } placement) return false;
-        return axisPoints.All(point => Math.Abs(IfcVector3.Dot(placement.Apply(point), world)) <= 1e-6);
+        foreach (var curve in curves)
+            foreach (var point in curve)
+                if (!(Math.Abs(IfcVector3.Dot(placement.Apply(point), world)) <= 1e-6)) return false;
+        return true;
     }
 
     // The most points an Axis is inspected with; a longer one stays unknown.
     private const int MaxAxisPoints = 65536;
 
-    private static List<IfcVector3>? ReadAxisCurvePoints(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
+    private static List<List<IfcVector3>>? ReadShapeAxes(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
     {
-        if (shapeId is int id && ctx.AxisCurves.TryGetValue(id, out var cached))
+        if (shapeId is int id && ctx.ShapeAxes.TryGetValue(id, out var cached))
         {
             hasAxis = cached.HasAxis;
-            return cached.Points;
+            return cached.Curves;
         }
-        var points = ReadAxisCurvePointsCore(ctx, shapeId, out hasAxis);
-        if (shapeId is int key) ctx.AxisCurves[key] = (hasAxis, points);
-        return points;
+        var curves = ReadShapeAxesCore(ctx, shapeId, out hasAxis);
+        if (shapeId is int key) ctx.ShapeAxes[key] = (hasAxis, curves);
+        return curves;
     }
 
-    private static List<IfcVector3>? ReadAxisCurvePointsCore(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
+    private static List<List<IfcVector3>>? ReadShapeAxesCore(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
     {
         hasAxis = false;
         if (ctx.Step.Find(shapeId) is not { } shape ||
             !shape.Type.Equals("IFCPRODUCTDEFINITIONSHAPE", StringComparison.OrdinalIgnoreCase)) return null;
-        List<IfcVector3>? points = null;
+        List<List<IfcVector3>>? curves = null;
+        int pointCount = 0;
         foreach (int repId in shape.GetRefList(2))
         {
             if (ctx.Step.Find(repId) is not { } rep ||
@@ -5400,12 +5405,15 @@ public sealed partial class IfcModel
             hasAxis = true;
             foreach (int itemId in rep.GetRefList(3))
             {
-                if (ReadCurvePoints(ctx, ctx.Step.Find(itemId)) is not { Count: >= 2 } itemPoints ||
-                    (points?.Count ?? 0) + itemPoints.Count > MaxAxisPoints) return null;
-                (points ??= []).AddRange(itemPoints);
+                // An Axis item can be shared by distinct representations and product shapes.
+                if (!ctx.AxisCurvePoints.TryGetValue(itemId, out var itemPoints))
+                    ctx.AxisCurvePoints[itemId] = itemPoints = ReadCurvePoints(ctx, ctx.Step.Find(itemId));
+                if (itemPoints is not { Count: >= 2 } || pointCount + itemPoints.Count > MaxAxisPoints) return null;
+                pointCount += itemPoints.Count;
+                (curves ??= []).Add(itemPoints);
             }
         }
-        return points;
+        return curves;
     }
 
     private static List<IfcVector3>? ReadCurvePoints(GeometryReadContext ctx, StepEntity? curve)

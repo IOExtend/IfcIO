@@ -776,6 +776,51 @@ public class ProductOccurrenceTests
         Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
     }
 
+    // The Axis is read only to choose a warning: one too large to inspect stays unknown and does not fail the import.
+    [Theory]
+    [InlineData(true, 65_536, 1, 0, 0)]
+    [InlineData(true, 65_537, 1, 0, 1)]
+    [InlineData(false, 65_536, 1, 0, 0)]
+    [InlineData(false, 65_537, 1, 0, 1)]
+    // The curves of an Axis count together.
+    [InlineData(false, 40_000, 2, 0, 1)]
+    // A list longer than the vertex budget is not decoded, and a short one after a large body is not charged to it.
+    [InlineData(true, 1_020_000, 1, 0, 1)]
+    [InlineData(true, 20_000, 1, 1_000_000, 0)]
+    public void Save_LayerUsageOfWallWithALargeAxis_KeepsTheBodyAndReportsUnreadPlanes(
+        bool indexed, int axisPoints, int curves, int bodyPoints, int lost)
+    {
+        string curve = indexed
+            ? $"#21=IFCCARTESIANPOINTLIST2D(({Repeat("(0.,0.)", axisPoints)}));#23=IFCINDEXEDPOLYCURVE(#21,(IFCLINEINDEX((1,2))),.F.);"
+            : $"#23=IFCPOLYLINE(({Repeat("#8", axisPoints)}));";
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
+            {{curve}}
+            #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',({{Repeat("#23", curves)}}));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-60.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            """).Replace("$,$,(#13)", "$,$,(#29,#13)", StringComparison.Ordinal);
+        if (bodyPoints > 0)
+        {
+            ifc = ifc.Replace("#12=IFCEXTRUDEDAREASOLID(#10,#5,#11,100.);",
+                $"#30=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(10.,0.,0.),(0.,10.,0.),{Repeat("(0.,0.,0.)", bodyPoints - 3)}));" +
+                "#12=IFCTRIANGULATEDFACESET(#30,$,$,((1,2,3)),$);", StringComparison.Ordinal)
+                .Replace("'SweptSolid'", "'Tessellation'", StringComparison.Ordinal);
+        }
+
+        using var reader = new StringReader(ifc);
+        var model = IfcModel.Open(reader);
+        Assert.NotNull(Assert.Single(model.AllElements).Mesh);
+        model.ToStepString();
+        if (lost == 0) Assert.Empty(model.SaveWarnings);
+        else Assert.Contains("'Wall' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+
+        static string Repeat(string value, int count) => string.Join(',', Enumerable.Repeat(value, count));
+    }
+
     [Theory]
     [InlineData(".AXIS2.", "5000.,0.,0.", 0)]
     [InlineData(".AXIS2.", "0.,300.,0.", 2)]

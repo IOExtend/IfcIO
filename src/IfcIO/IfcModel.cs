@@ -5356,6 +5356,9 @@ public sealed partial class IfcModel
         return axisPoints is { Count: >= 2 } && axisPoints.All(point => Math.Abs(IfcVector3.Dot(point, world)) <= 1e-6);
     }
 
+    // The most points an Axis is inspected with; a longer one stays unknown.
+    private const int MaxAxisPoints = 65536;
+
     private static List<IfcVector3>? ReadAxisCurvePoints(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
     {
         hasAxis = false;
@@ -5370,7 +5373,8 @@ public sealed partial class IfcModel
             hasAxis = true;
             foreach (int itemId in rep.GetRefList(3))
             {
-                if (ReadCurvePoints(ctx, ctx.Step.Find(itemId)) is not { Count: >= 2 } itemPoints) return null;
+                if (ReadCurvePoints(ctx, ctx.Step.Find(itemId)) is not { Count: >= 2 } itemPoints ||
+                    (points?.Count ?? 0) + itemPoints.Count > MaxAxisPoints) return null;
                 (points ??= []).AddRange(itemPoints);
             }
         }
@@ -5382,7 +5386,7 @@ public sealed partial class IfcModel
         if (curve is null) return null;
         if (curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase))
         {
-            if (ReadReferenceList(curve, 0) is not { Count: >= 2 } ids) return null;
+            if (curve.GetToken(0).Count(',') >= MaxAxisPoints || ReadReferenceList(curve, 0) is not { Count: >= 2 } ids) return null;
             var points = new List<IfcVector3>(ids.Count);
             foreach (int id in ids)
             {
@@ -5395,10 +5399,13 @@ public sealed partial class IfcModel
             ctx.Step.Find(curve.GetRef(0)) is not { } list) return null;
         bool is2D = list.Type.Equals("IFCCARTESIANPOINTLIST2D", StringComparison.OrdinalIgnoreCase);
         if (!is2D && !list.Type.Equals("IFCCARTESIANPOINTLIST3D", StringComparison.OrdinalIgnoreCase)) return null;
-        if (ReadCartesianPointList(ctx, list.Id, is2D) is not { Length: >= 2 and <= 65536 } coordinates ||
+        // Bounded before decoding, and not charged to the vertex budget: the bodies are read by now, and a check that only
+        // chooses a warning must not fail the import.
+        if (list.GetToken(0).Count(',') >= MaxAxisPoints * (is2D ? 2 : 3) ||
+            ReadCartesianPointList(ctx, list.Id, is2D, charge: false) is not { Length: >= 2 } coordinates ||
             coordinates.Any(point => point is null)) return null;
         if (curve.IsNullParameter(1)) return coordinates.Select(point => point!.Value).ToList();
-        return ReadIndexedLinearCurve(curve, coordinates, maxPoints: 65536);
+        return ReadIndexedLinearCurve(curve, coordinates, maxPoints: MaxAxisPoints);
     }
 
     private static bool TryReadAxisPoint(StepEntity? point, out IfcVector3 value)

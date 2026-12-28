@@ -111,7 +111,7 @@ public sealed partial class IfcModel
         return CreateIndexedMesh(item.Id, meshName, vertices, indices);
     }
 
-    private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false)
+    private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false, bool charge = true)
     {
         if (id is not int pointListId) return null;
         var pointList = ctx.Step.Find(pointListId);
@@ -119,7 +119,7 @@ public sealed partial class IfcModel
         if (pointList is null || !pointList.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
         if (ctx.CartesianPointLists.TryGetValue(pointListId, out var cached)) return cached;
         var tuples = ParseStepList(pointList.GetRaw(0));
-        ctx.ChargeVertices(tuples.Count);
+        if (charge) ctx.ChargeVertices(tuples.Count);
         var points = new IfcVector3?[tuples.Count];
         int dimensions = is2D ? 2 : 3;
         for (int i = 0; i < tuples.Count; i++)

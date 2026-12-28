@@ -292,6 +292,62 @@ public class ProductOccurrenceTests
         Assert.Equal(".ROOF.", SavedAttributes(IfcModel.Open(new StringReader(ifc)), "IFCSLAB"));
     }
 
+    [Theory]
+    [InlineData("MILLI", "MAIN", 12, 1000)]
+    [InlineData("MILLI", "USERDEFINED", 12, 1000)]
+    [InlineData("CENTI", "MAIN", 0.12, 10)]
+    public void Save_Ifc2x3Bar_KeepsRequiredMeasuresInWrittenUnits(string prefix, string role, double diameter, double length)
+    {
+        const string label = "Bent starter";
+        string ifc = BuildIfc("IFC2X3", $"""
+            #20=IFCREINFORCINGBAR('1YvctVUKr0kugbFTf53O9L',$,'Bar',$,'{label}',#6,#14,'P-01','B500',12.,113.,1000.,.{role}.,.PLAIN.);
+            #30=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);
+            """).Replace(".LENGTHUNIT.,.MILLI.", $".LENGTHUNIT.,.{prefix}.", StringComparison.Ordinal)
+            .Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#3,#30))", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var bar = Assert.Single(step.OfType("IFCREINFORCINGBAR"));
+            var project = Assert.Single(step.OfType("IFCPROJECT"));
+            var units = step.Find(project.GetRef(8))!.GetRefList(0).Select(id => step.Find(id)!).ToArray();
+            Assert.Equal(prefix == "MILLI" ? ".MILLI." : null, Assert.Single(units, u => u.GetRaw(1) == ".LENGTHUNIT.").GetRaw(2));
+            Assert.Null(Assert.Single(units, u => u.GetRaw(1) == ".AREAUNIT.").GetRaw(2));
+            Assert.Equal(diameter, bar.GetReal(9));
+            Assert.Equal(0.000113, bar.GetReal(10));
+            Assert.Equal(length, bar.GetReal(11));
+            Assert.Equal($".{role}.", bar.GetRaw(12));
+            if (role == "USERDEFINED") Assert.Equal(label, bar.GetString(4));
+            model = IfcModel.Open(new StringReader(saved));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3BarWithoutWritableMeasures_WritesAProxyWithItsBody(bool unknownAreaUnit)
+    {
+        const string guid = "1YvctVUKr0kugbFTf53O9L";
+        var model = unknownAreaUnit
+            ? IfcModel.Open(new StringReader(BuildIfc("IFC2X3", $"""
+                #20=IFCREINFORCINGBAR('{guid}',$,'Bar',$,$,#6,#14,$,$,12.,113.,1000.,.MAIN.,$);
+                #30=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);
+                #31=IFCCONTEXTDEPENDENTUNIT(#30,.AREAUNIT.,'patch');
+                """).Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#3,#31))", StringComparison.Ordinal)))
+            : IfcModel.Create("Bars", IfcSchema.Ifc2x3);
+        var bar = unknownAreaUnit ? Assert.Single(model.AllElements)
+            : model.AddExtrudedRectangle("Bar", 12, 12, 1000, ifcType: "IFCREINFORCINGBAR");
+        bar.GlobalId = guid;
+        string saved = model.ToStepString();
+        Assert.Empty(StepReader.Read(new StringReader(saved)).OfType("IFCREINFORCINGBAR"));
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal("IFCBUILDINGELEMENTPROXY", reopened.IfcType);
+        Assert.Equal(bar.GlobalId, reopened.GlobalId);
+        Assert.Equal(bar.GetEffectiveMesh()!.BoundingBox, reopened.Mesh!.BoundingBox);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("IFCREINFORCINGBAR", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Save_AStringOfAnotherImplementationLevel_ReadsTheSame()
     {

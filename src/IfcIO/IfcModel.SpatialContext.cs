@@ -217,7 +217,8 @@ public sealed partial class IfcModel
         }
 
         var context = FindModelGeometricContext(step);
-        var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, ReadPlacementRef(context, 4));
+        int? worldAxis = context is null ? null : ReadPlacementRef(context, 4);
+        var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, worldAxis);
         model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")
             .Any(conversion => ReadPlacementRef(conversion, 0) == context.Id);
         // With a coordinate operation, TrueNorth is informational. Grid north alone cannot establish
@@ -253,7 +254,7 @@ public sealed partial class IfcModel
 
         if (building is not null)
         {
-            model.BuildingDatumAtZero = worldOrigin is { } world && HasDatumAtZero(step, building, world.Z, geometryScale);
+            model.BuildingDatumAtZero = worldOrigin is { } world && HasDatumAtZero(step, building, worldAxis, world.Z, geometryScale);
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -307,29 +308,41 @@ public sealed partial class IfcModel
         return frame.Origin;
     }
 
-    private static bool HasDatumAtZero(StepFile step, StepEntity building, double worldHeight, double geometryScale)
+    private static bool HasDatumAtZero(StepFile step, StepEntity building, int? worldAxis, double worldHeight, double geometryScale)
     {
-        // Walk up to the root, but compose offsets from the context down, like ResolveObjectPlacement.
+        // In upright frames the vertical coordinates simply add. Use their STEP decimals:
+        // binary64 can both leave a false residual and round away a real difference.
+        PropertyDecimal? exactWorld = worldAxis is int axis ? ExactPlacementHeight(step, axis) : default(PropertyDecimal);
+        if (exactWorld is not { } height) return false;
         var offsets = new List<double>();
         var visited = new HashSet<int>();
         for (int? id = ReadPlacementRef(building, 5);;)
         {
             if (step.Find(id) is not { Type: "IFCLOCALPLACEMENT" } placement || !visited.Add(placement.Id) ||
-                ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true) is not { } offset) return false;
+                ReadPlacementRef(placement, 1) is not int axisId ||
+                ReadAlignedTranslation(step, axisId, turnedAboutZ: true) is not { } offset ||
+                ExactPlacementHeight(step, axisId) is not { } exactOffset || height.Add(exactOffset) is not { } sum) return false;
+            height = sum;
             offsets.Add(offset.Z);
             if (placement.GetToken(0).SequenceEqual("$")) break;
             id = ReadPlacementRef(placement, 0);
         }
 
-        double sourceHeight = worldHeight;
+        if (!height.Significand.IsZero) return false;
+        // An exact zero still cannot be kept if the reader's parent-first calculation overflowed.
         double modelHeight = worldHeight * geometryScale;
         for (int i = offsets.Count - 1; i >= 0; i--)
-        {
-            sourceHeight += offsets[i];
             modelHeight += offsets[i] * geometryScale;
-        }
-        // A conversion that rounds a nonzero source height to zero does not preserve the datum.
-        return sourceHeight == 0 && modelHeight == 0;
+        return double.IsFinite(modelHeight);
+    }
+
+    private static PropertyDecimal? ExactPlacementHeight(StepFile step, int axisId)
+    {
+        // The placement and point have already been validated by ReadAlignedTranslation.
+        var point = step.Find(ReadPlacementRef(step.Find(axisId)!, 0))!;
+        var coordinates = StepEntity.ParseArguments(point.GetToken(0)[1..^1].ToString());
+        var token = StepWriter.TrimSeparators(coordinates[2]);
+        return IsPropertyReal(token, out _) || IsPropertyInteger(token) ? PropertyDecimal.Parse(token) : null;
     }
 
     private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId, bool turnedAboutZ = false)

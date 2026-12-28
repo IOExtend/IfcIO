@@ -5,14 +5,24 @@ namespace IfcIO.Patch;
 
 public static partial class IfcPatch
 {
-    // Shared by all inputs. Reserve their retained IDs before allocating any replacements.
-    private sealed class CopyIds
+    // Output inventories are shared by all inputs.
+    private sealed class CopyOutput(IfcModel target)
     {
         internal int NextId = 1;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
         internal readonly List<IfcDistributionPort> PortReplacements = [];
         internal readonly List<IfcGroup> Groups = [];
+        private readonly HashSet<IfcMaterialLayerSet> _layerSets = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<IfcMaterialProfileSet> _profileSets = new(ReferenceEqualityComparer.Instance);
+
+        internal void RegisterMaterials(IfcElement element)
+        {
+            if (element.MaterialLayerSet is { ForLayerSet: var layers } && _layerSets.Add(layers))
+                target.MaterialLayerSets.Add(layers);
+            if (element.MaterialProfileSet is { ForProfileSet: var profiles } && _profileSets.Add(profiles))
+                target.MaterialProfileSets.Add(profiles);
+        }
 
         internal void Finish()
         {
@@ -35,7 +45,7 @@ public static partial class IfcPatch
     }
 
     // Each occurrence of an input needs its own remap, even when the same model object is passed twice.
-    private sealed class ModelCopy(IfcModel sourceModel, CopyIds ids)
+    private sealed class ModelCopy(IfcModel sourceModel, CopyOutput output)
     {
         private readonly Dictionary<IfcElement, IfcElement> _elements = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<IfcDistributionPort, IfcDistributionPort> _ports = new(ReferenceEqualityComparer.Instance);
@@ -47,15 +57,22 @@ public static partial class IfcPatch
         private readonly HashSet<IfcElement> _listed = new(
             sourceModel.AllElements, ReferenceEqualityComparer.Instance);
 
+        private IfcElement CopyProduct(IfcElement source)
+        {
+            var copy = CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements);
+            output.RegisterMaterials(copy);
+            return copy;
+        }
+
         // Copies an element of a storey, or a space, with its openings and ports
         internal IfcElement Copy(IfcElement source)
         {
             if (_elements.TryGetValue(source, out var existing)) return existing;
-            var copy = CloneElement(source, ids.NextId++, ids.GlobalIds, ids.Replacements);
+            var copy = CopyProduct(source);
             _elements[source] = copy;
             foreach (var opening in source.Openings)
             {
-                var openingCopy = (IfcOpeningElement)CloneElement(opening, ids.NextId++, ids.GlobalIds, ids.Replacements);
+                var openingCopy = (IfcOpeningElement)CopyProduct(opening);
                 if (opening.Filling is { } filling)
                 {
                     if (_listed.Contains(filling)) _fillings.Add((openingCopy, filling));
@@ -78,7 +95,7 @@ public static partial class IfcPatch
                     HostElement = copy,
                 };
                 _ports[port] = portCopy;
-                if (string.IsNullOrEmpty(portCopy.GlobalId) || !ids.GlobalIds.Add(portCopy.GlobalId)) ids.PortReplacements.Add(portCopy);
+                if (string.IsNullOrEmpty(portCopy.GlobalId) || !output.GlobalIds.Add(portCopy.GlobalId)) output.PortReplacements.Add(portCopy);
                 copy.Ports.Add(portCopy);
             }
             if (source is IfcSpace space) _spaces.Add((space, (IfcSpace)copy));
@@ -135,7 +152,7 @@ public static partial class IfcPatch
                 // An extract keeps a group only when it keeps one of its members; a merge keeps every group
                 if (!keepEmpty && copy.Elements.Count == 0 && copy is not IfcZone { Spaces.Count: > 0 }) continue;
                 foreach (var pset in group.PropertySets) copy.PropertySets.Add(ClonePropertySet(pset));
-                ids.Groups.Add(copy);
+                output.Groups.Add(copy);
                 targets.Add(copy);
             }
         }

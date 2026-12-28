@@ -105,6 +105,29 @@ public class MergeExtractModelDataTests
         Assert.Contains(merged.AllElements, e => e.Name == "Column");
     }
 
+    [Fact]
+    public void Copies_RegisterEachAttachedMaterialSetOnceForValidation()
+    {
+        var source = Source(IfcSchema.Ifc4);
+        var wall = Assert.Single(source.AllElements, e => e.Name == "Wall");
+        var layerSet = wall.MaterialLayerSet!.ForLayerSet;
+        layerSet.Layers[0].LayerThickness = -1;
+        var profileSet = source.AddMaterialProfileSet("Steel section", [new IfcMaterialProfile(new IfcRectangleProfileDef(100, 200))]);
+        foreach (var pipe in source.AllElements.Where(e => e.Name.StartsWith("Pipe", StringComparison.Ordinal)))
+        {
+            source.AssignMaterialLayerSet(pipe, layerSet);
+            source.AssignMaterialProfileSet(pipe, profileSet);
+        }
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([source, source]) })
+        {
+            var retainedLayers = Assert.Single(copy.MaterialLayerSets);
+            var retainedProfiles = Assert.Single(copy.MaterialProfileSets);
+            Assert.All(copy.AllElements, e => Assert.Same(retainedLayers, e.MaterialLayerSet?.ForLayerSet));
+            Assert.All(copy.AllElements.Where(e => e.Name != "Wall"), e => Assert.Same(retainedProfiles, e.MaterialProfileSet?.ForProfileSet));
+            Assert.Single(copy.Validate().Issues, issue => issue.RuleId == "IFC_LAYER_THICKNESS");
+        }
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

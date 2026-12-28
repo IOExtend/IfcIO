@@ -104,6 +104,56 @@ public class SpatialContainerTests
         var reopened = Open(saved);
         Assert.Contains(reopened.Storeys.Single(s => s.Name == (wallMoves ? "Upper" : "Level 1")).Elements, e => e.Name == "Door");
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", true)]
+    public void Save_OpeningOnlyFillingUsesTheHostsResolvedContainer(IfcSchema schema, string container, bool listed)
+    {
+        string source = Source(schema, container);
+        var file = Read(source);
+        var wall = Assert.Single(file.OfType("IFCWALL"));
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(wall.Id));
+        string record = $"#{relation.Id}={relation.Type}({relation.RawArgs});";
+        var model = Open(source.Replace(record, record.Replace($",#{relation.GetRef(5)});",
+            $",#{Assert.Single(file.OfType(container)).Id});", StringComparison.Ordinal), StringComparison.Ordinal));
+        var host = Assert.Single(model.AllElements, e => e.Name == "Wall");
+        var door = new IfcElement
+        {
+            Id = 9002,
+            GlobalId = "3vB2YO$MX4xv5uCqZZG05z",
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 2), 1),
+        };
+        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 2), 2), filling: door);
+        if (listed) model.AddElement(door, model.AddStorey("Upper", 3000));
+
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            var writtenWall = Assert.Single(written.OfType("IFCWALL"));
+            var writtenDoor = Assert.Single(written.OfType("IFCDOOR"));
+            Assert.Equal(door.GlobalId, writtenDoor.GetString(0));
+            var hostContainer = Assert.Single(written.OfType(container));
+            var doorContainer = listed ? Assert.Single(written.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == "Upper") : hostContainer;
+            var containments = written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE");
+            Assert.Equal(hostContainer.Id, Assert.Single(containments, r => r.GetRefList(4).Contains(writtenWall.Id)).GetRef(5));
+            Assert.Equal(doorContainer.Id, Assert.Single(containments, r => r.GetRefList(4).Contains(writtenDoor.Id)).GetRef(5));
+            var opening = Assert.Single(written.OfType("IFCOPENINGELEMENT"));
+            var fill = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(opening.Id, fill.GetRef(4));
+            Assert.Equal(writtenDoor.Id, fill.GetRef(5));
+            Assert.Equal(opening.GetRef(5), written.Find(writtenDoor.GetRef(5))!.GetRef(0));
+            model = Open(saved);
+        }
+    }
+
     // The type of the spatial structure element that contains the named element in the saved file
     private static string ContainerOf(string step, string element)
     {

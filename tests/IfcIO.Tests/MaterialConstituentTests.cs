@@ -143,4 +143,52 @@ public class MaterialConstituentTests
         Assert.Equal(2, step.OfType("IFCRELASSOCIATESMATERIAL").Count());
         Assert.DoesNotContain(step.OfType("IFCMATERIAL"), m => m.GetString(0) == "Ignored");
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    public void SaveAndOpen_InheritsTypeMaterialsExceptWithAnOccurrenceAssignment(IfcSchema schema, bool list)
+    {
+        var model = WindowModel(schema, out _);
+        var timber = model.AddExtrudedRectangle("Timber override", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        timber.Material = new IfcMaterial { Name = "Timber" };
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var products = step.OfType("IFCBUILDINGELEMENTPROXY").ToDictionary(p => p.GetString(2)!);
+        var a = products["Window A"];
+        var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(a.Id));
+        int typeId = step.Entities.Keys.Max() + 1;
+        var set = step.Find(relation.GetRef(5))!;
+        if (schema == IfcSchema.Ifc4 && list)
+        {
+            var members = set.GetRefList(2).Select(id => step.Find(id)!).ToArray();
+            string materials = string.Join(",", members.Select(c => c.GetRaw(2)));
+            source = source.Replace(EntityLine(set), $"#{set.Id}=IFCMATERIALLIST(({materials}));", StringComparison.Ordinal);
+            foreach (var member in members)
+                source = source.Replace(EntityLine(member), "", StringComparison.Ordinal);
+        }
+        source = source.Replace(EntityLine(relation),
+            $"#{relation.Id}=IFCRELASSOCIATESMATERIAL({string.Join(",", relation.Arguments.Take(4))},(#{typeId}),#{set.Id});",
+            StringComparison.Ordinal);
+        var owner = a.GetRaw(1);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{typeId}=IFCBUILDINGELEMENTPROXYTYPE('{IfcGuid.NewGuid()}',{owner},'Window assembly',$,$,$,$,$,.NOTDEFINED.);
+            #{typeId + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',{owner},$,$,(#{a.Id},#{products["Timber override"].Id}),#{typeId});
+
+            """);
+
+        var opened = IfcModel.Open(new StringReader(source));
+        foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(opened.ToStepString())) })
+        {
+            var elements = candidate.AllElements.ToDictionary(e => e.Name);
+            var inherited = Assert.IsType<IfcMaterialConstituentSet>(elements["Window A"].MaterialConstituentSet);
+            Assert.Equal(["Aluminium", "Glass"], inherited.Constituents.Select(c => c.Material.Name));
+            Assert.Same(inherited, elements["Window B"].MaterialConstituentSet);
+            Assert.Null(elements["Timber override"].MaterialConstituentSet);
+            Assert.Equal("Timber", elements["Timber override"].Material?.Name);
+        }
+    }
+
+    private static string EntityLine(StepEntity entity) => $"#{entity.Id}={entity.Type}({string.Join(",", entity.Arguments)});";
 }

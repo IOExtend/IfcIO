@@ -48,6 +48,13 @@ Factory methods allocate element IDs across a model's storeys, including after i
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
+`IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
+or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
+a set or list assigned to its type and saves the resulting assignment on the occurrence.
+IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
+must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
+`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+
 ## Geometry & Representation
 
 | Type | Description |

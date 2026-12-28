@@ -2564,6 +2564,8 @@ public sealed partial class IfcModel
             constituentSetMap[listEnt.Id] = set;
         }
 
+        var occurrenceMaterialIds = new HashSet<int>();
+        var typeConstituentSets = new Dictionary<int, IfcMaterialConstituentSet>();
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
         {
             var elemIds = relMat.GetRefList(4);
@@ -2574,6 +2576,8 @@ public sealed partial class IfcModel
             {
                 if (allElementsMap.TryGetValue(eId, out var elem))
                 {
+                    // An explicit occurrence assignment blocks inheritance, even if its SELECT arm is unsupported.
+                    if (constituentSetMap.Count > 0) occurrenceMaterialIds.Add(eId);
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {
                         elem.MaterialLayerSet = lu;
@@ -2599,6 +2603,24 @@ public sealed partial class IfcModel
                         elem.MaterialConstituentSet = constituents;
                     }
                 }
+                else if (constituentSetMap.TryGetValue(matRelId.Value, out var constituents))
+                {
+                    typeConstituentSets[eId] = constituents;
+                }
+            }
+        }
+
+        // The importer does not retain imported type definitions. Materialize the inherited set on its occurrences.
+        if (typeConstituentSets.Count > 0)
+        {
+            foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
+            {
+                if (relation.GetRef(5) is not int typeId || !typeConstituentSets.TryGetValue(typeId, out var set))
+                    continue;
+
+                foreach (int id in relation.GetRefList(4))
+                    if (!occurrenceMaterialIds.Contains(id) && allElementsMap.TryGetValue(id, out var element))
+                        element.MaterialConstituentSet = set;
             }
         }
 

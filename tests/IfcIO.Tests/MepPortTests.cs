@@ -578,6 +578,79 @@ public sealed class MepPortTests
         else Assert.Single(merged.SaveWarnings, warning => warning.Contains("endpoint was not copied"));
     }
 
+    // The partial input holds the upstream duct only, so its copy must not take the inlet of the complete input.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Merge_LinksPortCopiesOfTheSameInputFirst(bool completeFirst, bool usePeer)
+    {
+        var complete = IfcModel.Create("Complete", IfcSchema.Ifc4);
+        var completeStorey = complete.AddStorey("Complete storey", 3000);
+        var upstream = complete.AddExtrudedRectangle("Source duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT", storey: completeStorey);
+        var downstream = complete.AddExtrudedRectangle("Sink duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT", storey: completeStorey);
+        var source = IfcModel.AddDistributionPort(upstream, "Outlet", IfcFlowDirection.Source);
+        var sink = IfcModel.AddDistributionPort(downstream, "Inlet", IfcFlowDirection.Sink);
+        if (usePeer) source.ConnectedPort = sink;
+        else IfcModel.ConnectPorts(source, sink);
+        var partial = IfcModel.Create("Partial", IfcSchema.Ifc4);
+        partial.AddElement(upstream, partial.AddStorey("Partial storey", 9000));
+
+        var merged = IfcModel.Merge(completeFirst ? [complete, partial] : [partial, complete]);
+        using var reader = new StringReader(merged.ToStepString());
+        var reopened = IfcModel.Open(reader);
+        var network = Assert.Single(reopened.Storeys, storey => storey.Name == "Complete storey").Elements;
+        Assert.Equal(2, network.Count);
+        var inlet = Assert.Single(Assert.Single(network, element => element.Name == "Sink duct").Ports);
+        Assert.Contains(inlet.ConnectedPort!.HostElement!, network);
+        var alone = Assert.Single(Assert.Single(reopened.Storeys, storey => storey.Name == "Partial storey").Elements);
+        Assert.Null(Assert.Single(alone.Ports).ConnectedPort);
+        Assert.Contains("endpoint was not copied", Assert.Single(merged.SaveWarnings));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Merge_KeepsARealizingElementFromAnotherInput(int couplingCopies)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var outlet = IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle("Supply", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), "Out", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle("Receiver", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), "In", IfcFlowDirection.Sink);
+        model.AddExtrudedRectangle("Coupling", 250, 150, 50, ifcType: "IFCBUILDINGELEMENTPROXY");
+        IfcModel.ConnectPorts(outlet, inlet);
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var step = StepReader.Read(stepReader);
+        var relation = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"));
+        var args = relation.Arguments.ToArray();
+        args[6] = $"#{Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id}";
+        using var reader = new StringReader(ReplaceEntity(source, relation, relation.Type, args));
+        var ducts = IfcModel.Open(reader);
+        var coupling = Assert.Single(ducts.AllElements, element => element.Name == "Coupling");
+        Assert.True(Assert.Single(ducts.Storeys).Elements.Remove(coupling));
+        var fittings = IfcModel.Create("Fittings", IfcSchema.Ifc4);
+        fittings.AddElement(coupling);
+
+        var merged = IfcModel.Merge(Enumerable.Repeat(fittings, couplingCopies).Prepend(ducts));
+        using var saved = new StringReader(merged.ToStepString());
+        var written = StepReader.Read(saved);
+        Assert.Equal(couplingCopies, written.OfType("IFCBUILDINGELEMENTPROXY").Count());
+        var link = Assert.Single(written.OfType("IFCRELCONNECTSPORTS"));
+        if (couplingCopies == 1)
+        {
+            Assert.Equal(coupling.GlobalId, written.Find(link.GetRef(6))!.GetString(0));
+            Assert.Empty(merged.SaveWarnings);
+        }
+        else
+        {
+            Assert.Null(link.GetRef(6));
+            Assert.Contains("several copies", Assert.Single(merged.SaveWarnings));
+        }
+    }
+
     private static (string?, string?)[] ReadPortLinks(string saved)
     {
         using var reader = new StringReader(saved);

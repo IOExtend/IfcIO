@@ -542,13 +542,14 @@ public static class IfcPatch
         foreach (var (elements, scale) in elementsByInput)
             CopyPortHosts(elements, scale, globalIds, ref nextId, ports);
 
-        // Match the nth copy of an endpoint to the nth copy of its peer. In particular, supplying the same
-        // input twice creates two independent networks; it must not link the second copy back to the first.
+        // Copies of both endpoints from one input belong together, so supplying the same input twice creates two
+        // independent networks. The nth copy left without its peer is matched to the nth such copy of the peer.
         foreach (var (source, copies) in ports)
         {
             for (int ordinal = 0; ordinal < copies.Count; ordinal++)
             {
-                var (copy, _) = copies[ordinal];
+                int current = ordinal;
+                var (copy, input) = copies[ordinal];
                 copy.CopyConnectionsFrom(source, link =>
                 {
                     if (Find(link.Relating) is not { } relating || Find(link.Related) is not { } related)
@@ -556,13 +557,24 @@ public static class IfcPatch
                         WarnOmittedLink(copy.HostElement!, link.Relating, link.Related);
                         return null;
                     }
-                    var realizing = link.RealizingElement is { } element
-                        ? relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element) : null;
+                    IfcElement? realizing = null;
+                    bool severalCopies = false;
+                    if (link.RealizingElement is { } element)
+                    {
+                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element);
+                        if (realizing is null)
+                        {
+                            var retained = elementsByInput.Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
+                            severalCopies = retained.Length > 1;
+                            if (retained.Length == 1) realizing = retained[0].Elements[element];
+                        }
+                    }
                     if (realizing is null && link.RealizingElementSourceId is int id)
                     {
                         string label = link.RealizingElement is { } omitted ? $"'{omitted.Name}' (source #{id})" : $"source #{id}";
                         copy.HostElement!.AddUnimportedPortWarning(
-                            $"IFC port connection '{relating.Copy.Name}' to '{related.Copy.Name}' omits RealizingElement {label} because it was not copied.");
+                            $"IFC port connection '{relating.Copy.Name}' to '{related.Copy.Name}' omits RealizingElement {label} because it " +
+                            (severalCopies ? "has several copies." : "was not copied."));
                     }
                     return link with { Relating = relating.Copy, Related = related.Copy, RealizingElement = realizing,
                         RealizingElementSourceId = realizing is not null ? link.RealizingElementSourceId : null };
@@ -573,10 +585,21 @@ public static class IfcPatch
                     return null;
                 });
 
-                (IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)? Find(IfcDistributionPort port) =>
-                    ports.TryGetValue(port, out var peers) && ordinal < peers.Count ? peers[ordinal] : null;
+                (IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)? Find(IfcDistributionPort port)
+                {
+                    if (ReferenceEquals(port, source)) return copies[current];
+                    if (!ports.TryGetValue(port, out var peers)) return null;
+                    int local = peers.FindIndex(peer => ReferenceEquals(peer.Input, input));
+                    if (local >= 0) return peers[local];
+                    int unmatched = copies.Take(current).Count(earlier => !HasInput(peers, earlier.Input));
+                    var candidates = peers.Where(peer => !HasInput(copies, peer.Input)).Skip(unmatched).Take(1).ToArray();
+                    return candidates.Length == 1 ? candidates[0] : null;
+                }
             }
         }
+
+        static bool HasInput(List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)> copies,
+            Dictionary<IfcElement, IfcElement> input) => copies.Exists(copy => ReferenceEquals(copy.Input, input));
 
         static void WarnOmittedLink(IfcElement host, IfcDistributionPort first, IfcDistributionPort second) =>
             host.AddUnimportedPortWarning($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");

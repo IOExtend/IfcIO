@@ -396,18 +396,28 @@ public class MaterialConstituentTests
         }
     }
 
-    [Fact]
-    public void SaveAndOpen_ReportsLostConstituentPartLinksButKeepsInventoryAndBody()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_ReportsOnlyConstituentPartLinksOfTheOwningShape(bool mapped)
     {
-        string source = WindowModel(IfcSchema.Ifc4, out _).ToStepString();
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var timber = model.AllElements.Single(e => e.Name == "Window B");
+        timber.MaterialConstituentSet = null;
+        timber.Material = new IfcMaterial { Name = "Timber" };
+        string source = model.ToStepString();
         Assert.Empty(IfcModel.Open(new StringReader(source)).GeometryImportWarnings);
         var step = StepReader.Read(new StringReader(source));
-        var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), p => p.GetString(2) == "Window A");
-        var shape = step.Find(product.GetRef(6))!;
+        var products = step.OfType("IFCBUILDINGELEMENTPROXY").ToDictionary(p => p.GetString(2)!);
+        var shape = step.Find(products["Window A"].GetRef(6))!;
         var body = step.Find(Assert.Single(shape.GetRefList(2)))!;
         var frame = step.Find(Assert.Single(body.GetRefList(3)))!;
+        var timberShape = step.Find(products["Window B"].GetRef(6))!;
+        var timberBody = step.Find(Assert.Single(timberShape.GetRefList(2)))!;
         int id = step.Entities.Keys.Max() + 1;
         string context = body.GetRaw(0)!;
+        int frameOwner = mapped ? id + 10 : shape.Id;
+        int timberOwner = mapped ? id + 20 : timberShape.Id;
         source = source.Replace(EntityLine(body),
             $"#{body.Id}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id},#{id + 2}));", StringComparison.Ordinal);
         source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
@@ -416,10 +426,17 @@ public class MaterialConstituentTests
             #{id + 2}=IFCEXTRUDEDAREASOLID({frame.GetRaw(0)},#{id + 1},{frame.GetRaw(2)},{frame.GetRaw(3)});
             #{id + 3}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id}));
             #{id + 4}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{id + 2}));
-            #{id + 5}=IFCSHAPEASPECT((#{id + 3}),'Frame',$,.T.,#{shape.Id});
-            #{id + 6}=IFCSHAPEASPECT((#{id + 4}),'Glazing',$,.T.,#{shape.Id});
+            #{id + 5}=IFCSHAPEASPECT((#{id + 3}),'Frame',$,.T.,#{frameOwner});
+            #{id + 6}=IFCSHAPEASPECT((#{id + 4}),'Glazing',$,.T.,#{frameOwner});
+            #{id + 7}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',{timberBody.GetRaw(3)});
+            #{id + 8}=IFCSHAPEASPECT((#{id + 7}),'Frame',$,.T.,#{timberOwner});
 
             """);
+        if (mapped)
+        {
+            source = MapShape(source, shape, body.Id, context, frameOwner);
+            source = MapShape(source, timberShape, timberBody.Id, context, timberOwner);
+        }
 
         var opened = IfcModel.Open(new StringReader(source));
         var warnings = opened.Validate().Issues.Where(issue => issue.RuleId == "IFC_GEOMETRY_IMPORT").ToArray();
@@ -433,6 +450,22 @@ public class MaterialConstituentTests
         var element = Assert.Single(reopened.AllElements, e => e.Name == "Window A");
         Assert.Equal(["Aluminium", "Glass"], element.MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
         Assert.Equal(24 * 3, element.GetEffectiveMesh()!.Indices.Count);
+        Assert.Equal("Timber", reopened.AllElements.Single(e => e.Name == "Window B").Material?.Name);
+    }
+
+    private static string MapShape(string source, StepEntity shape, int bodyId, string context, int mapId)
+    {
+        source = source.Replace(EntityLine(shape),
+            $"#{shape.Id}=IFCPRODUCTDEFINITIONSHAPE({string.Join(",", shape.Arguments.Take(2))},(#{mapId + 5}));", StringComparison.Ordinal);
+        return source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{mapId}=IFCREPRESENTATIONMAP(#{mapId + 1},#{bodyId});
+            #{mapId + 1}=IFCAXIS2PLACEMENT3D(#{mapId + 2},$,$);
+            #{mapId + 2}=IFCCARTESIANPOINT((0.,0.,0.));
+            #{mapId + 3}=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{mapId + 2},1.,$);
+            #{mapId + 4}=IFCMAPPEDITEM(#{mapId},#{mapId + 3});
+            #{mapId + 5}=IFCSHAPEREPRESENTATION({context},'Body','MappedRepresentation',(#{mapId + 4}));
+
+            """);
     }
 
     private static XDocument MaterialIds(string applicability, string requirements) => XDocument.Parse($"""

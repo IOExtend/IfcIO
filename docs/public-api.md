@@ -59,8 +59,9 @@ IDS literal material values match case-sensitive names and categories, including
 Each material applicability facet must match; an imported layer without a material is not a material value.
 
 Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
-When an input `IfcShapeAspect` shares a constituent name, `IfcModel.GeometryImportWarnings` and
-`Validate()` report that the named shape group is not retained. This also applies to aspects on representation maps.
+When an input `IfcShapeAspect` shares a name with a constituent assigned to its owning product,
+`IfcModel.GeometryImportWarnings` and `Validate()` report that the named shape group is not retained.
+For aspects on a representation map, the name is matched against the active constituents of the occurrences using that map.
 
 ## Geometry & Representation
 

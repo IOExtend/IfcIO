@@ -2618,17 +2618,8 @@ public sealed partial class IfcModel
             }
         }
 
-        if (constituentSetMap.Count > 0 && step.IndexedOfType("IFCSHAPEASPECT").Any())
-        {
-            var constituentNames = constituentSetMap.Values.SelectMany(set => set.Constituents)
-                .Select(constituent => constituent.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            foreach (var aspect in step.IndexedOfType("IFCSHAPEASPECT"))
-            {
-                if (aspect.GetString(1) is { Length: > 0 } name && constituentNames.Contains(name))
-                    geometry.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
-                        $"IFCSHAPEASPECT #{aspect.Id} '{name}': the named shape group is not retained; material constituent export preserves the material inventory only, not links to body parts."));
-            }
-        }
+        if (constituentSetMap.Count > 0)
+            ReportConstituentShapeAspectLoss(geometry, model.Schema, allElementsMap);
 
         // 13. Parse MEP Distribution Ports & Network Connectivity
         var portMap = new Dictionary<int, IfcDistributionPort>();
@@ -3897,6 +3888,68 @@ public sealed partial class IfcModel
                 : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");
+        }
+    }
+
+    private static void ReportConstituentShapeAspectLoss(GeometryReadContext geometry, IfcSchema schema,
+        Dictionary<int, IfcElement> elements)
+    {
+        var step = geometry.Step;
+        var aspects = step.IndexedOfType("IFCSHAPEASPECT")
+            .Select(aspect => (aspect.Id, Owner: step.Find(aspect.GetRef(4)), Name: aspect.GetString(1)))
+            .Where(aspect => aspect.Owner is not null && !string.IsNullOrEmpty(aspect.Name)).ToArray();
+        if (aspects.Length == 0) return;
+
+        var byOwner = aspects.ToLookup(aspect => aspect.Owner!.Id);
+        bool hasMappedAspects = aspects.Any(aspect => aspect.Owner!.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase));
+        var namesBySet = new Dictionary<IfcMaterialConstituentSet, HashSet<string>>();
+        var visitedMaps = new HashSet<(int, IfcMaterialConstituentSet)>();
+        var matchedAspects = new HashSet<int>();
+        var pendingMaps = new Stack<int>();
+        foreach (var (id, element) in elements)
+        {
+            if (element.GetActiveMaterialConstituentSet(schema) is not { } set ||
+                step.Find(step.Find(id)?.GetRef(6)) is not { } shape ||
+                !shape.Type.Equals("IFCPRODUCTDEFINITIONSHAPE", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (!namesBySet.TryGetValue(set, out var names))
+            {
+                names = set.Constituents.Select(member => member.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                namesBySet.Add(set, names);
+            }
+            if (names.Count == 0) continue;
+            MatchAspects(shape.Id, names);
+            if (!hasMappedAspects) continue;
+
+            // Check each map against the effective set of an occurrence that actually instantiates it.
+            foreach (int representationId in shape.GetRefList(2)) QueueMaps(representationId);
+            while (pendingMaps.TryPop(out int mapId))
+            {
+                if (!visitedMaps.Add((mapId, set)) || step.Find(mapId) is not { } map ||
+                    !map.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase)) continue;
+
+                MatchAspects(mapId, names);
+                if (map.GetRef(1) is int representationId) QueueMaps(representationId);
+            }
+        }
+
+        foreach (var aspect in aspects)
+            if (matchedAspects.Contains(aspect.Id))
+                geometry.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCSHAPEASPECT #{aspect.Id} '{aspect.Name}': the named shape group is not retained; material constituent export preserves the material inventory only, not links to body parts."));
+
+        void MatchAspects(int owner, HashSet<string> names)
+        {
+            foreach (var aspect in byOwner[owner])
+                if (names.Contains(aspect.Name!)) matchedAspects.Add(aspect.Id);
+        }
+
+        void QueueMaps(int representationId)
+        {
+            if (step.Find(representationId) is not { } representation) return;
+            foreach (int itemId in representation.GetRefList(3))
+                if (step.Find(itemId) is { } item && item.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
+                    item.GetRef(0) is int mapId) pendingMaps.Push(mapId);
         }
     }
 

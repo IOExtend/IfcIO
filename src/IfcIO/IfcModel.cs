@@ -3181,7 +3181,8 @@ public sealed partial class IfcModel
                 else spatialContainers.TryAdd(id, container.Id);
             }
         }
-        var inheritedContainers = InheritSpatialContainers(step, storeyMap, spatialContainers, productTypes);
+        var inheritedContainers = InheritSpatialContainers(step, storeyMap, spatialContainers, productTypes,
+            retainedSiteId, retainedBuildingId);
 
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectAssignment;
@@ -6687,9 +6688,9 @@ public sealed partial class IfcModel
 
     private static List<(int Child, int Parent)> InheritSpatialContainers(
         StepFile step, Dictionary<int, IfcBuildingStorey> storeys, Dictionary<int, int> assignments,
-        Dictionary<string, ProductImportInfo> productTypes)
+        Dictionary<string, ProductImportInfo> productTypes, int? retainedSiteId, int? retainedBuildingId)
     {
-        var children = new Dictionary<int, List<(int Id, bool HostStoreyOnly)>>();
+        var children = new Dictionary<int, List<(int Id, bool ThroughOpening)>>();
         var inherited = new List<(int Child, int Parent)>();
         foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES").Concat(step.IndexedOfType("IFCRELNESTS")))
         {
@@ -6697,23 +6698,23 @@ public sealed partial class IfcModel
             bool productParent = step.Find(parent) is { } entity && productTypes.ContainsKey(entity.Type);
             foreach (int child in rel.GetTokenRefList(5))
             {
-                AddChild(parent, child, hostStoreyOnly: false);
+                AddChild(parent, child, throughOpening: false);
                 // Keep the assembly link even when both occurrences start in the fallback storey.
                 if (productParent && !assignments.ContainsKey(child) &&
                     step.Find(child) is { } part && productTypes.ContainsKey(part.Type)) inherited.Add((child, parent));
             }
         }
 
-        // Carry the void host's storey through to the filling, without overriding explicit containment or
-        // recording it as a decomposed part. Site/building hosts already appear in the fallback storey.
+        // Carry the void host's writable container through to the filling without overriding explicit
+        // containment or recording it as a decomposed part.
         foreach (var rel in step.IndexedOfType("IFCRELVOIDSELEMENT"))
             if (step.Find(rel.GetTokenRef(4)) is { } host && productTypes.ContainsKey(host.Type) &&
                 step.Find(rel.GetTokenRef(5)) is { } opening && productTypes.TryGetValue(opening.Type, out var type) && type.IsOpening)
-                AddChild(host.Id, opening.Id, hostStoreyOnly: true);
+                AddChild(host.Id, opening.Id, throughOpening: true);
         foreach (var rel in step.IndexedOfType("IFCRELFILLSELEMENT"))
             if (step.Find(rel.GetTokenRef(4)) is { } opening && productTypes.TryGetValue(opening.Type, out var type) && type.IsOpening &&
                 step.Find(rel.GetTokenRef(5)) is { } filling && productTypes.ContainsKey(filling.Type))
-                AddChild(opening.Id, filling.Id, hostStoreyOnly: true);
+                AddChild(opening.Id, filling.Id, throughOpening: true);
 
         if (children.Count == 0) return [];
 
@@ -6726,19 +6727,20 @@ public sealed partial class IfcModel
         while (pending.TryDequeue(out int parent))
         {
             int container = assignments[parent];
-            foreach (var (child, hostStoreyOnly) in children[parent])
+            foreach (var (child, throughOpening) in children[parent])
             {
-                if (hostStoreyOnly && !storeys.ContainsKey(container) && step.Find(container)?.Type != "IFCSPACE") continue;
+                if (throughOpening && container != retainedSiteId && container != retainedBuildingId &&
+                    !storeys.ContainsKey(container) && step.Find(container)?.Type != "IFCSPACE") continue;
                 if (!assignments.TryAdd(child, container)) continue;
                 if (children.ContainsKey(child)) pending.Enqueue(child);
             }
         }
         return inherited;
 
-        void AddChild(int parent, int child, bool hostStoreyOnly)
+        void AddChild(int parent, int child, bool throughOpening)
         {
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
-            group.Add((child, hostStoreyOnly));
+            group.Add((child, throughOpening));
         }
     }
 

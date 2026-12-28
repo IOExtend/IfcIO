@@ -599,7 +599,11 @@ public class SpatialContextTests
     [InlineData(IfcSchema.Ifc4, true, "IFCSITE")]
     [InlineData(IfcSchema.Ifc2x3, true, "IFCBUILDING")]
     [InlineData(IfcSchema.Ifc4, true, "IFCBUILDING")]
-    public void Save_FillingUsesHostStoreyOnlyWithoutExplicitContainment(IfcSchema schema, bool explicitContainer, string hostContainer)
+    [InlineData(IfcSchema.Ifc2x3, false, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc4, false, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc2x3, false, "IFCBUILDING")]
+    [InlineData(IfcSchema.Ifc4, false, "IFCBUILDING")]
+    public void Save_FillingUsesHostContainerOnlyWithoutExplicitContainment(IfcSchema schema, bool explicitContainer, string hostContainer)
     {
         var authored = IfcModel.Create("Fillings", schema);
         authored.SiteOrigin = new IfcVector3(32000, 48000, 6000);
@@ -643,7 +647,10 @@ public class SpatialContextTests
             AssertContainer(written, host, container);
             Assert.Equal((0d, 0d, 0d), PlacementOrigin(written, filling.GetRef(5)));
             var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(filling.Id));
-            Assert.Equal(explicitContainer ? "Ground" : "Upper", written.Find(containment.GetRef(5))!.GetString(2));
+            if (explicitContainer)
+                Assert.Equal("Ground", written.Find(containment.GetRef(5))!.GetString(2));
+            else
+                Assert.Equal(container.Id, containment.GetRef(5));
         }
     }
 

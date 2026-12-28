@@ -243,10 +243,9 @@ IFC4 export nests a dynamically attached port when its host is not written as a 
 the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
 IFCZIP.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
-parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
-spatial containment inherits the storey of the element its opening voids.
-When a new filling is added only through `AddOpening`, it saves in the host's written spatial container,
-including when that container is the site or building rather than a storey.
+parent's storey unless their own spatial containment assigns them to a storey. An imported filling without
+explicit spatial containment saves in the opening host's storey, site, or building when that container is kept.
+A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 
 ## Supported geometry representations

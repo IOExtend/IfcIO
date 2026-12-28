@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -437,6 +438,32 @@ public class PropertyMeasureUnitTests
         Assert.Single(file.OfType("IFCDERIVEDUNIT"));
     }
 
+    // The copied unit is checked against the schema it was read in. Another schema may spell a currency differently, have
+    // no unit with an offset, or measure sound power in decibels instead of watts.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT(.EUR.);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT('EUR');\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCTHERMODYNAMICTEMPERATUREMEASURE(99.5)", "#9020",
+        "#9020=IFCCONVERSIONBASEDUNITWITHOFFSET(#9021,.THERMODYNAMICTEMPERATUREUNIT.,'fahrenheit',#9022,-459.67);\n" +
+        "#9021=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
+        "#9022=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(0.5555555555555556),#9003);\n")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERMEASURE(99.5)", "$", "")]
+    public void MigrateAndMerge_WriteAMeasureWithAUnitAsTextInAnotherSchema(IfcSchema schema, string nominal, string unit, string records)
+    {
+        IfcModel Source() => Opened(schema, nominal, unit, records: ThermalTransmittanceUnit + records);
+        Assert.Equal(nominal, SavedProperty(Read(Source().ToStepString())).GetRaw(2));
+
+        var other = schema == IfcSchema.Ifc4 ? IfcSchema.Ifc2x3 : IfcSchema.Ifc4;
+        var migrated = Source();
+        IfcPatch.MigrateSchema(migrated, other);
+        AssertKeeps(migrated, "IFCTEXT('99.5')", null);
+
+        // A merge with an IFC4 model is written in IFC4
+        var merged = SavedProperty(Read(IfcPatch.Merge([Source(), IfcModel.Create("Other", IfcSchema.Ifc4)]).ToStepString()));
+        Assert.Equal(schema == IfcSchema.Ifc4 ? nominal : "IFCTEXT('99.5')", merged.GetRaw(2));
+        Assert.Equal(schema != IfcSchema.Ifc4, merged.IsNullParameter(3));
+    }
+
     // A unit that cannot be told or copied leaves the value as text, as before
     [Theory]
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9010,#9015", "")]
@@ -527,6 +554,95 @@ public class PropertyMeasureUnitTests
         }
     }
 
+    // A filling that only its opening holds is an occurrence too and keeps its explicit unit
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsTheExplicitUnitOfAFillingHeldOnlyByItsOpening(IfcSchema schema)
+    {
+        const string nominal = "IFCMASSMEASURE(12.5)";
+        var model = IfcModel.Create("Units", schema);
+        var wall = model.AddExtrudedRectangle("Wall A", 8, 4, 2, ifcType: "IFCWALL");
+        var door = new IfcElement
+        {
+            Id = 88,
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
+        };
+        door.GetOrCreatePropertySet("Pset_Door").Add("Value", "placeholder");
+        model.AddOpening(wall, "DoorOpening",
+            solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
+        Assert.DoesNotContain(door, model.AllElements);
+
+        string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},#9010);", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        using var reader = new StringReader(step[..end] + MassUnits + step[end..]);
+        model = IfcModel.Open(reader);
+        AssertKeeps(model, nominal, "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)");
+    }
+
+    // Reopening lists such a filling as an element, so only the first save writes its sets from the opening: with the
+    // imported unit, and without giving a unitless time the seconds of an IFC2X3 work schedule
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMASSMEASURE(12.5)", "#9010", false, "IFCMASSMEASURE(12.5)", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9010", false, "IFCMASSMEASURE(12.5)", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCTIMEMEASURE(12.5)", "$", true, "IFCTEXT('12.5')", null)]
+    public void Save_WritesAnImportedMeasureOfAFillingHeldOnlyByItsOpening(IfcSchema schema, string nominal, string unit,
+        bool workSchedule, string expected, string? expectedUnit)
+    {
+        var imported = Opened(schema, nominal, unit, records: MassUnits);
+        var model = IfcModel.Create("Units", schema);
+        var wall = model.AddExtrudedRectangle("Wall A", 8, 4, 2, ifcType: "IFCWALL");
+        var door = new IfcElement
+        {
+            Id = 88,
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
+        };
+        door.PropertySets.Add(Assert.Single(Assert.Single(imported.AllElements).PropertySets));
+        model.AddOpening(wall, "DoorOpening",
+            solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
+        if (workSchedule) model.AddWorkSchedule("Plan");
+        Assert.DoesNotContain(door, model.AllElements);
+
+        AssertKeeps(model, expected, expectedUnit);
+    }
+
+    // A reference is '#' and digits. A signed one names nothing, as a dangling one does; leading zeros are legal
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "0", true)]
+    [InlineData(IfcSchema.Ifc4, "0", true)]
+    [InlineData(IfcSchema.Ifc2x3, "+", false)]
+    [InlineData(IfcSchema.Ifc4, "+", false)]
+    public void Save_ReadsOnlyDigitsAsAUnitReference(IfcSchema schema, string prefix, bool kept)
+    {
+        const string mass = "IFCMASSMEASURE(12.5)";
+        const string transmittance = "IFCTHERMALTRANSMITTANCEMEASURE(0.24)";
+        const string kilogram = "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)";
+        const string pound = "IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound'," +
+            "IFCMEASUREWITHUNIT(IFCMASSMEASURE(0.45359237)," + kilogram + "))";
+        void Check(IfcModel model, string nominal, string fallback, string unit) =>
+            AssertKeeps(model, kept ? nominal : fallback, kept ? unit : null);
+
+        // In a conversion factor, as the property's own unit and as a member of the project's units
+        string factor = MassUnits.Replace("),#9010);", $"),#{prefix}9010);", StringComparison.Ordinal);
+        Check(Opened(schema, mass, "#9013", records: factor), mass, "IFCTEXT('12.5')", pound);
+        Check(Opened(schema, mass, $"#{prefix}9010", records: MassUnits), mass, "IFCTEXT('12.5')", kilogram);
+        Check(Opened(schema, mass, projectUnits: $"#{prefix}9010", records: MassUnits), mass, "IFCTEXT('12.5')", kilogram);
+        // In the elements of a derived unit
+        string elements = ThermalTransmittanceUnit.Replace("((#9004,", $"((#{prefix}9004,", StringComparison.Ordinal);
+        Check(Opened(schema, transmittance, "#9007", records: elements), transmittance, "IFCTEXT('0.24')",
+            DescribedThermalTransmittanceUnit);
+        // In the project's reference to its units
+        string source = Regex.Replace(Source(schema, mass, "$", "#9010", MassUnits), @"(IFCPROJECT\([^;]*,)#(\d+\);)",
+            $"$1#{prefix}$2");
+        using var reader = new StringReader(source);
+        Check(IfcModel.Open(reader), mass, "IFCTEXT('12.5')", kilogram);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
@@ -537,6 +653,22 @@ public class PropertyMeasureUnitTests
         var property = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYSINGLEVALUE"));
         Assert.Equal("IFCTEXT('8.')", property.GetRaw(2));
         Assert.True(property.IsNullParameter(3));
+    }
+
+    // IfcDerivedUnit.Elements is a set, so another order of its elements is the same unit
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_WritesATypeOnceWhenOnlyTheOrderOfItsUnitElementsDiffers(IfcSchema schema)
+    {
+        const string nominal = "IFCTHERMALTRANSMITTANCEMEASURE(0.24)";
+        string reordered = ThermalTransmittanceUnit.Replace("(#9004,#9005,#9006)", "(#9006,#9004,#9005)", StringComparison.Ordinal);
+        Assert.NotEqual(ThermalTransmittanceUnit, reordered);
+        var first = OpenedType(schema, nominal, "#9007", ThermalTransmittanceUnit, "2O2Fr$t4X7Zf8NOew3FLOH", "Wall A");
+        var second = OpenedType(schema, nominal, "#9007", reordered, "2O2Fr$t4X7Zf8NOew3FLOH", "Wall B");
+        var file = Read(IfcPatch.Merge([first, second]).ToStepString());
+        Assert.Single(file.OfType("IFCWALLTYPE"));
+        Assert.Equal(DescribedThermalTransmittanceUnit, Describe(file, SavedProperty(file).GetRef(3)));
     }
 
     // Type definitions with the same GlobalId agree only when their effective units agree too

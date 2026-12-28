@@ -1069,6 +1069,8 @@ public sealed partial class IfcModel
                                 storeyElementIds.Add(fillElemId);
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
+                                // A filling that only its opening holds has its property and quantity sets written here
+                                WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);
                             }
 
                             w.Add("IFCRELFILLSELEMENT",
@@ -2351,12 +2353,20 @@ public sealed partial class IfcModel
             var (entityId, type, args) = scratch.EntityAt(i);
             entities[entityId] = (type, args);
         }
-        var text = new System.Text.StringBuilder();
-        void Describe(int entityId)
+        // A reference is replaced by what it refers to. The elements of a derived unit are a set, so they are sorted
+        string Describe(int entityId)
         {
             var (type, args) = entities[entityId];
-            text.Append(type).Append('(');
-            for (int i = 0; i < args.Length; i++)
+            var text = new System.Text.StringBuilder(type).Append('(');
+            int i = 0;
+            if (type == "IFCDERIVEDUNIT" && args.Length > 0 && args[0] == '(' && args.IndexOf(')') is int close and > 0)
+            {
+                var elements = args[1..close].Split(',').Select(element => Describe(
+                    int.Parse(element.AsSpan().Trim()[1..], CultureInfo.InvariantCulture))).Order(StringComparer.Ordinal);
+                text.Append('(').AppendJoin(',', elements).Append(')');
+                i = close + 1;
+            }
+            for (; i < args.Length; i++)
             {
                 char c = args[i];
                 if (c == '\'')
@@ -2372,15 +2382,14 @@ public sealed partial class IfcModel
                 {
                     int end = i + 1;
                     while (end < args.Length && char.IsAsciiDigit(args[end])) end++;
-                    Describe(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture));
+                    text.Append(Describe(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture)));
                     i = end - 1;
                 }
                 else text.Append(c);
             }
-            text.Append(')');
+            return text.Append(')').ToString();
         }
-        Describe(id);
-        return text.ToString();
+        return Describe(id);
     }
 
     private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
@@ -2851,6 +2860,7 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
+        var copiedUnitAssignment = ParseCopiedUnitRef(projectUnitToken) is null ? null : propertyAssignment;
         // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy. An
         // IFC4 project without units declares none, so its properties' measures have no default unit
         bool noProjectUnits = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$");
@@ -2881,14 +2891,14 @@ public sealed partial class IfcModel
                 }
                 if (hasExplicitUnit)
                 {
-                    ownUnit = OtherUnit(unitId);
+                    ownUnit = OtherUnit(ParseCopiedUnitRef(unitToken));
                     canKeepUnit = ownUnit is not null;
                 }
                 else
                 {
                     if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
                         projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
-                            ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema, id => OtherUnit(id));
+                            ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => OtherUnit(id));
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }

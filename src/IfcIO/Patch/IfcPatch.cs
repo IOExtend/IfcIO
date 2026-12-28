@@ -88,6 +88,12 @@ public static class IfcPatch
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
         ArgumentNullException.ThrowIfNull(model);
+        MoveBodies(model, offset, remeshRetainedBodies: false);
+    }
+
+    // With remeshRetainedBodies the display mesh of a retained body is rebuilt from the moved body.
+    private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
+    {
         if (Math.Abs(offset.X) < 1e-9 && Math.Abs(offset.Y) < 1e-9 && Math.Abs(offset.Z) < 1e-9)
         {
             return;
@@ -155,7 +161,11 @@ public static class IfcPatch
                 bodies.Add((element, movedMesh, null, null, null, fallback));
                 continue;
             }
-            bodies.Add((element, mesh is null ? null : translation.ApplyTo(mesh), solid, revolution, boolean, fallback));
+            var moved = mesh is null ? null : translation.ApplyTo(mesh);
+            if (remeshRetainedBodies && moved is not null &&
+                RetainedBodyMesh(element.Name, element.TakesPartInCut, solid, revolution, boolean) is { } body)
+                moved = IfcMesh.Create(moved.Id, moved.Name, body.Vertices, body.Indices);
+            bodies.Add((element, moved, solid, revolution, boolean, fallback));
         }
         foreach (var (element, mesh, solid, revolution, boolean, fallback) in bodies)
         {
@@ -234,23 +244,27 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        OffsetCoordinates(model, offset);
+        // The bounds came from the retained bodies, so their display meshes must come from them too.
+        MoveBodies(model, offset, remeshRetainedBodies: true);
         return true;
     }
 
-    private static IfcMesh? MeshForReset(IfcElement element)
+    private static IfcMesh? MeshForReset(IfcElement element) =>
+        RetainedBodyMesh(element.Name, element.TakesPartInCut, element.Solid, element.RevolvedSolid, element.BooleanResult)
+        ?? element.Mesh ?? element.RevolvedSolid?.ToMesh();
+
+    // Match WriteElementShape's precedence; the display mesh can predate edits to a retained body.
+    private static IfcMesh? RetainedBodyMesh(string name, bool takesPartInCut, IfcExtrudedAreaSolid? solid,
+        IfcRevolvedAreaSolid? revolution, IfcBooleanResult? boolean)
     {
-        // Match WriteElementShape's precedence; the display mesh can predate edits to a retained body.
-        int segments = element.TakesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
-        if (element.Solid is { } solid) return IfcGeometryScaling.ReopenExtrusionMesh(solid, segments);
-        if (element.RevolvedSolid is { } revolution && IfcModel.CanWriteRevolution(revolution))
+        int segments = takesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
+        if (solid is not null) return IfcGeometryScaling.ReopenExtrusionMesh(solid, segments);
+        if (revolution is not null && IfcModel.CanWriteRevolution(revolution))
         {
-            int radialSegments = element.TakesPartInCut ? IfcGeometryScaling.BaseRevolutionSegments : segments;
+            int radialSegments = takesPartInCut ? IfcGeometryScaling.BaseRevolutionSegments : segments;
             return IfcGeometryScaling.ReopenRevolution(revolution).ToMesh(segments, radialSegments);
         }
-        if (element.BooleanResult is { } boolean)
-            return boolean.ToMesh(element.Name, null, null, consumeEvaluationMeshes: false, useWrittenOperands: true);
-        return element.Mesh ?? element.RevolvedSolid?.ToMesh();
+        return boolean?.ToMesh(name, null, null, consumeEvaluationMeshes: false, useWrittenOperands: true);
     }
 
     /// <summary>

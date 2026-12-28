@@ -596,6 +596,52 @@ public class PatchTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "Extrusion")]
+    [InlineData(IfcSchema.Ifc4, "Extrusion")]
+    [InlineData(IfcSchema.Ifc2x3, "Revolution")]
+    [InlineData(IfcSchema.Ifc4, "Revolution")]
+    [InlineData(IfcSchema.Ifc2x3, "Boolean")]
+    [InlineData(IfcSchema.Ifc4, "Boolean")]
+    public void ResetCoordinates_RefreshesTheDisplayMeshOfAnEditedBody(IfcSchema schema, string kind)
+    {
+        var source = kind == "Boolean" ? CreateBooleanBox(schema, throughSlot: true) : IfcModel.Create(kind, schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        if (kind == "Extrusion")
+            source.AddExtrudedRectangle("Wall", 4, 2, 3, ifcType: "IfcWall");
+        if (kind == "Revolution")
+            source.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(2, 1, new(3, 0, 0)), Math.Tau,
+                axis: new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+        source.OffsetCoordinates(new(20_000, 0, 0));
+
+        var edited = Reopen(source);
+        var item = Assert.Single(edited.AllElements);
+        var display = item.Mesh!;
+        var shift = new IfcVector3(20_000, 0, 0);
+        if (kind == "Extrusion") item.Solid!.Position += shift;
+        if (kind == "Revolution")
+        {
+            item.RevolvedSolid!.Position += shift;
+            item.RevolvedSolid.Axis.Location += shift;
+        }
+        if (kind == "Boolean")
+        {
+            // The cutter also moves within its host, which leaves the bounds unchanged.
+            item.BooleanResult!.FirstSolid!.Position += shift;
+            item.BooleanResult.SecondSolid!.Position += shift + IfcVector3.UnitX;
+        }
+
+        Assert.True(edited.ResetCoordinates(out _));
+        var shown = item.GetEffectiveMesh()!;
+        var saved = Assert.Single(Reopen(edited).AllElements).GetEffectiveMesh()!;
+        AssertSameBounds(saved, shown, item.Name);
+        Assert.InRange(shown.BoundingBox.Max.X, -10, 10);
+        Assert.Equal(SignedVolume(saved), SignedVolume(shown), 6);
+        Assert.Equal((display.Id, display.Name), (shown.Id, shown.Name));
+        if (kind == "Boolean")
+            Assert.Equal([-4, 0.5, 1.5, 4], shown.Vertices.Select(v => Math.Round(v.X, 6)).Distinct().Order());
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ResetCoordinates_AppliesTheSamePhysicalThresholdInMetresAndMillimetres(IfcSchema schema)

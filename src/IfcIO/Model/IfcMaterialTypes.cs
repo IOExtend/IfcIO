@@ -149,7 +149,18 @@ public sealed class IfcMaterialProfile
     public string? Name { get; set; }
     public string? Category { get; set; }
     public IfcMaterial? Material { get; set; }
-    public required IfcProfileDef Profile { get; set; }
+    private IfcProfileDef _profile = null!;
+    public required IfcProfileDef Profile
+    {
+        get => _profile;
+        set
+        {
+            if (!ReferenceEquals(_profile, value)) ProfileXAxis = null;
+            _profile = value;
+        }
+    }
+    // Some profile classes store only the offset; their parsed X axis is separate.
+    internal IfcVector3? ProfileXAxis { get; set; }
 
     public IfcMaterialProfile() { }
 

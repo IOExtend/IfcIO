@@ -1989,7 +1989,7 @@ public sealed partial class IfcModel
                 if (mp.Profile is IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
                     throw new InvalidDataException($"Material profile set '{ps.Name}' contains a profile without a complete polygon boundary.");
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                int profDefId = WriteProfileDef(w, mp.Profile);
+                int profDefId = WriteProfileDef(w, mp.Profile, preservePrecision: true, profileXAxis: mp.ProfileXAxis);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
                     $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,{StepWriter.Str(mp.Category)}");
@@ -3746,9 +3746,19 @@ public sealed partial class IfcModel
             int? matId = StepEntity.ParseRef(mpEnt.GetToken(2));
             int? profId = StepEntity.ParseRef(mpEnt.GetToken(3));
             IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
-            var prof = ParseProfile(geometry, profId, out _);
+            var prof = ParseProfile(geometry, profId, out var rotation);
+            if (prof is IfcRectangleProfileDef or IfcCircleProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef)
+            {
+                var definition = step.Find(profId)!;
+                if (!HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
+                    prof = null;
+            }
             if (prof is not null and not IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
-                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName) { Category = category };
+                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName)
+                {
+                    Category = category,
+                    ProfileXAxis = rotation.X == IfcVector3.UnitX ? null : rotation.X,
+                };
             else
                 unsupportedProfileMaterials[mpEnt.Id] = (mat, mpName, category);
         }
@@ -4167,22 +4177,23 @@ public sealed partial class IfcModel
         return 0;
     }
 
-    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
+    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false, IfcVector3? profileXAxis = null)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        // Retained Boolean operands must not change dimensions when written.
+        // Retained Boolean operands and material profiles must not change dimensions when written.
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
             double offsetTolerance = exactOffset || preservePrecision ? 0 : 1e-9;
             bool hasOffset = Math.Abs(position.X) > offsetTolerance || Math.Abs(position.Y) > offsetTolerance;
-            bool hasRotation = rotationRadians != 0.0;
+            bool hasRotation = profileXAxis.HasValue || rotationRadians != 0.0;
             if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
             int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(FormatOffset(position.X), FormatOffset(position.Y)));
             string direction = hasRotation
                 ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(
-                    StepWriter.RealRoundTrip(Math.Cos(rotationRadians)), StepWriter.RealRoundTrip(Math.Sin(rotationRadians)))))
+                    StepWriter.RealRoundTrip(profileXAxis?.X ?? Math.Cos(rotationRadians)),
+                    StepWriter.RealRoundTrip(profileXAxis?.Y ?? Math.Sin(rotationRadians)))))
                 : "$";
             return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
 

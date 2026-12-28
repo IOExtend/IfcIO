@@ -345,6 +345,69 @@ public class MaterialConstituentTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_KeepsMaterialProfileAlignedWithBody(bool rotated)
+    {
+        var model = IfcModel.Create("Material profile placement", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
+            [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]));
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID"));
+        var profile = step.Find(sweep.GetRef(0))!;
+        var member = Assert.Single(step.OfType("IFCMATERIALPROFILE"));
+        int id = step.Entities.Keys.Max() + 1;
+        source = source.Replace(EntityLine(member),
+                $"#{member.Id}=IFCMATERIALPROFILE($,$,{member.GetRaw(2)},#{profile.Id},$,$);", StringComparison.Ordinal)
+            .Replace(EntityLine(profile),
+                $"#{profile.Id}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{id + 1},200.,300.);", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{id}=IFCCARTESIANPOINT((25.,50.));
+            #{id + 1}=IFCAXIS2PLACEMENT2D(#{id},#{id + 2});
+            #{id + 2}=IFCDIRECTION(({(rotated ? "0.,1." : "1.,0.")}));
+
+            """);
+
+        var opened = Open(source);
+        foreach (var candidate in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened]) })
+        {
+            string saved = candidate.ToStepString();
+            Check(saved);
+            Check(Open(saved).ToStepString());
+        }
+
+        void Check(string text)
+        {
+            var records = StepReader.Read(new StringReader(text));
+            var occurrence = Assert.Single(records.OfType("IFCBEAM"));
+            var association = Assert.Single(records.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(occurrence.Id));
+            var usage = records.Find(association.GetRef(5))!;
+            var set = records.Find(usage.GetRef(0))!;
+            var assigned = records.Find(Assert.Single(set.GetRefList(2)))!;
+            var rectangle = records.Find(assigned.GetRef(3))!;
+            var placement = records.Find(rectangle.GetRef(2))!;
+            var origin = ReadPair(records.Find(placement.GetRef(0))!);
+            Assert.Equal(25.0, origin[0]);
+            Assert.Equal(50.0, origin[1]);
+            var axis = records.Find(placement.GetRef(1)) is { } direction ? ReadPair(direction) : [1.0, 0.0];
+            Assert.Equal(rotated ? 0 : 1, axis[0], 12);
+            Assert.Equal(rotated ? 1 : 0, axis[1], 12);
+            Assert.Equal(200.0, rectangle.GetReal(3));
+            Assert.Equal(300.0, rectangle.GetReal(4));
+            var vertices = Assert.Single(Open(text).AllElements).GetEffectiveMesh()!.Vertices;
+            Assert.Equal(25 - (rotated ? 150 : 100), vertices.Min(v => v.X), 9);
+            Assert.Equal(25 + (rotated ? 150 : 100), vertices.Max(v => v.X), 9);
+            Assert.Equal(50 - (rotated ? 100 : 150), vertices.Min(v => v.Y), 9);
+            Assert.Equal(50 + (rotated ? 100 : 150), vertices.Max(v => v.Y), 9);
+        }
+
+        static double[] ReadPair(StepEntity entity) => entity.GetRaw(0)!.Trim('(', ')').Split(',')
+            .Select(token => double.Parse(token, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(5)]
     [InlineData(8)]

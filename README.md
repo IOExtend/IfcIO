@@ -229,6 +229,7 @@ Imported virtual delimiters with a surface mesh are still written as `IfcVirtual
 reference an opening in IFC4; IFC2x3 export omits that reference and reports it in `SaveWarnings`.
 Copied products, including spaces, openings and fillings, keep their classification associations.
 Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
+IFC4 can assign several property definitions in one relationship; export writes them as individual assignments.
 
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.

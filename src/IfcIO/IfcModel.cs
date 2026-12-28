@@ -3320,12 +3320,17 @@ public sealed partial class IfcModel
         var elementQuantitySets = new Dictionary<int, List<IfcQuantitySet>>();
         foreach (var relProps in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
-            int? propDefId = relProps.GetRef(5);
-            if (!propDefId.HasValue) continue;
+            var elemIds = relProps.GetTokenRefList(4);
+            if (relProps.GetTokenRef(5) is int propDefId)
+                AttachDefinition(propDefId, elemIds);
+            else if (schema != IfcSchema.Ifc2x3)
+                foreach (int id in relProps.GetTypedRefList(5, "IFCPROPERTYSETDEFINITIONSET"))
+                    AttachDefinition(id, elemIds);
+        }
 
-            var elemIds = relProps.GetRefList(4);
-
-            if (psetMap.TryGetValue(propDefId.Value, out var pset))
+        void AttachDefinition(int propDefId, List<int> elemIds)
+        {
+            if (psetMap.TryGetValue(propDefId, out var pset))
             {
                 foreach (int eId in elemIds)
                 {
@@ -3337,7 +3342,7 @@ public sealed partial class IfcModel
                     list.Add(pset);
                 }
             }
-            else if (qsetMap.TryGetValue(propDefId.Value, out var qset))
+            else if (qsetMap.TryGetValue(propDefId, out var qset))
             {
                 foreach (int eId in elemIds)
                 {

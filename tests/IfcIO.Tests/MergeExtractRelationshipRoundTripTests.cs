@@ -380,6 +380,53 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroupRetainsEveryDefinitionInAnIfc4PropertySetSelect(bool decorated)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var product = source.AddExtrudedRectangle("Product", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var group = source.AddGroup("Envelope", elements: [product]);
+        group.GetOrCreatePropertySet("First").Add("Label", "A");
+        group.GetOrCreatePropertySet("Second").Add("Label", "B");
+
+        string text = source.ToStepString();
+        var step = Read(text);
+        var relations = step.OfType("IFCRELDEFINESBYPROPERTIES").ToArray();
+        Assert.Equal(2, relations.Length);
+        var a = relations[0];
+        var b = relations[1];
+        string select = decorated
+            ? $@"\N\IFCPROPERTYSETDEFINITIONSET\F\(\N\(#{a.GetRef(5)}\F\,\N\#{b.GetRef(5)})\F\)\N\"
+            : $"IFCPROPERTYSETDEFINITIONSET((#{a.GetRef(5)},#{b.GetRef(5)}))";
+        text = text.Replace($"#{a.Id}=IFCRELDEFINESBYPROPERTIES({a.RawArgs});",
+                $"#{a.Id}=IFCRELDEFINESBYPROPERTIES({string.Join(',', a.Arguments.Take(5))},{select});", StringComparison.Ordinal)
+            .Replace($"#{b.Id}=IFCRELDEFINESBYPROPERTIES({b.RawArgs});", "", StringComparison.Ordinal);
+
+        var input = Open(text);
+        string[] expected = ["First", "Second"];
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", IfcSchema.Ifc4)]) })
+        {
+            AssertGroupSets(model);
+            string saved = model.ToStepString();
+            step = Read(saved);
+            int groupId = Assert.Single(step.OfType("IFCGROUP")).Id;
+            var sets = step.OfType("IFCRELDEFINESBYPROPERTIES").Where(r => r.GetRefList(4).Contains(groupId))
+                .Select(r => step.Find(r.GetRef(5))!.GetString(2)).Order();
+            Assert.Equal(expected, sets);
+            AssertGroupSets(Open(saved));
+        }
+
+        static void AssertGroupSets(IfcModel model)
+        {
+            var sets = Assert.Single(model.Groups).PropertySets.ToDictionary(p => p.Name);
+            Assert.Equal(2, sets.Count);
+            Assert.Equal("A", sets["First"].GetValue("Label"));
+            Assert.Equal("B", sets["Second"].GetValue("Label"));
+        }
+    }
+
     private static StepFile Read(string text)
     {
         using var reader = new StringReader(text);

@@ -953,10 +953,14 @@ public sealed partial class IfcModel
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
+        var geometricLayeredWalls = new HashSet<int>();
         int WriteOccurrence(IfcElement element, string entity, string guid, int placementId, int shapeId)
         {
             int id = AddIfcProduct(w, entity, guid, ownerHistoryId, element, placementId, shapeId, saveWarnings, WrittenType(element));
             TrackTypeAssignment(element, id);
+            if (Schema == IfcSchema.Ifc4 && shapeId > 0 && element.MaterialLayerSet is not null &&
+                w.EntityAt(w.EntityCount - 1).Type == "IFCWALL")
+                geometricLayeredWalls.Add(id);
             return id;
         }
         int nextCollision = 2;
@@ -1936,8 +1940,15 @@ public sealed partial class IfcModel
                 // A set read without a usage stays bare until its placement is edited.
                 if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
                     usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
-                    materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                        $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                {
+                    // An IFC4 geometric wall with a layer usage needs an Axis representation and its original
+                    // placement frame, neither of which the writer emits.
+                    if (geometricLayeredWalls.Contains(elemId))
+                        saveWarnings.Add($"Layer set usage of wall '{elem.Name}' was omitted because the written wall keeps neither its Axis representation nor its placement frame.");
+                    else
+                        materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
+                            $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                }
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
             }

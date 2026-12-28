@@ -207,6 +207,8 @@ IFC2x3 exports that include work or cost schedules or an `IfcElectricDistributio
 without claiming Coordination View 2.0.
 Exports write standard-case elements as their ordinary parent class, for example `IfcWall` or `IfcBeam`, because
 the writer does not emit their required representations.
+An IFC4 wall with exported geometry keeps its material layers but omits their placement-dependent usage;
+`SaveWarnings` reports the omitted usage.
 An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint of its host's void
 relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not

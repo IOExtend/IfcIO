@@ -597,6 +597,31 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesToCollapseDistinctBoundsWhenConvertingUnits(IfcSchema schema)
+    {
+        string setPoint = schema == IfcSchema.Ifc4 ? ",$" : "";
+        IfcModel Range(string upper) => Opened(schema,
+            $"#9101=IFCPROPERTYBOUNDEDVALUE('Span',$,IFCLENGTHMEASURE({upper}),IFCLENGTHMEASURE(1.025),#9001{setPoint});\n", 9101);
+        var narrow = Range("1.0250000000000001");
+        Assert.Equal(IfcLengthUnit.Millimetre, narrow.LengthUnit);
+        using var target = new StringWriter();
+        target.Write("unchanged");
+        Assert.Contains("Span", Assert.Throws<InvalidOperationException>(() => narrow.Save(target)).Message, StringComparison.Ordinal);
+        Assert.Equal("unchanged", target.ToString());
+
+        narrow.LengthUnit = IfcLengthUnit.Metre;
+        var retained = Assert.IsType<IfcPropertyBoundedValue>(Assert.Single(Properties(Reopened(narrow))));
+        Assert.Equal("1.0250000000000001", retained.UpperBound?.Value);
+        Assert.Equal("1.025", retained.LowerBound?.Value);
+
+        var wider = Assert.IsType<IfcPropertyBoundedValue>(Assert.Single(Properties(Reopened(Range("1.026")))));
+        Assert.Equal("1026.", wider.UpperBound?.Value);
+        Assert.Equal("1025.", wider.LowerBound?.Value);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Save_RefusesToCollapseDistinctTableKeysWhenConvertingUnits(IfcSchema schema)
     {
         string interpolation = schema == IfcSchema.Ifc4 ? ",$" : "";

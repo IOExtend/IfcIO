@@ -355,6 +355,15 @@ public sealed partial class IfcModel
                 IfcValue?[] slots = ifc2x3 ? [bounded.UpperBound, bounded.LowerBound] : [bounded.UpperBound, bounded.LowerBound, bounded.SetPoint];
                 var present = slots.OfType<IfcValue>().ToList();
                 var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true, projectOtherUnitTypes);
+                if (bounded.UpperBound is { } upper && bounded.LowerBound is { } lower
+                    && WrittenPropertyUnitFactor(PropertyUnitType(LiteralType(literals[0]))) is { } targetFactor
+                    && (upper.ImportedUnitFactor != targetFactor || lower.ImportedUnitFactor != targetFactor)
+                    && TypedValueKey(literals[0]) == TypedValueKey(literals[1]))
+                {
+                    var units = new Dictionary<ImportedPropertyUnit, string>();
+                    if (InputValueKey(upper, units) != InputValueKey(lower, units))
+                        throw new InvalidOperationException($"Cannot write bounded property '{property.Name}': distinct bounds would become equal in the written project unit.");
+                }
                 int next = 0;
                 var written = slots.Select(v => v is null ? "$" : literals[next++]).ToList();
                 string setPoint = ifc2x3 ? "" : $",{written[2]}";

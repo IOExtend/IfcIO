@@ -277,6 +277,45 @@ public class MaterialConstituentTests
         }
     }
 
+    [Fact]
+    public void SaveAndOpen_ReportsLostConstituentPartLinksButKeepsInventoryAndBody()
+    {
+        string source = WindowModel(IfcSchema.Ifc4, out _).ToStepString();
+        Assert.Empty(IfcModel.Open(new StringReader(source)).GeometryImportWarnings);
+        var step = StepReader.Read(new StringReader(source));
+        var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), p => p.GetString(2) == "Window A");
+        var shape = step.Find(product.GetRef(6))!;
+        var body = step.Find(Assert.Single(shape.GetRefList(2)))!;
+        var frame = step.Find(Assert.Single(body.GetRefList(3)))!;
+        int id = step.Entities.Keys.Max() + 1;
+        string context = body.GetRaw(0)!;
+        source = source.Replace(EntityLine(body),
+            $"#{body.Id}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id},#{id + 2}));", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{id}=IFCCARTESIANPOINT((2000.,0.,0.));
+            #{id + 1}=IFCAXIS2PLACEMENT3D(#{id},$,$);
+            #{id + 2}=IFCEXTRUDEDAREASOLID({frame.GetRaw(0)},#{id + 1},{frame.GetRaw(2)},{frame.GetRaw(3)});
+            #{id + 3}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{frame.Id}));
+            #{id + 4}=IFCSHAPEREPRESENTATION({context},'Body','SweptSolid',(#{id + 2}));
+            #{id + 5}=IFCSHAPEASPECT((#{id + 3}),'Frame',$,.T.,#{shape.Id});
+            #{id + 6}=IFCSHAPEASPECT((#{id + 4}),'Glazing',$,.T.,#{shape.Id});
+
+            """);
+
+        var opened = IfcModel.Open(new StringReader(source));
+        var warnings = opened.Validate().Issues.Where(issue => issue.RuleId == "IFC_GEOMETRY_IMPORT").ToArray();
+        Assert.Equal(2, warnings.Length);
+        Assert.Contains(warnings, issue => issue.Message.Contains($"IFCSHAPEASPECT #{id + 5} 'Frame'", StringComparison.Ordinal));
+        Assert.Contains(warnings, issue => issue.Message.Contains($"IFCSHAPEASPECT #{id + 6} 'Glazing'", StringComparison.Ordinal));
+
+        string saved = opened.ToStepString();
+        Assert.Empty(StepReader.Read(new StringReader(saved)).OfType("IFCSHAPEASPECT"));
+        var reopened = IfcModel.Open(new StringReader(saved));
+        var element = Assert.Single(reopened.AllElements, e => e.Name == "Window A");
+        Assert.Equal(["Aluminium", "Glass"], element.MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
+        Assert.Equal(24 * 3, element.GetEffectiveMesh()!.Indices.Count);
+    }
+
     private static XDocument MaterialIds(string applicability, string requirements) => XDocument.Parse($"""
         <ids xmlns="http://standards.buildingsmart.org/IDS"><specifications><specification name="Material">
           <applicability minOccurs="0" maxOccurs="unbounded">

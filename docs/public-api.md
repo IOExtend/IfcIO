@@ -54,6 +54,9 @@ a set or list assigned to its type and saves the resulting assignment on the occ
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
+When an input `IfcShapeAspect` shares a constituent name, `IfcModel.GeometryImportWarnings` and
+`Validate()` report that the named shape group is not retained. This also applies to aspects on representation maps.
 
 ## Geometry & Representation
 

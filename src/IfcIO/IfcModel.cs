@@ -2624,6 +2624,18 @@ public sealed partial class IfcModel
             }
         }
 
+        if (constituentSetMap.Count > 0 && step.IndexedOfType("IFCSHAPEASPECT").Any())
+        {
+            var constituentNames = constituentSetMap.Values.SelectMany(set => set.Constituents)
+                .Select(constituent => constituent.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            foreach (var aspect in step.IndexedOfType("IFCSHAPEASPECT"))
+            {
+                if (aspect.GetString(1) is { Length: > 0 } name && constituentNames.Contains(name))
+                    geometry.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"IFCSHAPEASPECT #{aspect.Id} '{name}': the named shape group is not retained; material constituent export preserves the material inventory only, not links to body parts."));
+            }
+        }
+
         // 13. Parse MEP Distribution Ports & Network Connectivity
         var portMap = new Dictionary<int, IfcDistributionPort>();
         foreach (var portEnt in step.IndexedOfType("IFCDISTRIBUTIONPORT"))

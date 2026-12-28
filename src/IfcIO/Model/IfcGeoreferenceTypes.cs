@@ -70,20 +70,45 @@ public sealed class IfcMapConversion
     public (IfcVector3 Origin, IfcVector3 XAxis, IfcVector3 YAxis, IfcVector3 ZAxis)? SourceFrame =>
         Frame.IsExactIdentity ? null : (Frame.Origin, Frame.X, Frame.Y, Frame.Z);
 
-    internal IfcTransform Frame { get; set; } = IfcTransform.Identity;
+    internal IfcTransform Frame { get; private set; } = IfcTransform.Identity;
+    private IfcTransform? _uncomposedContext;
+
+    internal void SetImportedContext(IfcTransform context)
+    {
+        // Geometry import applies the context to resolved IFC placement coordinates. The map
+        // anchor is the WCS expressed in those placement coordinates, not the placement origin.
+        Frame = context.Multiply(context);
+        var origin = Frame.Origin;
+        if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
+            _uncomposedContext = context;
+    }
+
+    internal void UsePlacementCoordinates(IfcTransform context)
+    {
+        Frame = context;
+        _uncomposedContext = null;
+    }
 
     /// <summary>Converts a point in model coordinates to the target map coordinates.</summary>
     public IfcVector3 ToMapCoordinates(IfcVector3 point)
     {
-        var delta = point - Frame.Origin;
+        var delta = Delta(point, 1);
         double scale = Scale ?? 1;
         if (scale > 0 && double.IsFinite(scale * 4) && (!double.IsFinite(delta.X) || !double.IsFinite(delta.Y) || !double.IsFinite(delta.Z)))
         {
             // Leave headroom for the subtraction as well as the two rotations. Restore the
             // power of two in the scale so the unscaled delta never needs to be represented.
-            return Project(point * 0.25 - Frame.Origin * 0.25, scale * 4, Offsets);
+            return Project(Delta(point, 0.25), scale * 4, Offsets);
         }
         return Project(delta, scale, Offsets);
+
+        IfcVector3 Delta(IfcVector3 position, double factor)
+        {
+            if (_uncomposedContext is not { } context) return position * factor - Frame.Origin * factor;
+            // Keep the two translations separate when their sum is outside binary64.
+            var origin = context.Origin * factor;
+            return position * factor - origin - context.ApplyVector(origin);
+        }
     }
 
     internal IfcVector3 Offsets
@@ -156,6 +181,7 @@ public sealed class IfcMapConversion
             conversion.XAxisOrdinate = y * localX.X + x * localX.Y;
         }
         conversion.Frame = frame;
+        conversion._uncomposedContext = null;
         return conversion;
     }
 

@@ -29,7 +29,7 @@ public sealed partial class IfcModel
     private void SetImportedMapConversion(IfcMapConversion conversion, IfcTransform frame)
     {
         _mapConversionWorldFrame = frame;
-        conversion.Frame = frame;
+        conversion.SetImportedContext(frame);
         if (!frame.IsExactIdentity && TryRebaseMap(conversion, IfcTransform.Identity) is { } rebased)
         {
             // Reuse the original ratios and offsets when only the CRS metadata (or nothing) was edited.
@@ -170,10 +170,12 @@ public sealed partial class IfcModel
         var newBuilding = newSite.Multiply(MapPlacementAsWritten(newRoot.Building));
         double tolerance = MapToleranceMetres / (after.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit();
 
-        // The placements already resolve in the source context's coordinates, without its WCS.
+        // These placements are already in IFC placement coordinates. Only the map's WCS is
+        // inverted here, not the separate transformation from placement to model coordinates.
         var oldProjection = oldMap!.Copy();
         var newProjection = newMap!.Copy();
-        oldProjection.Frame = newProjection.Frame = IfcTransform.Identity;
+        oldProjection.UsePlacementCoordinates(oldContext);
+        newProjection.UsePlacementCoordinates(newContext);
         void Check(string datum, IfcVector3 oldOrigin, IfcVector3 newOrigin)
         {
             if (!MapVectorsMatch(oldProjection.ToMapCoordinates(oldOrigin), newProjection.ToMapCoordinates(newOrigin), tolerance))
@@ -319,9 +321,18 @@ public sealed partial class IfcModel
             var crs = conversion.TargetCrs;
             conversion = imported.Source.Copy();
             conversion.TargetCrs = crs;
+            return _mapConversionWorldFrame;
         }
-        else if (TryRebaseMap(conversion, frame) is { } rebased) conversion = rebased;
-        return conversion.Frame;
+        var anchor = frame.Multiply(frame);
+        if (anchor == conversion.Frame && frame == _mapConversionWorldFrame) return frame;
+        if (TryRebaseMap(conversion, anchor) is { } rebased)
+        {
+            conversion = rebased;
+            return frame;
+        }
+        // A model-space operation can still be written against an identity WCS if rebasing it
+        // would lose the datum. An imported explicit frame belongs to its retained context.
+        return conversion.Frame.IsExactIdentity ? IfcTransform.Identity : _mapConversionWorldFrame;
     }
 
     internal void CopyMapConversionFrom(IfcModel source)
@@ -383,7 +394,8 @@ public sealed partial class IfcModel
 
     private static IfcMapConversion? TryRebaseMap(IfcMapConversion conversion, IfcTransform frame)
     {
-        if (conversion.Frame.Z != frame.Z || MapConversionWriteProblem(conversion) is not null) return null;
+        if (conversion.Frame.Z != frame.Z || !IsFiniteMapVector(conversion.Frame.Origin) || !IsFiniteMapVector(frame.Origin)
+            || MapConversionWriteProblem(conversion) is not null) return null;
         var rebased = conversion.Rebase(frame);
         if (MapConversionWriteProblem(rebased) is not null) return null;
 

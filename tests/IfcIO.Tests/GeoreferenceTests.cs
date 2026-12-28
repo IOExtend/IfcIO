@@ -149,20 +149,22 @@ public class GeoreferenceTests
         Assert.Equal(double.PositiveInfinity, map.ToMapCoordinates(new IfcVector3(double.MaxValue, 0, 0)).X);
     }
 
-    [Fact]
-    public void ToMapCoordinates_ScalesBeforeSubtractingAnOverflowingSourceOrigin()
+    [Theory]
+    [InlineData(-7.5e307)]
+    [InlineData(-1e308)]
+    public void ToMapCoordinates_ScalesBeforeSubtractingAnOverflowingSourceOrigin(double wcsX)
     {
         var model = Georeferenced();
         model.MapConversion!.XAxisAbscissa = model.MapConversion.XAxisOrdinate = null;
         model.MapConversion.Scale = 0.5;
         string step = WithWorldFrame(model.ToStepString(), "Tilted")
-            .Replace("(100.,30.,5.)", "(-1.5E308,0.,0.)", StringComparison.Ordinal);
+            .Replace("(100.,30.,5.)", $"({StepWriter.RealRoundTrip(wcsX)},0.,0.)", StringComparison.Ordinal);
         var map = Open(step).MapConversion!;
-        Assert.Equal(new IfcVector3(-1.5e308, 0, 0), map.SourceFrame?.Origin);
+        Assert.Equal(new IfcVector3(wcsX * 2, 0, 0), map.SourceFrame?.Origin);
         foreach (double x in new[] { 1e307, 1.5e308 })
         {
             var point = map.ToMapCoordinates(new IfcVector3(x, 0, 0));
-            Assert.Equal(x * 0.5 + 7.5e307, point.X);
+            Assert.Equal((x * 0.5 - wcsX) / 1e308, point.X / 1e308, 15);
             Assert.Equal(map.Northings, point.Y);
             Assert.Equal(map.OrthogonalHeight, point.Z);
         }
@@ -313,8 +315,8 @@ public class GeoreferenceTests
         {
             var frame = source.MapConversion!.SourceFrame;
             Assert.NotNull(frame);
-            Assert.Equal(new IfcVector3(100, 30, 5), frame.Value.Origin);
-            Assert.Equal(IfcVector3.UnitY, frame.Value.ZAxis);
+            Assert.Equal(new IfcVector3(200, 35, -25), frame.Value.Origin);
+            Assert.Equal(-IfcVector3.UnitZ, frame.Value.ZAxis);
         }
         else
         {
@@ -490,7 +492,7 @@ public class GeoreferenceTests
         string step = WithWorldFrame(model.ToStepString(), "Translated")
             .Replace("(100.,30.,5.)", "(1000000000000.,30.,5.)", StringComparison.Ordinal);
         var imported = Open(step);
-        var datum = new IfcVector3(1000000000000, 30, 5);
+        var datum = new IfcVector3(2000000000000, 60, 10);
         for (int i = 0; i < 2; i++)
         {
             Assert.Equal(datum, imported.MapConversion!.SourceFrame?.Origin);
@@ -503,8 +505,11 @@ public class GeoreferenceTests
 
     [Theory]
     [InlineData("Identity")]
+    [InlineData("Translated")]
     [InlineData("Rotated")]
+    [InlineData("Oblique")]
     [InlineData("Tilted")]
+    [InlineData("Sloped")]
     public void ResetCoordinates_KeepsTheProjectedWallCorner(string placement)
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
@@ -513,10 +518,15 @@ public class GeoreferenceTests
         wall.Solid!.Position = new(20000, 13000, 1500);
         IfcModel.AddDistributionPort(wall, "Placed port", position: wall.Solid.Position);
         IfcModel.AddDistributionPort(wall, "Unplaced port").HasPlacement = false;
-        string step = WithSpatialPlacements(WithWorldFrame(model.ToStepString(), placement));
+        string localStep = WithSpatialPlacements(model.ToStepString());
+        // With identity WCS the read mesh is in placement coordinates. Changing only the WCS
+        // leaves those STEP coordinates unchanged, including the spatial parent chain.
+        var placementCorner = WallVertices(Open(localStep))[0];
+        string step = WithWorldFrame(localStep, placement);
         var imported = Open(step);
         var corner = WallVertices(imported)[0];
-        var projected = MapPoint(step, corner);
+        var projected = MapPlacementPoint(Read(step), placementCorner);
+        AssertPoint(projected, imported.MapConversion!.ToMapCoordinates(corner));
         var portBefore = imported.AllPorts.Single(port => port.Name == "Placed port").Position;
         string[] anchorTypes = ["IFCDISTRIBUTIONPORT", "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
         var projectedAnchors = anchorTypes.ToDictionary(type => type, type => SpatialDatum(step, type));
@@ -527,7 +537,7 @@ public class GeoreferenceTests
         Assert.Equal(0, Centre(imported).X, 8);
         Assert.Equal(0, Centre(imported).Y, 8);
         Assert.Equal(corner.Z, shifted.Z);
-        if (placement == "Tilted") Assert.NotEqual(oldHeight, imported.MapConversion!.OrthogonalHeight);
+        if (placement == "Sloped") Assert.NotEqual(oldHeight, imported.MapConversion!.OrthogonalHeight);
         AssertPoint(projected, imported.MapConversion!.ToMapCoordinates(shifted));
         Assert.False(imported.ResetCoordinates(out _));
 
@@ -539,7 +549,10 @@ public class GeoreferenceTests
             AssertPoint(shifted, vertex);
             AssertPoint(projected, MapPoint(saved, vertex));
             foreach (var (type, expected) in projectedAnchors)
-                AssertPoint(expected, SpatialDatum(saved, type));
+            {
+                var actual = SpatialDatum(saved, type);
+                Assert.True((actual - expected).Length <= 1e-8, $"{type}: expected {expected}, got {actual}");
+            }
             AssertPoint(portBefore + offset, imported.AllPorts.Single(port => port.Name == "Placed port").Position);
             Assert.False(imported.AllPorts.Single(port => port.Name == "Unplaced port").HasPlacement);
         }
@@ -679,6 +692,7 @@ public class GeoreferenceTests
             "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9004,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));\n#9004=IFCDIRECTION((0.,0.,1.));",
             "Oblique" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9004,#9003);\n#9003=IFCDIRECTION((3.,4.,0.));\n#9004=IFCDIRECTION((0.,0.,1.));",
             "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,#9004);\n#9003=IFCDIRECTION((0.,1.,0.));\n#9004=IFCDIRECTION((1.,0.,0.));",
+            "Sloped" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,#9004);\n#9003=IFCDIRECTION((0.,3.,4.));\n#9004=IFCDIRECTION((1.,0.,0.));",
             _ => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,$);",
         } + "\n#9002=IFCCARTESIANPOINT((100.,30.,5.));");
     }
@@ -1129,7 +1143,7 @@ public class GeoreferenceTests
     private static IfcVector3 SpatialDatum(string step, string type)
     {
         var file = Read(step);
-        return ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), PlacementOrigin(file, type));
+        return MapPlacementPoint(file, PlacementOrigin(file, type));
     }
 
     private static IfcVector3 PlacementOrigin(StepFile file, string type) =>
@@ -1164,16 +1178,32 @@ public class GeoreferenceTests
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, Vector(axis.GetRef(0), IfcVector3.Zero));
     }
 
-    // Evaluate the written operation against the point in its declared context, not the imported MapConversion object.
+    // Use the geometry convention only to recover the point in IFC placement coordinates.
     private static IfcVector3 MapPoint(string step, IfcVector3 world)
     {
         var file = Read(step);
+        var frame = OperationFrame(file, Assert.Single(file.OfType("IFCMAPCONVERSION")));
+        return MapPlacementPoint(file, RelativePoint(frame, world));
+    }
+
+    // A point resolved from STEP placements is still relative to the project origin, not the WCS.
+    private static IfcVector3 MapPlacementPoint(StepFile file, IfcVector3 point)
+    {
         var op = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+        return ApplyMap(op, RelativePoint(OperationFrame(file, op), point));
+    }
+
+    private static IfcTransform OperationFrame(StepFile file, StepEntity op)
+    {
         var context = file.Find(op.GetRef(0))!;
-        var frame = ReadFrame(file, context.GetRef(4));
-        var translated = world - frame.Origin;
-        return ApplyMap(op, new IfcVector3(IfcVector3.Dot(translated, frame.X),
-            IfcVector3.Dot(translated, frame.Y), IfcVector3.Dot(translated, frame.Z)));
+        return ReadFrame(file, context.GetRef(4));
+    }
+
+    private static IfcVector3 RelativePoint(IfcTransform frame, IfcVector3 point)
+    {
+        var translated = point - frame.Origin;
+        return new IfcVector3(IfcVector3.Dot(translated, frame.X),
+            IfcVector3.Dot(translated, frame.Y), IfcVector3.Dot(translated, frame.Z));
     }
 
     private static IfcVector3 ApplyMap(StepEntity op, IfcVector3 local)

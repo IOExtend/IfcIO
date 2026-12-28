@@ -1892,7 +1892,8 @@ public sealed partial class IfcModel
         foreach (var material in Materials) WriteMaterial(material);
         // A profile set that cannot be written whole keeps its materials as a constituent set, or a list in IFC2X3.
         var reducedProfileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialConstituentSet>();
-        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 && profiles.UnsupportedMemberId is null;
+        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 &&
+            profiles.UnsupportedMemberId is null && !profiles.HasUnsupportedCompositeProfile;
         IfcMaterialConstituentSet ReduceProfileSet(IfcMaterialProfileSet profiles)
         {
             if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
@@ -1904,6 +1905,7 @@ public sealed partial class IfcModel
                     reduced.Constituents.Add(new IfcMaterialConstituent { Name = name, Material = material, Category = category });
             }
             string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
+                : profiles.HasUnsupportedCompositeProfile ? "its composite profile cannot be retained"
                 : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";
             saveWarnings.Add($"Material profile set '{profiles.Name}' is not written because {reason}; its elements keep only the materials.");
             reducedProfileSets.Add(profiles, reduced);
@@ -3900,7 +3902,11 @@ public sealed partial class IfcModel
             string psName = psEnt.GetTokenString(0) ?? "Material Profile Set";
             string? psDesc = psEnt.GetTokenString(1);
             var mpIds = psEnt.GetTokenRefList(2);
-            var ps = new IfcMaterialProfileSet(psName) { Description = psDesc };
+            var ps = new IfcMaterialProfileSet(psName)
+            {
+                Description = psDesc,
+                HasUnsupportedCompositeProfile = psEnt.GetToken(3) is { IsEmpty: false } composite && !composite.SequenceEqual("$"),
+            };
             foreach (int id in mpIds)
             {
                 if (materialProfileMap.TryGetValue(id, out var profile)) ps.MaterialProfiles.Add(profile);

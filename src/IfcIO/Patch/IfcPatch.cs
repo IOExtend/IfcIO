@@ -581,6 +581,7 @@ public static class IfcPatch
         {
             Description = source.Description,
             UnsupportedMemberId = source.UnsupportedMemberId,
+            HasUnsupportedCompositeProfile = source.HasUnsupportedCompositeProfile,
         };
         set.UnsupportedMemberMaterials.AddRange(source.UnsupportedMemberMaterials);
         return set;

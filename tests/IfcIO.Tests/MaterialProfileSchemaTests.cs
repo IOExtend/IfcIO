@@ -104,6 +104,77 @@ public sealed class MaterialProfileSchemaTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsCompositeProfileLossAndKeepsBothMaterials(bool merge)
+    {
+        var seed = IfcModel.Create("Composite", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        seed.AddExtrudedRectangle("Beam", 2, 2, 3, ifcType: "IFCBEAM");
+        string source = seed.ToStepString();
+        var input = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(input.OfType("IFCEXTRUDEDAREASOLID"));
+        var occurrence = Assert.Single(input.OfType("IFCBEAM"));
+        source = source.Replace($"IFCEXTRUDEDAREASOLID({sweep.RawArgs});",
+            $"IFCEXTRUDEDAREASOLID(#900005,{string.Join(',', sweep.Arguments.Skip(1))});", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCCARTESIANPOINT((3.,0.));
+            #900002=IFCAXIS2PLACEMENT2D(#900001,$);
+            #900004=IFCRECTANGLEPROFILEDEF(.AREA.,'Right',#900002,2.,2.);
+            #900005=IFCCOMPOSITEPROFILEDEF(.AREA.,'Twin',(#{sweep.GetRef(0)},#900004),$);
+            #900006=IFCMATERIAL('Steel',$,$);
+            #900007=IFCMATERIAL('Aluminium',$,$);
+            #900008=IFCMATERIALPROFILE('Left',$,#900006,#{sweep.GetRef(0)},$,'Web');
+            #900009=IFCMATERIALPROFILE('Right',$,#900007,#900004,$,'Flange');
+            #900010=IFCMATERIALPROFILESET('Twin',$,(#900008,#900009),/* composite */#900005);
+            #900011=IFCMATERIALPROFILESETUSAGE(#900010,5,$);
+            #900012=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{occurrence.Id}),#900011);
+
+            """);
+        var model = IfcModel.Open(new StringReader(source));
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Equal(2, Assert.Single(model.AllElements).MaterialProfileSet!.ForProfileSet.MaterialProfiles.Count);
+        double scale = merge ? 1000 : 1;
+        if (merge)
+        {
+            var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+            target.LengthUnit = IfcLengthUnit.Millimetre;
+            model = IfcPatch.Merge([target, model]);
+        }
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            if (pass == 0)
+                Assert.Contains("composite profile", Assert.Single(model.SaveWarnings), StringComparison.OrdinalIgnoreCase);
+            else
+                Assert.Empty(model.SaveWarnings);
+            var written = StepReader.Read(new StringReader(saved));
+            var association = ReadMaterialAssociation(written);
+            Assert.Equal("IFCMATERIALCONSTITUENTSET", association.Type);
+            Assert.Equal<(string?, string?, string?)>([("Steel", "Left", "Web"), ("Aluminium", "Right", "Flange")],
+                association.GetRefList(2).Select(id => written.Find(id)).Select(member =>
+                    (written.Find(member!.GetRef(2))!.GetString(0), member.GetString(0), member.GetString(4))));
+            Assert.Empty(written.OfType("IFCMATERIALPROFILESET"));
+            model = IfcModel.Open(new StringReader(saved));
+            var reopened = Assert.Single(model.AllElements);
+            Assert.Equal(occurrence.GetString(0), reopened.GlobalId);
+            var mesh = Assert.IsType<IfcMesh>(reopened.GetEffectiveMesh());
+            Assert.Equal(new IfcVector3(-scale, -scale, 0), mesh.BoundingBox.Min);
+            Assert.Equal(new IfcVector3(4 * scale, scale, 3 * scale), mesh.BoundingBox.Max);
+            Assert.Equal(24 * scale * scale * scale, IfcQuantityCalculator.ComputeMeshVolume(mesh), 5);
+        }
+    }
+
+    private static StepEntity ReadMaterialAssociation(StepFile file)
+    {
+        var occurrence = Assert.Single(file.OfType("IFCBEAM"));
+        var relation = Assert.Single(file.OfType("IFCRELASSOCIATESMATERIAL"),
+            rel => rel.GetRefList(4).Contains(occurrence.Id));
+        return Assert.IsType<StepEntity>(file.Find(relation.GetRef(5)));
+    }
+
     [Fact]
     public void Save_Ifc2x3_LeavesOutAnUnusedProfileSetWithAWarning()
     {

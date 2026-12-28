@@ -342,8 +342,9 @@ must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a no
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
 A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
 the set. In IFC4 this applies to a set with a missing or unsupported member, such as an arbitrary closed
-profile with a curved boundary or an `IfcMaterialProfileWithOffsets`: its elements get a constituent set with the
-members' materials, names and categories. IFC2x3 has no material profile entities, so there every profile
+profile with a curved boundary or an `IfcMaterialProfileWithOffsets`, and to a set that references a composite
+profile. Its elements get a constituent set with the members' materials, names and categories.
+IFC2x3 has no material profile entities, so there every profile
 set becomes an `IfcMaterialList`. Members without a material are left out, and a set without any material
 leaves no association. IDS checks the imported material, member name and category before and after an IFC4 save.
 An authored profile set without profiles is still refused in IFC4.

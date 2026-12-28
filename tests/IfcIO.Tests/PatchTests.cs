@@ -11,6 +11,41 @@ namespace IfcIO.Tests;
 public class PatchTests
 {
     [Theory]
+    [InlineData(-1e308, false)]
+    [InlineData(-1e307, true)]
+    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(double portX, bool canReset)
+    {
+        const double bodyX = 8e307;
+        var source = IfcModel.Create("Port reset", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        source.UseTessellationInIfc4 = true;
+        source.SiteOrigin = new IfcVector3(12000, 40, 5);
+        source.AddMesh("Panel", [new(bodyX, 0, 0), new(bodyX, 2, 0), new(bodyX, 0, 3)], [0, 1, 2],
+            ifcType: "IFCBUILDINGELEMENTPROXY");
+        var host = new IfcElement { Id = 90, Name = "Duct", IfcType = "IFCDUCTSEGMENT" };
+        source.AddElement(host);
+        IfcModel.AddDistributionPort(host, "Outlet", IfcFlowDirection.Source, new IfcVector3(portX, 2, 3));
+
+        var model = Reopen(source);
+        var panel = Assert.Single(model.AllElements, e => e.Name == "Panel");
+        var before = panel.GetEffectiveMesh()!.Vertices.ToArray();
+        Assert.Equal(bodyX, before[0].X);
+        Assert.Equal(portX, Assert.Single(model.AllPorts).Position.X);
+        var site = model.SiteOrigin;
+
+        Assert.Equal(canReset, model.ResetCoordinates(out var offset));
+        Assert.Equal(canReset ? new IfcVector3(-bodyX, -1, 0) : IfcVector3.Zero, offset);
+        var expectedPort = new IfcVector3(portX, 2, 3) + offset;
+        Assert.Equal(expectedPort, Assert.Single(model.AllPorts).Position);
+        Assert.Equal(before.Select(v => v + offset), panel.GetEffectiveMesh()!.Vertices);
+        Assert.Equal(site + offset, model.SiteOrigin);
+
+        var reopened = Reopen(model);
+        Assert.Equal(expectedPort, Assert.Single(reopened.AllPorts).Position);
+        Assert.Equal(before.Select(v => v + offset), Assert.Single(reopened.AllElements, e => e.Name == "Panel").GetEffectiveMesh()!.Vertices);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Merge_RoundTripsSubMicrometreElevationAndLength(IfcSchema schema)

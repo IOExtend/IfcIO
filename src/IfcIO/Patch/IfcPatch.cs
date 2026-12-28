@@ -215,6 +215,7 @@ public static class IfcPatch
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
+    /// Leaves the model unchanged if any translated port position is not finite.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -260,19 +261,24 @@ public static class IfcPatch
         }
 
         // Shift X and Y towards local origin (preserve Z elevation)
-        offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        if (MoveBodies(model, offset, remeshRetainedBodies: true))
+        var shift = new IfcVector3(-center.X, -center.Y, 0.0);
+        var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct().ToArray();
+        foreach (var port in placedPorts)
+            if (!IsFinite(port.Position + shift)) return false;
+
+        if (MoveBodies(model, shift, remeshRetainedBodies: true))
         {
-            foreach (var port in model.AllPorts.Distinct())
-                if (port.HasPlacement) port.Position += offset;
+            foreach (var port in placedPorts)
+                port.Position += shift;
 
             if (model.SiteOrigin is { } siteOrigin)
             {
                 // This is a change of local coordinates, not a change to the real-world location.
-                var moved = siteOrigin + offset;
+                var moved = siteOrigin + shift;
                 model.SiteOrigin = IsFinite(moved) ? moved : null;
             }
         }
+        offset = shift;
         return true;
     }
 

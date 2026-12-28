@@ -24,7 +24,8 @@ the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapC
 `TrueNorth` as a replacement. It warns about the lost coordinate operation even when no site reference was supplied.
 `ResetCoordinates` (also `ifcio patch --reset-coords`) shifts placed ports and the retained site origin with the
 geometry. Ports without a placement stay unplaced, and the site's latitude, longitude and reference elevation
-still describe the same point on the site.
+still describe the same point on the site. If a translated port position would be non-finite, the reset returns
+`false` with a zero offset and leaves the model unchanged.
 In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site. A building that no site of the file holds is
 written directly under the project, beside the site if there is one. If the input has a building but no site,

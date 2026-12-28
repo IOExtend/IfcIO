@@ -848,7 +848,7 @@ Examples:
             }
             else
             {
-                Console.WriteLine("  * Coordinates already within local origin threshold.");
+                Console.WriteLine("  * Coordinates were not shifted.");
             }
         }
 

@@ -210,6 +210,27 @@ public class TypeProductRoundTripTests
         }
     }
 
+    [Fact]
+    public void Save_OmitsEmptyTypeSetsButKeepsSupportedMembersOfMixedSets()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22,#31,#32),$,$,$,.SOLIDWALL.);",
+            """
+            #30=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Matte')),$);
+            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Only enumeration',$,(#30));
+            #32=IFCPROPERTYSET('1O2Fr$t4X7Zf8NOew3FLOH',$,'Mixed',$,(#30,#21));
+            """)));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var psets = type.GetRefList(5).Select(id => step.Find(id)!).ToList();
+        Assert.Equal(2, psets.Count);
+        Assert.DoesNotContain(step.OfType("IFCPROPERTYSET"), pset => pset.GetRefList(4).Count == 0);
+        foreach (var pset in psets)
+            Assert.Equal("FireRating", step.Find(Assert.Single(pset.GetRefList(4)))?.GetString(0));
+        Assert.Equal(2, model.TypeProductWriteWarnings.Count);
+        Assert.All(model.TypeProductWriteWarnings, warning => Assert.Contains("IFCPROPERTYENUMERATEDVALUE 'Finish'", warning, StringComparison.Ordinal));
+    }
+
     private static string Fixture(string type, string extra = "", string? relatedObjects = "#14") => $"""
         ISO-10303-21;
         HEADER;

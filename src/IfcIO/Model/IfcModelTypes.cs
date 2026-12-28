@@ -76,6 +76,7 @@ public sealed class IfcPropertySet
 {
     public string Name { get; set; } = string.Empty;
     public List<IfcPropertySingleValue> Properties { get; } = [];
+    internal List<string>? OmittedProperties { get; set; }
 
     public IfcPropertySet() { }
 

@@ -820,7 +820,7 @@ public sealed partial class IfcModel
         (int Id, string Entity) GetOrWriteType(IfcTypeProduct type)
         {
             if (typeIdMap.TryGetValue(type, out var written)) return written;
-            int id = WriteTypeProduct(w, type, ownerHistoryId);
+            int id = WriteTypeProduct(w, type, ownerHistoryId, typeWriteWarnings);
             return typeIdMap[type] = (id, w.EntityAt(w.EntityCount - 1).Type);
         }
         foreach (var type in TypeProducts) GetOrWriteType(type);
@@ -1623,7 +1623,7 @@ public sealed partial class IfcModel
 
     // A type with its property sets, as the schema's entity: an entity the schema lacks is written as its IFC2X3 style
     // or as a building element proxy type
-    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, int ownerHistoryId)
+    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, int ownerHistoryId, List<string> warnings)
     {
         string entity = type.IfcType.ToUpperInvariant();
         if (!IfcTypeAttributes.TryGetTail(Schema, entity, out string tail))
@@ -1640,15 +1640,25 @@ public sealed partial class IfcModel
             string.Equals(type.ImportedEntity, entity, StringComparison.OrdinalIgnoreCase))
             tail = imported;
 
-        var psetIds = type.PropertySets.Select(pset => WritePropertySet(w, pset, ownerHistoryId)).ToList();
+        var psetIds = new List<int>();
+        foreach (var pset in type.PropertySets)
+        {
+            if (pset.OmittedProperties is { } omitted)
+                foreach (string property in omitted)
+                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
+            if (WritePropertySet(w, pset, ownerHistoryId) is int psetId)
+                psetIds.Add(psetId);
+        }
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
         string? tag = type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
         return w.Add(entity,
             $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(tag)}{tail}");
     }
 
-    private int WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
+    private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
     {
+        // IfcPropertySet.HasProperties is SET [1:?] in both writable schemas.
+        if (pset.Properties.Count == 0) return null;
         var propIds = new List<int>();
         foreach (var prop in pset.Properties)
         {
@@ -1676,7 +1686,7 @@ public sealed partial class IfcModel
         {
             foreach (var pset in element.PropertySets)
             {
-                int psetId = WritePropertySet(w, pset, ownerHistoryId);
+                if (WritePropertySet(w, pset, ownerHistoryId) is not int psetId) continue;
 
                 w.Add("IFCRELDEFINESBYPROPERTIES",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(entityId)}),{StepWriter.Ref(psetId)}");
@@ -1936,6 +1946,11 @@ public sealed partial class IfcModel
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
                     });
+                }
+                else
+                {
+                    (pset.OmittedProperties ??= []).Add(pValEnt is null
+                        ? $"missing property #{pId}" : $"{pValEnt.Type} '{pValEnt.GetString(0)}' (#{pId})");
                 }
             }
             psetMap[psetEnt.Id] = pset;

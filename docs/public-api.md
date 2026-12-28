@@ -53,21 +53,6 @@ Factory methods allocate element IDs across a model's storeys, including after i
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
-`IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
-or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
-a set or list assigned to its type and saves the resulting assignment on the occurrence.
-IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
-must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
-`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
-
-IDS literal material values match case-sensitive names and categories, including those of assigned constituents.
-Each material applicability facet must match; an imported layer without a material is not a material value.
-
-Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
-When an input `IfcShapeAspect` shares a name with a constituent assigned to its owning product,
-`IfcModel.GeometryImportWarnings` and `Validate()` report that the named shape group is not retained.
-For aspects on a representation map, the name is matched against the active constituents of the occurrences using that map.
-
 ## Geometry & Representation
 
 | Type | Description |
@@ -276,6 +261,24 @@ solids. IFC4.3 import is read-only. Validation reports authored revolutions with
 write the typed profile when it can be retained as a parametric extrusion. Model validation reports revolutions
 of circular hollow profiles as unsupported.
 
+### Materials
+
+`IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
+or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
+a set or list assigned to its type and saves the resulting assignment on the occurrence.
+IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
+must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
+`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+
+`IfcPatch.Merge` converts material layer thicknesses and usage offsets to the first model's length unit.
+Elements that share a layer set still share it after conversion. In IFC4, layer and profile categories are
+retained. An omitted layer set name stays omitted on export, even though `LayerSetName` supplies a display label.
+
+Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
+When an input `IfcShapeAspect` shares a name with a constituent assigned to its owning product,
+`IfcModel.GeometryImportWarnings` and `Validate()` report that the named shape group is not retained.
+For aspects on a representation map, the name is matched against the active constituents of the occurrences using that map.
+
 ## Coordination & Validation
 
 | Type | Description |
@@ -288,6 +291,11 @@ of circular hollow profiles as unsupported.
 
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
+
+IDS material values match case-sensitive literals and XML Schema string enumerations against stored material
+names, layer set names, and member names and categories. All material applicability facets must match.
+A value-less facet checks for an actual material, not a generated placeholder or an unassigned layer.
+Other material restrictions are reported in `UnsupportedSpecifications` and receive no compliance verdict.
 
 BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
 BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy

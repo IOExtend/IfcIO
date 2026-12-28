@@ -14,8 +14,23 @@ public sealed partial class IfcModel
     /// </summary>
     public IfcMapConversion? MapConversion { get; set; }
 
-    // The source frame in model length units (geometry has already been placed in this frame on import).
+    // Retain the original frame for the spatial placements, separately from the public map operation.
     private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
+    private (IfcMapConversion Source, IfcMapConversion Model)? _importedMapParameters;
+
+    private void SetImportedMapConversion(IfcMapConversion conversion, IfcTransform frame)
+    {
+        _mapConversionWorldFrame = frame;
+        conversion.Frame = frame;
+        if (!frame.IsExactIdentity && TryRebaseMap(conversion, IfcTransform.Identity) is { } rebased)
+        {
+            // Reuse the original ratios and offsets when only the CRS metadata (or nothing) was edited.
+            // Composing a yaw and its inverse can otherwise change the last bits on each save.
+            _importedMapParameters = (conversion, rebased.Copy());
+            conversion = rebased;
+        }
+        MapConversion = conversion;
+    }
 
     // Only read the operation of the project's 3D geometry context. Map coordinates without a map unit are in
     // the project's length unit. Other map units are converted to a supported unit using the actual ratio.
@@ -58,7 +73,7 @@ public sealed partial class IfcModel
         double? x = ReadTokenReal(conversion, 5), y = ReadTokenReal(conversion, 6);
         double? storedScale = ReadTokenReal(conversion, 7);
         if ((x is null && !conversion.GetToken(5).SequenceEqual("$"))
-            || (y is null && !conversion.GetToken(6).SequenceEqual("$")) || (x == 0 && y == 0))
+            || (y is null && !conversion.GetToken(6).SequenceEqual("$")) || HasZeroMapAxis(x, y))
             return Omit("the map axis direction must be finite and nonzero");
         if (storedScale is null && !conversion.GetToken(7).SequenceEqual("$"))
             return Omit("the scale must be a finite number");
@@ -95,13 +110,28 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
-    // Shapes are already in model coordinates. Cancel the retained WCS on their placements,
-    // not the spatial datums that locate the site, building and storeys within the context.
-    private (int ContextPlacement, int ProductPlacement) WriteMapFrame(StepWriter w, int identityPlacement)
+    // Shapes are already in model coordinates. Cancel the written context on their placements, not the spatial datums.
+    private (int Context, int Product, IfcMapConversion? Conversion) WriteMapFrame(StepWriter w, int identityPlacement)
     {
+        var conversion = MapConversion;
+        if (Schema != IfcSchema.Ifc4 || conversion is null)
+            return (identityPlacement, identityPlacement, conversion);
+
         var frame = _mapConversionWorldFrame;
-        if (Schema != IfcSchema.Ifc4 || MapConversion is null || frame.IsExactIdentity)
-            return (identityPlacement, identityPlacement);
+        // A replacement map acts on model coordinates. For a formerly tilted context, keep its datum
+        // but use horizontal axes so an IFC4 map conversion can express the newly assigned operation.
+        if (conversion.Frame.IsExactIdentity && frame.Z != IfcVector3.UnitZ)
+            frame = IfcTransform.Translation(frame.Origin);
+        if (_importedMapParameters is { } imported && imported.Model.Scale == conversion.Scale
+            && SameMapParameters(imported.Model, conversion))
+        {
+            var crs = conversion.TargetCrs;
+            conversion = imported.Source.Copy();
+            conversion.TargetCrs = crs;
+        }
+        else if (TryRebaseMap(conversion, frame) is { } rebased) conversion = rebased;
+        frame = conversion.Frame;
+        if (frame.IsExactIdentity) return (identityPlacement, identityPlacement, conversion);
 
         int WritePlacement(IfcVector3 origin, IfcVector3 z, IfcVector3 x)
         {
@@ -115,13 +145,14 @@ public sealed partial class IfcModel
             -IfcVector3.Dot(frame.Y, frame.Origin), -IfcVector3.Dot(frame.Z, frame.Origin));
         var inverseZ = new IfcVector3(frame.X.Z, frame.Y.Z, frame.Z.Z);
         var inverseX = new IfcVector3(frame.X.X, frame.Y.X, frame.Z.X);
-        return (WritePlacement(frame.Origin, frame.Z, frame.X), WritePlacement(inverseOrigin, inverseZ, inverseX));
+        return (WritePlacement(frame.Origin, frame.Z, frame.X), WritePlacement(inverseOrigin, inverseZ, inverseX), conversion);
     }
 
     internal void CopyMapConversionFrom(IfcModel source)
     {
         MapConversion = source.MapConversion?.Copy();
         _mapConversionWorldFrame = source._mapConversionWorldFrame;
+        _importedMapParameters = source._importedMapParameters;
     }
 
     internal bool HasSameMapFrame(IfcModel other)
@@ -134,16 +165,33 @@ public sealed partial class IfcModel
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
             && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
             && (crsA.MapUnit ?? LengthUnit) == (crsB.MapUnit ?? other.LengthUnit)
-            && a.Eastings == b.Eastings && a.Northings == b.Northings && a.OrthogonalHeight == b.OrthogonalHeight
+            && SameMapParameters(a, b);
+    }
+
+    private static bool SameMapParameters(IfcMapConversion a, IfcMapConversion b) =>
+        a.Frame == b.Frame && a.Offsets == b.Offsets
             && a.XAxisAbscissa == b.XAxisAbscissa && a.XAxisOrdinate == b.XAxisOrdinate
             && (a.Scale ?? 1) == (b.Scale ?? 1);
+
+    private static IfcMapConversion? TryRebaseMap(IfcMapConversion conversion, IfcTransform frame)
+    {
+        if (conversion.Frame.Z != frame.Z || MapConversionWriteProblem(conversion) is not null) return null;
+        var rebased = conversion.Rebase(frame);
+        if (MapConversionWriteProblem(rebased) is not null) return null;
+
+        // If the larger new offsets erase the old datum, keep the explicit source frame instead.
+        var recovered = rebased.ToMapCoordinates(conversion.Frame.Origin);
+        static bool Preserved(double expected, double actual) =>
+            Math.Abs(expected - actual) <= Math.Max(1e-10, Math.Abs(expected) * 1e-14);
+        return Preserved(conversion.Eastings, recovered.X) && Preserved(conversion.Northings, recovered.Y)
+            && Preserved(conversion.OrthogonalHeight, recovered.Z) ? rebased : null;
     }
 
     // Writes the map conversion of the model context, in IFC4 only. A conversion with a value that is not finite, a zero
     // x axis or a scale that is not positive is not written.
-    private void WriteMapConversion(StepWriter w, int contextId, List<string> warnings)
+    private void WriteMapConversion(StepWriter w, int contextId, IfcMapConversion? conversion, List<string> warnings)
     {
-        if (MapConversion is not { } conversion) return;
+        if (conversion is null) return;
         if (Schema == IfcSchema.Ifc2x3)
         {
             warnings.Add("IfcMapConversion was omitted: IFC2x3 does not support projected map placement.");
@@ -172,9 +220,12 @@ public sealed partial class IfcModel
         if (!double.IsFinite(conversion.Eastings) || !double.IsFinite(conversion.Northings) || !double.IsFinite(conversion.OrthogonalHeight))
             return "the map offsets must be finite";
         double? x = conversion.XAxisAbscissa, y = conversion.XAxisOrdinate;
-        if ((x is double a && !double.IsFinite(a)) || (y is double b && !double.IsFinite(b)) || (x == 0 && y == 0))
+        if ((x is double a && !double.IsFinite(a)) || (y is double b && !double.IsFinite(b)) || HasZeroMapAxis(x, y))
             return "the map axis direction must be finite and nonzero";
         double scale = conversion.Scale ?? 1;
         return !double.IsFinite(scale) || scale <= 0 ? "the scale must be finite and positive" : null;
     }
+
+    private static bool HasZeroMapAxis(double? x, double? y) =>
+        (x.HasValue || y.HasValue) && x.GetValueOrDefault() == 0 && y.GetValueOrDefault() == 0;
 }

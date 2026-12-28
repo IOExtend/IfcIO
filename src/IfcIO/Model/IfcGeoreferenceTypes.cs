@@ -1,3 +1,4 @@
+using IfcIO.Geometry;
 using IfcIO.Schema;
 
 namespace IfcIO.Model;
@@ -35,31 +36,90 @@ public sealed class IfcProjectedCrs
 }
 
 /// <summary>
-/// Places the model's coordinate system in a projected coordinate reference system: the map coordinates of the model's
-/// origin, the direction of its x axis on the map and its scale. Conforms to buildingSMART IFCMAPCONVERSION (IFC4).
+/// Places the model in a projected coordinate reference system. The offsets and axis refer to model coordinates
+/// unless <see cref="SourceFrame"/> is set. Conforms to buildingSMART IFCMAPCONVERSION (IFC4).
 /// </summary>
 public sealed class IfcMapConversion
 {
     /// <summary>The coordinate reference system that the model is placed in.</summary>
     public required IfcProjectedCrs TargetCrs { get; set; }
 
-    /// <summary>Easting of the model's origin, in the map unit.</summary>
+    /// <summary>Easting of the source frame's origin (normally the model origin), in the map unit.</summary>
     public double Eastings { get; set; }
 
-    /// <summary>Northing of the model's origin, in the map unit.</summary>
+    /// <summary>Northing of the source frame's origin (normally the model origin), in the map unit.</summary>
     public double Northings { get; set; }
 
-    /// <summary>Height of the model's origin above the vertical datum, in the map unit.</summary>
+    /// <summary>Height of the source frame's origin above the vertical datum, in the map unit.</summary>
     public double OrthogonalHeight { get; set; }
 
-    /// <summary>Easting component of the model's x axis on the map; with <see cref="XAxisOrdinate"/> it gives the rotation.</summary>
+    /// <summary>Easting component of the source frame's x axis on the map; with <see cref="XAxisOrdinate"/> it gives the rotation.</summary>
     public double? XAxisAbscissa { get; set; }
 
-    /// <summary>Northing component of the model's x axis on the map.</summary>
+    /// <summary>Northing component of the source frame's x axis on the map.</summary>
     public double? XAxisOrdinate { get; set; }
 
     /// <summary>Scale from model units to map units, for example a grid scale factor. Unset means 1.</summary>
     public double? Scale { get; set; }
+
+    /// <summary>
+    /// Origin (in model units) and unit axes of an imported source frame expressed in model coordinates.
+    /// Null when the conversion acts directly on model coordinates. A tilted frame cannot be absorbed
+    /// into IFC4's horizontal map rotation; use <see cref="ToMapCoordinates"/> to apply the full conversion.
+    /// </summary>
+    public (IfcVector3 Origin, IfcVector3 XAxis, IfcVector3 YAxis, IfcVector3 ZAxis)? SourceFrame =>
+        Frame.IsExactIdentity ? null : (Frame.Origin, Frame.X, Frame.Y, Frame.Z);
+
+    internal IfcTransform Frame { get; set; } = IfcTransform.Identity;
+
+    /// <summary>Converts a point in model coordinates to the target map coordinates.</summary>
+    public IfcVector3 ToMapCoordinates(IfcVector3 point) => Offsets + ToMapVector(point - Frame.Origin);
+
+    internal IfcVector3 Offsets
+    {
+        get => new(Eastings, Northings, OrthogonalHeight);
+        set => (Eastings, Northings, OrthogonalHeight) = (value.X, value.Y, value.Z);
+    }
+
+    private (double X, double Y) MapAxis
+    {
+        get
+        {
+            double x = XAxisAbscissa ?? (XAxisOrdinate is null ? 1 : 0), y = XAxisOrdinate ?? 0;
+            double largest = Math.Max(Math.Abs(x), Math.Abs(y));
+            x /= largest;
+            y /= largest;
+            double length = double.Hypot(x, y);
+            return (x / length, y / length);
+        }
+    }
+
+    private IfcVector3 InSourceAxes(IfcVector3 vector) => new(IfcVector3.Dot(Frame.X, vector),
+        IfcVector3.Dot(Frame.Y, vector), IfcVector3.Dot(Frame.Z, vector));
+
+    internal IfcVector3 ToMapVector(IfcVector3 vector)
+    {
+        var (x, y) = MapAxis;
+        var local = InSourceAxes(vector);
+        return new IfcVector3(x * local.X - y * local.Y, y * local.X + x * local.Y, local.Z) * (Scale ?? 1);
+    }
+
+    // Re-express the same operation in another frame with the same vertical axis.
+    internal IfcMapConversion Rebase(IfcTransform frame)
+    {
+        if (frame == Frame) return this;
+        var conversion = (IfcMapConversion)MemberwiseClone();
+        conversion.Offsets = ToMapCoordinates(frame.Origin);
+        if (Frame.X != frame.X)
+        {
+            var (x, y) = MapAxis;
+            var localX = InSourceAxes(frame.X);
+            conversion.XAxisAbscissa = x * localX.X - y * localX.Y;
+            conversion.XAxisOrdinate = y * localX.X + x * localX.Y;
+        }
+        conversion.Frame = frame;
+        return conversion;
+    }
 
     internal IfcMapConversion Copy()
     {

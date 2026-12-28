@@ -22,11 +22,15 @@ Representations and ports with unsupported placements are omitted and counted in
 IFC output and schema migration are not supported for these models, including after extraction.
 Unknown, missing or multiple schema identifiers fail model import.
 
-`MapConversion` is read only from the project's 3D geometry context. IFC4 export preserves that context's
-world frame without applying its inverse to the site, building or storey. When import normalizes units,
-it adjusts the map offsets and scale to keep the same projected positions. A bound conversion that cannot
-be read is reported in `GeometryImportWarnings`; an invalid conversion on save, or a conversion omitted
-because the output schema is IFC2x3, is reported in `SaveWarnings`.
+`MapConversion` is read only from the project's 3D geometry context. Its offsets and axis are expressed in
+model coordinates, matching the geometry API, unless the source frame is tilted or cannot be absorbed
+without losing the map datum. In that case `SourceFrame` exposes the origin and axes in model coordinates.
+`ToMapCoordinates` accepts model points in either case. A newly constructed conversion always acts directly
+on model coordinates. IFC4 export writes the conversion relative to its written context; replacing a tilted
+conversion with a new one uses horizontal context axes. When import normalizes units, it adjusts the map
+offsets and scale to keep the same projected positions. A bound conversion that cannot be read is reported
+in `GeometryImportWarnings`; an invalid conversion on save, or one omitted because the output schema is
+IFC2x3, is reported in `SaveWarnings`.
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project

@@ -865,13 +865,14 @@ public sealed partial class IfcModel
         int axisXId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(1), StepWriter.Real(0), StepWriter.Real(0)));
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
-        var (contextPlacementId, bakedProductAxisPlacementId) = WriteMapFrame(w, worldPlacement3dId);
+        var (contextPlacementId, bakedProductAxisPlacementId, writtenMapConversion) =
+            WriteMapFrame(w, worldPlacement3dId);
 
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
             $"$,'Model',3,1.E-05,{StepWriter.Ref(contextPlacementId)},$");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
             $"'Body','Model',*,*,*,*,{StepWriter.Ref(mainContextId)},$,.MODEL_VIEW.,$");
-        WriteMapConversion(w, mainContextId, saveWarnings);
+        WriteMapConversion(w, mainContextId, writtenMapConversion, saveWarnings);
 
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         int projectId = w.Add("IFCPROJECT",
@@ -3115,10 +3116,10 @@ public sealed partial class IfcModel
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         if (schema == IfcSchema.Ifc4 && projectContext is not null)
         {
-            model.MapConversion = ReadMapConversion(step, projectContext.Id, geometryScale, fileMetresPerUnit,
+            var conversion = ReadMapConversion(step, projectContext.Id, geometryScale, fileMetresPerUnit,
                 model.LengthUnit, geometry.GeometryWarnings);
-            if (model.MapConversion is not null)
-                model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
+            if (conversion is not null)
+                model.SetImportedMapConversion(conversion, worldFrame with { Origin = worldFrame.Origin * geometryScale });
         }
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();

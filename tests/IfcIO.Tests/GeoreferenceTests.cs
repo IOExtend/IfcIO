@@ -252,32 +252,31 @@ public class GeoreferenceTests
     [InlineData("Identity")]
     [InlineData("Translated")]
     [InlineData("Rotated")]
+    [InlineData("Oblique")]
     [InlineData("Tilted")]
     public void OpenAndSave_PreserveWorldAndMapPosition(string placement)
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
         model.LengthUnit = IfcLengthUnit.Metre;
-        string step = model.ToStepString();
-        var file = Read(step);
-        var context = file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single();
-        if (placement != "Identity")
-        {
-            var contextArgs = context.Arguments.ToArray();
-            contextArgs[4] = "#9001";
-            step = ReplaceEntity(step, context, contextArgs);
-            step = Append(step, placement switch
-            {
-                "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));",
-                "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,$);\n#9003=IFCDIRECTION((0.,1.,0.));",
-                _ => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,$);",
-            } + "\n#9002=IFCCARTESIANPOINT((100.,30.,5.));");
-        }
-
+        string step = WithWorldFrame(model.ToStepString(), placement);
         var source = Open(step);
         var world = Centre(source);
         var expectedMap = MapPoint(step, world);
         var corner = Bounds(source).Max;
         var mappedCorner = MapPoint(step, corner);
+        if (placement == "Tilted")
+        {
+            var frame = source.MapConversion!.SourceFrame;
+            Assert.NotNull(frame);
+            Assert.Equal(new IfcVector3(100, 30, 5), frame.Value.Origin);
+            Assert.Equal(IfcVector3.UnitY, frame.Value.ZAxis);
+        }
+        else
+        {
+            Assert.Null(source.MapConversion!.SourceFrame);
+            AssertPoint(mappedCorner, ApplyPublicMapValues(source.MapConversion!, corner));
+        }
+        AssertPoint(mappedCorner, source.MapConversion!.ToMapCoordinates(corner));
         string[] spatialTypes = ["IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
         var datums = spatialTypes.Select(type => SpatialDatum(step, type)).ToArray();
         if (placement != "Identity")
@@ -287,14 +286,92 @@ public class GeoreferenceTests
         for (int i = 0; i < 2; i++)
         {
             string saved = source.ToStepString();
+            Assert.Equal(Read(step).OfType("IFCMAPCONVERSION").Single().Arguments.Skip(2),
+                Read(saved).OfType("IFCMAPCONVERSION").Single().Arguments.Skip(2));
             source = Open(saved);
             AssertPoint(world, Centre(source));
             AssertPoint(expectedMap, MapPoint(saved, Centre(source)));
             AssertPoint(corner, Bounds(source).Max);
             AssertPoint(mappedCorner, MapPoint(saved, Bounds(source).Max));
+            AssertPoint(mappedCorner, source.MapConversion!.ToMapCoordinates(Bounds(source).Max));
             for (int j = 0; j < spatialTypes.Length; j++)
                 AssertPoint(datums[j], SpatialDatum(saved, spatialTypes[j]));
         }
+    }
+
+    [Theory]
+    [InlineData("Translated")]
+    [InlineData("Rotated")]
+    [InlineData("Tilted")]
+    public void Save_UsesModelCoordinatesForAReplacementMapConversion(string placement)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var imported = Open(WithWorldFrame(model.ToStepString(), placement));
+        var corner = Bounds(imported).Max;
+        imported.MapConversion = new IfcMapConversion
+        {
+            TargetCrs = new IfcProjectedCrs { Name = "EPSG:32634" },
+            Eastings = 500000,
+            Northings = 5000000,
+        };
+        var expected = corner + new IfcVector3(500000, 5000000, 0);
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = imported.ToStepString();
+            imported = Open(saved);
+            AssertPoint(corner, Bounds(imported).Max);
+            AssertPoint(expected, MapPoint(saved, Bounds(imported).Max));
+            AssertPoint(expected, ApplyPublicMapValues(imported.MapConversion!, corner));
+            foreach (string type in new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" })
+                AssertPoint(new IfcVector3(500100, 5000030, 5), SpatialDatum(saved, type));
+        }
+    }
+
+    [Fact]
+    public void Open_KeepsTheSourceFrameWhenRebasingWouldEraseTheMapDatum()
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var map = model.MapConversion!;
+        map.Eastings = 0.00001;
+        map.XAxisAbscissa = map.XAxisOrdinate = map.Scale = null;
+        string step = WithWorldFrame(model.ToStepString(), "Translated")
+            .Replace("(100.,30.,5.)", "(1000000000000.,30.,5.)", StringComparison.Ordinal);
+        var imported = Open(step);
+        var datum = new IfcVector3(1000000000000, 30, 5);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(datum, imported.MapConversion!.SourceFrame?.Origin);
+            var saved = imported.ToStepString();
+            Assert.Equal(map.Eastings, MapPoint(saved, datum).X);
+            Assert.Equal(map.Eastings, imported.MapConversion.ToMapCoordinates(datum).X);
+            imported = Open(saved);
+        }
+    }
+
+    private static string WithWorldFrame(string step, string placement)
+    {
+        if (placement == "Identity") return step;
+        var context = Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single();
+        var args = context.Arguments.ToArray();
+        args[4] = "#9001";
+        return Append(ReplaceEntity(step, context, args), placement switch
+        {
+            "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));",
+            "Oblique" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((3.,4.,0.));",
+            "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,$);\n#9003=IFCDIRECTION((0.,1.,0.));",
+            _ => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,$);",
+        } + "\n#9002=IFCCARTESIANPOINT((100.,30.,5.));");
+    }
+
+    private static IfcVector3 ApplyPublicMapValues(IfcMapConversion map, IfcVector3 point)
+    {
+        var axis = new IfcVector3(map.XAxisAbscissa ?? (map.XAxisOrdinate is null ? 1 : 0),
+            map.XAxisOrdinate ?? 0, 0).Normalized();
+        var scaled = point * (map.Scale ?? 1);
+        return new IfcVector3(map.Eastings + axis.X * scaled.X - axis.Y * scaled.Y,
+            map.Northings + axis.Y * scaled.X + axis.X * scaled.Y, map.OrthogonalHeight + scaled.Z);
     }
 
     [Theory]

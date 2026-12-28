@@ -75,16 +75,18 @@ public sealed partial class IfcModel
     }
 
     /// <summary>Volume enclosed by a shell, positive when its normals point away from the enclosed region.</summary>
-    private static double SignedShellVolume(IfcMesh mesh)
+    private static double SignedShellVolume(IfcMesh mesh) => SignedShellVolume(mesh.Vertices, mesh.Indices);
+
+    private static double SignedShellVolume(IReadOnlyList<IfcVector3> vertices, IReadOnlyList<int> indices)
     {
         // Measure from a point of the shell so far-from-origin models do not lose precision.
-        var origin = mesh.Vertices.Count > 0 ? mesh.Vertices[0] : IfcVector3.Zero;
+        var origin = indices.Count > 0 ? vertices[indices[0]] : IfcVector3.Zero;
         double sum = 0;
-        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        for (int i = 0; i + 2 < indices.Count; i += 3)
         {
-            var a = mesh.Vertices[mesh.Indices[i]] - origin;
-            var b = mesh.Vertices[mesh.Indices[i + 1]] - origin;
-            var c = mesh.Vertices[mesh.Indices[i + 2]] - origin;
+            var a = vertices[indices[i]] - origin;
+            var b = vertices[indices[i + 1]] - origin;
+            var c = vertices[indices[i + 2]] - origin;
             sum += IfcVector3.Dot(a, IfcVector3.Cross(b, c));
         }
         return sum / 6.0;

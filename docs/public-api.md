@@ -81,6 +81,23 @@ absent. Quantities with unusable units or values are omitted and reported by `Va
 `IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
 of the geometry's length unit.
 
+Mixed-unit merge rejects non-finite converted storey elevations or length quantities, and void shells
+that would touch another shell (including a solid island) after rounding. It also refuses conversions that
+would round an operand onto a clipping plane and erase its cut or intersection, or would use a Boolean preview
+with unreadable operands in place of the complete body. These checks do not cover every
+detail as thin as the rounding of its coordinates. `IfcPatch.OffsetCoordinates`
+leaves the model unchanged if an extrusion, revolution or Boolean body cannot be moved safely. An overlapping
+curved Boolean is not replaced by a tessellated preview when its operands cannot be retained: the preview can
+miss a cut even when its mesh is closed.
+`IfcPatch.ResetCoordinates` measures retained bodies rather than stale display meshes, and rebuilds stale
+displays when it moves them. It translates a Boolean mesh known to match the current operands without
+remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
+updated display to `IfcElement.Mesh` if you have one.
+It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
+When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
+Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted
+Boolean operands are still saved.
+
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use
 `IfcModel.Open(path, new IfcReadOptions { LegacyIfcIoRevolvedAnglesInRadians = true })`, then save the model, or run
@@ -166,7 +183,7 @@ may span at most one turn. A full parameter turn still closes when angle-unit co
 below one turn; a distinct near-full trim stays open. Each directrix is limited to 65,536 expanded line or arc
 pieces before trimming. Input curves must not self-intersect; the mesher checks adjacent miters, not intersections
 between distant parts of the sweep.
-A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
+A readable `Body-FallBack` takes precedence when the primary body has unreadable items or an unreadable Boolean operand.
 
 `IfcFacetedBrepWithVoids` import triangulates the faces of the outer shell and of each void shell like an
 `IfcFacetedBrep` and merges them into one mesh. IFC defines void shell normals to point into the void;

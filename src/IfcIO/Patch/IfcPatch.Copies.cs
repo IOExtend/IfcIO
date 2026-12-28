@@ -47,8 +47,9 @@ public static partial class IfcPatch
         }
     }
 
-    // Each occurrence of an input needs its own remap, even when the same model object is passed twice.
-    private sealed class ModelCopy(IfcModel sourceModel, CopyOutput output)
+    // Each occurrence of an input needs its own remap, even when the same model object is passed twice. The scale
+    // converts the input's lengths to the output's length unit.
+    private sealed class ModelCopy(IfcModel sourceModel, CopyOutput output, double scale = 1)
     {
         private readonly Dictionary<IfcElement, IfcElement> _elements = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<IfcDistributionPort, IfcDistributionPort> _ports = new(ReferenceEqualityComparer.Instance);
@@ -77,7 +78,9 @@ public static partial class IfcPatch
                         $"Cannot merge {retainedData} for '{source.Name}' from length unit {sourceModel.LengthUnit} into {output.LengthUnit}.");
             }
             IfcModel.CheckCopiedPortHost(source, output.Schema);
-            var copy = CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements);
+            var copy = scale == 1
+                ? CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements)
+                : ScaledClone(source, output.NextId++, output.GlobalIds, output.Replacements, scale, output.Schema);
             output.RegisterMaterials(copy);
             return copy;
         }

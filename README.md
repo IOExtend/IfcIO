@@ -17,7 +17,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization 
 
 ## What it does
 
-- Reads and writes ISO 10303-21 STEP physical files compliant with IFC2x3 Coordination View V2.0 and modern compact IFC4 (`IfcTriangulatedFaceSet`).
+- Reads and writes IFC2x3 and IFC4 as ISO 10303-21 STEP physical files, including compact IFC4 meshes (`IfcTriangulatedFaceSet`).
 - Reconstructs complete spatial hierarchy (Project, Site, Building, Storeys), elements, properties, materials, and 3D meshes.
 - Direct conversion to binary glTF 2.0 (`.glb`), Wavefront OBJ, transparent `.ifczip` compression, and structured JSON.
 - Coordinates 4D construction scheduling (`IfcWorkSchedule`) and 5D cost budgeting (`IfcCostSchedule`) with temporal simulation and CBS rollups.
@@ -83,6 +83,7 @@ ifcio view Building.ifc -o viewer.html --grids grids.xml
 ```
 
 Warnings and errors go to standard error. Reports and normal progress go to standard output.
+`ifcio patch --scale` accepts finite, nonzero factors. Negative factors mirror the geometry.
 Grid XML options are available for `clash` and `view`, not `info`. Run `ifcio --help` for the full list of options.
 
 ## Library
@@ -203,7 +204,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 ## Supported files
 
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
-IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0.
+IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0, and so do IFC2x3 files written with `IfcFacetedBrepWithVoids`, which Coordination View V2.0 excludes.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
@@ -224,7 +225,7 @@ an incomplete `Body`, and the skipped-item diagnostics still list what the `Body
 | `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
 | `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
 | `IfcRevolvedAreaSolidTapered` (IFC4 and later) | Equally oriented rectangular area profiles wholly on one side of a coplanar axis; 24 angular intervals in a partial turn, refined up to 6144 to avoid crossing side faces and keep volume within 1%. Saved as mesh geometry. | |
-| `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
+| `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. Standalone curved sweeps can use 64 segments after the rest of the model fits the geometry budget. Multi-item bodies, mapped sweeps, Boolean operands, openings and elements with openings keep their base resolution. | |
 | `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
 
 [`multiple-items.ifc`](tests/IfcIO.Tests/Fixtures/Representations/multiple-items.ifc) holds one element whose body

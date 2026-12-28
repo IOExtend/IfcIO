@@ -1,4 +1,5 @@
 using IfcIO.Geometry;
+using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -193,6 +194,60 @@ public class MergeExtractModelDataTests
             Assert.Same(writtenDoor, Assert.Single(reopened.AllOpenings).Filling);
             Assert.Same(writtenDoor, Assert.Single(Assert.Single(reopened.Groups, g => g.Name == "Doors").Elements));
             Assert.Same(writtenDoor, Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries, b => b.Name == "DoorSide").RelatedBuildingElement);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Copies_KeepAnOpeningInItsGroupWithoutContainingItInTheStorey(IfcSchema schema)
+    {
+        var source = Source(schema);
+        source.AddGroup("Voids", elements: [Assert.Single(source.AllOpenings)]);
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            using var reader = new StringReader(copy.ToStepString());
+            var step = StepReader.Read(reader);
+            int openingId = Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5)!.Value;
+            int groupId = Assert.Single(step.OfType("IFCGROUP"), g => g.GetString(2) == "Voids").Id;
+            var membership = Assert.Single(step.OfType("IFCRELASSIGNSTOGROUP"), rel => rel.GetRef(6) == groupId);
+            Assert.Equal(openingId, Assert.Single(membership.GetRefList(4)));
+            Assert.DoesNotContain(openingId, step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE").SelectMany(rel => rel.GetRefList(4)));
+
+            var reopened = Reopen(copy);
+            Assert.Same(Assert.Single(reopened.AllOpenings), Assert.Single(Assert.Single(reopened.Groups, g => g.Name == "Voids").Elements));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Copies_WriteOpeningOnlyFillingMaterialAndDefinitions(IfcSchema schema)
+    {
+        var source = Source(schema);
+        var filling = Assert.Single(source.AllOpenings).Filling!;
+        Assert.DoesNotContain(filling, source.AllElements);
+        source.AssignMaterialLayerSet(filling, source.AddMaterialLayerSet("Panel layers",
+            [new IfcMaterialLayer(new IfcMaterial { Name = "Timber" }, 80)]), offset: 4);
+        var quantities = new IfcQuantitySet("Panel quantities");
+        quantities.AddLength("PanelWidth", 980);
+        filling.QuantitySets.Add(quantities);
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            var saved = Reopen(copy);
+            for (int i = 0; i < 2; i++, saved = Reopen(saved))
+            {
+                var panel = Assert.Single(saved.AllOpenings).Filling!;
+                Assert.Same(panel, Assert.Single(saved.AllElements, e => e.Name == "Door"));
+                Assert.Equal("EI30", Assert.Single(panel.PropertySets).GetValue("FireRating"));
+                Assert.Equal(980, Assert.Single(panel.QuantitySets, q => q.Name == "Panel quantities").GetLength("PanelWidth"));
+                var usage = Assert.IsType<IfcMaterialLayerSetUsage>(panel.MaterialLayerSet);
+                Assert.Equal("Panel layers", usage.ForLayerSet.LayerSetName);
+                Assert.Equal(80, Assert.Single(usage.ForLayerSet.Layers).LayerThickness);
+                Assert.Equal(4, usage.OffsetFromReferenceLine);
+            }
         }
     }
 

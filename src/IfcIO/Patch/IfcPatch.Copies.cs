@@ -78,7 +78,7 @@ public static partial class IfcPatch
             _elements[source] = copy;
             foreach (var opening in source.Openings)
             {
-                var openingCopy = (IfcOpeningElement)CopyProduct(opening);
+                var openingCopy = (IfcOpeningElement)Copy(opening);
                 if (opening.Filling is { } filling)
                 {
                     if (_listed.Contains(filling)) _fillings.Add((openingCopy, filling));

@@ -980,8 +980,6 @@ public sealed partial class IfcModel
                         fillingPlacements[element] = (w.NextId(), 0);
         var listedFillings = new List<(int OpeningId, IfcElement Filling)>();
 
-        // Openings are emitted with their hosts rather than in the ordinary product map.
-        var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -1028,7 +1026,8 @@ public sealed partial class IfcModel
                         int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening,
                             openPlacementId, openShapeId);
                         TrackTypeAssignment(opening, openElemId);
-                        if (opening.Classifications.Count != 0) classifiedOpenings.Add(new(opening, openElemId));
+                        elementEntityMap[opening] = openElemId;
+                        elementPlacementMap[opening] = openPlacementId;
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
@@ -1063,6 +1062,7 @@ public sealed partial class IfcModel
                                 storeyElementIds.Add(fillElemId);
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
+                                WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
                             }
 
                             w.Add("IFCRELFILLSELEMENT",
@@ -1158,7 +1158,7 @@ public sealed partial class IfcModel
         foreach (var (openingId, filling) in listedFillings)
             w.Add("IFCRELFILLSELEMENT",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(elementEntityMap[filling])}");
-        WriteClassifications(w, elementEntityMap.Concat(classifiedOpenings), ownerHistoryId);
+        WriteClassifications(w, elementEntityMap, ownerHistoryId);
 
         if (storeyIds.Count > 0)
         {
@@ -1895,11 +1895,10 @@ public sealed partial class IfcModel
             layerSetMap[ls] = lsId;
         }
 
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem is not (IfcOpeningElement or IfcSpace) && elem.MaterialLayerSet is { } usage)
             {
-                var usage = elem.MaterialLayerSet;
                 if (!layerSetMap.TryGetValue(usage.ForLayerSet, out int lsId))
                 {
                     var layerIds = new List<int>();
@@ -1938,11 +1937,10 @@ public sealed partial class IfcModel
             profileSetMap[ps] = psId;
         }
 
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem is not (IfcOpeningElement or IfcSpace) && elem.MaterialProfileSet is { } usage)
             {
-                var usage = elem.MaterialProfileSet;
                 if (!profileSetMap.TryGetValue(usage.ForProfileSet, out int psId))
                 {
                     var mpIds = new List<int>();

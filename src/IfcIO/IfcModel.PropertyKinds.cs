@@ -37,6 +37,9 @@ public sealed partial class IfcModel
         if (value.ImportedSchema != Schema &&
             ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, value.Value, Schema, Iso8859Revision.Current) is null)
             return null;
+        // The copied unit was checked against the source schema only, and the schemas differ in currencies, units with
+        // an offset and the meaning of a sound power.
+        if (value.ImportedSchema is { } source && source != Schema && OtherMeasureUnitType(nominalType, source) is not null) return null;
         if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
             && projectOtherUnitTypes.Contains(unitKind)) return null;
 

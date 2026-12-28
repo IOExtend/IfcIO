@@ -122,6 +122,11 @@ public sealed partial class IfcModel
         _ => TryReadPropertyReal(literal, out _),
     };
 
+    // A reference on the way to a copied unit is '#' and digits. Integer parsing alone also takes a sign, and the
+    // copy would turn a reference that names nothing into a valid one.
+    private static int? ParseCopiedUnitRef(ReadOnlySpan<char> token) =>
+        token is ['#', .. var digits] && !digits.ContainsAnyExceptInRange('0', '9') ? StepEntity.ParseRef(token) : null;
+
     // The project's default unit for a retained measure. Found is false when the unit
     // assignment cannot be read, declares the type twice, or its unit cannot be copied: the measure is then written as
     // text. Found is true with no unit when the project declares none of that type: the measure is written without a
@@ -131,7 +136,7 @@ public sealed partial class IfcModel
         Func<int, ImportedPropertyUnit?> readUnit)
     {
         if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] }
-            || !TryReadUnitReferences(list, out var ids) || ids.Count == 0 || ids.Distinct().Count() != ids.Count)
+            || !TryReadUnitReferences(list, out var ids, digitsOnly: true) || ids.Count == 0 || ids.Distinct().Count() != ids.Count)
             return (false, null);
         int? match = null;
         foreach (int id in ids)
@@ -216,7 +221,7 @@ public sealed partial class IfcModel
         {
             var a = record.Arguments;
             ImportedUnitArgument? Ref(int i, UnitRole role) =>
-                Copy(StepEntity.ParseRef(a[i]), role, depth + 1) is int index ? new ImportedUnitReference(index) : null;
+                Copy(ParseCopiedUnitRef(a[i]), role, depth + 1) is int index ? new ImportedUnitReference(index) : null;
 
             ImportedUnitArgument?[]? read = record.Type switch
             {
@@ -306,7 +311,8 @@ public sealed partial class IfcModel
         // IfcDerivedUnit.Elements: a set of one or more IfcDerivedUnitElement
         private ImportedUnitReferences? Elements(string list, int depth)
         {
-            if (!TryReadUnitReferences(list, out var ids) || ids.Count == 0 || ids.Distinct().Count() != ids.Count) return null;
+            if (!TryReadUnitReferences(list, out var ids, digitsOnly: true) || ids.Count == 0 || ids.Distinct().Count() != ids.Count)
+                return null;
             var indices = new List<int>(ids.Count);
             foreach (int id in ids)
             {

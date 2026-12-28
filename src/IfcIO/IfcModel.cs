@@ -3940,8 +3940,8 @@ public sealed partial class IfcModel
             : ParseAxis2Placement(step, ent.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;
-        int segments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : 16;
-        int radialSegments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : 24;
+        int segments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : IfcGeometryScaling.BaseProfileSegments;
+        int radialSegments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : IfcGeometryScaling.BaseRevolutionSegments;
         if (refineSweep)
         {
             // The eligible extrusions have two rings of the same boundary. A revolution has

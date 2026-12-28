@@ -719,6 +719,52 @@ public class PatchTests
         foreach (var (name, body) in Bodies(model)) Assert.Equal(before[name].Vertices, body.Vertices);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, -2, true, 1)]
+    [InlineData(IfcSchema.Ifc4, -2, true, 1)]
+    [InlineData(IfcSchema.Ifc4, -2, false, 1)]
+    [InlineData(IfcSchema.Ifc4, -2, true, 1.04)]
+    [InlineData(IfcSchema.Ifc4, 2, true, 1)]
+    public void ScaleModel_KeepsCoaxialOpeningCutsAtCompatibleResolution(IfcSchema schema, double factor, bool mapped, double radius)
+    {
+        var source = IfcModel.Create("Coaxial opening", schema);
+        var host = source.AddExtrudedCircle("Cylinder", 1, 3, ifcType: "IfcBuildingElementProxy");
+        source.AddOpening(host, "Cutter", new IfcExtrudedAreaSolid(new IfcCircleProfileDef(radius), 3, new(0, 0, 1)));
+        string text = source.ToStepString();
+        if (mapped)
+        {
+            var step = StepReader.Read(new StringReader(text));
+            var opening = Assert.Single(step.OfType("IFCOPENINGELEMENT"));
+            var shape = step.Find(opening.GetRef(6))!;
+            var rep = step.Find(Assert.Single(shape.GetRefList(2)))!;
+            int next = step.OfType("IFCRELVOIDSELEMENT").Single().Id + 100;
+            string oldRep = $"#{rep.Id}=IFCSHAPEREPRESENTATION({rep.RawArgs});";
+            Assert.Contains(oldRep, text);
+            text = text.Replace(oldRep,
+                $"#{rep.Id}=IFCSHAPEREPRESENTATION({rep.Arguments[0]},'Body','MappedRepresentation',(#{next + 4}));\n" +
+                $"#{next}=IFCCARTESIANPOINT((0.,0.,0.));\n" +
+                $"#{next + 1}=IFCAXIS2PLACEMENT3D(#{next},$,$);\n" +
+                $"#{next + 2}=IFCREPRESENTATIONMAP(#{next + 1},#{next + 5});\n" +
+                $"#{next + 3}=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{next},$,$);\n" +
+                $"#{next + 4}=IFCMAPPEDITEM(#{next + 2},#{next + 3});\n" +
+                $"#{next + 5}=IFCSHAPEREPRESENTATION({rep.Arguments[0]},$,'SweptSolid',{rep.Arguments[3]});",
+                StringComparison.Ordinal);
+        }
+        var model = IfcModel.Open(new StringReader(text));
+        var imported = Assert.Single(model.AllElements);
+        Assert.Equal(!mapped, Assert.Single(imported.Openings).Solid is not null);
+        var before = Assert.IsType<IfcMesh>(imported.GetCutMesh(out int uncutBefore));
+        Assert.Equal(0, uncutBefore);
+        Assert.Equal(1, before.BoundingBox.Max.Z, 8);
+
+        IfcPatch.ScaleModel(model, factor);
+        var cut = Assert.IsType<IfcMesh>(Assert.Single(Reopen(model).AllElements).GetCutMesh(out int uncut));
+        Assert.Equal(0, uncut);
+        Assert.Equal(Math.Min(factor, 0), cut.BoundingBox.Min.Z, 8);
+        Assert.Equal(Math.Max(factor, 0), cut.BoundingBox.Max.Z, 8);
+        Assert.Equal(8 * SignedVolume(before), SignedVolume(cut), 8);
+    }
+
     [Fact]
     public void ScaleModel_LeavesTheModelUnchangedWhenAnElevationOverflows()
     {

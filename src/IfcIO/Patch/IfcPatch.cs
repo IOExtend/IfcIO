@@ -543,7 +543,7 @@ public static class IfcPatch
 
     // The body with its lengths multiplied by the scale: a mesh, and the sweep where it still describes that mesh
     private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution) ScaleBody(
-        IfcElement source, int meshId, double scale, IfcSchema schema)
+        IfcElement source, int meshId, double scale, IfcSchema schema, bool keepCutResolution = false)
     {
         if (source.BooleanMeshFallback is IfcBooleanMeshFallback.Incomplete or IfcBooleanMeshFallback.PreviewOnly && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
@@ -551,11 +551,13 @@ public static class IfcPatch
         // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
         var revolution = source.RevolvedSolid;
         var writableRevolution = revolution is not null && IfcModel.CanWriteRevolution(revolution) ? revolution : null;
-        const int segments = IfcGeometryScaling.ConvertedSweepSegments;
+        // Use the same base resolution as imported cutters even if the scaled sweep will only be written as a mesh.
+        int segments = keepCutResolution ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
+        int radialSegments = keepCutResolution ? IfcGeometryScaling.BaseRevolutionSegments : IfcGeometryScaling.ConvertedSweepSegments;
         var body = source.Solid?.ToMesh(segments)
-            ?? writableRevolution?.ToMesh(segments, segments)
+            ?? writableRevolution?.ToMesh(segments, radialSegments)
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
-            ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
+            ?? source.Mesh ?? revolution?.ToMesh(segments, radialSegments);
         if (body is null) return default;
         var vertices = body.Vertices.Select(v => v * scale).ToArray();
         EnsureFiniteCoordinates(vertices, source.Name);
@@ -571,10 +573,10 @@ public static class IfcPatch
         if (!(scale > 0)) return (mesh, null, null);
         if (source.Solid is { } extrusion)
             return (mesh, IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
-                IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
+                IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh, segments)
                 ? converted : null, null);
         return (mesh, null, writableRevolution is not null &&
-            IfcGeometryScaling.Scale(writableRevolution, scale, mesh) is { } convertedRevolution &&
+            IfcGeometryScaling.Scale(writableRevolution, scale, mesh, segments, radialSegments) is { } convertedRevolution &&
             IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null);
     }
 
@@ -644,7 +646,7 @@ public static class IfcPatch
                 throw new InvalidDataException($"Scaling storey '{storey.Name}' produces a non-finite elevation.");
         }
         var scaled = ElementsWithBodies(model)
-            .Select(e => (Element: e, Body: PrepareBody(e))).ToList();
+            .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution)) in scaled)
         {
             element.Mesh = mesh;
@@ -653,19 +655,7 @@ public static class IfcPatch
             element.BooleanResult = null;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
-
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
-
-        (IfcMesh?, IfcExtrudedAreaSolid?, IfcRevolvedAreaSolid?) PrepareBody(IfcElement element)
-        {
-            var (mesh, solid, revolution) = ScaleBody(element, element.Mesh?.Id ?? element.Id, scaleFactor, model.Schema);
-            if (element.TakesPartInCut && (solid?.ToMesh() ?? revolution?.ToMesh()) is { } coarse)
-            {
-                EnsureFiniteCoordinates(coarse.Vertices, element.Name);
-                mesh = coarse;
-            }
-            return (mesh, solid, revolution);
-        }
     }
 
     /// <summary>

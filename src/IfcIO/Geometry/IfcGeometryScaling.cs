@@ -55,14 +55,15 @@ internal static class IfcGeometryScaling
             i => scaledMesh.Vertices[i], origin: IfcVector3.Zero);
 
     /// <summary>The scaled revolution, or null if its profile or geometry around the axis cannot be preserved.</summary>
-    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor, IfcMesh? scaledMesh = null)
+    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor, IfcMesh? scaledMesh = null,
+        int profileSegments = ConvertedSweepSegments, int radialSegments = ConvertedSweepSegments)
     {
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
         var reopened = ReopenRevolution(converted);
         if (!solid.PreservesRevolutionPlacement(converted, reopened, factor)) return null;
-        if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(ConvertedSweepSegments, ConvertedSweepSegments), scaledMesh))
+        if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(profileSegments, radialSegments), scaledMesh))
             return null;
         return converted;
     }

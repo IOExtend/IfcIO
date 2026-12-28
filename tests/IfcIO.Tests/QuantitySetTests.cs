@@ -134,9 +134,11 @@ public class QuantitySetTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void ImportedQuantities_UseProjectUnitsOrExplicitOverridesBeforeExport(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, "")]
+    [InlineData(IfcSchema.Ifc2x3, @"\N\")]
+    [InlineData(IfcSchema.Ifc4, "")]
+    [InlineData(IfcSchema.Ifc4, @"\N\")]
+    public void ImportedQuantities_UseProjectUnitsOrExplicitOverridesBeforeExport(IfcSchema schema, string separator)
     {
         var source = IfcModel.Create("Measured cube", schema);
         source.LengthUnit = IfcLengthUnit.Millimetre;
@@ -150,11 +152,14 @@ public class QuantitySetTests
         cube.QuantitySets.Add(measured);
 
         string step = source.ToStepString()
-            .Replace("*,.AREAUNIT.,$,.SQUARE_METRE.", "*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.", StringComparison.Ordinal)
-            .Replace("*,.VOLUMEUNIT.,$,.CUBIC_METRE.", "*,.VOLUMEUNIT.,.MILLI.,.CUBIC_METRE.", StringComparison.Ordinal)
-            .Replace("'ExplicitArea',$,$,", "'ExplicitArea',$,#9001,", StringComparison.Ordinal)
-            .Replace("'ExplicitVolume',$,$,", "'ExplicitVolume',$,#9005,", StringComparison.Ordinal)
+            .Replace("*,.AREAUNIT.,$,.SQUARE_METRE.", $"*,.AREAUNIT.{separator},.MILLI.,.SQUARE_METRE.", StringComparison.Ordinal)
+            .Replace("*,.VOLUMEUNIT.,$,.CUBIC_METRE.", $"*,.VOLUMEUNIT.{separator},.MILLI.,.CUBIC_METRE.", StringComparison.Ordinal)
+            .Replace("'DefaultArea',$,$,", $"'DefaultArea',$,${separator},", StringComparison.Ordinal)
+            .Replace("'DefaultVolume',$,$,1000000000.", $"'DefaultVolume',$,$,1000000000.{separator}", StringComparison.Ordinal)
+            .Replace("'ExplicitArea',$,$,", $"'ExplicitArea',$,#9001{separator},", StringComparison.Ordinal)
+            .Replace("'ExplicitVolume',$,$,", $"'ExplicitVolume',$,#9005{separator},", StringComparison.Ordinal)
             .Replace("'UnconvertibleArea',$,$,", "'UnconvertibleArea',$,#9007,", StringComparison.Ordinal);
+        Assert.Contains($"'DefaultVolume',$,$,1000000000.{separator}", step);
         step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
             #9001=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
             #9002=IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);
@@ -188,7 +193,11 @@ public class QuantitySetTests
         var reopened = IfcModel.Open(new StringReader(saved));
         var sets = Assert.Single(reopened.AllElements).QuantitySets;
         Assert.Equal(2, sets.Count);
-        Assert.Equal(6, Assert.Single(sets, q => q.Name == "Measured").GetArea("DefaultArea"));
+        var reopenedMeasured = Assert.Single(sets, q => q.Name == "Measured");
+        Assert.Equal(6, reopenedMeasured.GetArea("DefaultArea"));
+        Assert.Equal(1, reopenedMeasured.GetVolume("DefaultVolume"));
+        Assert.Equal(6, reopenedMeasured.GetArea("ExplicitArea"));
+        Assert.Equal(1, reopenedMeasured.GetVolume("ExplicitVolume"));
         Assert.Equal(1, Assert.Single(sets, q => q.Name != "Measured").GetVolume("GrossVolume"));
 
         void CheckUnitAndValues(string unitType, string unitName, string quantityType, double value, params string[] names)
@@ -206,6 +215,66 @@ public class QuantitySetTests
             }
         }
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ImportedQuantities_AssumeSiOnlyWhenNoDefaultIsDeclared(IfcSchema schema)
+    {
+        string step = CreateAreaQuantityStep(schema);
+        var parsed = StepReader.Read(new StringReader(step));
+        var areaUnit = Assert.Single(parsed.OfType("IFCSIUNIT"), u => u.GetRaw(1) == ".AREAUNIT.");
+        var assignment = Assert.Single(parsed.OfType("IFCUNITASSIGNMENT"));
+        string assignmentRecord = $"#{assignment.Id}=IFCUNITASSIGNMENT({assignment.RawArgs});";
+        string areaRecord = $"#{areaUnit.Id}=IFCSIUNIT({areaUnit.RawArgs});";
+        Assert.Contains(assignmentRecord, step);
+        Assert.Contains(areaRecord, step);
+        string WithUnits(string units) => step.Replace(assignmentRecord,
+            $"#{assignment.Id}=IFCUNITASSIGNMENT(({units}));", StringComparison.Ordinal);
+        string remaining = string.Join(',', assignment.GetRefList(0).Where(id => id != areaUnit.Id).Select(id => $"#{id}"));
+        var noDefault = IfcModel.Open(new StringReader(WithUnits(remaining)));
+        Assert.Equal(6000000, ReadArea(noDefault));
+        Assert.Equal(6000000, ReadArea(Reopen(noDefault)));
+        Assert.Empty(noDefault.QuantityImportWarnings);
+
+        foreach (string separator in new[] { "", @"\N\" })
+        {
+            string contextDependent = step.Replace(areaRecord,
+                $"#{areaUnit.Id}=IFCCONTEXTDEPENDENTUNIT(#9001,.AREAUNIT.{separator},'local area');", StringComparison.Ordinal);
+            contextDependent = contextDependent.Insert(contextDependent.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                "#9001=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);\n");
+            AssertOmitted(contextDependent);
+            AssertOmitted(step.Replace(areaRecord,
+                $"#{areaUnit.Id}=IFCSIUNIT(*,.AREAUNIT.{separator},*,.SQUARE_METRE.);", StringComparison.Ordinal));
+        }
+        AssertOmitted(WithUnits($"{remaining},#9001"));
+        AssertOmitted(WithUnits($"{remaining},#{areaUnit.Id},#{areaUnit.Id}"));
+        AssertOmitted(step.Replace(assignmentRecord, "", StringComparison.Ordinal));
+        foreach (string token in new[] { @"*\N\", @".INVALID.\N\" })
+            AssertOmitted(step.Replace("'Area',$,$,", $"'Area',$,{token},", StringComparison.Ordinal));
+
+        static void AssertOmitted(string input)
+        {
+            var imported = IfcModel.Open(new StringReader(input));
+            Assert.Null(ReadArea(imported));
+            Assert.Single(imported.Validate().Issues, issue => issue.RuleId == "IFC_QUANTITY_IMPORT");
+            Assert.Null(ReadArea(Reopen(imported)));
+        }
+    }
+
+    private static string CreateAreaQuantityStep(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Area quantity", schema);
+        var cube = source.AddExtrudedRectangle("Cube", 1000, 1000, 1000);
+        var measured = new IfcQuantitySet("Measured");
+        measured.AddArea("Area", 6000000);
+        measured.AddCount("Count", 1);
+        cube.QuantitySets.Add(measured);
+        return source.ToStepString();
+    }
+
+    private static double? ReadArea(IfcModel model) =>
+        Assert.Single(Assert.Single(model.AllElements).QuantitySets).GetArea("Area");
 
     private static IfcModel Reopen(IfcModel model)
     {

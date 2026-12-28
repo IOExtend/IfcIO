@@ -1863,7 +1863,8 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
-        var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
+        var projectUnitToken = projectEntity is null ? default : projectEntity.GetToken(8);
+        var propertyAssignment = step.Find(StepEntity.ParseRef(projectUnitToken));
         var projectPropertyUnits = PropertyUnitTypes
             .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
         // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
@@ -1871,7 +1872,6 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
-        projectPropertyUnits[".PLANEANGLEUNIT."] = ReadAsDegree(projectPropertyUnits[".PLANEANGLEUNIT."]);
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -1900,8 +1900,8 @@ public sealed partial class IfcModel
                     {
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
-                            : projectPropertyUnits[unitType];
-                        if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
+                            : projectPropertyUnits[unitType].Factor;
+                        if (unitType == ".PLANEANGLEUNIT." && (!hasExplicitUnit || (angleUnit is not null && unitId == angleUnit.Id)))
                             unitFactor = ReadAsDegree(unitFactor);
                         canKeepUnit = unitFactor.HasValue;
                     }
@@ -1924,6 +1924,7 @@ public sealed partial class IfcModel
         var qsetMap = new Dictionary<int, IfcQuantitySet>();
         var quantityWarnings = new List<string>();
         var siUnit = new PropertyDecimal(1, 0);
+        bool noProjectAssignment = projectEntity is null || projectUnitToken.SequenceEqual("$");
         var projectAreaFactor = QuantityDefaultFactor(".AREAUNIT.");
         var projectVolumeFactor = QuantityDefaultFactor(".VOLUMEUNIT.");
         foreach (var qsetEnt in step.IndexedOfType("IFCELEMENTQUANTITY"))
@@ -1945,8 +1946,9 @@ public sealed partial class IfcModel
                 {
                     bool isArea = qEnt.Type == "IFCQUANTITYAREA";
                     string unitType = isArea ? ".AREAUNIT." : ".VOLUMEUNIT.";
-                    bool usesDefault = qEnt.IsNullParameter(2);
-                    int? explicitUnitId = qEnt.GetRef(2);
+                    var unitToken = qEnt.GetToken(2);
+                    bool usesDefault = unitToken.SequenceEqual("$");
+                    int? explicitUnitId = StepEntity.ParseRef(unitToken);
                     var factor = usesDefault ? (isArea ? projectAreaFactor : projectVolumeFactor)
                         : ReadPropertyUnitFactor(step, step.Find(explicitUnitId), unitType, schema);
                     if (ReadSiQuantity(qEnt, factor) is double siValue)
@@ -1986,18 +1988,23 @@ public sealed partial class IfcModel
         }
         model.QuantityImportWarnings = quantityWarnings.AsReadOnly();
 
-        PropertyDecimal? QuantityDefaultFactor(string unitType) => projectPropertyUnits[unitType]
-            ?? (FindProjectUnit(step, projectAssignment, unitType) is null ? siUnit : null);
+        PropertyDecimal? QuantityDefaultFactor(string unitType)
+        {
+            var (factor, isAbsent) = projectPropertyUnits[unitType];
+            return noProjectAssignment || isAbsent ? siUnit : factor;
+        }
 
         double? ReadSiQuantity(StepEntity quantity, PropertyDecimal? factor)
         {
             if (factor is not { } scale) return null;
+            var token = quantity.GetToken(3);
             if (scale == siUnit)
-                return quantity.GetReal(3) is double value && double.IsFinite(value) ? value : null;
+                return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    && double.IsFinite(value) ? value : null;
             // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
-            if (quantity.GetRaw(3) is not { } raw || (!IsPropertyReal(raw, out _) && !IsPropertyInteger(raw)))
+            if (!IsPropertyReal(token, out _) && !IsPropertyInteger(token))
                 return null;
-            return PropertyDecimal.Parse(raw)?.Multiply(scale).DivideAndRound(siUnit);
+            return PropertyDecimal.Parse(token)?.Multiply(scale).DivideAndRound(siUnit);
         }
 
         var elementPropertySets = new Dictionary<int, List<IfcPropertySet>>();

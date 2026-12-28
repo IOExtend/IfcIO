@@ -33,8 +33,8 @@ millimetres, metres, feet and inches in the model; other supported length scales
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
 length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both
 in the model and on export. Import uses the quantity's explicit unit before the project's corresponding default
-and assumes square or cubic metres if neither is declared. Quantities with unsupported units or values that cannot
-be converted to a usable number are omitted and reported by `Validate()` (`IFC_QUANTITY_IMPORT`).
+and assumes square or cubic metres only if neither is declared. An unsupported or invalid unit is not treated as
+absent. Quantities with unusable units or values are omitted and reported by `Validate()` (`IFC_QUANTITY_IMPORT`).
 `IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
 of the geometry's length unit.
 

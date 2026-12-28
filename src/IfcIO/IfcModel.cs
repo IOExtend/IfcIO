@@ -4132,7 +4132,7 @@ public sealed partial class IfcModel
                 IfcEllipseProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef or IfcUShapeProfileDef)
             {
                 var definition = step.Find(profId)!;
-                // An arbitrary circular outline has its validated placement on the curve, not the profile.
+                // An arbitrary conic outline has its validated placement on the curve, not the profile.
                 if (!definition.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
                     !HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
                     prof = null;
@@ -6619,6 +6619,17 @@ public sealed partial class IfcModel
                     return null;
                 var centre = ParseAxis2Placement(step, curve.GetTokenRef(0)).Origin;
                 return new IfcCircleProfileDef(radius, centre, pName);
+            }
+            if (curve?.Type.Equals("IFCELLIPSE", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                if (!isArea || curve.GetTokenReal(1) is not double semiAxis1 || !Positive(semiAxis1) ||
+                    curve.GetTokenReal(2) is not double semiAxis2 || !Positive(semiAxis2) ||
+                    !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
+                    return null;
+                var conicPlacement = ParseAxis2Placement(step, curve.GetTokenRef(0));
+                // The profile itself carries the direction, just like a native IfcEllipseProfileDef.
+                return new IfcEllipseProfileDef(semiAxis1, semiAxis2, conicPlacement.Origin, pName,
+                    Math.Atan2(conicPlacement.X.Y, conicPlacement.X.X));
             }
             if (curve?.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) == true)
             {

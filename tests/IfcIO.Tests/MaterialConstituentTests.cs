@@ -555,6 +555,7 @@ public class MaterialConstituentTests
     [InlineData("boundary", false)]
     [InlineData("boundary", true)]
     [InlineData("circle", false)]
+    [InlineData("ellipse", false)]
     [InlineData("offsets", false)]
     [InlineData("offsets", true)]
     public void Save_KeepsTheMaterialsOfAnIncompleteInheritedProfileSet(string unsupported, bool mixed)
@@ -588,16 +589,24 @@ public class MaterialConstituentTests
             source = source.Replace(EntityLine(member),
                 $"#{member.Id}=IFCMATERIALPROFILEWITHOFFSETS({member.RawArgs},(10.,-20.));", StringComparison.Ordinal);
         }
-        else if (unsupported is "boundary" or "circle")
+        else if (unsupported is "boundary" or "circle" or "ellipse")
         {
             source = source.Replace(EntityLine(member),
                 $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,'Structural');", StringComparison.Ordinal);
-            string curve = unsupported == "circle" ? $"IFCCIRCLE(#{id + 3},100.)" : $"IFCELLIPSE(#{id + 3},100.,50.)";
+            string curve = unsupported switch
+            {
+                "circle" => $"IFCCIRCLE(#{id + 3},100.)",
+                "ellipse" => $"IFCELLIPSE(#{id + 3},100.,50.)",
+                _ => $"IFCBSPLINECURVEWITHKNOTS(1,(#{id + 2},#{id + 6},#{id + 7},#{id + 2}),.UNSPECIFIED.,.T.,.F.,(2,1,1,2),(0.,1.,2.,3.),.UNSPECIFIED.)",
+            };
             source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
                 #{id + 2}=IFCCARTESIANPOINT((25.,50.));
-                #{id + 3}=IFCAXIS2PLACEMENT2D(#{id + 2},$);
+                #{id + 3}=IFCAXIS2PLACEMENT2D(#{id + 2},#{id + 8});
                 #{id + 4}={curve};
                 #{id + 5}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Round boundary',#{id + 4});
+                #{id + 6}=IFCCARTESIANPOINT((50.,50.));
+                #{id + 7}=IFCCARTESIANPOINT((25.,100.));
+                #{id + 8}=IFCDIRECTION((0.,1.));
 
                 """);
         }
@@ -625,6 +634,13 @@ public class MaterialConstituentTests
                     var circle = Assert.IsType<IfcCircleProfileDef>(profile.Profile);
                     Assert.Equal(100, circle.Radius);
                     Assert.Equal(new IfcVector3(25, 50, 0), circle.Position);
+                }
+                if (unsupported == "ellipse")
+                {
+                    var ellipse = Assert.IsType<IfcEllipseProfileDef>(profile.Profile);
+                    Assert.Equal((100, 50), (ellipse.SemiAxis1, ellipse.SemiAxis2));
+                    Assert.Equal(new IfcVector3(25, 50, 0), ellipse.Position);
+                    Assert.Equal(Math.PI / 2, ellipse.RotationRadians, 12);
                 }
             }
             foreach (var checkedModel in new[] { candidate, reopened })

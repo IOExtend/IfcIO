@@ -254,9 +254,9 @@ public static class IfcIdsValidator
             string? actualAttr = attrName.ToLowerInvariant() switch
             {
                 "name" => elem.Name,
-                "description" => elem.TypeProduct?.Description,
+                "description" => elem.Description,
                 "tag" => elem.Tag,
-                "objecttype" => elem.TypeProduct?.Name,
+                "objecttype" => elem.ObjectType,
                 _ => null
             };
 

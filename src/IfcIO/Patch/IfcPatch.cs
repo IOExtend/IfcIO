@@ -369,8 +369,8 @@ public static class IfcPatch
                 foreach (var elem in storey.Elements)
                 {
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
-                    KeepSpatialContainer(elem, storey, clone, targetStorey);
                     merged.AddElement(clone, targetStorey);
+                    KeepSpatialContainer(elem, storey, clone, targetStorey);
                 }
             }
         }

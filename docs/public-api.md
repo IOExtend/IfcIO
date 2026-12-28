@@ -27,8 +27,9 @@ are not occurrences. Aggregated parts inherit their container's storey unless di
 The original element classes and hosts of imported openings can still be read without a body. Additional
 classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
-in that site or building again while it stays there, with its placement relative to the same spatial element. A
-filling keeps its opening-relative placement and stays in the storey. The model writes one site and one building;
+in that site or building again while it stays there, with its placement relative to the same spatial element, or to
+its opening for a filling. `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put it in the storey they are
+given, also when that is the first storey. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
 `IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and contains there the
 elements that any input contained directly in the site or building it writes.

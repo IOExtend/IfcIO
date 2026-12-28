@@ -1001,10 +1001,8 @@ public sealed partial class IfcModel
                 var element = storey.Elements[eIdx];
 
                 // An element read from a site or building is contained there again, with a placement relative to the
-                // same spatial element, while it stays in the storey it was put in. Fillings keep the opening-relative
-                // placement and the storey that holds the opening.
-                bool restoreContainer = !fillingPlacements.ContainsKey(element)
-                    && element.ImportedContainer != ImportedSpatialContainer.None
+                // same spatial element, while it stays in the storey it was put in. A filling is placed on its opening.
+                bool restoreContainer = element.ImportedContainer != ImportedSpatialContainer.None
                     && element.ImportedContainerIsWritten
                     && ReferenceEquals(element.ImportedContainerStorey, storey);
                 bool containerIsSite = element.ImportedContainer == ImportedSpatialContainer.Site;

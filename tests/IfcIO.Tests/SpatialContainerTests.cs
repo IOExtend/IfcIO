@@ -1,4 +1,6 @@
+using IfcIO.Api;
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
@@ -71,7 +73,7 @@ public class SpatialContainerTests
     private static string ContainerOf(string step, string element)
     {
         var file = Read(step);
-        int id = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element).Id;
+        int id = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCDOOR" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element).Id;
         var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(id));
         return file.Find(rel.GetRef(5))!.Type;
     }
@@ -80,7 +82,7 @@ public class SpatialContainerTests
     private static int? PlacementParentOf(string step, string element)
     {
         var file = Read(step);
-        var product = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element);
+        var product = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCDOOR" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element);
         return file.Find(product.GetRef(5)!)!.GetRef(0);
     }
 
@@ -139,6 +141,70 @@ public class SpatialContainerTests
         string saved = model.ToStepString();
         Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(saved, "Terrain"));
         Assert.Equal("Level 2", Assert.Single(Open(saved).Storeys, s => s.Elements.Any(e => e.Name == "Terrain")).Name);
+    }
+
+    // The storey that already lists the element is a choice too when the caller names it
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "assign")]
+    [InlineData(IfcSchema.Ifc4, "assign")]
+    [InlineData(IfcSchema.Ifc4, "remove and add")]
+    [InlineData(IfcSchema.Ifc4, "move away and back")]
+    public void Save_ContainsAnElementAssignedToItsFirstStoreyInThatStorey(IfcSchema schema, string how)
+    {
+        var model = Open(Source(schema, "IFCSITE"));
+        var ground = model.Storeys[0];
+        var terrain = ground.Elements.Single(e => e.Name == "Terrain");
+        switch (how)
+        {
+            case "remove and add":
+                ground.Elements.Remove(terrain);
+                model.AddElement(terrain, ground);
+                break;
+            case "move away and back":
+                var upper = model.AddStorey("Level 2", 3000);
+                ground.Elements.Remove(terrain);
+                IfcApi.Spatial.AssignContainer(upper, terrain);
+                upper.Elements.Remove(terrain);
+                IfcApi.Spatial.AssignContainer(ground, terrain);
+                break;
+            default:
+                IfcApi.Spatial.AssignContainer(ground, terrain);
+                break;
+        }
+
+        Assert.Single(ground.Elements, e => ReferenceEquals(e, terrain));
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(model.ToStepString(), "Terrain"));
+    }
+
+    // A door in a wall opening returns to the site or building like its host, and stays placed on the opening
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true, true)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", true, true)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", true, false)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", false, true)]
+    public void Save_ContainsAFillingWhereItWas(IfcSchema schema, string container, bool wallMoves, bool doorMoves)
+    {
+        var source = IfcModel.Create("Fillings", schema);
+        var wall = source.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+        var door = source.AddExtrudedRectangle("Door", 1, 4, 2, ifcType: "IFCDOOR");
+        source.AddExtrudedRectangle("Column", 1, 1, 3, ifcType: "IFCCOLUMN");
+        source.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: door);
+        string step = source.ToStepString();
+        var file = Read(step);
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        var moved = file.Entities.Values.Where(e => (wallMoves && e.Type == "IFCWALL") || (doorMoves && e.Type == "IFCDOOR"))
+            .Select(e => e.Id).ToList();
+        string List(IEnumerable<int> ids) => $"({string.Join(',', ids.Select(id => $"#{id}"))})";
+        step = step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});",
+            $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},$,$,$,{List(rel.GetRefList(4).Except(moved))},#{rel.GetRef(5)});\n" +
+            $"#9001={rel.Type}('3vB2YO$MX4xv5uCqZZG05x',$,$,$,{List(moved)},#{Assert.Single(file.OfType(container)).Id});", StringComparison.Ordinal);
+
+        var model = Open(step);
+        string saved = model.ToStepString();
+        Assert.Equal(wallMoves ? container : "IFCBUILDINGSTOREY", ContainerOf(saved, "Wall"));
+        Assert.Equal(doorMoves ? container : "IFCBUILDINGSTOREY", ContainerOf(saved, "Door"));
+        Assert.Equal(Assert.Single(Read(saved).OfType("IFCOPENINGELEMENT")).GetRef(5), PlacementParentOf(saved, "Door"));
+        Assert.Empty(model.SaveWarnings);
     }
 
     [Theory]

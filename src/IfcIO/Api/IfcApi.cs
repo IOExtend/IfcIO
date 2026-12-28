@@ -117,6 +117,8 @@ public static class IfcApi
             ArgumentNullException.ThrowIfNull(elements);
             foreach (var el in elements)
             {
+                // An element read from a site or building may already be listed here, for want of a storey.
+                el.ImportedContainer = ImportedSpatialContainer.None;
                 if (!storey.Elements.Contains(el))
                 {
                     storey.AddExistingElement(el);

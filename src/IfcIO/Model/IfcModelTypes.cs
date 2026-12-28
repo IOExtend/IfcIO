@@ -287,6 +287,8 @@ public sealed class IfcBuildingStorey
 
     internal void AddExistingElement(IfcElement element)
     {
+        // The caller chose this storey, so the element no longer belongs to the site or building it was read from.
+        element.ImportedContainer = ImportedSpatialContainer.None;
         if (Model is { } model)
         {
             SynchronizeIds(model);

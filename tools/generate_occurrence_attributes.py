@@ -56,6 +56,8 @@ def marks(entity):
             result += "P"
         elif name == "IfcAreaMeasure":
             result += "A" if attribute.optional() else "a"
+        elif name == "IfcLengthMeasure":
+            result += "L" if attribute.optional() else "l"
         elif name in ("IfcMassMeasure", "IfcForceMeasure", "IfcPressureMeasure"):
             if not attribute.optional():
                 raise ValueError(f"{entity.name()}.{attribute.name()} is required and has no unit in the saved file")
@@ -130,8 +132,8 @@ def main():
         "",
         "    /// <summary>",
         "    /// A mark for each attribute after Tag: P for the predefined type or role, which needs an ObjectType when it is",
-        "    /// user-defined; A for an area, a for a required one; U for a mass, force or pressure, whose unit IfcIO does not",
-        "    /// write; - for any other. Null when the schema has no such concrete entity or it needs a relation IfcIO does not write.",
+        "    /// user-defined; A for an area and L for a length (lowercase when required); U for a mass, force or pressure,",
+        "    /// whose unit IfcIO does not write; - for any other. Null for entities the schema or writer does not support.",
         "    /// </summary>",
         "    public static string? Marks(IfcSchema schema, string entity)",
         "    {",

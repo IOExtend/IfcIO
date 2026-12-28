@@ -19,8 +19,8 @@ internal static class IfcOccurrenceAttributes
 
     /// <summary>
     /// A mark for each attribute after Tag: P for the predefined type or role, which needs an ObjectType when it is
-    /// user-defined; A for an area, a for a required one; U for a mass, force or pressure, whose unit IfcIO does not
-    /// write; - for any other. Null when the schema has no such concrete entity or it needs a relation IfcIO does not write.
+    /// user-defined; A for an area and L for a length (lowercase when required); U for a mass, force or pressure,
+    /// whose unit IfcIO does not write; - for any other. Null for entities the schema or writer does not support.
     /// </summary>
     public static string? Marks(IfcSchema schema, string entity)
     {
@@ -98,7 +98,7 @@ internal static class IfcOccurrenceAttributes
             ["IFCDISTRIBUTIONCONTROLELEMENT"] = "-",
             ["IFCDISTRIBUTIONELEMENT"] = "",
             ["IFCDISTRIBUTIONFLOWELEMENT"] = "",
-            ["IFCDOOR"] = "--",
+            ["IFCDOOR"] = "LL",
             ["IFCELECTRICALELEMENT"] = "",
             ["IFCELECTRICDISTRIBUTIONPOINT"] = "--",
             ["IFCENERGYCONVERSIONDEVICE"] = "",
@@ -113,7 +113,7 @@ internal static class IfcOccurrenceAttributes
             ["IFCFLOWTREATMENTDEVICE"] = "",
             ["IFCFOOTING"] = "P",
             ["IFCFURNISHINGELEMENT"] = "",
-            ["IFCMECHANICALFASTENER"] = "--",
+            ["IFCMECHANICALFASTENER"] = "LL",
             ["IFCMEMBER"] = "",
             ["IFCOPENINGELEMENT"] = "",
             ["IFCPILE"] = "P-",
@@ -121,19 +121,19 @@ internal static class IfcOccurrenceAttributes
             ["IFCRAILING"] = "P",
             ["IFCRAMP"] = "-",
             ["IFCRAMPFLIGHT"] = "",
-            ["IFCREINFORCINGBAR"] = "--a-P-",
-            ["IFCREINFORCINGMESH"] = "-----aa--",
+            ["IFCREINFORCINGBAR"] = "-laLP-",
+            ["IFCREINFORCINGMESH"] = "-LLllaall",
             ["IFCROOF"] = "-",
             ["IFCSLAB"] = "P",
             ["IFCSTAIR"] = "-",
-            ["IFCSTAIRFLIGHT"] = "----",
-            ["IFCTENDON"] = "-P-aUU---",
+            ["IFCSTAIRFLIGHT"] = "--LL",
+            ["IFCTENDON"] = "-PlaUU-LL",
             ["IFCTENDONANCHOR"] = "-",
             ["IFCTRANSPORTELEMENT"] = "-U-",
             ["IFCVIRTUALELEMENT"] = "",
             ["IFCWALL"] = "",
             ["IFCWALLSTANDARDCASE"] = "",
-            ["IFCWINDOW"] = "--",
+            ["IFCWINDOW"] = "LL",
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenDictionary<string, string> Ifc2x3Fallbacks =
@@ -406,8 +406,8 @@ internal static class IfcOccurrenceAttributes
             ["IFCDISTRIBUTIONCONTROLELEMENT"] = "",
             ["IFCDISTRIBUTIONELEMENT"] = "",
             ["IFCDISTRIBUTIONFLOWELEMENT"] = "",
-            ["IFCDOOR"] = "--P--",
-            ["IFCDOORSTANDARDCASE"] = "--P--",
+            ["IFCDOOR"] = "LLP--",
+            ["IFCDOORSTANDARDCASE"] = "LLP--",
             ["IFCDUCTFITTING"] = "P",
             ["IFCDUCTSEGMENT"] = "P",
             ["IFCDUCTSILENCER"] = "P",
@@ -444,7 +444,7 @@ internal static class IfcOccurrenceAttributes
             ["IFCJUNCTIONBOX"] = "P",
             ["IFCLAMP"] = "P",
             ["IFCLIGHTFIXTURE"] = "P",
-            ["IFCMECHANICALFASTENER"] = "--P",
+            ["IFCMECHANICALFASTENER"] = "LLP",
             ["IFCMEDICALDEVICE"] = "P",
             ["IFCMEMBER"] = "P",
             ["IFCMEMBERSTANDARDCASE"] = "P",
@@ -463,8 +463,8 @@ internal static class IfcOccurrenceAttributes
             ["IFCRAILING"] = "P",
             ["IFCRAMP"] = "P",
             ["IFCRAMPFLIGHT"] = "P",
-            ["IFCREINFORCINGBAR"] = "--A-P-",
-            ["IFCREINFORCINGMESH"] = "-----AA--P",
+            ["IFCREINFORCINGBAR"] = "-LALP-",
+            ["IFCREINFORCINGMESH"] = "-LLLLAALLP",
             ["IFCROOF"] = "P",
             ["IFCSANITARYTERMINAL"] = "P",
             ["IFCSENSOR"] = "P",
@@ -476,11 +476,11 @@ internal static class IfcOccurrenceAttributes
             ["IFCSPACEHEATER"] = "P",
             ["IFCSTACKTERMINAL"] = "P",
             ["IFCSTAIR"] = "P",
-            ["IFCSTAIRFLIGHT"] = "----P",
+            ["IFCSTAIRFLIGHT"] = "--LLP",
             ["IFCSWITCHINGDEVICE"] = "P",
             ["IFCSYSTEMFURNITUREELEMENT"] = "P",
             ["IFCTANK"] = "P",
-            ["IFCTENDON"] = "-P-AUU---",
+            ["IFCTENDON"] = "-PLAUU-LL",
             ["IFCTENDONANCHOR"] = "-P",
             ["IFCTRANSFORMER"] = "P",
             ["IFCTRANSPORTELEMENT"] = "P",
@@ -494,8 +494,8 @@ internal static class IfcOccurrenceAttributes
             ["IFCWALLELEMENTEDCASE"] = "P",
             ["IFCWALLSTANDARDCASE"] = "P",
             ["IFCWASTETERMINAL"] = "P",
-            ["IFCWINDOW"] = "--P--",
-            ["IFCWINDOWSTANDARDCASE"] = "--P--",
+            ["IFCWINDOW"] = "LLP--",
+            ["IFCWINDOWSTANDARDCASE"] = "LLP--",
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenDictionary<string, string> Ifc4Fallbacks =

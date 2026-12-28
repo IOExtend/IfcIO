@@ -324,6 +324,61 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData("MILLI", "IFCREINFORCINGMESH", "'B500',400.,300.,10.,12.,80.,110.,150.,200.", null,
+        "'B500',400.,300.,10.,12.,8.E-05,0.00011,150.,200.")]
+    [InlineData("CENTI", "IFCREINFORCINGMESH", "'B500',400.,300.,10.,12.,80.,110.,150.,200.", null,
+        "'B500',4.,3.,0.1,0.12,8.E-05,0.00011,1.5,2.")]
+    [InlineData("CENTI", "IFCTENDON", "$,.STRAND.,15.,140.,$,$,0.2,6.,$", null,
+        "$,.STRAND.,0.15,0.00014,$,$,0.2,0.06,$")]
+    [InlineData("CENTI", "IFCTENDON", "$,.USERDEFINED.,15.,140.,$,$,0.2,6.,$", "Custom cable",
+        "$,.USERDEFINED.,0.15,0.00014,$,$,0.2,0.06,$")]
+    public void Save_Ifc2x3MeshAndTendon_KeepCompleteImportedTails(string prefix, string type, string attributes,
+        string? label, string expected)
+    {
+        string ifc = BuildIfc("IFC2X3", $"""
+            #20={type}('1YvctVUKr0kugbFTf53O9L',$,'Reinforcement',$,{StepWriter.Str(label)},#6,#14,'P-01',{attributes});
+            #30=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);
+            """).Replace(".LENGTHUNIT.,.MILLI.", $".LENGTHUNIT.,.{prefix}.", StringComparison.Ordinal)
+            .Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#3,#30))", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var reinforcement = Assert.Single(step.OfType(type));
+            Assert.Equal(label, reinforcement.GetString(4));
+            Assert.Equal(expected, string.Join(",", reinforcement.Arguments.Skip(8)));
+            var project = Assert.Single(step.OfType("IFCPROJECT"));
+            var units = step.Find(project.GetRef(8))!.GetRefList(0).Select(id => step.Find(id)!).ToArray();
+            Assert.Equal(prefix == "MILLI" ? ".MILLI." : null, Assert.Single(units, u => u.GetRaw(1) == ".LENGTHUNIT.").GetRaw(2));
+            Assert.Null(Assert.Single(units, u => u.GetRaw(1) == ".AREAUNIT.").GetRaw(2));
+            model = IfcModel.Open(new StringReader(saved));
+            var reopened = Assert.Single(model.AllElements);
+            Assert.Equal((type, original.GlobalId, original.Tag), (reopened.IfcType, reopened.GlobalId, reopened.Tag));
+            Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFCREINFORCINGMESH", "'B500',$,$,10.,12.,80.,110.,$,200.")]
+    [InlineData("IFCTENDON", "$,.BEAM.,15.,140.,$,$,$,$,$")]
+    [InlineData("IFCTENDON", "$,.STRAND.,0.,140.,$,$,$,$,$")]
+    public void Save_Ifc2x3MeshAndTendon_WithoutValidRequiredValuesWarnAndUseProxy(string type, string attributes)
+    {
+        string ifc = BuildIfc("IFC2X3",
+            $"#20={type}('1YvctVUKr0kugbFTf53O9L',$,'Reinforcement',$,$,#6,#14,$,{attributes});");
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        var saved = model.ToStepString();
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains(type, StringComparison.Ordinal));
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal("IFCBUILDINGELEMENTPROXY", reopened.IfcType);
+        Assert.Equal(original.GlobalId, reopened.GlobalId);
+        Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_Ifc2x3BarWithoutWritableMeasures_WritesAProxyWithItsBody(bool unknownAreaUnit)

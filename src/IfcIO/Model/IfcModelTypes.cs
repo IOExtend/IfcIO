@@ -408,7 +408,7 @@ public class IfcElement
     internal string? ImportedEntity { get; set; }
     internal IfcSchema? ImportedSchema { get; set; }
     internal string? ImportedTail { get; set; }
-    internal string? ImportedBarObjectType { get; set; }
+    internal string? ImportedTailObjectType { get; set; }
 
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.

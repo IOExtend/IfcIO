@@ -2371,8 +2371,8 @@ public sealed partial class IfcModel
         var projectAreaFactor = QuantityDefaultFactor(".AREAUNIT.");
         var projectVolumeFactor = QuantityDefaultFactor(".VOLUMEUNIT.");
         var (declaredLengthFactor, noDeclaredLength) = projectPropertyUnits[".LENGTHUNIT."];
-        // When geometry is converted to metres, use the original STEP unit factor for bar lengths too.
-        PropertyDecimal? barLengthFactor = geometryScale != 1 ? declaredLengthFactor
+        // When geometry is converted to metres, use the original STEP unit factor for occurrence lengths too.
+        PropertyDecimal? occurrenceLengthFactor = geometryScale != 1 ? declaredLengthFactor
             : noProjectAssignment || noDeclaredLength || (declaredLengthFactor.HasValue && fileMetresPerUnit.HasValue) ? siUnit : null;
         foreach (var qsetEnt in step.IndexedOfType("IFCELEMENTQUANTITY"))
         {
@@ -2630,16 +2630,15 @@ public sealed partial class IfcModel
                 model.UnsupportedPlacementCount++;
             }
 
-            bool ifc2x3Bar = schema == IfcSchema.Ifc2x3 && entity.Type.Equals("IFCREINFORCINGBAR", StringComparison.OrdinalIgnoreCase);
-            if (!isSpace && (geometryScale == 1 || isOpening || ifc2x3Bar))
+            bool requiredMeasures = schema == IfcSchema.Ifc2x3 && HasRequiredReinforcementMeasures(entity.Type);
+            if (!isSpace && (geometryScale == 1 || isOpening || requiredMeasures))
             {
-                // Except for IFC2X3 bars, lengths such as a door's height are kept only in the file's own unit.
-                if (ImportedOccurrenceTail(entity, schema, projectAreaFactor, ifc2x3Bar, barLengthFactor, out string? barObjectType) is { } tail)
+                if (ImportedOccurrenceTail(entity, schema, projectAreaFactor, requiredMeasures, occurrenceLengthFactor, out string? objectType) is { } tail)
                 {
                     element.ImportedEntity = entity.Type.ToUpperInvariant();
                     element.ImportedSchema = schema;
                     element.ImportedTail = tail;
-                    element.ImportedBarObjectType = barObjectType;
+                    element.ImportedTailObjectType = objectType;
                 }
             }
             allElementsMap[entity.Id] = element;
@@ -5642,23 +5641,18 @@ public sealed partial class IfcModel
     {
         string entityName = WrittenClass(ifcType.ToUpperInvariant());
         bool ifc4 = Schema == IfcSchema.Ifc4;
-        bool barNeedsMeasures = !ifc4 && entityName == "IFCREINFORCINGBAR";
         bool keepTail = element.ImportedSchema == Schema && element.ImportedTail is not null &&
             (element.ImportedEntity == entityName ||
                 element.ImportedEntity is { } importedEntity &&
                 (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
                     entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
-        if (barNeedsMeasures && !keepTail)
-        {
-            saveWarnings.Add($"IFCREINFORCINGBAR '{name}' was saved as IFCBUILDINGELEMENTPROXY because its required diameter or area could not be written.");
-            entityName = "IFCBUILDINGELEMENTPROXY";
-        }
-        else if (!barNeedsMeasures && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
+        if (!keepTail && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
             if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
                 saveWarnings.Add($"{entityName} '{name}' was saved as IFCBUILDINGELEMENTPROXY because element aggregation is not written.");
+            else if (IfcOccurrenceAttributes.Marks(Schema, entityName) is not null)
+                saveWarnings.Add($"{entityName} '{name}' was saved as IFCBUILDINGELEMENTPROXY because its required occurrence attributes could not be written.");
             entityName = IfcOccurrenceAttributes.Fallback(Schema, entityName) ?? "IFCBUILDINGELEMENTPROXY";
-            keepTail = false;
         }
         // Open skips other destination classes that have neither a body nor an opening.
         if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element.Openings.Count == 0)
@@ -5667,7 +5661,7 @@ public sealed partial class IfcModel
             keepTail = false;
         }
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
-        string objectType = barNeedsMeasures && keepTail ? StepWriter.Str(element.ImportedBarObjectType) : StepWriter.Null;
+        string objectType = keepTail ? StepWriter.Str(element.ImportedTailObjectType) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,{objectType},{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
         if (keepTail) return w.Add(entityName, commonArgs + element.ImportedTail);
 
@@ -5718,14 +5712,20 @@ public sealed partial class IfcModel
         return PropertyDecimal.Parse(token)?.Multiply(scale).DivideAndRound(new PropertyDecimal(1, 0));
     }
 
+    private static bool HasRequiredReinforcementMeasures(string entity) =>
+        entity.Equals("IFCREINFORCINGBAR", StringComparison.OrdinalIgnoreCase) ||
+        entity.Equals("IFCREINFORCINGMESH", StringComparison.OrdinalIgnoreCase) ||
+        entity.Equals("IFCTENDON", StringComparison.OrdinalIgnoreCase);
+
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure
-    // has no written unit. IFC2X3 bars also need their positive diameter, and a USERDEFINED bar needs its ObjectType.
+    // has no written unit. IFC2X3 reinforcement needs its required measures and a label for a custom tendon type.
     private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, PropertyDecimal? areaFactor,
-        bool ifc2x3Bar, PropertyDecimal? barLengthFactor, out string? barObjectType)
+        bool requiredMeasures, PropertyDecimal? lengthFactor, out string? objectType)
     {
-        barObjectType = null;
+        objectType = null;
         if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { Length: > 0 } marks || marks.Length != element.ArgumentCount - 8)
             return null;
+        bool isBar = requiredMeasures && element.Type.Equals("IFCREINFORCINGBAR", StringComparison.OrdinalIgnoreCase);
         var tail = new StringBuilder();
         for (int i = 8; i < marks.Length + 8; i++)
         {
@@ -5733,36 +5733,47 @@ public sealed partial class IfcModel
             var value = element.GetToken(i);
             if (value.IsEmpty || value.SequenceEqual("*")) value = StepWriter.Null;
             if (value[0] != '\'' && value.Contains('#')) return null;
-            if (ifc2x3Bar && (i is 9 or 11 || mark == 'a'))
+            if (requiredMeasures && mark is 'l' or 'L' or 'a')
             {
-                double? measure = ReadSiQuantity(value, mark == 'a' ? areaFactor : barLengthFactor);
+                double? measure = ReadSiQuantity(value, mark == 'a' ? areaFactor : lengthFactor);
                 if (measure is double converted && (converted > 0 || mark == 'a' && converted == 0))
                     value = StepWriter.RealQuantity(converted);
-                else if (i == 11)
+                else if (mark == 'L')
                     value = StepWriter.Null;
                 else
                     return null;
             }
+            else if (requiredMeasures && mark == 'P')
+            {
+                string role = value.ToString().ToUpperInvariant();
+                if (role == ".USERDEFINED.")
+                {
+                    var label = element.GetToken(4);
+                    if (label.Length >= 2 && label[0] == '\'' && label[^1] == '\'')
+                        objectType = StepEntity.DecodeString(label, element.Revision);
+                    if (string.IsNullOrEmpty(objectType))
+                    {
+                        if (!isBar) return null;
+                        role = ".NOTDEFINED.";
+                    }
+                }
+                else if (isBar && role == "$")
+                    role = ".NOTDEFINED.";
+                else if (role != ".NOTDEFINED." && !(isBar
+                    ? role is ".MAIN." or ".SHEAR." or ".LIGATURE." or ".STUD." or ".PUNCHING." or ".EDGE." or ".RING."
+                    : role is ".STRAND." or ".WIRE." or ".BAR." or ".COATED."))
+                    return null;
+                value = role;
+            }
             else if (value[0] == '\'')
                 value = StepWriter.Str(StepEntity.DecodeString(value, element.Revision));
             else if (mark == 'P' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!ifc2x3Bar) return null;
-                var label = element.GetToken(4);
-                if (label.Length >= 2 && label[0] == '\'' && label[^1] == '\'')
-                    barObjectType = StepEntity.DecodeString(label, element.Revision);
-                if (string.IsNullOrEmpty(barObjectType)) value = ".NOTDEFINED.";
-            }
-            else if (ifc2x3Bar && mark == 'P' && value.SequenceEqual(StepWriter.Null))
-                value = ".NOTDEFINED.";
-            else if (mark == 'a' && value.SequenceEqual(StepWriter.Null))
                 return null;
             else if (mark == 'U')
                 value = StepWriter.Null;
             else if (mark is 'A' or 'a' && !value.SequenceEqual(StepWriter.Null))
             {
                 double? area = ReadSiQuantity(value, areaFactor);
-                if (area is null && mark == 'a') return null;
                 value = area is { } squareMetres ? StepWriter.RealRoundTrip(squareMetres) : StepWriter.Null;
             }
             tail.Append(',').Append(value);

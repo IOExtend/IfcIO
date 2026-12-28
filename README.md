@@ -209,8 +209,9 @@ the writer does not emit their required representations. IFC4 beams, columns and
 profile sets without the axis-dependent usage.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
 written. `SaveWarnings` reports these class changes.
-They retain imported reinforcing-bar diameters and areas when those measures can be written in the output units.
-If either required measure is unavailable, the bar is written as a building element proxy and `SaveWarnings` reports it.
+IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when their required attributes can
+be written in the output units. Otherwise these occurrences are written as building element proxies and
+`SaveWarnings` reports them.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

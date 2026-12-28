@@ -4102,12 +4102,12 @@ public sealed partial class IfcModel
                 omittedProfileSets.Add(usageEnt.Id, psId ?? usageEnt.Id);
         }
 
-        string? MaterialOmission(int associationId, int materialId) =>
+        string MaterialOmission(int associationId, int materialId) =>
             omittedLayerSets.TryGetValue(materialId, out int layerSetId)
                 ? $"material association #{associationId} with unsupported or incomplete layer set or usage (set #{layerSetId})"
                 : omittedProfileSets.TryGetValue(materialId, out int profileSetId)
                     ? $"material association #{associationId} with unsupported or incomplete profile set or usage (set #{profileSetId})"
-                    : null;
+                    : $"material association #{associationId} with unsupported {step.Find(materialId)?.Type ?? "material definition"} #{materialId}";
 
         // 12. Parse Material Associations (IFCRELASSOCIATESMATERIAL)
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
@@ -4135,7 +4135,7 @@ public sealed partial class IfcModel
                         materialType.Material = typeMaterial;
                     else
                         (materialType.OmittedDefinitionData ??= []).Add(
-                            "type " + (MaterialOmission(relMat.Id, matRelId.Value) ?? $"material association #{relMat.Id}"));
+                            "type " + MaterialOmission(relMat.Id, matRelId.Value));
                 }
                 else if (allElementsMap.TryGetValue(eId, out var elem))
                 {
@@ -4163,9 +4163,9 @@ public sealed partial class IfcModel
                     {
                         elem.Material = directMat;
                     }
-                    else if (MaterialOmission(relMat.Id, matRelId.Value) is { } omission)
+                    else
                     {
-                        (elem.OmittedMaterialWarnings ??= []).Add($"Element '{elem.Name}': omitted {omission}.");
+                        (elem.OmittedMaterialWarnings ??= []).Add($"Element '{elem.Name}': omitted {MaterialOmission(relMat.Id, matRelId.Value)}.");
                     }
                 }
             }

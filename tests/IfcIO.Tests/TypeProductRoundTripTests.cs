@@ -160,6 +160,23 @@ public class TypeProductRoundTripTests
         Assert.Empty(model.TypeProductWriteWarnings);
     }
 
+    [Theory]
+    [InlineData("'FireRating',", "'FireRating' \\N\\ ,")]
+    [InlineData("'Pset_WallCommon',", "'Pset_WallCommon' \\N\\ ,")]
+    [InlineData("(#21)", "(#21 \\N\\ )")]
+    [InlineData("(#21)", "(#21) \\N\\ ")]
+    public void Save_KeepsTypePropertySetMembersAndNamesWithPrintSeparators(string plain, string decorated)
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Wall type',$,$,(#22),$,$,$,.STANDARD.);")
+            .Replace(plain, decorated, StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var set = Assert.Single(Assert.Single(reopened.AllElements).TypeProduct!.PropertySets);
+        Assert.Equal("Pset_WallCommon", set.Name);
+        Assert.Equal("EI60", set.GetValue("FireRating"));
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
     [Fact]
     public void Open_KeepsAnUnassignedIfc2x3WallTypeBesideAnAssignedOne()
     {

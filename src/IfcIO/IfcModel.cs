@@ -2295,16 +2295,16 @@ public sealed partial class IfcModel
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
-            string psetName = psetEnt.GetString(2) ?? "PropertySet";
+            string psetName = psetEnt.GetTokenString(2) ?? "PropertySet";
             var pset = new IfcPropertySet(psetName) { Description = psetEnt.GetTokenString(3) };
-            var propIds = psetEnt.GetRefList(4);
+            var propIds = psetEnt.GetTokenRefList(4);
 
             foreach (int pId in propIds)
             {
                 var pValEnt = step.Find(pId);
                 if (pValEnt is not null && pValEnt.Type.Equals("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase))
                 {
-                    string propName = pValEnt.GetString(0) ?? "Property";
+                    string propName = pValEnt.GetTokenString(0) ?? "Property";
                     // StepReader has already replaced comments with separators; print control directives around the
                     // value and its literal separate tokens too
                     string? rawVal = pValEnt.GetRaw(2) is { } raw ? StepWriter.TrimSeparators(raw).ToString() : null;
@@ -2341,7 +2341,7 @@ public sealed partial class IfcModel
                 else
                 {
                     (pset.OmittedProperties ??= []).Add(pValEnt is null
-                        ? $"missing property #{pId}" : $"{pValEnt.Type} '{pValEnt.GetString(0)}' (#{pId})");
+                        ? $"missing property #{pId}" : $"{pValEnt.Type} '{pValEnt.GetTokenString(0)}' (#{pId})");
                 }
             }
             psetMap[psetEnt.Id] = pset;

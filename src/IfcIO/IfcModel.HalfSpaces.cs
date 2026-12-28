@@ -14,73 +14,75 @@ public sealed partial class IfcModel
     {
         var step = ctx.Step;
         if (ParseHalfSpaceSolid(step, entity.Id) is not { } halfSpace
-            || step.Find(entity.GetRef(2)) is not { } position
+            || step.Find(entity.GetTokenRef(2)) is not { } position
             || !position.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)
-            || ReadBoundary2D(ctx, step.Find(entity.GetRef(3)), out bool closed2D) is not { Count: >= 3 } boundary)
+            || ReadBoundary2D(ctx, step.Find(entity.GetTokenRef(3)), out bool closed2D) is not { Count: >= 3 } boundary)
             return null;
 
         return new IfcPolygonalBoundedHalfSpace(halfSpace, ParseAxis2Placement(step, position.Id), boundary)
         {
             HasClosed2DSource = closed2D,
             HasValidPlacements = IsValidAxis2Placement3D(step, position.Id)
-                && HasValidBaseSurfacePlacement(step, entity.GetRef(0)),
+                && HasValidBaseSurfacePlacement(step, entity.GetTokenRef(0)),
         };
     }
 
     /// <summary>
-    /// Checks a stored IfcAxis2Placement3D strictly: the location and any present directions must resolve to finite
-    /// values, and a present RefDirection must not be parallel to Axis. Omitted optional directions use IFC defaults.
+    /// Checks a stored IfcAxis2Placement3D strictly: the location and directions need three finite components, and
+    /// the optional directions must be either two valid, non-parallel direction references or two explicit '$' tokens.
     /// </summary>
     private static bool IsValidAxis2Placement3D(StepFile step, int? placementId)
     {
         var ent = step.Find(placementId);
         if (ent is null || !ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return false;
-        if (step.Find(ent.GetRef(0)) is not { } point
+        if (step.Find(ent.GetTokenRef(0)) is not { } point
             || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase)
-            || !TryReadVector(point.GetRaw(0), out _)) return false;
+            || !TryReadVector(point, out _)) return false;
+
+        bool axisOmitted = IsNullToken(ent.GetToken(1));
+        bool referenceOmitted = IsNullToken(ent.GetToken(2));
+        if (axisOmitted || referenceOmitted) return axisOmitted && referenceOmitted;
 
         if (!TryReadPlacementDirection(step, ent, 1, out var axis)) return false;
         if (!TryReadPlacementDirection(step, ent, 2, out var reference)) return false;
-        if (reference.HasValue)
-        {
-            var z = axis ?? IfcVector3.UnitZ;
-            if (!(IfcVector3.Cross(z, reference.Value).Length > 1e-9)) return false;
-        }
-        return true;
+        return axis.HasValue && reference.HasValue
+            && IfcVector3.Cross(axis.Value, reference.Value).Length > 0;
     }
 
     private static bool HasValidBaseSurfacePlacement(StepFile step, int? baseSurfaceId)
     {
         if (step.Find(baseSurfaceId) is not { } surface
             || !surface.Type.Equals("IFCPLANE", StringComparison.OrdinalIgnoreCase)) return false;
-        return IsValidAxis2Placement3D(step, surface.GetRef(0));
+        return IsValidAxis2Placement3D(step, surface.GetTokenRef(0));
     }
 
     private static bool TryReadPlacementDirection(StepFile step, StepEntity placement, int index, out IfcVector3? direction)
     {
         direction = null;
-        if (placement.GetRaw(index) is null) return true;
-        if (step.Find(placement.GetRef(index)) is not { } ent
+        if (step.Find(placement.GetTokenRef(index)) is not { } ent
             || !ent.Type.Equals("IFCDIRECTION", StringComparison.OrdinalIgnoreCase)
-            || !TryReadVector(ent.GetRaw(0), out var values)) return false;
+            || !TryReadVector(ent, out var values)) return false;
         direction = NormalizeDirection(values);
         return direction.HasValue;
     }
 
-    private static bool TryReadVector(string? raw, out IfcVector3 vector)
+    private static bool TryReadVector(StepEntity entity, out IfcVector3 vector)
     {
         vector = default;
-        var values = ParseStepList(raw);
-        if (values.Count is < 2 or > 3) return false;
-        if (!double.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x)
-            || !double.TryParse(values[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y)
-            || !double.IsFinite(x) || !double.IsFinite(y)) return false;
-        double z = 0;
-        if (values.Count == 3 && (!double.TryParse(values[2], NumberStyles.Float, CultureInfo.InvariantCulture, out z)
-            || !double.IsFinite(z))) return false;
+        var values = ParseStepList(entity.GetToken(0).ToString());
+        if (values.Count != 3) return false;
+        if (!TryReadComponent(values[0], out double x)
+            || !TryReadComponent(values[1], out double y)
+            || !TryReadComponent(values[2], out double z)) return false;
         vector = new IfcVector3(x, y, z);
         return true;
     }
+
+    private static bool TryReadComponent(string raw, out double value) =>
+        double.TryParse(StepWriter.TrimSeparators(raw), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+        && double.IsFinite(value);
+
+    private static bool IsNullToken(ReadOnlySpan<char> token) => token.Length == 1 && token[0] == '$';
 
     /// <param name="closed2D">True when the curve is continuous, ends where it starts and has only 2D points.</param>
     private static List<IfcVector3>? ReadBoundary2D(GeometryReadContext ctx, StepEntity? curve, out bool closed2D)

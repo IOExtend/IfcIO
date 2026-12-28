@@ -126,6 +126,18 @@ public sealed partial class IfcBooleanResult
     }
 
     /// <summary>
+    /// True when this operation and every nested operation have well-formed source operands, so an evaluated empty
+    /// result can be relied on rather than being a remnant of a malformed cutter or a missing operand.
+    /// </summary>
+    internal bool HasValidSourceOperands()
+    {
+        if (LostOperandsOnImport || !HasRequiredOperands()) return false;
+        if (SecondBoundedHalfSpace is { } bounded && !IfcHalfSpaceBody.IsValidBoundedCutter(bounded)) return false;
+        return (FirstBoolean is null || FirstBoolean.HasValidSourceOperands())
+            && (SecondBoolean is null || SecondBoolean.HasValidSourceOperands());
+    }
+
+    /// <summary>
     /// True if this represents an IFCBOOLEANCLIPPINGRESULT (difference with a half-space solid).
     /// </summary>
     public bool IsClippingResult => Operator == IfcBooleanOperator.Difference
@@ -303,7 +315,7 @@ public sealed partial class IfcBooleanResult
             // Only the evaluated-mesh export path can preserve a result with a bounded cutter.
             // Validate the cutter itself even when there is no volume left to cut.
             if (allowEmptyBoundedClip && baseMesh.TriangleCount == 0 &&
-                FirstBoolean?.HasRequiredOperands() == true &&
+                FirstBoolean?.HasValidSourceOperands() == true &&
                 SecondBoundedHalfSpace is { } bounded && IfcHalfSpaceBody.IsValidBoundedCutter(bounded))
                 return baseMesh;
 

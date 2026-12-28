@@ -130,8 +130,21 @@ internal static class IfcHalfSpaceBody
         var plane = bounds.HalfSpace.BaseSurface;
         var normal = plane.Normal.Normalized();
         if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;
-        return TryPrepareRing(plane.Location, normal, bounds.Position, Simplify(bounds.Boundary),
-            out _, out _, out _);
+
+        // Source validation only rejects an exactly perpendicular extrusion axis; building a prism for a
+        // nonempty result has its own numerical limit in TryPrepareRing.
+        double axisLength = bounds.Position.Z.Length;
+        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return false;
+        var axis = bounds.Position.Z * (1 / axisLength);
+        double slope = IfcVector3.Dot(normal, axis);
+        if (!double.IsFinite(slope) || slope == 0) return false;
+
+        var ring = Simplify(bounds.Boundary);
+        if (ring.Count < 3) return false;
+        double area = SignedArea(ring);
+        if (!double.IsFinite(area) || area == 0) return false;
+        if (area < 0) ring.Reverse();
+        return TriangulateRing(ring) is { Count: >= 3 };
     }
 
     private static bool TryPrepareRing(IfcVector3 planePoint, IfcVector3 normal, IfcTransform frame,

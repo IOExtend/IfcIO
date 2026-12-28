@@ -813,6 +813,12 @@ public class MaterialConstituentTests
         var edited = opened.AllElements.Single(e => e.Name == "Ventilated gap");
         Assert.Single(edited.MaterialLayerSet!.ForLayerSet.Layers).Material = new IfcMaterial { Name = "DefaultMaterial" };
         Assert.Equal(2, opened.ValidateIds(MaterialIds($"<material>{value}</material>", "")).TotalApplicableElements);
+
+        // The generated material becomes a real one when it is edited in place.
+        var renamed = IfcModel.Open(new StringReader(source));
+        renamed.AllElements.Single(e => e.Name == "Ventilated gap").MaterialLayerSet!.ForLayerSet.Layers[0].Material.Name = "Insulation";
+        foreach (var candidate in new[] { renamed, IfcModel.Open(new StringReader(renamed.ToStepString())) })
+            Assert.Equal(1, candidate.ValidateIds(MaterialIds("<material><value><simpleValue>Insulation</simpleValue></value></material>", "")).TotalApplicableElements);
     }
 
     [Theory]

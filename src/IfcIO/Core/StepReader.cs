@@ -64,7 +64,8 @@ public sealed class StepEntity
         return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg, requireValidEscapes: false, revision);
     }
 
-    public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
+    // A print separator next to a reference must not read as an omitted one, which callers replace with a default.
+    public int? GetRef(int index) => TryGetArgument(index, out var arg) ? ParseRef(arg) ?? ParseRef(StepWriter.TrimSeparators(arg)) : null;
 
     internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;

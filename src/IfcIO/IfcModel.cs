@@ -2004,9 +2004,14 @@ public sealed partial class IfcModel
             {
                 var usage = elem.MaterialLayerSet;
                 int lsId = WriteLayerSet(usage.ForLayerSet);
-                if (Schema == IfcSchema.Ifc2x3 && usage.ReferenceExtent.HasValue && !usage.IsBareSet && omittedExtents.Add(usage.ForLayerSet))
-                    saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because IFC2X3 has none.");
-                string extent = usage.ReferenceExtent is double value ? StepWriter.RealRoundTrip(value) : "$";
+                string extent = "$";
+                if (!usage.IsBareSet && usage.ReferenceExtent is double value)
+                {
+                    if (Schema == IfcSchema.Ifc4 && double.IsFinite(value) && value > 0) extent = StepWriter.RealRoundTrip(value);
+                    else if (omittedExtents.Add(usage.ForLayerSet))
+                        saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because " +
+                            (Schema == IfcSchema.Ifc2x3 ? "IFC2X3 has none." : "it is not a positive number."));
+                }
                 int assignmentId = usage.IsBareSet ? lsId : w.Add("IFCMATERIALLAYERSETUSAGE",
                     $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
@@ -3814,7 +3819,7 @@ public sealed partial class IfcModel
             bool isVent = ventilation.Equals(".T.", StringComparison.OrdinalIgnoreCase);
             string? lName = layEnt.GetTokenString(3);
             string? lDesc = layEnt.GetTokenString(4);
-            layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, isVent, lName)
+            layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = IfcMaterialLayer.PlaceholderName }, thick, isVent, lName)
             {
                 Description = lDesc,
                 Category = layEnt.GetTokenString(5),

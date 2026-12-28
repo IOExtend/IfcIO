@@ -348,7 +348,8 @@ set becomes an `IfcMaterialList`. Members without a material are left out, and a
 leaves no association. IDS checks the imported material, member name and category before and after an IFC4 save.
 An authored profile set without profiles is still refused in IFC4.
 
-IFC4 saves retain imported layer edge offsets and usage reference extents. IFC2x3 cannot represent
+IFC4 saves retain imported layer edge offsets and usage reference extents, except an extent that is not
+positive, which is omitted with a warning in `SaveWarnings`. IFC2x3 cannot represent
 these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
 Saving refuses a material layer set with missing or unsupported members.
 `IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets

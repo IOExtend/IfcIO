@@ -19,8 +19,14 @@ public sealed class IfcMaterialLayer
             HasMaterialPlaceholder = false;
         }
     }
-    // The public layer API expects a material even for a gap imported without one.
-    internal bool HasMaterialPlaceholder { get; set; }
+    // The public layer API expects a material even for a gap imported without one. An edited one is a real material.
+    private bool _hasMaterialPlaceholder;
+    internal bool HasMaterialPlaceholder
+    {
+        get => _hasMaterialPlaceholder && _material is { Name: PlaceholderName, Category: null, R: 0.8, G: 0.8, B: 0.8, Alpha: 1.0 };
+        set => _hasMaterialPlaceholder = value;
+    }
+    internal const string PlaceholderName = "DefaultMaterial";
     public double LayerThickness { get; set; }
     private bool _isVentilated;
     public bool IsVentilated

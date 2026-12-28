@@ -115,4 +115,22 @@ public sealed class MaterialProfileSchemaTests
         Assert.Contains(",8,$);", opened.ToStepString(), StringComparison.Ordinal);
         Assert.Contains("'Beam'", Assert.Single(opened.SaveWarnings), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("0.")]
+    [InlineData("-1.")]
+    public void Save_OmitsAnImportedLayerReferenceExtentThatIsNotPositive(string extent)
+    {
+        var model = IfcModel.Create("Layers", IfcSchema.Ifc4);
+        var layers = new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 100)]);
+        foreach (string name in new[] { "Wall A", "Wall B" })
+            model.AddExtrudedRectangle(name, 1000, 100, 1000, ifcType: "IFCWALL").MaterialLayerSet = new IfcMaterialLayerSetUsage(layers, -50);
+        string source = model.ToStepString();
+        string changed = source.Replace(",-50.,$);", $",-50.,{extent});", StringComparison.Ordinal);
+        Assert.NotEqual(source, changed);
+
+        var opened = IfcModel.Open(new StringReader(changed));
+        Assert.Contains(",-50.,$);", opened.ToStepString(), StringComparison.Ordinal);
+        Assert.Contains("'Wall layers'", Assert.Single(opened.SaveWarnings), StringComparison.Ordinal);
+    }
 }

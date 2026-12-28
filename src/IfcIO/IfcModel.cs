@@ -2121,14 +2121,20 @@ public sealed partial class IfcModel
         {
             var incident = new Dictionary<int, List<int>>();
             var written = new bool[flexibleLinks.Count];
+            var queued = new bool[flexibleLinks.Count];
+            var expanded = new HashSet<int>();
             var pending = new Queue<(int Index, bool Reverse)>();
             for (int i = 0; i < flexibleLinks.Count; i++)
             {
                 var (relating, related, _, _) = flexibleLinks[i];
                 AddIncident(relating, i);
                 AddIncident(related, i);
-                if (relatingPorts.Contains(relating) || relatedPorts.Contains(related)) pending.Enqueue((i, true));
-                else if (relatedPorts.Contains(relating) || relatingPorts.Contains(related)) pending.Enqueue((i, false));
+            }
+            for (int i = 0; i < flexibleLinks.Count; i++)
+            {
+                var (relating, related, _, _) = flexibleLinks[i];
+                if (relatingPorts.Contains(relating) || relatedPorts.Contains(related)) Enqueue(i, true);
+                else if (relatedPorts.Contains(relating) || relatingPorts.Contains(related)) Enqueue(i, false);
             }
 
             // First propagate roles forced by fixed links. A flexible path or cycle with no fixed
@@ -2137,12 +2143,19 @@ public sealed partial class IfcModel
             for (int i = 0; i < flexibleLinks.Count; i++)
             {
                 if (written[i]) continue;
-                pending.Enqueue((i, false));
+                Enqueue(i, false);
                 WritePending();
             }
 
             int TakenRoles(int relating, int related) =>
                 (relatingPorts.Contains(relating) ? 1 : 0) + (relatedPorts.Contains(related) ? 1 : 0);
+
+            void Enqueue(int index, bool reverse)
+            {
+                if (written[index] || queued[index]) return;
+                queued[index] = true;
+                pending.Enqueue((index, reverse));
+            }
 
             void AddIncident(int port, int index)
             {
@@ -2150,10 +2163,18 @@ public sealed partial class IfcModel
                 indexes.Add(index);
             }
 
+            void Expand(int port)
+            {
+                if (!expanded.Add(port) || !incident.TryGetValue(port, out var indexes)) return;
+                foreach (int index in indexes)
+                    Enqueue(index, flexibleLinks[index].Relating == port);
+            }
+
             void WritePending()
             {
                 while (pending.TryDequeue(out var next))
                 {
+                    queued[next.Index] = false;
                     if (written[next.Index]) continue;
                     var (relating, related, relatingName, relatedName) = flexibleLinks[next.Index];
                     // A port with too many links takes a role twice whichever way they go; its peers should not.
@@ -2161,12 +2182,13 @@ public sealed partial class IfcModel
                     int reverseTaken = TakenRoles(related, relating);
                     if (reverseTaken < taken || next.Reverse && reverseTaken == taken)
                         (relating, related, relatingName, relatedName) = (related, relating, relatedName, relatingName);
+                    bool relatingHadRole = relatingPorts.Contains(relating) || relatedPorts.Contains(relating);
+                    bool relatedHadRole = relatingPorts.Contains(related) || relatedPorts.Contains(related);
                     WritePortLink(relating, related, relatingName, relatedName);
                     written[next.Index] = true;
-                    foreach (int index in incident[relating])
-                        if (!written[index]) pending.Enqueue((index, flexibleLinks[index].Relating == relating));
-                    foreach (int index in incident[related])
-                        if (!written[index]) pending.Enqueue((index, flexibleLinks[index].Related == related));
+                    // Only a port that first acquires a role can force the direction of its incident links.
+                    if (!relatingHadRole) Expand(relating);
+                    if (!relatedHadRole) Expand(related);
                 }
             }
         }

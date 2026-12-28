@@ -817,11 +817,27 @@ public sealed partial class IfcModel
         // 5. Type products: write catalogue entries even when no occurrence uses them.
         var typeWriteWarnings = new List<string>();
         var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity)>();
+        var typesByGuid = new Dictionary<string, (IfcTypeProduct Type, int Id, string Entity, string Tail, bool Incomplete)>(StringComparer.Ordinal);
         (int Id, string Entity) GetOrWriteType(IfcTypeProduct type)
         {
             if (typeIdMap.TryGetValue(type, out var written)) return written;
-            int id = WriteTypeProduct(w, type, ownerHistoryId, typeWriteWarnings);
-            return typeIdMap[type] = (id, w.EntityAt(w.EntityCount - 1).Type);
+            int previousWarnings = typeWriteWarnings.Count;
+            var (entity, tail) = GetTypeProductAttributes(type, typeWriteWarnings);
+            bool incomplete = typeWriteWarnings.Count != previousWarnings ||
+                type.OmittedDefinitionData is { Count: > 0 } ||
+                (type.ImportedSchema is { } sourceSchema && sourceSchema != Schema &&
+                    type.ImportedTail is { Length: > 0 } sourceTail && tail != "," + string.Join(",", sourceTail)) ||
+                type.PropertySets.Any(pset => pset.OmittedProperties is { Count: > 0 });
+            if (type.GlobalId is { } guid && typesByGuid.TryGetValue(guid, out var previous))
+            {
+                if (incomplete || previous.Incomplete || entity != previous.Entity || tail != previous.Tail ||
+                    !TypeDefinitionsAgree(previous.Type, type))
+                    throw new InvalidOperationException($"Product types with GlobalId '{guid}' have conflicting or incomplete definitions; cannot serialize them as one type.");
+                return typeIdMap[type] = (previous.Id, entity);
+            }
+            int id = WriteTypeProduct(w, type, entity, tail, ownerHistoryId, typeWriteWarnings);
+            if (type.GlobalId is { } globalId) typesByGuid.Add(globalId, (type, id, entity, tail, incomplete));
+            return typeIdMap[type] = (id, entity);
         }
         foreach (var type in TypeProducts) GetOrWriteType(type);
 
@@ -1620,9 +1636,8 @@ public sealed partial class IfcModel
         _ => type == occurrence + "TYPE" || (schema == IfcSchema.Ifc2x3 && type == "IFCTYPEPRODUCT"),
     };
 
-    // A type with its property sets, as the schema's entity: an entity the schema lacks is written as its IFC2X3 style
-    // or as a building element proxy type
-    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, int ownerHistoryId, List<string> warnings)
+    // A type the target schema lacks is written as its IFC2X3 style or as a building element proxy type.
+    private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, List<string> warnings)
     {
         string entity = type.IfcType.ToUpperInvariant();
         if (!IfcTypeAttributes.TryGetTail(Schema, entity, out string tail))
@@ -1642,7 +1657,29 @@ public sealed partial class IfcModel
             foreach (var (index, name, _) in TypeProductMeasures(source))
                 if (oldTail[index] != StepWriter.Null)
                     warnings.Add($"Type '{type.Name}' ({source}): omitted {name} when writing {entity} in {Schema}.");
+        return (entity, tail);
+    }
 
+    private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
+
+    private bool TypeDefinitionsAgree(IfcTypeProduct first, IfcTypeProduct second)
+    {
+        if (!first.IfcType.Equals(second.IfcType, StringComparison.OrdinalIgnoreCase) || first.Name != second.Name ||
+            first.Description != second.Description || first.ApplicableOccurrence != second.ApplicableOccurrence ||
+            WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
+
+        // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
+        IEnumerable<string> PropertySets(IfcTypeProduct type) => type.PropertySets.Where(pset => pset.Properties.Count > 0)
+            .Select(pset => StepWriter.Str(pset.Name) + "," + StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal)))
+            .Order(StringComparer.Ordinal);
+        return PropertySets(first).SequenceEqual(PropertySets(second), StringComparer.Ordinal);
+    }
+
+    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string entity, string tail, int ownerHistoryId, List<string> warnings)
+    {
+        if (type.OmittedDefinitionData is { } omittedDefinitions)
+            foreach (string definition in omittedDefinitions)
+                warnings.Add($"Type '{type.Name}': omitted {definition}.");
         var psetIds = new List<int>();
         foreach (var pset in type.PropertySets)
         {
@@ -1653,30 +1690,29 @@ public sealed partial class IfcModel
                 psetIds.Add(psetId);
         }
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
-        string? tag = type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
         return w.Add(entity,
-            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(tag)}{tail}");
+            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(WrittenTypeTag(type))}{tail}");
+    }
+
+    private string WritePropertyArguments(IfcPropertySingleValue property)
+    {
+        string typeWrapper = WriteImportedPropertyValue(property) ?? property.Type switch
+        {
+            "IfcInteger" => $"IFCINTEGER({property.Value})",
+            "IfcReal" => $"IFCREAL({StepReal(property.Value)})",
+            "IfcBoolean" => $"IFCBOOLEAN({property.Value})",
+            _ => $"IFCTEXT({StepWriter.Str(property.Value)})",
+        };
+        return $"{StepWriter.Str(property.Name)},$,{typeWrapper},$";
     }
 
     private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
     {
         // IfcPropertySet.HasProperties is SET [1:?] in both writable schemas.
         if (pset.Properties.Count == 0) return null;
-        var propIds = new List<int>();
+        var propIds = new List<int>(pset.Properties.Count);
         foreach (var prop in pset.Properties)
-        {
-            string typeWrapper = WriteImportedPropertyValue(prop) ?? prop.Type switch
-            {
-                "IfcInteger" => $"IFCINTEGER({prop.Value})",
-                "IfcReal" => $"IFCREAL({StepReal(prop.Value)})",
-                "IfcBoolean" => $"IFCBOOLEAN({prop.Value})",
-                _ => $"IFCTEXT({StepWriter.Str(prop.Value)})",
-            };
-
-            int pValId = w.Add("IFCPROPERTYSINGLEVALUE",
-                $"{StepWriter.Str(prop.Name)},$,{typeWrapper},$");
-            propIds.Add(pValId);
-        }
+            propIds.Add(w.Add("IFCPROPERTYSINGLEVALUE", WritePropertyArguments(prop)));
 
         return w.Add("IFCPROPERTYSET",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
@@ -2210,7 +2246,12 @@ public sealed partial class IfcModel
                     ImportedUnitFactors = projectPropertyUnits,
                 };
                 foreach (int psetId in typeEnt.GetRefList(5))
+                {
                     if (psetMap.TryGetValue(psetId, out var pset)) type.PropertySets.Add(pset);
+                    else (type.OmittedDefinitionData ??= []).Add($"unsupported property set definition #{psetId}");
+                }
+                if (!typeEnt.IsNullParameter(6))
+                    (type.OmittedDefinitionData ??= []).Add("type representation maps");
                 if (elementPropertySets.TryGetValue(typeEnt.Id, out var related))
                     foreach (var pset in related)
                         if (!type.PropertySets.Contains(pset)) type.PropertySets.Add(pset);

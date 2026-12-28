@@ -356,6 +356,7 @@ public sealed class IfcTypeProduct
     internal string[]? ImportedTail { get; set; }
     internal IReadOnlyDictionary<string, PropertyDecimal?>? ImportedUnitFactors { get; set; }
     internal bool DeclaredInProject { get; set; }
+    internal List<string>? OmittedDefinitionData { get; set; }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {

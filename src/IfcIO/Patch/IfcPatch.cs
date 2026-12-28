@@ -271,6 +271,7 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            merged.TypeProducts.AddRange(model.TypeProducts);
             foreach (var storey in model.Storeys)
             {
                 // Find matching storey by name or elevation within 50mm tolerance

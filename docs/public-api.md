@@ -27,6 +27,17 @@ are not occurrences. Aggregated parts inherit their container's storey unless di
 The original element classes and hosts of imported openings can still be read without a body. Additional
 classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 
+In IFC2x3 and IFC4, `IfcModel.TypeProducts` includes concrete product types even when they have no
+occurrences. Project declarations for IFC4 types, `IfcTypeProduct.ApplicableOccurrence`, and omitted
+imported tags survive an IFC4 round trip. A compatible written occurrence, including an `IfcSpace`, keeps
+its type assignment. After serialization, `IfcModel.TypeProductWriteWarnings` lists incompatible links and
+unsupported type data left out of the file. Type property sets keep supported single values; no empty
+property set is written. IFC4 type dimensions use the written project units when conversion is supported.
+
+When merging models, types with the same explicit `GlobalId` are written once if their retained definitions
+agree. IFC serialization refuses conflicting definitions or ones it cannot compare reliably instead of silently
+choosing a definition or writing duplicate `GlobalId`s.
+
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.

@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Model;
+using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
 
@@ -258,11 +259,12 @@ public class TypeProductRoundTripTests
     public void Save_ConvertsSeparateAreaAndLengthUnitsOnAReinforcementType()
     {
         var model = IfcModel.Open(new StringReader(Fixture(
-            "#20=IFCREINFORCINGBARTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Bar type',$,$,$,$,$,$,.MAIN.,2.,5.,3.,.TEXTURED.,$,(IFCLENGTHMEASURE(4.),IFCPLANEANGLEMEASURE(1.)));",
+            "#20=IFCREINFORCINGBARTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Bar type',$,$,$,$,$,$,.MAIN.,2.,5.,3.,.TEXTURED.,'01',(IFCLENGTHMEASURE(4.),IFCPLANEANGLEMEASURE(1.)));",
             "#40=IFCSIUNIT(*,.AREAUNIT.,.CENTI.,.SQUARE_METRE.); #41=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);", relatedObjects: null)
             .Replace("((#3))", "((#3,#40,#41))").Replace(".MILLI.", ".CENTI.")));
         var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCREINFORCINGBARTYPE"));
         Assert.Equal((0.02, 0.0005, 0.03), (type.GetReal(10), type.GetReal(11), type.GetReal(12)));
+        Assert.Equal("01", type.GetString(14));
         Assert.Equal("(IFCLENGTHMEASURE(0.04),IFCPLANEANGLEMEASURE(1.))", type.GetRaw(15));
     }
 
@@ -276,6 +278,57 @@ public class TypeProductRoundTripTests
         Assert.True(type.IsNullParameter(10));
         Assert.Equal(".BOLT.", type.GetRaw(9));
         Assert.Contains("NominalDiameter", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_MergedOccurrencesShareTheSingleTypeWithTheirGlobalId()
+    {
+        var first = SharedWallTypeModel("Wall A", "EI60");
+        var second = SharedWallTypeModel("Wall B", "EI60");
+        Assert.NotSame(Assert.Single(first.TypeProducts), Assert.Single(second.TypeProducts));
+        Assert.Single(second.TypeProducts).PropertySets.Reverse();
+        second.GetOrCreateType("Unassigned catalogue type", "IFCSLABTYPE");
+        var merged = IfcPatch.Merge([first, second]);
+        string text = merged.ToStepString();
+        var step = StepReader.Read(new StringReader(text));
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", type.GetString(0));
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(type.Id, assignment.GetRef(5));
+        Assert.Equal(step.OfType("IFCWALL").Select(wall => wall.Id).Order(), assignment.GetRefList(4).Order());
+        var reopened = IfcModel.Open(new StringReader(text));
+        Assert.Equal(2, reopened.AllElements.Count());
+        Assert.Single(reopened.TypeProducts, t => t.Name == "Unassigned catalogue type");
+        var shared = Assert.Single(reopened.TypeProducts, t => t.GlobalId == type.GetString(0));
+        Assert.All(reopened.AllElements, wall => Assert.Same(shared, wall.TypeProduct));
+    }
+
+    [Fact]
+    public void Save_RefusesConflictingDefinitionsForTheSameTypeGlobalIdBeforeReplacingTheFile()
+    {
+        var merged = IfcPatch.Merge([SharedWallTypeModel("Wall A", "EI60"), SharedWallTypeModel("Wall B", "EI90")]);
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "existing file");
+            var error = Assert.Throws<InvalidOperationException>(() => merged.Save(path));
+            Assert.Contains("2O2Fr$t4X7Zf8NOew3FLOH", error.Message, StringComparison.Ordinal);
+            Assert.Equal("existing file", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static IfcModel SharedWallTypeModel(string wallName, string fireRating)
+    {
+        var model = IfcModel.Create("Shared type", IfcSchema.Ifc2x3);
+        var wall = model.AddExtrudedRectangle(wallName, 1000, 200, 3000, ifcType: "IFCWALL");
+        wall.GlobalId = IfcGuid.FromKey(wallName);
+        var type = model.GetOrCreateType("Shared wall type", "IFCWALLTYPE");
+        type.GlobalId = "2O2Fr$t4X7Zf8NOew3FLOH";
+        type.GetOrCreatePropertySet("Pset_WallCommon").Add("FireRating", fireRating);
+        type.GetOrCreatePropertySet("Pset_Example").Add("Description", "Shared");
+        wall.TypeProduct = type;
+        return IfcModel.Open(new StringReader(model.ToStepString()));
     }
 
     private static string Fixture(string type, string extra = "", string? relatedObjects = "#14") => $"""

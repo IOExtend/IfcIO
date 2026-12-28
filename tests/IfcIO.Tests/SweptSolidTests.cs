@@ -111,8 +111,8 @@ public class SweptSolidTests
         Assert.Equal("Oval", ellipse.ProfileName);
         Assert.Equal(8 * Math.PI, IfcQuantityCalculator.ComputeProfileArea(ellipse), 9);
         var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
-        Assert.Equal(32, mesh.Vertices.Count);
-        Assert.Equal(60, mesh.TriangleCount);
+        Assert.Equal(128, mesh.Vertices.Count);
+        Assert.Equal(252, mesh.TriangleCount);
         Assert.Equal(1, mesh.BoundingBox.Min.X, 8);
         Assert.Equal(5, mesh.BoundingBox.Max.X, 8);
         Assert.Equal(1, mesh.BoundingBox.Min.Y, 8);

@@ -14,11 +14,11 @@ public sealed partial class IfcModel
         if (tessellate)
             return ("Tessellation", [WriteMeshTriangulatedFaceSet(w, mesh.Vertices, parts.SelectMany(p => p.Indices).ToArray(), closed)]);
 
+        var owners = closed ? FindFacetedVoidOwners(mesh, parts) : null;
         var shells = parts.Select(p => WriteMeshShell(w, mesh.Vertices, p.Indices, p.Closed)).ToList();
-        if (!closed)
+        if (owners is null)
             return ("SurfaceModel", [w.Add("IFCSHELLBASEDSURFACEMODEL", StepWriter.List(shells.Select(StepWriter.Ref)))]);
 
-        var owners = FindFacetedVoidOwners(mesh, parts);
         var voids = Enumerable.Range(0, shells.Count).Where(i => owners[i] >= 0).ToLookup(i => owners[i], i => shells[i]);
         var solids = new List<int>();
         for (int i = 0; i < shells.Count; i++)
@@ -72,16 +72,16 @@ public sealed partial class IfcModel
         if (owners.Any(i => i >= 0))
         {
             // For disjoint connected boundaries, one interior sample proves containment of the
-            // whole shell. Reject contacting boundaries rather than writing an invalid void.
-            var separation = CheckBooleanFaceSeparation(mesh, mesh, IfcTransform.Identity, (a, b) =>
-                owners[a] == b || owners[b] == a || (owners[a] >= 0 && owners[a] == owners[b]));
+            // whole shell. A void in contact with its outer shell or another void would be invalid.
+            var separation = CheckBooleanFaceSeparation(mesh, mesh, IfcTransform.Identity, parts, owners);
             if (separation == BooleanSeparation.BudgetExceeded) throw VoidWorkLimit();
             if (separation == BooleanSeparation.Lost)
-                throw new InvalidDataException("Cannot write a faceted void that touches its outer shell or another void.");
+                throw new InvalidDataException($"Cannot write mesh '{mesh.Name}': a void touches its outer shell or another void.");
         }
         return owners;
 
-        static InvalidDataException VoidWorkLimit() => new("Faceted void classification exceeds the work limit.");
+        InvalidDataException VoidWorkLimit() =>
+            new($"Cannot write mesh '{mesh.Name}': faceted void classification exceeded the work limit.");
 
         static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
             outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&

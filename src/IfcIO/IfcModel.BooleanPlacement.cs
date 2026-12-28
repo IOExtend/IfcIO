@@ -427,38 +427,57 @@ public sealed partial class IfcModel
         BooleanFaceNode? Left = null, BooleanFaceNode? Right = null);
 
     private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement,
-        Func<int, int, bool>? requireDisjoint = null)
+        List<IfcMeshTopology.MeshPart>? shellParts = null, int[]? voidOwners = null)
     {
-        var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
+        var parts = shellParts ?? IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
         var bounds = parts.Select(p => Bounds(p.Indices, i => placed.Vertices[i])).ToArray();
         var idealBounds = new Dictionary<int, IfcBoundingBox>();
-        var order = Enumerable.Range(0, parts.Count).OrderBy(i => bounds[i].Min.X).ToArray();
         var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
         // Limit both the broad phase and the narrow phase. Disjoint boxes
         // never consume the expensive triangle-contact budget.
         int traversalBudget = 8_000_000;
         int contactBudget = 1_000_000;
         int exactBudget = 250_000;
-        for (int i = 0; i < order.Length; i++)
+        if (voidOwners is null)
+            return Sweep(Enumerable.Range(0, parts.Count));
+
+        // Only the outer shell and its own voids have to be disjoint for this BREP.
+        // Group first, so unrelated shells cannot spend the pair traversal budget.
+        foreach (var group in Enumerable.Range(0, parts.Count).Where(i => voidOwners[i] >= 0).GroupBy(i => voidOwners[i]))
         {
-            int a = order[i];
-            for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[a].Max.X; j++)
+            foreach (int cavity in group)
             {
-                if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
-                int b = order[j];
-                if (requireDisjoint is not null && !requireDisjoint(a, b)) continue;
-                if (Disjoint(bounds[a], bounds[b])) continue;
-                var first = Tree(a);
-                var second = Tree(b);
-                // Strictly disjoint ideal bounds establish separation even when
-                // the gap is smaller than the triangle SAT roundoff margin.
-                // Only use this proof for pairs whose placed bounds overlap.
-                bool originallyDisjoint = requireDisjoint is null && Disjoint(IdealBounds(a), IdealBounds(b));
-                var result = Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
-                if (result != BooleanSeparation.Preserved) return result;
+                var shellResult = CheckPair(group.Key, cavity);
+                if (shellResult != BooleanSeparation.Preserved) return shellResult;
             }
+            var result = Sweep(group);
+            if (result != BooleanSeparation.Preserved) return result;
         }
         return BooleanSeparation.Preserved;
+
+        BooleanSeparation Sweep(IEnumerable<int> shells)
+        {
+            var order = shells.OrderBy(i => bounds[i].Min.X).ToArray();
+            for (int i = 0; i < order.Length; i++)
+                for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[order[i]].Max.X; j++)
+                {
+                    var result = CheckPair(order[i], order[j]);
+                    if (result != BooleanSeparation.Preserved) return result;
+                }
+            return BooleanSeparation.Preserved;
+        }
+
+        BooleanSeparation CheckPair(int a, int b)
+        {
+            if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
+            if (Disjoint(bounds[a], bounds[b])) return BooleanSeparation.Preserved;
+            var first = Tree(a);
+            var second = Tree(b);
+            // Strictly disjoint ideal bounds establish separation even when
+            // the gap is smaller than the triangle SAT roundoff margin.
+            bool originallyDisjoint = voidOwners is null && Disjoint(IdealBounds(a), IdealBounds(b));
+            return Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
+        }
 
         BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g, bool originallyDisjoint)
         {
@@ -485,7 +504,7 @@ public sealed partial class IfcModel
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
                     if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
-                    if (requireDisjoint is null && !originallyDisjoint)
+                    if (voidOwners is null && !originallyDisjoint)
                     {
                         // Only new contact is a placement error. When checking a void's topology,
                         // the caller instead requires separation regardless of the original frame.

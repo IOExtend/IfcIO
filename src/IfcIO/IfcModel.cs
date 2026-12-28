@@ -658,7 +658,7 @@ public sealed partial class IfcModel
     /// <summary>Purges unreferenced, empty, and duplicate property sets, quantity sets, and empty building storeys.</summary>
     public Patch.IfcPurgeStats Purge() => Patch.IfcPatch.Purge(this);
 
-    /// <summary>Offsets all 3D mesh vertices in the model by a translation vector.</summary>
+    /// <summary>Offsets the bodies of all elements, spaces, openings and their fillings by a translation vector.</summary>
     public void OffsetCoordinates(Geometry.IfcVector3 offset) => Patch.IfcPatch.OffsetCoordinates(this, offset);
 
     /// <summary>
@@ -757,6 +757,9 @@ public sealed partial class IfcModel
         string viewDef = Schema == IfcSchema.Ifc4
             ? "ViewDefinition [DesignTransferView_V1.0]"
             : "ViewDefinition [CoordinationView_V2.0]";
+        // IFC2x3 supports these shells, but Coordination View 2.0 excludes the entity.
+        if (Schema == IfcSchema.Ifc2x3 && step.ContainsEntity("IFCFACETEDBREPWITHVOIDS"))
+            viewDef = "IFC2X3";
         step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
     }
 
@@ -2115,9 +2118,10 @@ public sealed partial class IfcModel
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
-                    out var boolResult, out bool unwritableBooleanBody, bodyOnly: occurrence.NeedsBody);
+                    out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody);
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
-                element.HasUnwritableBooleanBody = unwritableBooleanBody;
+                if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
+                element.BooleanMeshFallback = booleanMeshFallback;
                 if (mesh is not null)
                 {
                     element.Mesh = mesh;
@@ -2171,6 +2175,18 @@ public sealed partial class IfcModel
                 }
             }
         }
+
+        // Refine standalone sweeps only after all required geometry has been charged. Optional
+        // display detail must not exhaust the budget needed by a later product or Boolean.
+        foreach (var (element, sweep, placement) in geometry.SweepRefinements)
+        {
+            if (element.TakesPartInCut) continue;
+            var refined = ParseSweptSolid(geometry, sweep, element.Name, out _, out _, placement, refineSweep: true);
+            if (refined is not { TriangleCount: > 0 }) continue;
+            geometry.ChargeVertices(refined.Vertices.Count);
+            if (SweepSurvivesPlacement(refined, null)) element.Mesh = refined;
+        }
+        geometry.SweepRefinements.Clear();
 
         foreach (var relFills in step.IndexedOfType("IFCRELFILLSELEMENT"))
         {
@@ -2801,7 +2817,7 @@ public sealed partial class IfcModel
 
     private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
     {
-        if (element.HasUnwritableBooleanBody && element.BooleanResult is null)
+        if (element.BooleanMeshFallback != IfcBooleanMeshFallback.None && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
 
         int? styleId = null;
@@ -2986,7 +3002,7 @@ public sealed partial class IfcModel
         }
         if (profile is IfcTShapeProfileDef tee)
         {
-            if (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidFillet || ifc2x3 && !tee.HasValidCentre)
+            if (!CanWriteSweptProfile(tee, Schema))
                 throw new InvalidDataException("T-profile dimensions, placement and root fillet must be valid.");
 
             string centre = ifc2x3
@@ -3000,7 +3016,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
         {
-            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSupportedModifiers(ifc2x3))
+            if (!CanWriteSweptProfile(asymmetric, Schema))
                 throw new InvalidDataException("Asymmetric I-profile dimensions, placement and flange modifiers must be valid for the target schema.");
 
             string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
@@ -3072,8 +3088,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcCShapeProfileDef channel)
         {
-            if (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidFillet ||
-                ifc2x3 && (!channel.HasValidCentre || channel.InternalFilletRadius == 0))
+            if (!CanWriteSweptProfile(channel, Schema))
                 throw new InvalidDataException("C-channel dimensions, lips, fillet and placement must be valid for the selected schema.");
 
             string centre = ifc2x3
@@ -3194,6 +3209,21 @@ public sealed partial class IfcModel
 
     internal static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
+
+    // These profiles have schema-specific restrictions beyond matching the local mesh.
+    internal static bool CanWriteSweptProfile(IfcProfileDef profile, IfcSchema schema)
+    {
+        bool ifc2x3 = schema == IfcSchema.Ifc2x3;
+        return profile switch
+        {
+            IfcAsymmetricIShapeProfileDef section => section.IsValidFor(ifc2x3) && section.HasSupportedModifiers(ifc2x3),
+            IfcCShapeProfileDef channel => channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidFillet &&
+                (!ifc2x3 || channel.HasValidCentre && channel.InternalFilletRadius != 0),
+            IfcTShapeProfileDef tee => tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidFillet &&
+                (!ifc2x3 || tee.HasValidCentre),
+            _ => true,
+        };
+    }
 
     private static bool CanWriteClipping(IfcBooleanResult result) =>
         result.Operator == IfcBooleanOperator.Difference && result.SecondHalfSpace is not null
@@ -3328,6 +3358,7 @@ public sealed partial class IfcModel
         public HashSet<string> GeometryWarnings { get; } = [];
         public HashSet<IfcRepresentationImportWarning> RepresentationWarnings { get; } = [];
         public Dictionary<int, IfcVector3?[]> CartesianPointLists { get; } = [];
+        public List<(IfcElement Element, StepEntity Sweep, IfcTransform Placement)> SweepRefinements { get; } = [];
 
         /// <summary>Why an item was left out, by STEP ID, for the readers that know.</summary>
         public Dictionary<int, string> SkipReasons { get; } = [];
@@ -3364,12 +3395,14 @@ public sealed partial class IfcModel
 
         public void CheckVertexBudget(long count)
         {
-            if (count > int.MaxValue || _materialisedVertices + count > VertexBudget)
+            if (!CanMaterialiseVertices(count))
             {
                 throw new InvalidDataException(
                     $"IFC geometry expands to more than {VertexBudget} vertices (limit for {Step.EntityCount} entities); check for nested mapped items or Boolean results.");
             }
         }
+
+        public bool CanMaterialiseVertices(long count) => count <= int.MaxValue && _materialisedVertices + count <= VertexBudget;
     }
 
     private const int MaxMappingDepth = 64;
@@ -3378,7 +3411,8 @@ public sealed partial class IfcModel
 
     /// <summary>Parametric form of the first body item, with a residual placement for a rebased Boolean.</summary>
     private readonly record struct ParametricBody(IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolved,
-        IfcBooleanResult? Boolean, IfcTransform? BooleanPlacement = null, bool WriteBooleanAsMesh = false);
+        IfcBooleanResult? Boolean, IfcTransform? BooleanPlacement = null, bool WriteBooleanAsMesh = false,
+        StepEntity? RefinableSweep = null);
 
     /// <summary>
     /// Reads the product shape into one world-space mesh (all items of the body representation merged).
@@ -3393,14 +3427,16 @@ public sealed partial class IfcModel
         out IfcExtrudedAreaSolid? solid,
         out IfcRevolvedAreaSolid? revolvedSolid,
         out IfcBooleanResult? booleanResult,
-        out bool unwritableBooleanBody,
+        out IfcBooleanMeshFallback booleanMeshFallback,
+        out StepEntity? refinableSweep,
         bool bodyOnly)
     {
         material = null;
         solid = null;
         revolvedSolid = null;
         booleanResult = null;
-        unwritableBooleanBody = false;
+        booleanMeshFallback = IfcBooleanMeshFallback.None;
+        refinableSweep = null;
         var shapeDef = ctx.Step.Find(shapeDefId);
         if (shapeDef is null) return null;
 
@@ -3427,7 +3463,7 @@ public sealed partial class IfcModel
         bool hasFallback = reps.Any(IsFallback);
         var candidates = reps.Where(IsBody).Concat(fallbacks);
         if (!bodyOnly) candidates = candidates.Concat(reps.Where(rep => !IsBody(rep) && !IsFallback(rep)));
-        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean)? selected = null, incompleteBody = null;
+        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean, bool Incomplete)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
@@ -3446,20 +3482,22 @@ public sealed partial class IfcModel
             if (incomplete && hasFallback && (IsBody(rep) || IsFallback(rep)))
             {
                 if (incompleteBody is null) incompleteBodyLog = repLog;
-                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean);
+                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean, incomplete);
                 continue;
             }
-            selected = (mesh, repMaterial, parametric, hasBoolean);
+            selected = (mesh, repMaterial, parametric, hasBoolean, incomplete);
             selectedLog = repLog;
             break;
         }
 
         if ((selected ?? incompleteBody) is not { } chosen) return null;
+        refinableSweep = chosen.Parametric?.RefinableSweep;
         if (elementLog is not null) elementLog.ImportedItems += (selectedLog ?? incompleteBodyLog)?.ImportedItems ?? 0;
         material = chosen.Material;
         booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
             ? completeBoolean : null;
-        unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
+        if (chosen.HasBoolean && booleanResult is null)
+            booleanMeshFallback = chosen.Incomplete ? IfcBooleanMeshFallback.Incomplete : IfcBooleanMeshFallback.Complete;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
@@ -3570,6 +3608,8 @@ public sealed partial class IfcModel
                 ctx.ChargeVertices(mesh.Vertices.Count);
             hasBoolean |= itemParametric is { Boolean: not null, WriteBooleanAsMesh: false };
             parametric = parts.Count == 0 ? itemParametric : null;
+            if (itemIds.Count != 1 && parametric is { RefinableSweep: not null } multiItemBody)
+                parametric = multiItemBody with { RefinableSweep = null };
             parts.Add((mesh, placed));
             inWorldFrame |= placed;
         }
@@ -3662,12 +3702,13 @@ public sealed partial class IfcModel
         if (composed) placementPath.MarkInstanceDependent();
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
             placementPath.ProductPlacement, !composed && placementPath.Enclosing is not null ? placementPath : null,
-            composed ? placementPath.ComposedFrame : null, refineCircularExtrusions: true);
+            composed ? placementPath.ComposedFrame : null);
         if (swept is not null)
         {
             inWorldFrame = composed || placementPath.ProductPlacement is not null;
             if (extruded is not null || revolved is not null)
-                parametric = new ParametricBody(extruded, revolved, null);
+                parametric = new ParametricBody(extruded, revolved, null, RefinableSweep:
+                    revolved is not null || extruded is not null && UsesExtrusionSegments(extruded.Profile) ? itemEnt : null);
             return swept;
         }
 
@@ -3707,7 +3748,7 @@ public sealed partial class IfcModel
                 unevaluated = true;
                 ctx.BooleanWarnings.Add(warning);
             });
-            boolRes.EvaluatedOnImport = !unevaluated && !incomplete && boolRes.HasRequiredOperands();
+            boolRes.LostOperandsOnImport = incomplete;
             // Only the evaluated local mesh can prove an end seam was removed.
             // A bounding-box separation is conservative, including the side faces
             // incident on the two original caps. Do not serialize an unsafe operand.
@@ -3785,6 +3826,9 @@ public sealed partial class IfcModel
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+            // A retained tree can still be written or edited, but the fallback
+            // mesh is not the result of the operation when evaluation failed.
+            incomplete |= unevaluated;
             return placedBoolean;
         }
 
@@ -3848,7 +3892,7 @@ public sealed partial class IfcModel
         out IfcRevolvedAreaSolid? revolved,
         IfcTransform? product = null,
         GeometryPlacementPath? uncomposedPlacement = null,
-        GeometryFrame? composedFrame = null, Action? reportPrecisionLoss = null, bool refineCircularExtrusions = false)
+        GeometryFrame? composedFrame = null, Action? reportPrecisionLoss = null, bool refineSweep = false)
     {
         extruded = null;
         revolved = null;
@@ -3893,12 +3937,18 @@ public sealed partial class IfcModel
             : ParseAxis2Placement(step, ent.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;
+        int segments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : 16;
+        int radialSegments = refineSweep ? IfcGeometryScaling.ConvertedSweepSegments : 24;
+        if (refineSweep)
+        {
+            // The eligible extrusions have two rings of the same boundary. A revolution has
+            // at most one vertex per point per ring, including the end ring of a partial turn.
+            if (isExtruded && !UsesExtrusionSegments(profile)) return null;
+            long upperBound = (isExtruded ? 2L : radialSegments + 1L) * profile.GetLocalBoundaryPoints(segments).Count;
+            if (!ctx.CanMaterialiseVertices(upperBound)) return null;
+        }
         if (isExtruded)
         {
-            // Ordinary cylinders use the same resolution as converted mesh bodies. Boolean
-            // operands keep their existing resolution so this does not change the evaluated cut.
-            int segments = refineCircularExtrusions && profile is IfcCircleProfileDef
-                ? IfcGeometryScaling.ConvertedSweepSegments : 16;
             double depth = ent.GetReal(3) ?? 0.0;
             var direction = ParseOptionalDirection(step, ent.GetRef(2)) ?? IfcVector3.UnitZ;
             if (direction == IfcVector3.UnitZ && profileRotation.IsIdentity)
@@ -3933,12 +3983,12 @@ public sealed partial class IfcModel
         {
             axis.Location += position.Origin;
             revolved = new IfcRevolvedAreaSolid(profile, angle, position.Origin, axis);
-            return PlaceRevolution(revolved.ToMesh(16, 24, meshName));
+            return PlaceRevolution(revolved.ToMesh(segments, radialSegments, meshName));
         }
 
         if (!profileRotation.IsIdentity)
             profile = new IfcArbitraryClosedProfileDef(profile.GetBoundaryPoints().Select(profileRotation.Apply), profile.ProfileName);
-        return PlaceRevolution(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(16, 24, meshName)));
+        return PlaceRevolution(position.ApplyTo(new IfcRevolvedAreaSolid(profile, angle, IfcVector3.Zero, axis).ToMesh(segments, radialSegments, meshName)));
 
         IfcMesh PlaceRevolution(IfcMesh mesh)
         {
@@ -3967,6 +4017,12 @@ public sealed partial class IfcModel
             return RejectGeometryItem(ctx, ent, $"the {kind} collapsed before or after placement (degenerate triangles or no finite volume)");
         }
     }
+
+    private static bool UsesExtrusionSegments(IfcProfileDef profile) => profile is
+        IfcCircleProfileDef or IfcEllipseProfileDef or IfcRoundedRectangleProfileDef or
+        IfcAsymmetricIShapeProfileDef { HasFillets: true } or IfcIShapeProfileDef { FilletRadius: > 0 } or
+        IfcLShapeProfileDef { FilletRadius: > 0 } or IfcUShapeProfileDef { FilletRadius: > 0 } or
+        IfcTShapeProfileDef { FilletRadius: > 0 } or IfcZShapeProfileDef { FilletRadius: > 0 };
 
     /// <summary>Reads an IfcRepresentationMap once, in the coordinates of the mapping (MappingOrigin applied).</summary>
     /// <remarks>

@@ -73,7 +73,18 @@ public sealed class IfcMapConversion
     internal IfcTransform Frame { get; set; } = IfcTransform.Identity;
 
     /// <summary>Converts a point in model coordinates to the target map coordinates.</summary>
-    public IfcVector3 ToMapCoordinates(IfcVector3 point) => Offsets + ToMapVector(point - Frame.Origin);
+    public IfcVector3 ToMapCoordinates(IfcVector3 point)
+    {
+        var delta = point - Frame.Origin;
+        double scale = Scale ?? 1;
+        if (scale > 0 && scale < 1 && (!double.IsFinite(delta.X) || !double.IsFinite(delta.Y) || !double.IsFinite(delta.Z)))
+        {
+            // Leave headroom for the subtraction as well as the two rotations. Restore the
+            // power of two in the scale so the unscaled delta never needs to be represented.
+            return Offsets + ToMapVector(point * 0.25 - Frame.Origin * 0.25, scale * 4);
+        }
+        return Offsets + ToMapVector(delta);
+    }
 
     internal IfcVector3 Offsets
     {
@@ -97,11 +108,12 @@ public sealed class IfcMapConversion
     private IfcVector3 InSourceAxes(IfcVector3 vector) => new(IfcVector3.Dot(Frame.X, vector),
         IfcVector3.Dot(Frame.Y, vector), IfcVector3.Dot(Frame.Z, vector));
 
-    internal IfcVector3 ToMapVector(IfcVector3 vector)
+    internal IfcVector3 ToMapVector(IfcVector3 vector) => ToMapVector(vector, Scale ?? 1);
+
+    private IfcVector3 ToMapVector(IfcVector3 vector, double scale)
     {
         var (x, y) = MapAxis;
         var rotated = Rotate(vector);
-        double scale = Scale ?? 1;
         // Keep ordinary rounding (especially for tiny values), but shrink first if a rotation sum overflows.
         var scaled = rotated * scale;
         if (scale > 0 && scale < 1 && (!double.IsFinite(rotated.X) || !double.IsFinite(rotated.Y) || !double.IsFinite(rotated.Z)))

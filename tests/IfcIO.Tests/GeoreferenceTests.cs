@@ -137,6 +137,25 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void ToMapCoordinates_ScalesBeforeSubtractingAnOverflowingSourceOrigin()
+    {
+        var model = Georeferenced();
+        model.MapConversion!.XAxisAbscissa = model.MapConversion.XAxisOrdinate = null;
+        model.MapConversion.Scale = 0.5;
+        string step = WithWorldFrame(model.ToStepString(), "Tilted")
+            .Replace("(100.,30.,5.)", "(-1.5E308,0.,0.)", StringComparison.Ordinal);
+        var map = Open(step).MapConversion!;
+        Assert.Equal(new IfcVector3(-1.5e308, 0, 0), map.SourceFrame?.Origin);
+        foreach (double x in new[] { 1e307, 1.5e308 })
+        {
+            var point = map.ToMapCoordinates(new IfcVector3(x, 0, 0));
+            Assert.Equal(x * 0.5 + 7.5e307, point.X);
+            Assert.Equal(map.Northings, point.Y);
+            Assert.Equal(map.OrthogonalHeight, point.Z);
+        }
+    }
+
+    [Fact]
     public void Open_WarnsWhenTheBoundMapUnitHasNoConversionToMetres()
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);

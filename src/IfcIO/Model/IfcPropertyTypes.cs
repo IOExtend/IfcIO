@@ -221,6 +221,7 @@ public sealed class IfcComplexProperty : IfcProperty
     public string UsageName { get; set; } = string.Empty;
 
     public List<IfcProperty> Properties { get; } = [];
+    internal List<string>? OmittedChildren { get; set; }
 
     /// <summary>The nested properties as text: "name: text", separated by "; ".</summary>
     public override string ToString() => Format([]);
@@ -243,5 +244,6 @@ public sealed class IfcComplexProperty : IfcProperty
         Name = Name,
         Description = Description,
         UsageName = UsageName,
+        OmittedChildren = OmittedChildren is null ? null : [.. OmittedChildren],
     };
 }

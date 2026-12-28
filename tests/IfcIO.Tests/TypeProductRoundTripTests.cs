@@ -485,6 +485,41 @@ public class TypeProductRoundTripTests
         Assert.All(model.TypeProductWriteWarnings, warning => Assert.Contains("IFCPROPERTYREFERENCEVALUE 'Finish'", warning, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsAnUnsupportedChildOfASharedComplexTypeProperty(bool pruneCycle)
+    {
+        string cycle = pruneCycle ? ",#35" : "";
+        using var source = new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#31,#32),$,$,$,.SOLIDWALL.);",
+            $"""
+            #30=IFCPROPERTYREFERENCEVALUE('Finish',$,$,#38);
+            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Mixed',$,(#33,#34));
+            #32=IFCPROPERTYSET('1O2Fr$t4X7Zf8NOew3FLOH',$,'Reuse',$,(#35));
+            #33=IFCCOMPLEXPROPERTY('First',$,'Group',(#35));
+            #34=IFCCOMPLEXPROPERTY('Second',$,'Group',(#35));
+            #35=IFCCOMPLEXPROPERTY('Shared',$,'Group',(#21,#30{cycle}));
+            #38=IFCMATERIAL('Paint',$,$);
+            """));
+        var model = IfcModel.Open(source);
+        using var output = new StringReader(model.ToStepString());
+        var step = StepReader.Read(output);
+        var shared = Assert.Single(step.OfType("IFCCOMPLEXPROPERTY"), e => e.GetString(0) == "Shared");
+        Assert.Equal("FireRating", step.Find(Assert.Single(shared.GetRefList(3)))?.GetString(0));
+        Assert.Equal(2, step.OfType("IFCCOMPLEXPROPERTY").Count(e => e.GetRefList(3).Contains(shared.Id)));
+        var reuse = Assert.Single(step.OfType("IFCPROPERTYSET"), e => e.GetString(2) == "Reuse");
+        Assert.Equal(shared.Id, Assert.Single(reuse.GetRefList(4)));
+        Assert.Equal(2, model.TypeProductWriteWarnings.Count);
+        foreach (string set in new[] { "Mixed", "Reuse" })
+        {
+            var warning = Assert.Single(model.TypeProductWriteWarnings, w => w.Contains($"'{set}'", StringComparison.Ordinal));
+            Assert.Contains("'Solid 200'", warning, StringComparison.Ordinal);
+            Assert.Contains("'Shared'", warning, StringComparison.Ordinal);
+            Assert.Contains("IFCPROPERTYREFERENCEVALUE 'Finish' (#30)", warning, StringComparison.Ordinal);
+        }
+    }
+
     // A type's properties of every kind are written, as an element's are
     [Fact]
     public void Save_KeepsEnumeratedPropertiesOfTypes()

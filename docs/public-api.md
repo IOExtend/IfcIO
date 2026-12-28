@@ -332,7 +332,8 @@ the same name in one complex property, as required by IFC2X3 and IFC4. Type comp
 of list or table values.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
-`IfcPropertyReferenceValue` is not read.
+`IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are
+reported in `TypeProductWriteWarnings` on save.
 
 ## Import & Export
 

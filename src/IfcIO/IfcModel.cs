@@ -2253,6 +2253,16 @@ public sealed partial class IfcModel
         {
             foreach (string property in pset.OmittedProperties ?? [])
                 warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
+            var pending = new Stack<IfcComplexProperty>(pset.Properties.OfType<IfcComplexProperty>());
+            var visited = new HashSet<IfcComplexProperty>();
+            while (pending.TryPop(out var complex))
+            {
+                if (!visited.Add(complex)) continue;
+                foreach (string child in complex.OmittedChildren ?? [])
+                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}', complex property '{complex.Name}': omitted {child}.");
+                foreach (var nested in complex.Properties.OfType<IfcComplexProperty>()) pending.Push(nested);
+            }
+
             foreach (var property in pset.Properties.OfType<IfcPropertySingleValue>())
             {
                 string? original = property.ImportedNominalType;
@@ -3083,7 +3093,13 @@ public sealed partial class IfcModel
                     var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetTokenString(2) ?? string.Empty };
                     foreach (int nestedId in entity.GetTokenRefList(3))
                     {
-                        if (ReadProperty(step.Find(nestedId), depth + 1, out int nestedHeight) is not { } nested) continue;
+                        if (openComplexProperties.Contains(nestedId)) continue; // A pruned back edge is not an unsupported property.
+                        var child = step.Find(nestedId);
+                        if (ReadProperty(child, depth + 1, out int nestedHeight) is not { } nested)
+                        {
+                            (complex.OmittedChildren ??= []).Add(OmittedProperty(child, nestedId));
+                            continue;
+                        }
                         complex.Properties.Add(nested);
                         height = Math.Max(height, 1 + nestedHeight);
                     }
@@ -3098,6 +3114,9 @@ public sealed partial class IfcModel
                 && ParseCopiedUnitRef(entity.GetToken(index)) is int id ? CopyOtherUnit(id, null) : null;
         }
 
+        static string OmittedProperty(StepEntity? entity, int id) => entity is null
+            ? $"missing property #{id}" : $"{entity.Type} '{entity.GetTokenString(0)}' (#{id})";
+
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -3107,8 +3126,7 @@ public sealed partial class IfcModel
             {
                 var propertyEntity = step.Find(pId);
                 if (ReadProperty(propertyEntity, 0, out _) is { } property) pset.Properties.Add(property);
-                else (pset.OmittedProperties ??= []).Add(propertyEntity is null
-                    ? $"missing property #{pId}" : $"{propertyEntity.Type} '{propertyEntity.GetTokenString(0)}' (#{pId})");
+                else (pset.OmittedProperties ??= []).Add(OmittedProperty(propertyEntity, pId));
             }
             psetMap[psetEnt.Id] = pset;
         }

@@ -819,7 +819,7 @@ public sealed partial class IfcModel
         SaveWarnings = saveWarnings;
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
-            .Concat(PortHosts.Select(element => element.UnimportedPortWarning).OfType<string>())
+            .Concat(PortHosts.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))
             .Distinct(StringComparer.Ordinal));
 
         // One IFC2X3 cost item is shared by all its owning schedules; its rate can name only one currency.
@@ -4002,7 +4002,16 @@ public sealed partial class IfcModel
 
         // 13. Parse MEP Distribution Ports & Network Connectivity
         var portMap = new Dictionary<int, IfcDistributionPort>();
-        var portPlacementWarnings = new List<string>();
+        var portPlacementWarnings = new Dictionary<int, string>();
+        var scopedPortPlacementWarnings = new HashSet<int>();
+        HashSet<IfcElement>? portHosts = null;
+        void RecordPortPlacementWarning(int portId, IfcElement? host)
+        {
+            if (host is null || !portPlacementWarnings.TryGetValue(portId, out string? warning)) return;
+            if (!(portHosts ??= model.PortHosts.ToHashSet()).Contains(host)) return;
+            host.AddUnimportedPortWarning(warning);
+            scopedPortPlacementWarnings.Add(portId);
+        }
         foreach (var portEnt in step.IndexedOfType("IFCDISTRIBUTIONPORT"))
         {
             string? PortString(int index)
@@ -4029,7 +4038,7 @@ public sealed partial class IfcModel
             {
                 model.UnsupportedPlacementCount++;
                 string warning = $"IFC port '{portName}' (#{portEnt.Id}) and its connections are omitted because its placement chain is unsupported.";
-                portPlacementWarnings.Add(warning);
+                portPlacementWarnings.Add(portEnt.Id, warning);
                 geometry.GeometryWarnings.Add(warning);
                 continue;
             }
@@ -4064,9 +4073,10 @@ public sealed partial class IfcModel
             int? portId = StepEntity.ParseRef(relPortElem.GetToken(4));
             int? elemId = StepEntity.ParseRef(relPortElem.GetToken(5));
             if (portId.HasValue && elemId.HasValue &&
-                portMap.TryGetValue(portId.Value, out var port) &&
                 allElementsMap.TryGetValue(elemId.Value, out var hostElem))
             {
+                RecordPortPlacementWarning(portId.Value, hostElem);
+                if (!portMap.TryGetValue(portId.Value, out var port)) continue;
                 port.HostElement = hostElem;
                 // In IFC2x3 this relation is ordinary containment, not evidence of dynamic attachment.
                 if (model.Schema != IfcSchema.Ifc2x3) port.Attachment = IfcPortAttachment.Connected;
@@ -4085,6 +4095,7 @@ public sealed partial class IfcModel
             IfcDistributionPort.Nest? nest = null;
             foreach (int portId in nesting.GetTokenRefList(5))
             {
+                RecordPortPlacementWarning(portId, hostElem);
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
                 port.HostElement = hostElem;
                 port.Attachment = IfcPortAttachment.Nested;
@@ -4094,22 +4105,30 @@ public sealed partial class IfcModel
             }
         }
         if (model.Schema == IfcSchema.Ifc4) RecordUnimportedPortNests(step, model, allElementsMap, portMap);
-        if (portPlacementWarnings.Count > 0)
-            model.UnimportedPortWarnings = model.UnimportedPortWarnings.Concat(portPlacementWarnings).ToArray();
 
         foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {
             int? portId1 = StepEntity.ParseRef(relPorts.GetToken(4));
             int? portId2 = StepEntity.ParseRef(relPorts.GetToken(5));
-            if (portId1.HasValue && portId2.HasValue &&
-                portMap.TryGetValue(portId1.Value, out var portA) &&
-                portMap.TryGetValue(portId2.Value, out var portB))
+            if (!portId1.HasValue || !portId2.HasValue) continue;
+            var portA = portMap.GetValueOrDefault(portId1.Value);
+            var portB = portMap.GetValueOrDefault(portId2.Value);
+            if (portA is not null && portB is not null)
             {
                 int? realizingId = StepEntity.ParseRef(relPorts.GetToken(6));
                 var realizingElement = realizingId is int elementId ? allElementsMap.GetValueOrDefault(elementId) : null;
                 portA.AddConnection(portB, imported: true, realizingElement, realizingId);
             }
+            else
+            {
+                // The omitted connection also affects the other endpoint's host if it survives extraction.
+                RecordPortPlacementWarning(portId1.Value, portB?.HostElement);
+                RecordPortPlacementWarning(portId2.Value, portA?.HostElement);
+            }
         }
+        if (portPlacementWarnings.Count > scopedPortPlacementWarnings.Count)
+            model.UnimportedPortWarnings = model.UnimportedPortWarnings.Concat(portPlacementWarnings
+                .Where(entry => !scopedPortPlacementWarnings.Contains(entry.Key)).Select(entry => entry.Value)).ToArray();
 
         model._reservedElementIds.UnionWith(allElementsMap.Keys);
         model.BooleanImportWarnings = geometry.BooleanWarnings.Order(StringComparer.Ordinal).ToArray();

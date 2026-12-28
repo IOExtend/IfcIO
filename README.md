@@ -221,6 +221,7 @@ A port link keeps its realizing element when that occurrence is written; otherwi
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports
 links to omitted ports and ports on openings or opening-only fillings that the copy does not retain.
+Copies keep earlier port-omission warnings on the affected occurrences they retain.
 Merge rejects an input with retained port hosts in a different length unit from the first model rather than
 reinterpreting its host geometry and port placements in the output unit.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow

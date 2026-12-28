@@ -91,7 +91,7 @@ public sealed partial class IfcModel
             foreach (int id in above.GetValueOrDefault(ownerId) ?? [])
             {
                 if (!elementsById.TryGetValue(id, out var element) || !hosts.Contains(element)) continue;
-                element.UnimportedPortWarning ??= warning;
+                element.AddUnimportedPortWarning(warning);
                 held = true;
             }
             if (!held) warnings.Add(warning);

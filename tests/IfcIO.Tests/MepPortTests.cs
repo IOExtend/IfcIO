@@ -2196,11 +2196,15 @@ public sealed class MepPortTests
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
         if (!hasBody) duct.Solid = null;
-        IfcModel.AddDistributionPort(duct, "Grid end");
+        var sourcePort = IfcModel.AddDistributionPort(duct, "Grid end", IfcFlowDirection.Source);
+        var other = model.AddExtrudedRectangle("Other duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var sink = IfcModel.AddDistributionPort(other, "Local end", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(sourcePort, sink);
+        model.AddExtrudedRectangle("Unrelated", 250, 150, 2000, ifcType: "IFCBUILDINGELEMENTPROXY");
         string source = model.ToStepString();
         using var generated = new StringReader(source);
         var step = StepReader.Read(generated);
-        var host = Assert.Single(step.OfType("IFCDUCTSEGMENT"));
+        var host = Assert.Single(step.OfType("IFCDUCTSEGMENT"), entry => entry.GetString(2) == "Duct");
         var placement = step.Find(host.GetRef(5))!;
         int n = step.Entities.Keys.Max() + 1;
         string addition = grid
@@ -2223,16 +2227,55 @@ public sealed class MepPortTests
         if (grid)
         {
             Assert.Equal(1, imported.UnsupportedPlacementCount);
-            Assert.Empty(imported.AllPorts);
-            Assert.Empty(StepReader.Read(savedReader).OfType("IFCDISTRIBUTIONPORT"));
-            Assert.Contains(imported.SaveWarnings, warning => warning.Contains("Grid end") && warning.Contains("placement"));
+            Assert.Equal("Local end", Assert.Single(imported.AllPorts).Name);
+            Assert.Single(StepReader.Read(savedReader).OfType("IFCDISTRIBUTIONPORT"));
+            Assert.Empty(ReadPortLinks(saved));
+            string warning = Assert.Single(imported.SaveWarnings, w => w.Contains("Grid end") && w.Contains("placement"));
+            foreach (var copy in new[] { imported.Extract(_ => true), imported.Extract(e => e.Name == "Duct"),
+                imported.Extract(e => e.Name == "Other duct"), IfcModel.Merge([model.Extract(e => e.Name == "Unrelated"), imported]) })
+            {
+                Assert.Empty(ReadPortLinks(copy.ToStepString()));
+                Assert.Contains(warning, copy.SaveWarnings);
+            }
+            var unrelated = imported.Extract(e => e.Name == "Unrelated");
+            _ = unrelated.ToStepString();
+            Assert.Empty(unrelated.SaveWarnings);
         }
         else
         {
             Assert.Equal(0, imported.UnsupportedPlacementCount);
-            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(imported.AllPorts).Position);
-            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(IfcModel.Open(savedReader).AllPorts).Position);
+            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(imported.AllPorts, p => p.Name == "Grid end").Position);
+            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(IfcModel.Open(savedReader).AllPorts, p => p.Name == "Grid end").Position);
+            var copy = imported.Extract(_ => true);
+            Assert.Single(ReadPortLinks(copy.ToStepString()));
+            Assert.Empty(copy.SaveWarnings);
         }
+    }
+
+    [Fact]
+    public void Extract_KeepsAnEarlierLinkOmissionOnlyOnItsRetainedHost()
+    {
+        var model = IfcModel.Create("Port network", IfcSchema.Ifc4);
+        var source = IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle("Source duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"),
+            "Outlet", IfcFlowDirection.Source);
+        var sink = IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle("Sink duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"),
+            "Inlet", IfcFlowDirection.Sink);
+        model.AddExtrudedRectangle("Unrelated", 250, 150, 2000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        IfcModel.ConnectPorts(source, sink);
+        var extracted = model.Extract(e => e.Name != "Sink duct");
+        Assert.Empty(ReadPortLinks(extracted.ToStepString()));
+        var warning = Assert.Single(extracted.SaveWarnings);
+        Assert.Contains("endpoint was not copied", warning, StringComparison.Ordinal);
+
+        var extractedAgain = extracted.Extract(_ => true);
+        Assert.Empty(ReadPortLinks(extractedAgain.ToStepString()));
+        Assert.Equal(warning, Assert.Single(extractedAgain.SaveWarnings));
+
+        var unrelated = extracted.Extract(e => e.Name == "Unrelated");
+        _ = unrelated.ToStepString();
+        Assert.Empty(unrelated.SaveWarnings);
     }
 
     [Fact]

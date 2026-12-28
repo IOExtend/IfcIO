@@ -407,9 +407,10 @@ public class IfcElement
     public IfcRevolvedAreaSolid? RevolvedSolid { get; set; }
     public IfcBooleanResult? BooleanResult { get; set; }
     internal bool HasUnwritableBooleanBody { get; set; }
-    // Port nests of the source file that the model does not hold, on each occurrence whose export would lose them.
+    // Keep port omissions with the occurrence so extracting it also preserves the diagnostics.
     internal int? UnsupportedPortNestingId { get; set; }
-    internal string? UnimportedPortWarning { get; set; }
+    internal HashSet<string>? UnimportedPortWarnings { get; set; }
+    internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
     public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }

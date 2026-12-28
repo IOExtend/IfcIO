@@ -27,10 +27,26 @@ public sealed class IfcProjectedCrs
     public string? MapZone { get; set; }
 
     /// <summary>
-    /// Unit of the map coordinates of <see cref="IfcMapConversion"/>. Null means the model's
-    /// <see cref="IfcModel.LengthUnit"/>.
+    /// Explicit unit of the map coordinates, when it matches an <see cref="IfcLengthUnit"/>.
+    /// Null also represents an omitted unit or a retained unit outside that enum.
+    /// Setting this property replaces any retained unit without rescaling coordinates.
     /// </summary>
-    public IfcLengthUnit? MapUnit { get; set; }
+    public IfcLengthUnit? MapUnit
+    {
+        get => _mapUnit;
+        set
+        {
+            _mapUnit = value;
+            ImportedMapUnit = null;
+        }
+    }
+
+    /// <summary>Metres per explicit map unit, including a retained unit outside <see cref="IfcLengthUnit"/>.
+    /// Null when the unit is omitted; the CRS definition may supply it.</summary>
+    public double? MetresPerMapUnit => ImportedMapUnit?.MetresPerUnit ?? MapUnit?.MetresPerUnit();
+
+    private IfcLengthUnit? _mapUnit;
+    internal (ImportedPropertyUnit Unit, double MetresPerUnit)? ImportedMapUnit { get; set; }
 
     internal IfcProjectedCrs Copy() => (IfcProjectedCrs)MemberwiseClone();
 }

@@ -191,41 +191,58 @@ public class GeoreferenceTests
     [Theory]
     [InlineData(1.0)]
     [InlineData(1.0000000009)]
-    public void OpenAndSave_PreserveMapCoordinatesForNearMetreUnits(double factor)
+    [InlineData(0.3048006096012192)]
+    public void OpenAndSave_RetainConversionBasedMapUnitAndCoordinates(double factor)
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
         model.LengthUnit = IfcLengthUnit.Metre;
         model.MapConversion!.Scale = null;
+        bool surveyFoot = factor < 1;
+        if (surveyFoot)
+        {
+            model.MapConversion.TargetCrs.Name = "EPSG:2263";
+            model.MapConversion.Eastings = 987000;
+            model.MapConversion.Northings = 190000;
+            model.MapConversion.Scale = 1 / factor;
+        }
         string step = model.ToStepString();
         var file = Read(step);
         int metre = file.OfType("IFCPROJECTEDCRS").Single().GetRef(6)!.Value;
         var crs = file.OfType("IFCPROJECTEDCRS").Single();
         var args = crs.Arguments.ToArray();
         args[6] = "#9003";
+        string name = surveyFoot ? "US survey foot" : "Survey metre";
         step = Append(ReplaceEntity(step, crs, args), "#9001=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n"
             + $"#9002=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({StepWriter.RealRoundTrip(factor)}),#{metre});\n"
-            + "#9003=IFCCONVERSIONBASEDUNIT(#9001,.LENGTHUNIT.,'Survey metre',#9002);");
-        var expectedOrigin = MapPoint(step, IfcVector3.Zero) * factor;
-        var expectedCorner = MapPoint(step, Bounds(Open(step)).Max) * factor;
+            + $"#9003=IFCCONVERSIONBASEDUNIT(#9001,.LENGTHUNIT.,'{name}',#9002);");
+        var expectedOrigin = MapPoint(step, IfcVector3.Zero);
+        var expectedCorner = MapPoint(step, Bounds(Open(step)).Max);
         var imported = Open(step);
         for (int i = 0; i < 2; i++)
         {
             string saved = imported.ToStepString();
+            var written = Read(saved);
+            var target = Assert.Single(written.OfType("IFCPROJECTEDCRS"));
+            Assert.Equal(model.MapConversion.TargetCrs.Name, target.GetString(0));
+            var unit = written.Find(target.GetRef(6))!;
+            Assert.Equal("IFCCONVERSIONBASEDUNIT", unit.Type);
+            Assert.Equal(name, unit.GetString(2));
+            var measure = written.Find(unit.GetRef(3))!;
+            Assert.Equal($"IFCLENGTHMEASURE({StepWriter.RealRoundTrip(factor)})", measure.GetRaw(0));
+            Assert.Equal(".METRE.", written.Find(measure.GetRef(1))!.GetRaw(3));
             imported = Open(saved);
-            Assert.Equal(IfcLengthUnit.Metre, imported.MapConversion!.TargetCrs.MapUnit);
-            Assert.Equal(factor == 1.0 ? (double?)null : factor, imported.MapConversion.Scale);
+            Assert.Equal(model.MapConversion.Scale, imported.MapConversion!.Scale);
+            Assert.Equal(factor, imported.MapConversion.TargetCrs.MetresPerMapUnit);
             AssertPoint(expectedOrigin, MapPoint(saved, IfcVector3.Zero));
             AssertPoint(expectedCorner, MapPoint(saved, Bounds(imported).Max));
         }
     }
 
-    // A map unit that IfcIO has no IfcLengthUnit for is converted to metres; map coordinates without a map unit are in the
-    // project unit, and follow it when it is converted to metres
     [Theory]
-    [InlineData(true, false, 4580.00125, IfcLengthUnit.Metre)]
-    [InlineData(false, true, 4580.00125, null)]
-    [InlineData(false, false, 458000.125, null)]
-    public void Open_ConvertsMapCoordinatesInOtherUnits(bool centimetreMapUnit, bool centimetreProject, double eastings, IfcLengthUnit? mapUnit)
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Open_LeavesTargetCoordinatesInTheirOriginalUnit(bool centimetreMapUnit, bool centimetreProject)
     {
         var model = Georeferenced(mapUnit: centimetreMapUnit ? IfcLengthUnit.Metre : null);
         model.LengthUnit = IfcLengthUnit.Metre;
@@ -242,8 +259,8 @@ public class GeoreferenceTests
 
         var conversion = Open(step).MapConversion;
         Assert.NotNull(conversion);
-        Assert.Equal(eastings, conversion.Eastings, 9);
-        Assert.Equal(mapUnit, conversion.TargetCrs.MapUnit);
+        Assert.Equal(458000.125, conversion.Eastings, 9);
+        Assert.Null(conversion.TargetCrs.MapUnit);
     }
 
     [Fact]
@@ -264,7 +281,7 @@ public class GeoreferenceTests
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(true, false)]
-    public void OpenAndSave_PreserveMapPositionWhenEitherUnitIsNormalized(bool centimetreProject, bool explicitScale)
+    public void OpenAndSave_PreserveMapPositionWhenProjectUnitChanges(bool centimetreProject, bool explicitScale)
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
         model.LengthUnit = IfcLengthUnit.Metre;
@@ -284,15 +301,19 @@ public class GeoreferenceTests
         var imported = Open(step);
         var point = Bounds(imported).Max;
         Assert.True(point.X > 0);
-        double sourceEasting = (map.Eastings + point.X / (centimetreProject ? 0.01 : 1) * (map.Scale ?? 1))
-            * (centimetreProject ? 1 : 0.01);
+        double sourceEasting = map.Eastings + point.X / (centimetreProject ? 0.01 : 1) * (map.Scale ?? 1);
 
         string saved = imported.ToStepString();
         var reopened = Open(saved);
         Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
         AssertPoint(point, Bounds(reopened).Max);
         Assert.Equal(sourceEasting, MapPoint(saved, Bounds(reopened).Max).X, 8);
-        Assert.Equal(explicitScale ? 1.0 : 100.0, reopened.MapConversion!.Scale);
+        Assert.Equal(centimetreProject && explicitScale ? 1.0 : 100.0, reopened.MapConversion!.Scale);
+        if (!centimetreProject)
+        {
+            var written = Read(saved);
+            Assert.Equal(".CENTI.", written.Find(written.OfType("IFCPROJECTEDCRS").Single().GetRef(6))!.GetRaw(2));
+        }
     }
 
     [Theory]
@@ -825,7 +846,8 @@ public class GeoreferenceTests
     {
         var model = Georeferenced();
         model.LengthUnit = IfcLengthUnit.Metre;
-        model.MapConversion!.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        model.MapConversion!.XAxisAbscissa = model.MapConversion.XAxisOrdinate = null;
+        model.MapConversion.Scale = 0.01;
         model.MapConversion.Eastings = 458000;
         string step = model.ToStepString();
         var file = Read(step);
@@ -855,11 +877,15 @@ public class GeoreferenceTests
         var reopened = Open(saved);
         Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
         Assert.Null(reopened.MapConversion!.TargetCrs.MapUnit);
-        Assert.Equal(4580, reopened.MapConversion.Eastings, 8);
+        Assert.Null(reopened.MapConversion.TargetCrs.MetresPerMapUnit);
+        Assert.Equal(458000, reopened.MapConversion.Eastings);
+        Assert.Equal(model.MapConversion.Northings, reopened.MapConversion.Northings);
+        Assert.Equal(model.MapConversion.OrthogonalHeight, reopened.MapConversion.OrthogonalHeight);
+        Assert.Equal(1, reopened.MapConversion.Scale);
         var bounds = Bounds(reopened);
         Assert.True(bounds.Max.X > bounds.Min.X);
         Assert.Equal((unscaled.Max.X - unscaled.Min.X) * 0.01, bounds.Max.X - bounds.Min.X, 8);
-        Assert.Equal(4580 + unscaled.Max.X * 0.01, MapPoint(saved, bounds.Max).X, 8);
+        Assert.Equal(458000 + unscaled.Max.X * 0.01, MapPoint(saved, bounds.Max).X, 8);
     }
 
     [Theory]

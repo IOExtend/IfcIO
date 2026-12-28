@@ -40,8 +40,8 @@ public sealed partial class IfcModel
         MapConversion = conversion;
     }
 
-    // Only read the operation of the project's 3D geometry context. Map coordinates without a map unit are in
-    // the project's length unit. Other map units are converted to a supported unit using the actual ratio.
+    // Only read the operation of the project's 3D geometry context. Neither a missing MapUnit
+    // nor an unfamiliar explicit unit justifies changing the coordinates of the named CRS.
     private IfcMapConversion? ReadMapConversion(StepFile step, int? contextId, double geometryScale,
         double? projectMetresPerUnit, ICollection<string> warnings)
     {
@@ -82,21 +82,22 @@ public sealed partial class IfcModel
             || ReadTokenReal(conversion, 4) is not double height)
             return Omit("the map offsets must be finite numbers");
 
-        double mapNormalization;
         IfcLengthUnit? mapUnit = null;
+        (ImportedPropertyUnit Unit, double MetresPerUnit)? importedUnit = null;
         if (crs.GetToken(6).SequenceEqual("$"))
         {
-            if (projectMetresPerUnit is not double metresPerUnit)
-                return Omit("the implicit map unit cannot be resolved from the project length unit");
-            mapNormalization = metresPerUnit / LengthUnit.MetresPerUnit();
+            if (!projectMetresPerUnit.HasValue)
+                return Omit("the source project length unit cannot be resolved");
         }
         else
         {
-            var sourceUnit = step.Find(crs.GetTokenRef(6));
-            if (PositiveUnitFactor(step, sourceUnit, ".LENGTHUNIT.") is not double metresPerMapUnit)
+            int? unitId = crs.GetTokenRef(6);
+            if (PositiveUnitFactor(step, step.Find(unitId), ".LENGTHUNIT.") is not double metresPerMapUnit
+                || ReadImportedPropertyUnit(step, unitId, ".LENGTHUNIT.", Schema) is not { } unit)
                 return Omit("the explicit map unit is not a length unit with a supported conversion to metres");
-            mapUnit = ToLengthUnit(metresPerMapUnit) ?? IfcLengthUnit.Metre;
-            mapNormalization = metresPerMapUnit / mapUnit.Value.MetresPerUnit();
+            importedUnit = (unit, metresPerMapUnit);
+            if (ToLengthUnit(metresPerMapUnit) is { } known && known.MetresPerUnit() == metresPerMapUnit)
+                mapUnit = known;
         }
 
         double? x = ReadTokenReal(conversion, 5), y = ReadTokenReal(conversion, 6);
@@ -106,13 +107,8 @@ public sealed partial class IfcModel
             return Omit("the map axis direction must be finite and nonzero");
         if (storedScale is null && !conversion.GetToken(7).SequenceEqual("$"))
             return Omit("the scale must be a finite number");
-        double scale = (storedScale ?? 1.0) * (mapNormalization / geometryScale);
+        double scale = (storedScale ?? 1.0) / geometryScale;
         if (!double.IsFinite(scale) || scale <= 0) return Omit("the normalized scale must be finite and positive");
-        eastings *= mapNormalization;
-        northings *= mapNormalization;
-        height *= mapNormalization;
-        if (!double.IsFinite(eastings) || !double.IsFinite(northings) || !double.IsFinite(height))
-            return Omit("the normalized map offsets must be finite");
 
         return new IfcMapConversion
         {
@@ -125,6 +121,7 @@ public sealed partial class IfcModel
                 MapProjection = crs.GetTokenString(4),
                 MapZone = crs.GetTokenString(5),
                 MapUnit = mapUnit,
+                ImportedMapUnit = importedUnit,
             },
             Eastings = eastings,
             Northings = northings,
@@ -168,7 +165,7 @@ public sealed partial class IfcModel
         var newSite = MapPlacementAsWritten(newRoot.Site);
         var oldBuilding = oldSite.Multiply(MapPlacementAsWritten(oldRoot.Building));
         var newBuilding = newSite.Multiply(MapPlacementAsWritten(newRoot.Building));
-        double tolerance = MapToleranceMetres / (after.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit();
+        double tolerance = MapTolerance(after.TargetCrs);
 
         // These placements are already in IFC placement coordinates. Only the map's WCS is
         // inverted here, not the separate transformation from placement to model coordinates.
@@ -277,12 +274,15 @@ public sealed partial class IfcModel
         Math.Abs(first.X - second.X) <= tolerance && Math.Abs(first.Y - second.Y) <= tolerance
         && Math.Abs(first.Z - second.Z) <= tolerance;
 
-    private void CheckWrittenMapDatum(IfcTransform intended, IfcTransform written, IfcVector3 shift,
+    // With an omitted unit the CRS determines the unit; do not assume it is the project unit.
+    private static double MapTolerance(IfcProjectedCrs crs) => MapToleranceMetres / (crs.MetresPerMapUnit ?? 1.0);
+
+    private static void CheckWrittenMapDatum(IfcTransform intended, IfcTransform written, IfcVector3 shift,
         IfcMapConversion conversion, string datum)
     {
         // Compare in context coordinates so a large projected offset cannot hide a lost local datum.
         var origin = intended.Origin + shift;
-        double tolerance = MapToleranceMetres / (conversion.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit() / (conversion.Scale ?? 1);
+        double tolerance = MapTolerance(conversion.TargetCrs) / (conversion.Scale ?? 1);
         if (!IsFiniteMapVector(origin) || !IsFiniteMapVector(written.Origin)
             || !MapVectorsMatch(origin, written.Origin, tolerance)
             || !MapVectorsMatch(intended.X, written.X, MapAxisTolerance)
@@ -372,8 +372,8 @@ public sealed partial class IfcModel
         var crsB = b.TargetCrs;
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
             && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
-            && (crsA.MapUnit ?? LengthUnit) == (crsB.MapUnit ?? other.LengthUnit)
-            && IsSameMapOperation(a, b, MapToleranceMetres / (crsA.MapUnit ?? LengthUnit).MetresPerUnit());
+            && crsA.MetresPerMapUnit == crsB.MetresPerMapUnit
+            && IsSameMapOperation(a, b, MapTolerance(crsA));
     }
 
     // Compares what two operations do; SameMapParameters below also sees how they are written, to find an edit.
@@ -425,7 +425,8 @@ public sealed partial class IfcModel
         }
 
         var crs = conversion.TargetCrs;
-        string mapUnit = crs.MapUnit is { } unit ? StepWriter.Ref(WriteLengthUnit(w, unit)) : "$";
+        string mapUnit = crs.ImportedMapUnit is { } imported ? WriteImportedPropertyUnit(w, imported.Unit)
+            : crs.MapUnit is { } unit ? StepWriter.Ref(WriteLengthUnit(w, unit)) : "$";
         int crsId = w.Add("IFCPROJECTEDCRS",
             $"{StepWriter.Str(crs.Name)},{StepWriter.Str(crs.Description)},{StepWriter.Str(crs.GeodeticDatum)},{StepWriter.Str(crs.VerticalDatum)},{StepWriter.Str(crs.MapProjection)},{StepWriter.Str(crs.MapZone)},{mapUnit}");
         string Optional(double? value) => value is double v ? StepWriter.RealRoundTrip(v) : "$";

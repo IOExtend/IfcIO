@@ -25,10 +25,15 @@ Unknown, missing or multiple schema identifiers fail model import.
 `MapConversion` is read only from the project's 3D geometry context. Its offsets and axis are expressed in
 model coordinates, matching the geometry API, unless the source frame is tilted or cannot be absorbed
 without losing the map datum. In that case `SourceFrame` exposes the origin and axes in model coordinates.
-`ToMapCoordinates` accepts model points in either case. A newly constructed conversion always acts directly
-on model coordinates. IFC4 export writes the conversion relative to its written context; replacing a tilted
-conversion with a new one uses horizontal context axes. When import normalizes units, it adjusts the map
-offsets and scale to keep the same projected positions. An operation on another source (such as a 2D Plan
+`ToMapCoordinates` accepts model points in either case. It accounts separately for the placement-to-model
+transform used by geometry import and the WCS-relative map operation in IFC placement coordinates. A newly
+constructed conversion acts directly on model coordinates. IFC4 export writes the conversion relative to its
+written context; replacing a tilted conversion with a new one uses horizontal context axes.
+
+When import normalizes project lengths, it adjusts only the scale of the written operation; target coordinates
+stay in the named CRS's units. An omitted `MapUnit` stays omitted. Explicit map unit definitions are retained, even
+for units outside `IfcLengthUnit` (such as US survey feet); `MetresPerMapUnit` reports their conversion to metres.
+IfcIO does not resolve CRS names against a projection database. An operation on another source (such as a 2D Plan
 context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
 `SaveWarnings`. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
 omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
@@ -40,7 +45,8 @@ would move a spatial datum, or if cancelling the spatial placement would move th
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
 length units, and rejects mixing mapped and unmapped inputs. Map operations are compared by what they do:
-an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre.
+an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre
+(or by `0.000001` in target coordinates when the map unit is omitted).
 Storeys with different effective mapped placements remain separate even if their names or elevations agree;
 origins within a micrometre count as equal. The storey given to a file without storeys has no placement of its
 own, so it joins a storey of its name or elevation, adopting that storey's placement and recorded or omitted elevation.

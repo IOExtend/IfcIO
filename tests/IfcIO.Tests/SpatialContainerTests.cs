@@ -70,6 +70,40 @@ public class SpatialContainerTests
         return step[..end] + secondPlacement + "\n" + secondBuilding + "\n" + step[end..];
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", false)]
+    public void Save_AFillingWithoutItsOwnContainerUsesThatOfItsHost(IfcSchema schema, string container, bool wallMoves)
+    {
+        var model = IfcModel.Create("Fillings", schema);
+        var wall = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        var door = model.AddExtrudedRectangle("Door", 1, 4, 2, ifcType: "IFCDOOR");
+        model.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: door);
+        model.AddStorey("Upper", 3000);
+        string step = model.ToStepString();
+        var file = Read(step);
+        var contained = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string members = $"({string.Join(',', contained.GetRefList(4).Select(id => $"#{id}"))}),#{contained.GetRef(5)}";
+        Assert.Contains(members, step, StringComparison.Ordinal);
+        step = step.Replace(members, $"(#{Assert.Single(file.OfType("IFCWALL")).Id}),#{Assert.Single(file.OfType(container)).Id}",
+            StringComparison.Ordinal);
+
+        var opened = Open(step);
+        var hostWall = opened.AllElements.Single(e => e.Name == "Wall");
+        if (wallMoves) IfcApi.Spatial.AssignContainer(opened.Storeys.Single(s => s.Name == "Upper"), hostWall);
+        string saved = opened.ToStepString();
+
+        string expected = wallMoves ? "IFCBUILDINGSTOREY" : container;
+        Assert.Equal(expected, ContainerOf(saved, "Wall"));
+        Assert.Equal(expected, ContainerOf(saved, "Door"));
+        var written = Read(saved);
+        var opening = Assert.Single(written.OfType("IFCOPENINGELEMENT"));
+        Assert.Equal(opening.GetRef(5), written.Find(Assert.Single(written.OfType("IFCDOOR")).GetRef(5))!.GetRef(0));
+        var reopened = Open(saved);
+        Assert.Contains(reopened.Storeys.Single(s => s.Name == (wallMoves ? "Upper" : "Level 1")).Elements, e => e.Name == "Door");
+    }
     // The type of the spatial structure element that contains the named element in the saved file
     private static string ContainerOf(string step, string element)
     {

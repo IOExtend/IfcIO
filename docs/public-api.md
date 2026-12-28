@@ -28,8 +28,9 @@ their parent's current container, even after a storey reassignment, also in the 
 `IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
 explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
 not in its assembly's container.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+A filling without direct containment uses the container of the element whose opening it fills.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
 its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep

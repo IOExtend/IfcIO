@@ -151,6 +151,15 @@ public sealed partial class IfcModel
         string.Equals(value.GetString(0), "UnitRate", StringComparison.Ordinal) &&
         string.Equals(value.GetString(6), "UnitRate", StringComparison.Ordinal);
 
+    // A schedule of rates lists what each unit of a basis costs: a value with a basis and no quantity to price is a
+    // rate there, and no charge
+    private static void MarkCatalogueRates(IEnumerable<IfcCostSchedule> schedules)
+    {
+        foreach (var schedule in schedules.Where(s => s.ScheduleType == IfcCostScheduleType.ScheduleOfRates))
+            foreach (var value in schedule.AllCostItems.SelectMany(item => item.CostValues).Where(v => v.Ifc4BasisQuantity is not null))
+                value.IsCatalogueRate = true;
+    }
+
     // An amount of an earlier IfcIO export with no project currency is in its item's schedule currency; an item in
     // schedules of different currencies, or in none, has no known currency for it, which is reported
     private static void ResolveLegacyCostCurrencies(List<IfcCostSchedule> schedules, Dictionary<int, IfcCostItem> items,
@@ -200,16 +209,14 @@ public sealed partial class IfcModel
     }
 
     // A unit basis of length, area, volume, mass or time, as metres, square metres, cubic metres, kilograms or seconds
-    private static (string Label, double Quantity, bool ContextCount)? CostBasis(StepFile step, StepEntity basis)
+    private static (string Label, double Quantity, bool ContextCount)? CostBasis(StepFile step, StepEntity basis, bool allowGenericCount = false)
     {
         if (!TryReadNumber(basis.GetRaw(0), out double amount) || amount <= 0 || step.Find(basis.GetRef(1)) is not { } unit ||
             unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } type)
             return null;
-        if (type == ".USERDEFINED." && unit.Type == "IFCCONTEXTDEPENDENTUNIT" &&
-            basis.GetRaw(0) is { } measure && measure.IndexOf('(') is > 0 and var open &&
-            measure.AsSpan(0, open).Trim().Equals("IFCCOUNTMEASURE", StringComparison.OrdinalIgnoreCase) &&
-            unit.GetString(2) is { Length: > 0 } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS" } dimensions &&
-            dimensions.Arguments.Count == 7 && Enumerable.Range(0, 7).All(i => dimensions.GetInt(i) == 0))
+        string? measure = CostBasisMeasureType(basis);
+        if (type == ".USERDEFINED." && (measure == "IFCCOUNTMEASURE" || allowGenericCount && IsGenericCostBasisMeasure(measure)) &&
+            NamedContextCountUnit(step, unit) is { } name)
             return (name, amount, true);
         string? label = type switch
         {
@@ -228,7 +235,10 @@ public sealed partial class IfcModel
     private readonly record struct CostQuantityUnits(string? Type, string? CanonicalLabel, double? CanonicalTotal,
         int? CommonUnit, double RawTotal, bool HasUnit, SourceCostQuantities? Source);
 
-    internal sealed record SourceCostQuantities(double RawTotal, PropertyDecimal Canonical, SourceCostQuantity[] Rows);
+    internal sealed record SourceCostQuantities(double RawTotal, PropertyDecimal Canonical, SourceCostQuantity[] Rows)
+    {
+        internal bool UsesNamedUnit => Rows[0].Unit.Type == "IFCCONTEXTDEPENDENTUNIT";
+    }
     internal sealed record SourceCostQuantity(string Kind, string Name, string? Description, string? Formula,
         string Amount, SourceCostUnit Unit);
     internal sealed record SourceCostUnit(string Type, string Arguments, string? Dimensions = null,
@@ -246,10 +256,8 @@ public sealed partial class IfcModel
             ReadCostDecimal(ExtractNominalValue(basis.GetRaw(0))) is not { Significand.Sign: > 0 } exact)
             return null;
 
-        if (unit.Type == "IFCCONTEXTDEPENDENTUNIT" && unit.GetString(2) is { } name &&
-            ReadUnitRecord(step.Find(unit.GetRef(0))) is { } dimensions)
-            return new(amount, total, quantityUnit, basis.GetRaw(0)!,
-                new(unit.Type, $"{type},{StepWriter.Str(name)}", dimensions.RawArgs), exact);
+        if (CaptureNamedCostUnit(step, unit, type) is { } named)
+            return new(amount, total, quantityUnit, basis.GetRaw(0)!, named, exact);
 
         return ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is { } factor
             ? new(amount, total, quantityUnit, basis.GetRaw(0)!, CaptureCostUnit(step, unit, type), exact.Multiply(factor))
@@ -295,7 +303,7 @@ public sealed partial class IfcModel
     }
 
     // Prepare the quantity side once, even when the item has multiple cost values with different bases.
-    private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids)
+    private static CostQuantityUnits ReadCostQuantityUnits(StepFile step, StepEntity? assignment, List<int> ids, IfcSchema schema = IfcSchema.Ifc4)
     {
         if (step.Find(ids[0]) is not { } first) return default;
         var (type, label) = first.Type switch
@@ -314,6 +322,7 @@ public sealed partial class IfcModel
         double raw = 0;
         double? canonical = 0;
         bool needsSource = false;
+        bool rawLosesPrecision = false;
         int? common = first.GetRef(2) ?? defaultUnit?.Id;
         bool hasUnit = common.HasValue;
         foreach (int id in ids)
@@ -326,23 +335,29 @@ public sealed partial class IfcModel
             if (common != effectiveUnit && !EquivalentContextUnits(step, step.Find(common), step.Find(effectiveUnit)))
                 common = null;
             raw += amount;
+            bool nonzeroRoundedToZero = amount == 0 && q.GetRaw(3) is { } token && IsPropertyReal(token, out bool zero) && !zero;
+            rawLosesPrecision |= double.IsSubnormal(amount) || nonzeroRoundedToZero;
             double? factor = explicitUnit is int unitId ? PositiveUnitFactor(step, step.Find(unitId), type) : defaultFactor;
             double? converted = amount * factor;
             if (converted is double scaled && (double.IsSubnormal(amount) || double.IsSubnormal(scaled) ||
-                scaled == 0 && (amount != 0 || q.GetRaw(3) is { } token && IsPropertyReal(token, out bool zero) && !zero)))
+                scaled == 0 && (amount != 0 || nonzeroRoundedToZero)))
                 needsSource = true;
             canonical += converted;
         }
         if (canonical is double sum && !double.IsFinite(sum)) canonical = null;
         // Keep the original decimal quantities and their units if rounding the terms loses meaningful bits.
-        var source = needsSource && canonical.HasValue ? ReadSourceCostQuantities(step, ids, defaultUnit, type, raw) : null;
+        bool exactNamed = schema == IfcSchema.Ifc2x3 && (rawLosesPrecision || !double.IsFinite(raw)) &&
+            CaptureNamedCostUnit(step, step.Find(common), type) is not null;
+        var source = exactNamed || needsSource && canonical.HasValue
+            ? ReadSourceCostQuantities(step, ids, defaultUnit, type, raw, schema, exactNamed) : null;
+        if (exactNamed && source is null) raw = double.NaN; // Decline a projection when the exact takeoff could not be kept.
         return new CostQuantityUnits(type, label, needsSource ? null : canonical, common, raw, hasUnit, source);
     }
 
     private static SourceCostQuantities? ReadSourceCostQuantities(StepFile step, List<int> ids, StepEntity? defaultUnit,
-        string type, double rawTotal)
+        string type, double rawTotal, IfcSchema schema, bool named)
     {
-        if (!double.IsFinite(rawTotal)) return null;
+        if (!named && !double.IsFinite(rawTotal)) return null;
         var rows = new SourceCostQuantity[ids.Count];
         var units = new Dictionary<int, (SourceCostUnit Unit, PropertyDecimal Factor)>();
         PropertyDecimal sum = default;
@@ -353,8 +368,12 @@ public sealed partial class IfcModel
             if (unit is null || q.GetRaw(3) is not { } literal || ReadCostDecimal(literal) is not { } exact) return null;
             if (!units.TryGetValue(unit.Id, out var source))
             {
-                if (ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } factor) return null;
-                units.Add(unit.Id, source = (CaptureCostUnit(step, ReadUnitRecord(unit)!, type), factor));
+                if (named && CaptureNamedCostUnit(step, unit, type) is { } original)
+                    source = (original, new PropertyDecimal(1, 0));
+                else if (!named && ReadPropertyUnitFactor(step, unit, type, schema) is { } factor)
+                    source = (CaptureCostUnit(step, unit, type), factor);
+                else return null;
+                units.Add(unit.Id, source);
             }
             if (sum.Add(exact.Multiply(source.Factor)) is not { } next) return null;
             sum = next;
@@ -365,14 +384,22 @@ public sealed partial class IfcModel
         return new(rawTotal, sum, rows);
     }
 
+    private static SourceCostUnit? CaptureNamedCostUnit(StepFile step, StepEntity? unit, string type) =>
+        unit is { Type: "IFCCONTEXTDEPENDENTUNIT" } && string.Equals(type, unit.GetRaw(1), StringComparison.OrdinalIgnoreCase) &&
+        unit.GetString(2) is { Length: > 0 } name &&
+        ReadUnitRecord(step.Find(unit.GetRef(0))) is { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions &&
+        Enumerable.Range(0, 7).All(i => dimensions.GetInt(i).HasValue)
+            ? new(unit.Type, $"{type},{StepWriter.Str(name)}", dimensions.RawArgs) : null;
+
     // Follow the same separator-normalized records as ReadPropertyUnitFactor, which checked the whole chain.
     private static SourceCostUnit CaptureCostUnit(StepFile step, StepEntity unit, string type)
     {
+        unit = ReadUnitRecord(unit)!;
         if (unit.Type == "IFCSIUNIT") return new(unit.Type, string.Join(",", unit.Arguments));
         var dimensions = ReadUnitRecord(step.Find(unit.GetRef(0)))!;
         var measure = ReadUnitRecord(step.Find(unit.GetRef(3)))!;
         return new("IFCCONVERSIONBASEDUNIT", $"{type},{StepWriter.Str(unit.GetString(2))}",
-            dimensions.RawArgs, measure.GetRaw(0), CaptureCostUnit(step, ReadUnitRecord(step.Find(measure.GetRef(1)))!, type));
+            dimensions.RawArgs, measure.GetRaw(0), CaptureCostUnit(step, step.Find(measure.GetRef(1))!, type));
     }
 
     private static int WriteSourceCostUnit(StepWriter writer, SourceCostUnit unit, Dictionary<SourceCostUnit, int> units)
@@ -395,7 +422,7 @@ public sealed partial class IfcModel
     }
 
     private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed,
-        Dictionary<SourceCostUnit, int> units)
+        Dictionary<SourceCostUnit, int> units, bool ifc4)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
         int suffix = 0;
@@ -405,8 +432,9 @@ public sealed partial class IfcModel
             // IfcElementQuantity requires distinct quantity names, while IfcCostItem does not.
             if (!listed)
                 while (!names.Add(name)) name = string.Create(CultureInfo.InvariantCulture, $"Quantity {++suffix}");
+            string formula = ifc4 ? $",{StepWriter.Str(row.Formula)}" : "";
             ids.Add(writer.Add(row.Kind,
-                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteSourceCostUnit(writer, row.Unit, units))},{row.Amount},{StepWriter.Str(row.Formula)}"));
+                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteSourceCostUnit(writer, row.Unit, units))},{row.Amount}{formula}"));
         }
     }
 
@@ -441,8 +469,11 @@ public sealed partial class IfcModel
 
         if (quantities.Source is { } source)
         {
+            PropertyDecimal? factorForBasis = source.UsesNamedUnit
+                ? EquivalentContextUnits(step, unit, step.Find(quantities.CommonUnit)) ? new PropertyDecimal(1, 0) : null
+                : ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4);
             if (ReadCostDecimal(ExtractNominalValue(basis.GetRaw(0))) is not { Significand.Sign: > 0 } exactBasis ||
-                ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is not { } exactFactor ||
+                factorForBasis is not { } exactFactor ||
                 ReadCostDecimal(StepWriter.RealRoundTrip(amount)) is not { } price ||
                 price.Multiply(source.Canonical).DivideAndRound(exactBasis.Multiply(exactFactor)) is not double extended)
                 return Fail(out problem, "its extended value cannot be represented from the original quantities and unit basis");
@@ -464,24 +495,28 @@ public sealed partial class IfcModel
                     return true;
                 }
             }
-            // Extend the original price before rounding a per-unit projection. Keep the significands near
-            // one so neither the price per unit nor the converted basis needs to fit in a double by itself.
-            if (amount != 0 && converted != 0)
-            {
-                int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(converted);
-                int basisPower = Math.ILogB(basisAmount), factorPower = Math.ILogB(factor);
-                double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(converted, -quantityPower);
-                double denominator = Math.ScaleB(basisAmount, -basisPower) * Math.ScaleB(factor, -factorPower);
-                total = Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
-            }
+            total = ExtendCostRateScaled(amount, converted, basisAmount, factor);
             return true;
         }
         if (EquivalentContextUnits(step, unit, step.Find(quantities.CommonUnit)))
         {
-            total = amount * (quantities.RawTotal / basisAmount);
+            total = ExtendCostRateScaled(amount, quantities.RawTotal, basisAmount, 1);
             return true;
         }
         return Fail(out problem, "its quantity units cannot be converted to the cost unit basis");
+    }
+
+    // Keep the significands near one so neither the converted basis nor the quantity-to-basis ratio
+    // needs to fit in a double before the price is applied.
+    private static double ExtendCostRateScaled(double amount, double quantity, double basis, double factor)
+    {
+        if (!double.IsFinite(quantity)) return double.NaN;
+        if (amount == 0 || quantity == 0) return 0;
+        int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(quantity);
+        int basisPower = Math.ILogB(basis), factorPower = Math.ILogB(factor);
+        double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(quantity, -quantityPower);
+        double denominator = Math.ScaleB(basis, -basisPower) * Math.ScaleB(factor, -factorPower);
+        return Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
     }
 
     /// <summary>Sum of the values of physical quantities, as IFC4 totals a cost item's quantities; null with none.</summary>
@@ -508,10 +543,6 @@ public sealed partial class IfcModel
         }
         return total;
     }
-
-    private static bool IsUnitRateValue(StepEntity value) =>
-        string.Equals(value.GetString(0), "UnitRate", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(value.GetString(6), "UnitRate", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Amount of an applied value: an inline measure, a measure with a monetary unit, or components combined
     /// by an arithmetic operator. The cost item applies the unit basis to its quantities separately.</summary>
@@ -623,7 +654,8 @@ public sealed partial class IfcModel
     private static string? MonetaryCurrency(StepEntity? unit)
     {
         if (unit is null || !unit.Type.Equals("IFCMONETARYUNIT", StringComparison.OrdinalIgnoreCase)) return null;
-        string? currency = unit.GetString(0) ?? unit.GetRaw(0)?.Trim().Trim('.');
+        string? raw = unit.GetRaw(0)?.Trim();
+        string? currency = raw is not null && raw.StartsWith('.') ? raw.Trim('.') : unit.GetString(0);
         return string.IsNullOrWhiteSpace(currency) || currency == "$" ? null : currency;
     }
 
@@ -632,16 +664,17 @@ public sealed partial class IfcModel
         assignment?.GetRefList(0).Select(id => MonetaryCurrency(step.Find(id))).FirstOrDefault(c => c is not null);
 
     /// <summary>Quantities an IFC4 cost item defines as an element quantity, and the unit rate in IfcIO's property
-    /// set: the item's informational quantity and rate where its cost values are totals.</summary>
+    /// set, in both schemas: the item's informational quantity and rate where its cost values are totals. IFC2X3 reads
+    /// its element quantities with the item's values.</summary>
     private static void ReadIfc4CostItemProperties(StepFile step, Dictionary<int, IfcCostItem> items, StepEntity? assignment,
-        string projectCurrency, List<string> warnings)
+        string projectCurrency, List<string> warnings, bool readQuantities)
     {
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
             var targets = relation.GetRefList(4).Where(items.ContainsKey).Select(id => items[id]).ToList();
             if (targets.Count == 0 || step.Find(relation.GetRef(5)) is not { } definition) continue;
 
-            if (definition.Type.Equals("IFCELEMENTQUANTITY", StringComparison.OrdinalIgnoreCase))
+            if (definition.Type.Equals("IFCELEMENTQUANTITY", StringComparison.OrdinalIgnoreCase) && readQuantities)
             {
                 foreach (var item in targets.Where(item => item.Quantity is null))
                 {
@@ -685,9 +718,10 @@ public sealed partial class IfcModel
         }
     }
 
-    private static void ReadIfc4CostScheduleCurrencies(StepFile step, Dictionary<int, IfcCostSchedule> schedules)
+    private static Dictionary<int, string> ReadCostScheduleCurrencies(StepFile step, HashSet<int> schedules)
     {
-        if (schedules.Count == 0) return;
+        var currencies = new Dictionary<int, string>();
+        if (schedules.Count == 0) return currencies;
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
             if (step.Find(relation.GetRef(5)) is not { Type: "IFCPROPERTYSET" } set || set.GetString(2) != CostSchedulePropertySetName)
@@ -698,9 +732,10 @@ public sealed partial class IfcModel
                 string currency = ExtractNominalValue(property.GetRaw(2));
                 if (string.IsNullOrWhiteSpace(currency)) continue;
                 foreach (int target in relation.GetRefList(4))
-                    if (schedules.TryGetValue(target, out var schedule)) schedule.Currency = currency;
+                    if (schedules.Contains(target)) currencies[target] = currency;
             }
         }
+        return currencies;
     }
 
     /// <summary>An IFC4 date and time: UTC with Z, a local time converted to UTC, and an unspecified time as it is,

@@ -150,15 +150,49 @@ restrictions and the importer warns when they are present. An expression with a 
 on any of its components is reported and omitted instead of being saved as an unconditional amount.
 IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
 and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
-schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and
-stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Set `UnitRateCurrency` explicitly before
-saving an IFC4 cost item with a rate that is shared by schedules with different currencies. A blank rate currency
-uses the schedule's currency, just as an unset one does.
+schedule default. Neither IFC2x3 nor IFC4 has a schedule currency field: IfcIO uses the project monetary unit
+by default and stores schedule currency overrides in `IfcIO_CostSchedule.Currency`, leaving `ObjectType` for the
+schedule's label. Older IfcIO exports stored currency as text; IFC2x3 saves warn in `SaveWarnings` when that
+currency cannot be written as a monetary unit.
+A save in either schema refuses a shared cost item's rate if it has no explicit `UnitRateCurrency` and the owning
+schedules have different default currencies. Set the rate currency explicitly if it should be the same in both.
+A blank rate currency uses the schedule's currency, just as an unset one does.
+
+In IFC2x3 a native cost value without a unit basis is a flat amount, even if its name is `UnitRate` and the
+item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
+basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
+by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
+If an item has more than one kind of takeoff, only the selected kind is written; `CostImportWarnings`
+identifies every omitted kind. A charge for an omitted takeoff is saved as a flat amount without its original basis.
+For a generic numeric rate basis (including `IfcContextDependentMeasure`), the referenced unit determines which
+quantity kind it prices. A dimensionless named context-dependent unit prices counts only in the same unit.
+If the kind cannot be determined, the importer warns and omits the rate rather than billing it as a flat amount.
+Named count units are written even when a line has no rate. When quantities of the same kind use incompatible units
+(such as bags and pallets), the importer warns and leaves the total quantity unset; saving refuses that item.
+IFC2x3 also keeps original typed quantities and their units when rounding would lose a tiny value or the
+sum of compatible named quantities would overflow. A native quote without compatible takeoff is informational,
+including on an estimate. Saving refuses an edit that would make such a quote price the quantity; distinct named
+units such as cartons and bags can be saved together without billing the quote.
+Cost schedule IDs are kept verbatim. Cost update dates keep their original selection, including omitted,
+calendar-only, time-only, and zoned dates, until the update date is edited.
+Applicability dates and conditions are kept on IFC2x3 saves
+but are not evaluated in totals; `CostImportWarnings` reports this.
 
 IFC4 task times retain their working or elapsed duration type. If an imported task has no stored duration,
 its milestone flag is kept rather than inferred from its dates. Saving rejects invalid explicit duration strings;
 a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
+IFC2x3 writes task durations and elapsed lags as fixed seconds, retaining fractional seconds even when they
+are shorter than a .NET tick, and reports unrepresentable durations in `SaveWarnings`.
+An imported work schedule's own duration is converted from the project time unit to seconds for re-export,
+independently of its tasks, finish date, or total float. Its purpose is kept separately from its name and description.
+The work schedule's total float also retains fractional seconds until edited.
+The IFC2x3 time control also retains actual and remaining duration, floats, critical status, and status time
+for re-export.
+On import, schedule time measures in an unconvertible project unit are omitted and reported in
+`ScheduleImportWarnings`, not interpreted as seconds. IFC2x3 work schedule and task dates retain their
+original date selection, clock precision and zone until edited, even when the original cannot be represented
+by .NET `DateTime`. Time-only values are not exposed as dated values for scheduling calculations.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 
@@ -169,6 +203,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 ## Supported files
 
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
+IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

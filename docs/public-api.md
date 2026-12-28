@@ -83,6 +83,23 @@ Factory methods allocate element IDs across a model's storeys, including after i
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
+### Classifications
+
+`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces.
+Both writer schemas retain item references and system edition dates. On IFC4 round trips an entire system
+can be associated without an item (`IsSystemAssociation`). `ParentReference` exposes the immediate parent
+of an item, while `Classification` resolves the system at the top of the chain. IFC4 also retains the system
+description, URI and ordered reference tokens, and the item's description and sort key. IFC2x3 retains
+`IfcClassificationNotation` associations as `NotationFacets`, distinct from external item references.
+Saving refuses a notation whose source facets are linked to in-model `IfcClassificationItem` records:
+IfcIO exposes the labels on import but does not preserve the connected item hierarchy.
+An IFC2x3 export containing a notation or a classification edition date does not claim Coordination View V2.0.
+
+Cyclic classification sources are rejected, and ordinary item references must have an identification, location
+or name before saving. When changing schema, the writer refuses to flatten IFC4 parent chains, replace direct
+IFC4 system associations with item references, or convert IFC2x3 notation facets to IFC4. IFC4-only descriptive
+fields have no IFC2x3 counterpart and are omitted when writing IFC2x3.
+
 ## Geometry & Representation
 
 | Type | Description |

@@ -64,26 +64,50 @@ public enum IfcElementSimulationState
 public sealed class IfcTaskTime
 {
     public string? Name { get; set; }
-    public TimeSpan? Duration { get; set; }
+    private TimeSpan? _duration;
+    public TimeSpan? Duration
+    {
+        get => _duration;
+        set
+        {
+            _duration = value;
+            UneditedIfc2x3DurationSeconds = null;
+            Ifc2x3DurationNotImported = false;
+            Ifc2x3DurationEdited = true;
+        }
+    }
     /// <summary>The original or explicit IFC duration lexeme. Saving IFC4 rejects invalid duration strings.</summary>
     public string? ScheduleDuration { get; set; }
     internal string? Ifc4DurationType { get; set; }
+    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3Dates { get; set; }
+    internal bool Ifc2x3DurationNotImported { get; set; }
+    internal bool Ifc2x3DurationEdited { get; set; }
+    internal double? UneditedIfc2x3DurationSeconds { get; set; }
+    internal Ifc2x3TaskStatus? Ifc2x3Status { get; set; }
     internal TimeSpan? Ifc4InferredDuration { get; set; }
-    public DateTime? EarlyStartDate { get; set; }
-    public DateTime? EarlyFinishDate { get; set; }
-    public DateTime? LateStartDate { get; set; }
-    public DateTime? LateFinishDate { get; set; }
-    public DateTime? PlannedStartDate { get; set; }
-    public DateTime? PlannedFinishDate { get; set; }
-    public DateTime? ActualStartDate { get; set; }
-    public DateTime? ActualFinishDate { get; set; }
+    private DateTime? _actualStart, _earlyStart, _lateStart, _plannedStart;
+    private DateTime? _actualFinish, _earlyFinish, _lateFinish, _plannedFinish;
+    public DateTime? EarlyStartDate { get => _earlyStart; set => SetDate(ref _earlyStart, value, 6); }
+    public DateTime? EarlyFinishDate { get => _earlyFinish; set => SetDate(ref _earlyFinish, value, 10); }
+    public DateTime? LateStartDate { get => _lateStart; set => SetDate(ref _lateStart, value, 7); }
+    public DateTime? LateFinishDate { get => _lateFinish; set => SetDate(ref _lateFinish, value, 11); }
+    public DateTime? PlannedStartDate { get => _plannedStart; set => SetDate(ref _plannedStart, value, 8); }
+    public DateTime? PlannedFinishDate { get => _plannedFinish; set => SetDate(ref _plannedFinish, value, 12); }
+    public DateTime? ActualStartDate { get => _actualStart; set => SetDate(ref _actualStart, value, 5); }
+    public DateTime? ActualFinishDate { get => _actualFinish; set => SetDate(ref _actualFinish, value, 9); }
+
+    private void SetDate(ref DateTime? target, DateTime? value, int slot)
+    {
+        target = value;
+        Ifc2x3Dates?.Remove(slot);
+    }
 
     /// <summary>Task completion ratio ranging from 0.0 (unstarted) to 1.0 (completed).</summary>
     public double? Completion { get; set; }
 
     /// <summary>True if this task represents a zero-duration project milestone.</summary>
     public bool IsMilestone => ScheduleDuration is { } text ? IfcLagTime.IsValidDuration(text) && IfcLagTime.IsZeroDuration(text)
-        : Duration == TimeSpan.Zero;
+        : UneditedIfc2x3DurationSeconds is double seconds ? seconds == 0 : Duration == TimeSpan.Zero;
 
     public IfcTaskTime() { }
 
@@ -127,6 +151,7 @@ public sealed class IfcLagTime
     public double? Ratio { get; }
 
     public IfcLagDurationType DurationType { get; }
+    internal double? Ifc2x3Seconds { get; init; }
 
     /// <summary>Creates a lag from a valid IFC duration string.</summary>
     /// <exception cref="ArgumentException">The duration string does not conform to IfcDuration syntax.</exception>
@@ -222,7 +247,11 @@ public sealed class IfcTask
 
     // The ObjectType label of a user-defined task read from IFC4, and its milestone flag, written back with it
     internal string? Ifc4ObjectType { get; set; }
-    internal bool? Ifc4IsMilestone { get; set; }
+    internal bool? ImportedIsMilestone { get; set; }
+    internal (IfcTaskType Type, string? Label)? Ifc2x3ObjectType { get; set; }
+    internal (IfcTaskTime? Time, DateTime? Start, DateTime? Finish, TimeSpan? Duration, string? ScheduleDuration) Ifc2x3ImportedTiming { get; set; }
+    internal (IfcTaskTime? Time, DateTime? Start, DateTime? Finish, TimeSpan? Duration, string? ScheduleDuration) CurrentTiming =>
+        (Time, Time?.PlannedStartDate, Time?.PlannedFinishDate, Time?.Duration, Time?.ScheduleDuration);
 
     /// <summary>Hierarchical subtasks subordinate to this task.</summary>
     public List<IfcTask> SubTasks { get; } = [];
@@ -299,15 +328,33 @@ public sealed class IfcTask
 /// </summary>
 public sealed class IfcWorkSchedule
 {
+    internal string? Ifc2x3Identifier { get; set; }
+    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3Dates { get; set; }
+    internal string? Ifc2x3Purpose { get; set; }
+    internal double? Ifc2x3DurationSeconds { get; set; }
+    internal string? Ifc2x3ControlType { get; set; }
+    internal string? Ifc2x3UserDefinedControlType { get; set; }
     internal string? Ifc4PredefinedType { get; set; }
     internal string? Ifc4ObjectType { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
-    public DateTime CreationDate { get; set; } = DateTime.UtcNow;
-    public DateTime? StartTime { get; set; }
-    public DateTime? FinishTime { get; set; }
-    public TimeSpan? TotalFloat { get; set; }
+    private DateTime _creationDate = DateTime.UtcNow;
+    private DateTime? _startTime, _finishTime;
+    public DateTime CreationDate { get => _creationDate; set { _creationDate = value; Ifc2x3Dates?.Remove(6); } }
+    public DateTime? StartTime { get => _startTime; set { _startTime = value; Ifc2x3Dates?.Remove(11); } }
+    public DateTime? FinishTime { get => _finishTime; set { _finishTime = value; Ifc2x3Dates?.Remove(12); } }
+    private TimeSpan? _totalFloat;
+    internal double? Ifc2x3TotalFloatSeconds { get; set; }
+    public TimeSpan? TotalFloat
+    {
+        get => _totalFloat;
+        set
+        {
+            _totalFloat = value;
+            Ifc2x3TotalFloatSeconds = null;
+        }
+    }
 
     /// <summary>Root-level tasks in the schedule Work Breakdown Structure (WBS).</summary>
     public List<IfcTask> RootTasks { get; } = [];

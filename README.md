@@ -210,6 +210,8 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 
 IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
 including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
+If a source nest contains both ports and non-port members, only ports are written in the nest; `SaveWarnings`
+identifies the source relationship whose membership was not fully preserved.
 STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
 Port placements retain their resolved reference direction as well as their position and connector axis on export,

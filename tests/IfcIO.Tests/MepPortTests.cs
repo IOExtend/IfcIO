@@ -2610,6 +2610,53 @@ public sealed class MepPortTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsFlattenedNonPortMembersOfAMixedNest(bool mixed)
+    {
+        var model = IfcModel.Create("Port nests", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Host duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(host, "Inlet");
+        IfcModel.AddDistributionPort(host, "Outlet");
+        if (mixed) model.AddExtrudedRectangle("Child duct", 250, 150, 500, ifcType: "IFCDUCTSEGMENT");
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+        var ports = nest.GetRefList(5);
+        if (mixed)
+        {
+            var child = Assert.Single(step.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Child duct");
+            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+            var args = containment.Arguments.ToArray();
+            args[4] = $"(#{nest.GetRef(4)})";
+            source = ReplaceEntity(source, containment, containment.Type, args);
+            args = nest.Arguments.ToArray();
+            args[5] = $"(#{ports[0]},#{child.Id},#{ports[1]})";
+            source = ReplaceEntity(source, nest, nest.Type, args);
+        }
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        using var saved = new StringReader(imported.ToStepString());
+        var written = StepReader.Read(saved);
+        var savedNest = Assert.Single(written.OfType("IFCRELNESTS"));
+        Assert.Equal(nest.GetString(0), savedNest.GetString(0));
+        Assert.Collection(savedNest.GetRefList(5),
+            id => Assert.Equal("Inlet", written.Find(id)!.GetString(2)),
+            id => Assert.Equal("Outlet", written.Find(id)!.GetString(2)));
+        if (mixed)
+        {
+            var child = Assert.Single(written.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Child duct");
+            Assert.Contains(child.Id, Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE")).GetRefList(4));
+            string warning = Assert.Single(imported.SaveWarnings);
+            Assert.Contains($"source IfcRelNests #{nest.Id}", warning, StringComparison.Ordinal);
+            Assert.Contains("non-port members", warning, StringComparison.Ordinal);
+        }
+        else Assert.Empty(imported.SaveWarnings);
+    }
+
     // Resolved placement axes carry the model's length scale, which must not change their directions.
     [Theory]
     [InlineData("CENTI")]

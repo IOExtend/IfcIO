@@ -4115,16 +4115,25 @@ public sealed partial class IfcModel
             if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem))
                 continue;
             IfcDistributionPort.Nest? nest = null;
-            foreach (int portId in nesting.GetTokenRefList(5))
+            bool hasNonPortMembers = false;
+            foreach (int memberId in nesting.GetTokenRefList(5))
             {
-                RecordPortPlacementWarning(portId, hostElem);
-                if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
+                RecordPortPlacementWarning(memberId, hostElem);
+                if (!portMap.TryGetValue(memberId, out var port))
+                {
+                    if (model.Schema == IfcSchema.Ifc4 && !hasNonPortMembers && step.Find(memberId) is { } member)
+                        hasNonPortMembers = !member.Type.Equals("IFCDISTRIBUTIONPORT", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (port.HostElement is not null) continue;
                 port.HostElement = hostElem;
                 port.Attachment = IfcPortAttachment.Nested;
                 port.ImportedNest = nest ??= new(nesting.GetTokenString(0), nesting.GetTokenString(2), nesting.GetTokenString(3),
                     nesting.GetTokenRef(1).HasValue);
                 hostElem.Ports.Add(port);
             }
+            if (nest is not null && hasNonPortMembers)
+                hostElem.AddUnimportedPortWarning($"IFC port nest on '{hostElem.Name}' (source IfcRelNests #{nesting.Id}) is only partly preserved: non-port members are not written in the nest.");
         }
         if (model.Schema == IfcSchema.Ifc4) RecordUnimportedPortNests(step, model, allElementsMap, portMap);
 

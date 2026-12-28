@@ -69,12 +69,13 @@ public sealed class StepEntity
     public List<int> GetRefList(int index)
     {
         var result = new List<int>();
-        if (!TryGetArgument(index, out var arg) || arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
+        var arg = GetToken(index);
+        if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
 
         var inner = arg[1..^1];
         var scanner = new ArgumentScanner(inner);
         while (scanner.Next(out var range))
-            if (ParseRef(inner[range]) is int reference) result.Add(reference);
+            if (ParseRef(StepWriter.TrimSeparators(inner[range])) is int reference) result.Add(reference);
         return result;
     }
 

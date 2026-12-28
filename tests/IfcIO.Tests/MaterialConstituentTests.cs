@@ -136,6 +136,37 @@ public class MaterialConstituentTests
         Assert.All(set.Constituents, c => Assert.Null(c.Fraction));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "\\N\\")]
+    [InlineData(IfcSchema.Ifc2x3, "\\F\\")]
+    public void SaveAndOpen_MaterialAggregateAcceptsPrintSeparators(IfcSchema schema, string separator)
+    {
+        string source = WindowModel(schema, out _).ToStepString();
+        string type = schema == IfcSchema.Ifc4 ? "IFCMATERIALCONSTITUENTSET" : "IFCMATERIALLIST";
+        int index = schema == IfcSchema.Ifc4 ? 2 : 0;
+        var record = Assert.Single(StepReader.Read(new StringReader(source)).OfType(type));
+        int[] members = record.GetRefList(index).ToArray();
+        Assert.Equal(2, members.Length);
+        foreach (string aggregate in new[]
+        {
+            $"({separator}#{members[0]},#{members[1]})",
+            $"{separator}(#{members[0]}{separator},{separator}#{members[1]}{separator}){separator}",
+        })
+        {
+            var args = record.Arguments.ToArray();
+            args[index] = aggregate;
+            string decorated = source.Replace(EntityLine(record), $"#{record.Id}={type}({string.Join(",", args)});", StringComparison.Ordinal);
+            Assert.NotEqual(source, decorated);
+            var opened = IfcModel.Open(new StringReader(decorated));
+            foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(opened.ToStepString())) })
+            {
+                Assert.Equal(2, candidate.AllElements.Count());
+                Assert.All(candidate.AllElements, element => Assert.Equal(["Aluminium", "Glass"],
+                    element.MaterialConstituentSet!.Constituents.Select(c => c.Material.Name)));
+            }
+        }
+    }
+
     [Fact]
     public void Save_AConstituentSetTakesThePlaceOfASingleMaterial()
     {

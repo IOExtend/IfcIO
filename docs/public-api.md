@@ -65,8 +65,10 @@ from an input whose length unit differs from the first model's unit. Their dimen
 port connection. IFC2x3 writes port attachments as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
 target an emitted `IfcDistributionElement`; a merge that would attach a legacy dynamic port to a wall or proxy is
 refused. An unsupported attachment, such as a port nested under another port, prevents copying or rewriting the model.
-`ConnectPorts` adds a link when the endpoint roles are available; the `ConnectedPort` convenience setter replaces
-existing links on that port. `TraceConnectedElements` follows both endpoint roles.
+`ConnectPorts` adds a link without removing manually assigned peers and refuses additions that cannot fit the
+endpoint roles. IFC export orients authored links using the current `FlowDirection` values and refuses incompatible
+edits; connections read from STEP keep their original direction. The `ConnectedPort` convenience setter is for
+replacing connections. `TraceConnectedElements` follows links in both directions.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
 length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both

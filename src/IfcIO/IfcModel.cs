@@ -594,11 +594,23 @@ public sealed partial class IfcModel
         ArgumentNullException.ThrowIfNull(portA);
         ArgumentNullException.ThrowIfNull(portB);
 
-        if (ReferenceEquals(portA.OutgoingPort, portB) || ReferenceEquals(portA.IncomingPort, portB)) return;
+        if (ReferenceEquals(portA.OutgoingPort, portB) || ReferenceEquals(portA.IncomingPort, portB)
+            || portA.AuthoredConnections.Any(link => ReferenceEquals(link.Other(portA), portB))) return;
 
-        var (from, to, fixedDirection) = OrientAuthoredPortConnection(portA, portB);
-        if (!from.TryConnectTo(to) && (fixedDirection || !to.TryConnectTo(from)))
-            throw new InvalidOperationException($"Cannot connect '{portA.Name}' to '{portB.Name}': the port endpoint roles are already occupied or identical.");
+        var component = new HashSet<IfcDistributionPort> { portA, portB };
+        var pending = new Stack<IfcDistributionPort>();
+        pending.Push(portA);
+        pending.Push(portB);
+        while (pending.TryPop(out var port))
+            foreach (var neighbor in port.UnorderedNeighbors())
+                if (component.Add(neighbor)) pending.Push(neighbor);
+
+        var links = UnorderedPortConnections(component, component.Contains);
+        if (!ReferenceEquals(portA.ManualPeer, portB) && !ReferenceEquals(portB.ManualPeer, portA))
+            links.Add(new(portA, portB));
+        if (ResolveAuthoredPortDirections(links, _ => true) is null)
+            throw new InvalidOperationException($"Cannot connect '{portA.Name}' to '{portB.Name}': no compatible port endpoint roles are available.");
+        portA.AddAuthoredConnection(portB);
     }
 
     /// <summary>

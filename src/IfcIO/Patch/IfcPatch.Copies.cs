@@ -133,8 +133,11 @@ public static partial class IfcPatch
             {
                 if (source.OutgoingPort is { } related && _ports.TryGetValue(related, out var relatedCopy))
                     copy.TryConnectTo(relatedCopy);
-                else if (source.ManualPeer is { } manual && _ports.TryGetValue(manual, out var manualCopy))
-                    copy.ConnectedPort = manualCopy;
+                if (source.ManualPeer is { } manual && _ports.TryGetValue(manual, out var manualCopy))
+                    copy.SetManualPeer(manualCopy);
+                foreach (var link in source.AuthoredConnections)
+                    if (ReferenceEquals(link.First, source) && _ports.TryGetValue(link.Second, out var peerCopy))
+                        copy.AddAuthoredConnection(peerCopy);
             }
             foreach (var (source, copy) in _spaces)
             {

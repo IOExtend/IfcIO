@@ -195,6 +195,85 @@ public class MergeExtractPortTests
         Assert.Empty(Read(reopened.ToStepString()).OfType("IFCRELCONNECTSPORTS"));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ConnectPorts_KeepsExistingPeersAndCanReverseAnAuthoredPath(IfcSchema schema, bool reciprocal)
+    {
+        var model = IfcModel.Create("Mixed port connections", schema);
+        var source = AddPort(model, "Source", IfcFlowDirection.Source);
+        var first = AddPort(model, "First");
+        var second = AddPort(model, "Second");
+        var sink = AddPort(model, "Sink", IfcFlowDirection.Sink);
+        source.ConnectedPort = first;
+        if (reciprocal) first.ConnectedPort = source;
+        IfcModel.ConnectPorts(second, first);
+        Assert.Equal(new[] { ("First", "Second"), ("Source", "First") }, Edges(model.ToStepString()));
+        IfcModel.ConnectPorts(second, sink);
+
+        Assert.Throws<InvalidOperationException>(() => IfcModel.ConnectPorts(first, AddPort(model, "Spare")));
+        Assert.Equal(4, IfcModel.TraceConnectedElements(first.HostElement!).Count);
+        foreach (var candidate in new[] { model, model.Extract(_ => true), IfcModel.Merge([model]) })
+        {
+            string saved = candidate.ToStepString();
+            Assert.Equal(new[] { ("First", "Second"), ("Second", "Sink"), ("Source", "First") }, Edges(saved));
+            Assert.Equal(Edges(saved), Edges(Open(saved).ToStepString()));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void AuthoredConnections_UseCurrentFlowButImportedConnectionsStayDirected(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Edited flow", schema);
+        var source = AddPort(model, "Source");
+        var sink = AddPort(model, "Sink");
+        IfcModel.ConnectPorts(sink, source);
+        source.FlowDirection = IfcFlowDirection.Source;
+        sink.FlowDirection = IfcFlowDirection.Sink;
+        Assert.Equal(("Source", "Sink"), Assert.Single(Edges(model.ToStepString())));
+
+        var reopened = Open(model.ToStepString());
+        Assert.Single(reopened.AllPorts, p => p.Name == "Source").FlowDirection = IfcFlowDirection.Sink;
+        Assert.Single(reopened.AllPorts, p => p.Name == "Sink").FlowDirection = IfcFlowDirection.Source;
+        Assert.Equal(("Source", "Sink"), Assert.Single(Edges(reopened.ToStepString())));
+
+        source.FlowDirection = IfcFlowDirection.Sink;
+        using var destination = new StringWriter();
+        destination.Write("existing content");
+        Assert.Throws<NotSupportedException>(() => model.Save(destination));
+        Assert.Equal("existing content", destination.ToString());
+    }
+
+    [Fact]
+    public void AuthoredCycle_KeepsOneConnectionInEachRole()
+    {
+        var model = IfcModel.Create("Port cycle", IfcSchema.Ifc4);
+        var a = AddPort(model, "A");
+        var b = AddPort(model, "B");
+        var c = AddPort(model, "C");
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(c, b);
+        IfcModel.ConnectPorts(c, a);
+        var edges = Edges(model.ToStepString());
+        Assert.Equal(3, edges.Length);
+        Assert.Equal(3, edges.Select(edge => edge.From).Distinct().Count());
+        Assert.Equal(3, edges.Select(edge => edge.To).Distinct().Count());
+    }
+
+    private static IfcDistributionPort AddPort(IfcModel model, string name, IfcFlowDirection flow = IfcFlowDirection.SourceAndSink) =>
+        IfcModel.AddDistributionPort(model.AddExtrudedCircle(name + " pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"), name, flow);
+
+    private static (string From, string To)[] Edges(string text)
+    {
+        var step = Read(text);
+        return step.OfType("IFCRELCONNECTSPORTS").Select(link =>
+            (step.Find(link.GetRef(4))!.GetString(2)!, step.Find(link.GetRef(5))!.GetString(2)!)).Order().ToArray();
+    }
+
     private static IfcModel Open(string text)
     {
         using var reader = new StringReader(text);

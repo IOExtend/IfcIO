@@ -45,34 +45,49 @@ public sealed class IfcDistributionPort
     internal IfcDistributionPort? OutgoingPort { get; private set; }
     internal IfcDistributionPort? IncomingPort { get; private set; }
     internal IfcDistributionPort? ManualPeer { get; private set; }
+    private HashSet<IfcDistributionPort>? _manualPeersFrom;
+    private List<IfcAuthoredPortConnection>? _authoredConnections;
+    internal IReadOnlyList<IfcAuthoredPortConnection> AuthoredConnections => _authoredConnections ?? (IReadOnlyList<IfcAuthoredPortConnection>)[];
 
-    /// <summary>Convenience peer: the outgoing port, otherwise the incoming or manually assigned peer.
+    /// <summary>Convenience peer: an imported, authored or manually assigned peer.
     /// Assigning this property replaces the current connections. Use <see cref="IfcModel.ConnectPorts"/> to add a link.
     /// </summary>
     public IfcDistributionPort? ConnectedPort
     {
-        get => OutgoingPort ?? IncomingPort ?? ManualPeer;
+        get => OutgoingPort ?? IncomingPort
+            ?? (_authoredConnections is { Count: > 0 } links ? links[0].Other(this) : ManualPeer);
         set
         {
             if (OutgoingPort is { } outgoing) outgoing.IncomingPort = null;
             if (IncomingPort is { } incoming) incoming.OutgoingPort = null;
             OutgoingPort = IncomingPort = null;
-            ClearManualPeer();
-            ManualPeer = value;
+            if (_authoredConnections is { } connections)
+            {
+                foreach (var link in connections) link.Other(this)._authoredConnections!.Remove(link);
+                connections.Clear();
+            }
+            if (ManualPeer is { } peer && !ReferenceEquals(peer, value) && ReferenceEquals(peer.ManualPeer, this))
+                peer.ClearManualPeer();
+            SetManualPeer(value);
         }
+    }
+
+    internal void SetManualPeer(IfcDistributionPort? value)
+    {
+        ClearManualPeer();
+        ManualPeer = value;
+        if (value is not null) (value._manualPeersFrom ??= []).Add(this);
     }
 
     private void ClearManualPeer()
     {
-        if (ManualPeer is { } peer && ReferenceEquals(peer.ManualPeer, this)) peer.ManualPeer = null;
+        ManualPeer?._manualPeersFrom?.Remove(this);
         ManualPeer = null;
     }
 
     internal bool TryConnectTo(IfcDistributionPort related)
     {
         if (ReferenceEquals(this, related) || OutgoingPort is not null || related.IncomingPort is not null) return false;
-        ClearManualPeer();
-        related.ClearManualPeer();
         OutgoingPort = related;
         related.IncomingPort = this;
         return true;
@@ -82,7 +97,25 @@ public sealed class IfcDistributionPort
     {
         if (OutgoingPort is { } outgoing) yield return outgoing;
         if (IncomingPort is { } incoming && !ReferenceEquals(incoming, OutgoingPort)) yield return incoming;
+        foreach (var neighbor in UnorderedNeighbors()) yield return neighbor;
+    }
+
+    internal IEnumerable<IfcDistributionPort> UnorderedNeighbors()
+    {
         if (ManualPeer is { } manual) yield return manual;
+        if (_manualPeersFrom is not null)
+            foreach (var peer in _manualPeersFrom)
+                if (!ReferenceEquals(peer, ManualPeer)) yield return peer;
+        foreach (var link in AuthoredConnections) yield return link.Other(this);
+    }
+
+    internal void AddAuthoredConnection(IfcDistributionPort other)
+    {
+        if (ReferenceEquals(ManualPeer, other)) ClearManualPeer();
+        if (ReferenceEquals(other.ManualPeer, this)) other.ClearManualPeer();
+        var link = new IfcAuthoredPortConnection(this, other);
+        (_authoredConnections ??= []).Add(link);
+        (other._authoredConnections ??= []).Add(link);
     }
 
     public IfcDistributionPort() { }
@@ -100,4 +133,9 @@ public sealed class IfcDistributionPort
         Direction = direction ?? IfcVector3.UnitZ;
         SystemType = systemType;
     }
+}
+
+internal readonly record struct IfcAuthoredPortConnection(IfcDistributionPort First, IfcDistributionPort Second)
+{
+    internal IfcDistributionPort Other(IfcDistributionPort port) => ReferenceEquals(First, port) ? Second : First;
 }

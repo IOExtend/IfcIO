@@ -2631,17 +2631,22 @@ public sealed partial class IfcModel
         var portMap = new Dictionary<int, IfcDistributionPort>();
         foreach (var portEnt in step.IndexedOfType("IFCDISTRIBUTIONPORT"))
         {
-            string portGuid = portEnt.GetString(0) ?? IfcGuid.NewGuid();
-            string portName = portEnt.GetString(2) ?? "Port";
-            string? desc = portEnt.GetString(3);
+            string? PortString(int index)
+            {
+                var token = portEnt.GetToken(index);
+                return token.IsEmpty ? null : StepEntity.DecodeString(token, portEnt.Revision);
+            }
+
+            string portGuid = PortString(0) ?? IfcGuid.NewGuid();
+            string portName = PortString(2) ?? "Port";
+            string? desc = PortString(3);
             // Earlier IfcIO IFC4 output used the eight-field IFC2x3 layout with a system label in ObjectType.
             bool hasNativeTypes = model.Schema == IfcSchema.Ifc4x3 ||
                 (model.Schema == IfcSchema.Ifc4 && portEnt.Arguments.Count != 8);
-            var objectTypeToken = portEnt.GetToken(4);
-            string? objectType = objectTypeToken.IsEmpty ? null : StepEntity.DecodeString(objectTypeToken, portEnt.Revision);
+            string? objectType = PortString(4);
             string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(9)) : objectType;
             string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(8)) : null;
-            if (ResolveObjectPlacement(geometry, portEnt.GetRef(5)) is not { } portPlacement)
+            if (ResolveObjectPlacement(geometry, StepEntity.ParseRef(portEnt.GetToken(5))) is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
                 continue;
@@ -2672,8 +2677,8 @@ public sealed partial class IfcModel
 
         foreach (var relPortElem in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
         {
-            int? portId = relPortElem.GetRef(4);
-            int? elemId = relPortElem.GetRef(5);
+            int? portId = StepEntity.ParseRef(relPortElem.GetToken(4));
+            int? elemId = StepEntity.ParseRef(relPortElem.GetToken(5));
             if (portId.HasValue && elemId.HasValue &&
                 portMap.TryGetValue(portId.Value, out var port) &&
                 allElementsMap.TryGetValue(elemId.Value, out var hostElem))
@@ -5024,7 +5029,7 @@ public sealed partial class IfcModel
                 hosts.Add(host.Id);
         }
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
-            AddHost(relation.GetRef(5), relation.GetRef(4));
+            AddHost(StepEntity.ParseRef(relation.GetToken(5)), StepEntity.ParseRef(relation.GetToken(4)));
         foreach (var relation in step.IndexedOfType("IFCRELNESTS"))
         {
             if (StepEntity.ParseRef(relation.GetToken(4)) is not int hostId) continue;

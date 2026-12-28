@@ -665,6 +665,95 @@ public sealed class MepPortTests
         IfcElement AddWall() => model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void SaveAndOpen_KeepsNestedPortFieldsWithPrintSeparators(int slot)
+    {
+        const string guid = "3p1DSAuKb3CB0b5Egt5PN_";
+        var position = new IfcVector3(64, 0, 0);
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var port = IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, position);
+        port.GlobalId = guid;
+        port.Description = "Supply port";
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var occurrence = Assert.Single(StepReader.Read(stepReader).OfType("IFCDISTRIBUTIONPORT"));
+        var args = occurrence.Arguments.ToArray();
+        args[slot] = slot == 5 ? $@"{args[slot]}\F\" : $@"\N\{args[slot]}";
+
+        using var reader = new StringReader(ReplaceEntity(source, occurrence, occurrence.Type, args));
+        var imported = IfcModel.Open(reader);
+        AssertPort(imported);
+        using var resaved = new StringReader(imported.ToStepString());
+        AssertPort(IfcModel.Open(resaved));
+
+        void AssertPort(IfcModel reopened)
+        {
+            var loaded = Assert.Single(reopened.AllPorts);
+            Assert.Equal(guid, loaded.GlobalId);
+            Assert.Equal("End", loaded.Name);
+            Assert.Equal("Supply port", loaded.Description);
+            Assert.Equal(position, loaded.Position);
+            Assert.Equal(IfcPortAttachment.Nested, loaded.Attachment);
+        }
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void SaveAndOpen_KeepsMixedAttachmentsWithPrintSeparators(int slot)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        IfcModel.AddDistributionPort(duct, "Fixed", IfcFlowDirection.Sink);
+        string source = WithDecoratedConnection(model.ToStepString(), slot);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
+        Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
+        AssertMixedAttachments(imported.ToStepString(), "IFCDUCTSEGMENT", 9);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Save_RefusesADecoratedDynamicConnectionOnABodilessUnsupportedHost(int slot)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        segment.Solid = null;
+        IfcModel.AddDistributionPort(segment, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        string source = WithDecoratedConnection(model.ToStepString(), slot)
+            .Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Null(host.GetEffectiveMesh());
+        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
+        var error = Assert.Throws<NotSupportedException>(() => imported.ToStepString());
+        Assert.Contains("IFCTANK", error.Message, StringComparison.Ordinal);
+    }
+
+    private static string WithDecoratedConnection(string source, int slot)
+    {
+        using var reader = new StringReader(source);
+        var relation = Assert.Single(StepReader.Read(reader).OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        var args = relation.Arguments.ToArray();
+        args[slot] = $@"\N\{args[slot]}";
+        return ReplaceEntity(source, relation, relation.Type, args);
+    }
+
+    private static string ReplaceEntity(string source, StepEntity entity, string type, string[] args) =>
+        source.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={type}({string.Join(',', args)});", StringComparison.Ordinal);
+
     private static void AssertMixedAttachments(string saved, string expectedType, int arity)
     {
         using var reader = new StringReader(saved);

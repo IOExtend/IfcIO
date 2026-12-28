@@ -86,7 +86,7 @@ public sealed class MaterialLayerTests
     }
 
     [Fact]
-    public void Merge_RejectsMixedUnitsForAProjectedLayerUsageWithABody()
+    public void Merge_ConvertsTheBodyAndLayersOfALayeredSlabFromAnotherLengthUnit()
     {
         var source = IfcModel.Create("Slab in metres", IfcSchema.Ifc4);
         source.LengthUnit = IfcLengthUnit.Metre;
@@ -103,8 +103,12 @@ public sealed class MaterialLayerTests
 
         var differentUnitTarget = IfcModel.Create("Target", IfcSchema.Ifc4);
         differentUnitTarget.LengthUnit = IfcLengthUnit.Millimetre;
-        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([differentUnitTarget, opened]));
-        Assert.Contains("Layered slab", error.Message);
+        var converted = Assert.Single(IfcModel.Open(new StringReader(
+            IfcPatch.Merge([differentUnitTarget, opened]).ToStepString())).AllElements);
+        Assert.Equal(100, Assert.IsType<IfcExtrudedAreaSolid>(converted.Solid).Depth, 9);
+        var layers = converted.MaterialLayerSet!;
+        Assert.Equal(".AXIS3.", layers.LayerSetDirection);
+        Assert.Equal(100, Assert.Single(layers.ForLayerSet.Layers).LayerThickness, 9);
     }
 
     [Theory]

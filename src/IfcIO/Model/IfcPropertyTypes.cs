@@ -18,8 +18,8 @@ public abstract class IfcProperty
     /// <summary>The property's value as text.</summary>
     public abstract override string ToString();
 
-    // A copy for another model: values and nested properties are copied; the enumeration that values come from and the
-    // imported units they were read with are shared, as materials are
+    // A copy for another model, without child properties. Values are copied, but their enumeration and imported units
+    // are shared, as materials are.
     internal abstract IfcProperty Clone();
 
     // Values joined as text, for display and comparison
@@ -237,18 +237,10 @@ public sealed class IfcComplexProperty : IfcProperty
         return string.Join("; ", text);
     }
 
-    internal override IfcProperty Clone() => Clone([]);
-
-    private IfcComplexProperty Clone(HashSet<IfcComplexProperty> active)
+    internal override IfcProperty Clone() => new IfcComplexProperty
     {
-        active.Add(this);
-        var copy = new IfcComplexProperty { Name = Name, Description = Description, UsageName = UsageName };
-        foreach (var property in Properties)
-        {
-            if (property is not IfcComplexProperty complex) copy.Properties.Add(property.Clone());
-            else if (!active.Contains(complex)) copy.Properties.Add(complex.Clone(active));
-        }
-        active.Remove(this);
-        return copy;
-    }
+        Name = Name,
+        Description = Description,
+        UsageName = UsageName,
+    };
 }

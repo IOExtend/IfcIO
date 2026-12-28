@@ -207,6 +207,7 @@ public static class IfcPatch
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
+        var properties = new PropertyCopies();
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -222,7 +223,7 @@ public static class IfcPatch
 
             foreach (var elem in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                var clone = CloneElement(elem, nextId++, globalIds, replacements, properties);
                 targetStorey.Elements.Add(clone);
             }
 
@@ -292,6 +293,7 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            var properties = new PropertyCopies();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
@@ -365,7 +367,7 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                    var clone = CloneElement(elem, nextId++, globalIds, replacements, properties);
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -389,7 +391,8 @@ public static class IfcPatch
         }
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
+        PropertyCopies properties)
     {
         var clone = new IfcElement
         {
@@ -420,7 +423,7 @@ public static class IfcPatch
         foreach (var pset in source.PropertySets)
         {
             var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
-            psetClone.Properties.AddRange(pset.Properties.Select(p => p.Clone()));
+            psetClone.Properties.AddRange(pset.Properties.Select(properties.Copy));
             clone.PropertySets.Add(psetClone);
         }
 
@@ -442,6 +445,28 @@ public static class IfcPatch
         }
 
         return clone;
+    }
+
+    // One map for each input occurrence, even when the same model is supplied twice to Merge.
+    private sealed class PropertyCopies
+    {
+        private readonly Dictionary<IfcProperty, IfcProperty> _copies = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<IfcProperty> _active = new(ReferenceEqualityComparer.Instance);
+
+        internal IfcProperty Copy(IfcProperty source)
+        {
+            if (_copies.TryGetValue(source, out var copy)) return copy;
+            copy = source.Clone();
+            if (source is IfcComplexProperty complex && copy is IfcComplexProperty target)
+            {
+                _active.Add(complex);
+                foreach (var child in complex.Properties)
+                    if (!_active.Contains(child)) target.Properties.Add(Copy(child));
+                _active.Remove(complex);
+            }
+            _copies.Add(source, copy);
+            return copy;
+        }
     }
 
     /// <summary>

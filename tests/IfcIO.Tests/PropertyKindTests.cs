@@ -752,6 +752,44 @@ public class PropertyKindTests
         Assert.Equal(2, Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(Reopened(model)))).Properties.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Patch_KeepsSharedIfc4ChildrenWithinEachInputCopy(bool merge)
+    {
+        var source = Opened(IfcSchema.Ifc4,
+            "#9101=IFCCOMPLEXPROPERTY('First',$,'Usage',(#9103));\n" +
+            "#9102=IFCCOMPLEXPROPERTY('Second',$,'Usage',(#9103));\n" +
+            "#9103=IFCPROPERTYSINGLEVALUE('Shared',$,IFCINTEGER(1),$);\n", 9101, 9102);
+        var original = Assert.IsType<IfcPropertySingleValue>(Child(Properties(source)[0]));
+        NewSet(source).Properties.Add(new IfcComplexProperty { Name = "Third", UsageName = "Usage", Properties = { original } });
+        var result = merge ? IfcPatch.Merge([source, source]) : IfcPatch.Extract(source, _ => true);
+        var copies = result.AllElements.SelectMany(e => e.PropertySets).SelectMany(p => p.Properties).ToArray();
+        Assert.Equal(merge ? 6 : 3, copies.Length);
+        var edited = Assert.IsType<IfcPropertySingleValue>(Child(copies[0]));
+        Assert.NotSame(original, edited);
+        Assert.Same(edited, Child(copies[1]));
+        Assert.Same(edited, Child(copies[2]));
+        edited.Value = "Edited";
+        Assert.Equal("1", original.Value);
+        if (merge)
+        {
+            var second = Assert.IsType<IfcPropertySingleValue>(Child(copies[3]));
+            Assert.NotSame(edited, second);
+            Assert.Same(second, Child(copies[4]));
+            Assert.Same(second, Child(copies[5]));
+            Assert.Equal("1", second.Value);
+        }
+
+        var file = Read(result.ToStepString());
+        var uses = file.OfType("IFCCOMPLEXPROPERTY").GroupBy(e => Assert.Single(e.GetRefList(3))).ToArray();
+        Assert.Equal(merge ? 2 : 1, uses.Length);
+        Assert.All(uses, use => Assert.Equal(["First", "Second", "Third"], use.Select(e => e.GetString(0)).Order()));
+        Assert.Single(uses, use => file.Find(use.Key)?.GetRaw(2) == "IFCTEXT('Edited')");
+
+        static IfcProperty Child(IfcProperty parent) => Assert.Single(Assert.IsType<IfcComplexProperty>(parent).Properties);
+    }
+
     // The property records of the file and the units they refer to, without entity numbers
     private static string OwnRecords(StepFile file) => string.Join("\n", PropertyTypes.SelectMany(file.OfType).Select(e => Describe(file, e.Id)));
 

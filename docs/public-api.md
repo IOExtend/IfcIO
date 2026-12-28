@@ -306,7 +306,8 @@ and keeps the first pair for each genuinely equal defining value.
 IFC4 ranges and tables keep their declared units even when their values are omitted.
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
-write; saving as IFC2X3 writes separate copies to respect its one-parent limit. Opening and saving support up to 32
+write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
+copies to respect its one-parent limit. Opening and saving support up to 32
 complex properties on a path and refuse deeper trees rather than truncating them. Saving also refuses duplicate child
 names within a complex property. Type comparison ignores the order of each complex property's children, not the order
 of list or table values.

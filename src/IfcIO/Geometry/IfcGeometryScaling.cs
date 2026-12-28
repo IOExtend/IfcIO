@@ -52,7 +52,8 @@ internal static class IfcGeometryScaling
         var rebuilt = ReopenExtrusionMesh(converted, BaseProfileSegments);
         var source = solid.ToMesh();
         var expected = IfcTransform.Scale(factor).ApplyTo(source);
-        if (rebuilt.Vertices.Count != expected.Vertices.Count || !IfcModel.ScalingPreservesShells(source, rebuilt)) return null;
+        if (rebuilt.Vertices.Count != expected.Vertices.Count ||
+            IfcModel.CheckScaledShells(source, rebuilt) != IfcModel.BooleanSeparation.Preserved) return null;
         for (int i = 0; i < expected.Indices.Count; i++)
         {
             // The caps may be triangulated differently. Far from the origin the vertices round to the spacing of their

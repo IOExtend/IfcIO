@@ -138,10 +138,17 @@ public static class IfcPatch
                 mesh = tree.EvaluateForOffset(element.Name, reason => unevaluated ??= reason);
                 if (mesh is null || unevaluated is not null) throw CannotMoveBoolean(element);
                 var movedMesh = translation.ApplyTo(mesh);
-                if (mesh.TriangleCount > 0 && (!IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh, offset) ||
-                    IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed) ||
-                    !IfcModel.ScalingPreservesShells(mesh, movedMesh)))
-                    throw CannotMoveBoolean(element);
+                if (mesh.TriangleCount > 0)
+                {
+                    if (!IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh, offset) ||
+                        IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed))
+                        throw CannotMoveBoolean(element);
+                    var shells = IfcModel.CheckScaledShells(mesh, movedMesh);
+                    if (shells == IfcModel.BooleanSeparation.BudgetExceeded)
+                        throw new InvalidDataException($"Element '{element.Name}' cannot be moved: " +
+                            "checking that its voids stay clear of their shells exceeds the work limit.");
+                    if (shells != IfcModel.BooleanSeparation.Preserved) throw CannotMoveBoolean(element);
+                }
 
                 // A later unit conversion must not confuse a baked curved cut with planar operands.
                 fallback = tree.HasCurvedOperand ? IfcBooleanMeshFallback.PreviewOnly : IfcBooleanMeshFallback.None;
@@ -578,7 +585,11 @@ public static class IfcPatch
         body ??= source.Mesh ?? revolution?.ToMesh(segments, radialSegments);
         if (body is null) return default;
         var mesh = ScaleMesh(body, meshId, scale, source.Name);
-        if (!IfcModel.ScalingPreservesShells(body, mesh))
+        var shells = IfcModel.CheckScaledShells(body, mesh);
+        if (shells == IfcModel.BooleanSeparation.BudgetExceeded)
+            throw new InvalidDataException($"Element '{source.Name}' cannot be scaled: " +
+                "checking that its voids stay clear of their shells exceeds the work limit.");
+        if (shells != IfcModel.BooleanSeparation.Preserved)
             throw new InvalidDataException($"Scaling element '{source.Name}' flattens its faces or merges a void with its shell: " +
                 "its coordinates are too large for its details in the new length unit.");
         // A mirrored body cannot be kept as a sweep with positive dimensions.

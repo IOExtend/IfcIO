@@ -33,27 +33,143 @@ public sealed partial class IfcModel
     }
 
     /// <summary>
-    /// False when rounding to the coordinates of the scaled mesh, which has the same shells, flattened a closed one or
-    /// took a void out of its outer shell.
+    /// Lost when rounding to the coordinates of the scaled mesh, which has the same shells, flattened a closed one or
+    /// brought a void into contact with another shell; BudgetExceeded when that could not be decided.
     /// </summary>
     // shortcut: a detail of a shell as thin as the rounding of its coordinates may still flatten; compare faces when it matters.
-    internal static bool ScalingPreservesShells(IfcMesh mesh, IfcMesh scaled)
+    internal static BooleanSeparation CheckScaledShells(IfcMesh mesh, IfcMesh scaled)
     {
         var parts = IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices);
         var scaledParts = IfcMeshTopology.GetParts(scaled.Vertices.Count, scaled.Indices);
+        var volumes = new double[parts.Count];
         for (int i = 0; i < parts.Count; i++)
         {
-            if (parts[i].Closed && SignedShellVolume(mesh.Vertices, parts[i].Indices) != 0 &&
-                SignedShellVolume(scaled.Vertices, scaledParts[i].Indices) == 0) return false;
+            volumes[i] = SignedShellVolume(mesh.Vertices, parts[i].Indices);
+            if (!parts[i].Closed || volumes[i] == 0) continue;
+            double after = SignedShellVolume(scaled.Vertices, scaledParts[i].Indices);
+            if (after == 0 || (after < 0) != (volumes[i] < 0)) return BooleanSeparation.Lost;
         }
-        // An open shell bounds no void. A matching owner is only a containment sample:
-        // even then, rounding can close the gap at another point on the cavity.
-        if (parts.Count < 2 || parts.Any(part => !part.Closed)) return true;
-        if (FindVoidOwners(mesh, parts) is not { } owners || FindVoidOwners(scaled, scaledParts) is not { } scaledOwners ||
-            !owners.SequenceEqual(scaledOwners)) return false;
-        return !scaledOwners.Any(i => i >= 0) ||
-            CheckBooleanFaceSeparation(scaled, scaled, IfcTransform.Identity, scaledParts, scaledOwners) == BooleanSeparation.Preserved;
+        // An open shell bounds no void.
+        if (parts.Count < 2 || parts.Any(part => !part.Closed) || !volumes.Any(v => v < 0)) return BooleanSeparation.Preserved;
+        return CheckRoundedVoids(mesh, scaled, scaledParts, volumes);
     }
+
+    // A void can leave its shell, or meet another, only through contact between their faces. Contact that rounding
+    // brought is damage; contact that the source already has is not.
+    private static BooleanSeparation CheckRoundedVoids(IfcMesh source, IfcMesh rounded,
+        List<IfcMeshTopology.MeshPart> parts, double[] volumes)
+    {
+        var vertices = rounded.Vertices;
+        int faceCount = parts.Sum(part => part.Indices.Count / 3);
+        // Both grow with the mesh. Long faces overlap many boxes far from them, so the fixed part is generous.
+        long budget = 32_000_000 + 64L * faceCount;
+        long exactBudget = 250_000 + 2L * faceCount;
+
+        // A void lies strictly inside the box of its outer shell; a stray inward shell elsewhere is not one.
+        var sourceBounds = parts.Select(part => Box(source.Vertices, part.Indices)).ToArray();
+        var bounds = parts.Select(part => Box(vertices, part.Indices)).ToArray();
+        if (ShellTree(i => volumes[i] > 0, sourceBounds) is not { } outward) return BooleanSeparation.Preserved;
+        var owners = new List<int>?[parts.Count];
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (!(volumes[i] < 0)) continue;
+            var found = new List<int>();
+            Visit(outward.Faces, outward.Root, sourceBounds[i], shell =>
+            {
+                if (volumes[shell] > -volumes[i] && StrictlyContains(sourceBounds[shell], sourceBounds[i])) found.Add(shell);
+            });
+            if (budget < 0) return BooleanSeparation.BudgetExceeded;
+            if (found.Count > 0) owners[i] = found;
+        }
+
+        if (ShellTree(i => owners[i] is not null, bounds) is not { } cavities) return BooleanSeparation.Preserved;
+        var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (owners[i] is not { } others) continue;
+            var (faces, root) = Tree(i);
+            // Besides its possible outer shells, a void must stay clear of the voids around it.
+            Visit(cavities.Faces, cavities.Root, bounds[i], cavity => { if (cavity > i) others.Add(cavity); });
+            foreach (int other in others)
+            {
+                var (otherFaces, otherRoot) = Tree(other);
+                var result = Check(faces, root, otherFaces, otherRoot);
+                if (result != BooleanSeparation.Preserved) return result;
+            }
+        }
+        return budget < 0 ? BooleanSeparation.BudgetExceeded : BooleanSeparation.Preserved;
+
+        BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g)
+        {
+            if (--budget < 0) return BooleanSeparation.BudgetExceeded;
+            if (Disjoint(f.Bounds, g.Bounds)) return BooleanSeparation.Preserved;
+            if (f.Left is not null && (g.Left is null || f.Count >= g.Count))
+            {
+                var result = Check(first, f.Left, second, g);
+                return result == BooleanSeparation.Preserved ? Check(first, f.Right!, second, g) : result;
+            }
+            if (g.Left is not null)
+            {
+                var result = Check(first, f, second, g.Left);
+                return result == BooleanSeparation.Preserved ? Check(first, f, second, g.Right!) : result;
+            }
+            for (int i = f.Start; i < f.Start + f.Count; i++)
+                for (int j = g.Start; j < g.Start + g.Count; j++)
+                {
+                    if (--budget < 0) return BooleanSeparation.BudgetExceeded;
+                    var a = first[i]; var b = second[j];
+                    if (Disjoint(a.Bounds, b.Bounds)) continue;
+                    var origin = vertices[a.A];
+                    if (FacesSeparated(a, b, k => vertices[k] - origin)) continue;
+                    if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                    if (ExactlySeparated(a, b, source.Vertices) && !ExactlySeparated(a, b, vertices))
+                        return BooleanSeparation.Lost;
+                }
+            return BooleanSeparation.Preserved;
+        }
+
+        (BooleanFace[] Faces, BooleanFaceNode Root)? ShellTree(Func<int, bool> include, IfcBoundingBox[] boxes)
+        {
+            var shells = Enumerable.Range(0, parts.Count).Where(include).Select(i => new BooleanFace(i, i, i, boxes[i])).ToArray();
+            return shells.Length == 0 ? null : (shells, BuildFaceTree(shells, 0, shells.Length));
+        }
+
+        void Visit(BooleanFace[] shells, BooleanFaceNode node, IfcBoundingBox box, Action<int> visit)
+        {
+            if (--budget < 0 || Disjoint(node.Bounds, box)) return;
+            if (node.Left is not null)
+            {
+                Visit(shells, node.Left, box, visit);
+                Visit(shells, node.Right!, box, visit);
+                return;
+            }
+            for (int i = node.Start; i < node.Start + node.Count; i++) visit(shells[i].A);
+        }
+
+        (BooleanFace[] Faces, BooleanFaceNode Root) Tree(int part)
+        {
+            if (trees.TryGetValue(part, out var cached)) return cached;
+            var indices = parts[part].Indices;
+            var faces = new BooleanFace[indices.Count / 3];
+            for (int i = 0; i < faces.Length; i++)
+            {
+                int a = indices[3 * i], b = indices[3 * i + 1], c = indices[3 * i + 2];
+                faces[i] = new(a, b, c, Box(vertices, [a, b, c]));
+            }
+            return trees[part] = (faces, BuildFaceTree(faces, 0, faces.Length));
+        }
+
+        static IfcBoundingBox Box(IReadOnlyList<IfcVector3> points, IReadOnlyList<int> indices)
+        {
+            var box = new IfcBoundingBox(points[indices[0]], points[indices[0]]);
+            foreach (int index in indices) box = EncloseBoth(box, new(points[index], points[index]));
+            return box;
+        }
+    }
+
+    private static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
+        outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&
+        outer.Max.X > inner.Max.X && outer.Max.Y > inner.Max.Y && outer.Max.Z > inner.Max.Z;
 
     private static int[] FindFacetedVoidOwners(IfcMesh mesh, List<IfcMeshTopology.MeshPart> parts)
     {
@@ -134,10 +250,6 @@ public sealed partial class IfcModel
                 if (volumes[shell] > -volumes[cavity] && StrictlyContains(bounds[shell], bounds[cavity])) candidates.Add(shell);
             }
         }
-
-        static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
-            outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&
-            outer.Max.X > inner.Max.X && outer.Max.Y > inner.Max.Y && outer.Max.Z > inner.Max.Z;
 
         static bool EnclosesPoint(IReadOnlyList<IfcVector3> vertices, List<int> indices, IfcVector3 point)
         {

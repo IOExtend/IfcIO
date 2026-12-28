@@ -402,7 +402,7 @@ public sealed partial class IfcModel
     // A closed mesh can keep its total volume while rounding two separate
     // shells onto each other. Preserve separating coordinate intervals of the
     // evaluated components, even when no original taper seam was lost.
-    private enum BooleanSeparation { Preserved, Lost, BudgetExceeded }
+    internal enum BooleanSeparation { Preserved, Lost, BudgetExceeded }
 
     private static BooleanSeparation CheckBooleanComponentSeparation(IfcMesh local, IfcMesh placed,
         IReadOnlyList<int> referenceWinding, IfcTransform placement)
@@ -503,13 +503,13 @@ public sealed partial class IfcModel
                     if (Disjoint(a.Bounds, b.Bounds)) continue;
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
-                    if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
+                    if (FacesSeparated(a, b, k => placed.Vertices[k] - origin)) continue;
                     if (voidOwners is null && !originallyDisjoint)
                     {
                         // Only new contact is a placement error. When checking a void's topology,
                         // the caller instead requires separation regardless of the original frame.
                         var localOrigin = local.Vertices[a.A];
-                        if (!Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
+                        if (!FacesSeparated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
                         {
                             if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
                             if (!ExactlySeparated(a, b, local.Vertices)) continue;
@@ -555,45 +555,46 @@ public sealed partial class IfcModel
             }
             return trees[part] = (result, BuildFaceTree(result, 0, result.Length));
         }
+    }
 
-        static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
-            a.Max.X < b.Min.X || b.Max.X < a.Min.X || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y ||
-            a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
+    private static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
+        a.Max.X < b.Min.X || b.Max.X < a.Min.X || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y ||
+        a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
 
-        static bool Separated(BooleanFace f, BooleanFace g, Func<int, IfcVector3> point)
+    // True when an axis keeps the two triangles more than roundoff apart.
+    private static bool FacesSeparated(BooleanFace f, BooleanFace g, Func<int, IfcVector3> point)
+    {
+        var a = point(f.A); var b = point(f.B); var c = point(f.C);
+        var d = point(g.A); var e = point(g.B); var h = point(g.C);
+        var ab = b - a; var bc = c - b; var ca = a - c;
+        var de = e - d; var eh = h - e; var hd = d - h;
+        var n = IfcVector3.Cross(ab, bc);
+        var m = IfcVector3.Cross(de, eh);
+        if (Gap(n) || Gap(m)) return true;
+        // Face normals and edge-cross-edge axes cover noncoplanar
+        // triangles. The in-plane edge normals also cover coplanar ones.
+        ReadOnlySpan<IfcVector3> firstEdges = [ab, bc, ca];
+        ReadOnlySpan<IfcVector3> secondEdges = [de, eh, hd];
+        foreach (var u in firstEdges)
         {
-            var a = point(f.A); var b = point(f.B); var c = point(f.C);
-            var d = point(g.A); var e = point(g.B); var h = point(g.C);
-            var ab = b - a; var bc = c - b; var ca = a - c;
-            var de = e - d; var eh = h - e; var hd = d - h;
-            var n = IfcVector3.Cross(ab, bc);
-            var m = IfcVector3.Cross(de, eh);
-            if (Gap(n) || Gap(m)) return true;
-            // Face normals and edge-cross-edge axes cover noncoplanar
-            // triangles. The in-plane edge normals also cover coplanar ones.
-            ReadOnlySpan<IfcVector3> firstEdges = [ab, bc, ca];
-            ReadOnlySpan<IfcVector3> secondEdges = [de, eh, hd];
-            foreach (var u in firstEdges)
-            {
-                if (Gap(IfcVector3.Cross(n, u))) return true;
-                foreach (var v in secondEdges)
-                    if (Gap(IfcVector3.Cross(u, v))) return true;
-            }
-            return Gap(IfcVector3.Cross(m, de)) || Gap(IfcVector3.Cross(m, eh)) || Gap(IfcVector3.Cross(m, hd));
+            if (Gap(IfcVector3.Cross(n, u))) return true;
+            foreach (var v in secondEdges)
+                if (Gap(IfcVector3.Cross(u, v))) return true;
+        }
+        return Gap(IfcVector3.Cross(m, de)) || Gap(IfcVector3.Cross(m, eh)) || Gap(IfcVector3.Cross(m, hd));
 
-            bool Gap(IfcVector3 axis)
-            {
-                double magnitude = AbsMax(axis);
-                if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
-                axis = axis * (1 / magnitude);
-                double p = IfcVector3.Dot(a, axis), q = IfcVector3.Dot(b, axis), r = IfcVector3.Dot(c, axis);
-                double x = IfcVector3.Dot(d, axis), y = IfcVector3.Dot(e, axis), z = IfcVector3.Dot(h, axis);
-                double minA = Math.Min(p, Math.Min(q, r)), maxA = Math.Max(p, Math.Max(q, r));
-                double minB = Math.Min(x, Math.Min(y, z)), maxB = Math.Max(x, Math.Max(y, z));
-                double margin = Math.ScaleB(Math.Max(Math.Max(AbsMax(a), AbsMax(b)), Math.Max(AbsMax(c),
-                    Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
-                return minB - maxA > margin || minA - maxB > margin;
-            }
+        bool Gap(IfcVector3 axis)
+        {
+            double magnitude = AbsMax(axis);
+            if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+            axis = axis * (1 / magnitude);
+            double p = IfcVector3.Dot(a, axis), q = IfcVector3.Dot(b, axis), r = IfcVector3.Dot(c, axis);
+            double x = IfcVector3.Dot(d, axis), y = IfcVector3.Dot(e, axis), z = IfcVector3.Dot(h, axis);
+            double minA = Math.Min(p, Math.Min(q, r)), maxA = Math.Max(p, Math.Max(q, r));
+            double minB = Math.Min(x, Math.Min(y, z)), maxB = Math.Max(x, Math.Max(y, z));
+            double margin = Math.ScaleB(Math.Max(Math.Max(AbsMax(a), AbsMax(b)), Math.Max(AbsMax(c),
+                Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
+            return minB - maxA > margin || minA - maxB > margin;
         }
     }
 

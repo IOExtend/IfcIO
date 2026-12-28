@@ -1425,6 +1425,102 @@ public class PatchTests
         Assert.Equal(count, StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCFACETEDBREPWITHVOIDS").Count());
     }
 
+    [Fact]
+    public void Merge_ConvertsAFinelyTessellatedMeshWithManyCavities()
+    {
+        var size = new IfcVector3(0.2, 0.2, 0.2);
+        var cavities = Enumerable.Range(0, 600)
+            .Select(i => new IfcVector3((i % 10) - 5.0, (i / 10 % 10) - 5.0, (i / 100) - 3.0) * 0.9)
+            .Select(at => Box(at, at + size, inward: true));
+        var body = Join([Sphere(10, 128, 64), .. cavities]);
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        source.Storeys[0].Elements.Add(new IfcElement { Id = 1, Name = "Sphere", IfcType = "IfcBuildingElementProxy", Mesh = body });
+
+        var merged = IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), source]);
+        var mesh = Assert.Single(merged.AllElements).Mesh!;
+        Assert.Equal(body.TriangleCount, mesh.TriangleCount);
+        Assert.Equal(1, SignedVolume(mesh) / (SignedVolume(body) * 1e9), 9);
+    }
+
+    [Fact]
+    public void ScaleModel_ScalesAThinTessellatedShell()
+    {
+        var body = Join(Sphere(10, 400, 200), Sphere(9.99, 400, 200, inward: true));
+        var model = IfcModel.Create("Shell", IfcSchema.Ifc4);
+        var element = new IfcElement { Id = 1, Name = "Shell", IfcType = "IfcBuildingElementProxy", Mesh = body };
+        model.Storeys[0].Elements.Add(element);
+
+        IfcPatch.ScaleModel(model, 2);
+
+        Assert.Equal(318_400, element.Mesh!.TriangleCount);
+        Assert.Equal(8, SignedVolume(element.Mesh) / SignedVolume(body), 9);
+    }
+
+    // The boxes of the long faces of two nested bipyramids all overlap on their axis, so the faces cannot be pruned.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScaleModel_ReportsAVoidCheckThatExceedsItsWorkLimit(bool operand)
+    {
+        var body = Join(Bipyramid(10, 3000), Bipyramid(5, 3000, inward: true));
+        var model = IfcModel.Create("Bipyramid", IfcSchema.Ifc4);
+        var element = new IfcElement { Id = 1, Name = "Bipyramid", IfcType = "IfcBuildingElementProxy" };
+        model.Storeys[0].Elements.Add(element);
+        var tree = new IfcBooleanResult { FirstMesh = body, SecondMesh = Box(new(20, 20, 20), new(21, 21, 21)) };
+        if (operand) element.BooleanResult = tree;
+        else element.Mesh = body;
+
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 2));
+
+        Assert.Contains("'Bipyramid'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("work limit", error.Message, StringComparison.Ordinal);
+        Assert.Same(operand ? tree : null, element.BooleanResult);
+        Assert.Same(operand ? null : body, element.Mesh);
+    }
+
+    private static IfcMesh Sphere(double radius, int segments, int rings, bool inward = false)
+    {
+        var vertices = new List<IfcVector3> { new(0, 0, radius) };
+        for (int ring = 1; ring < rings; ring++)
+        {
+            double polar = Math.PI * ring / rings;
+            for (int i = 0; i < segments; i++)
+            {
+                double azimuth = Math.Tau * i / segments;
+                vertices.Add(new IfcVector3(Math.Sin(polar) * Math.Cos(azimuth), Math.Sin(polar) * Math.Sin(azimuth), Math.Cos(polar)) * radius);
+            }
+        }
+        vertices.Add(new(0, 0, -radius));
+
+        var indices = new List<int>();
+        for (int i = 0; i < segments; i++)
+        {
+            int next = (i + 1) % segments, last = 1 + ((rings - 2) * segments);
+            indices.AddRange([0, 1 + i, 1 + next]);
+            for (int upper = 1; upper < last; upper += segments)
+                indices.AddRange([upper + i, upper + segments + i, upper + segments + next, upper + i, upper + segments + next, upper + next]);
+            indices.AddRange([vertices.Count - 1, last + next, last + i]);
+        }
+        if (inward) indices.Reverse();
+        return IfcMesh.Create(0, "Sphere", vertices, indices);
+    }
+
+    private static IfcMesh Bipyramid(double radius, int segments, bool inward = false)
+    {
+        var vertices = new List<IfcVector3> { new(0, 0, radius), new(0, 0, -radius) };
+        var indices = new List<int>();
+        for (int i = 0; i < segments; i++)
+        {
+            double azimuth = Math.Tau * i / segments;
+            vertices.Add(new(radius * Math.Cos(azimuth), radius * Math.Sin(azimuth), 0));
+            int rim = 2 + i, next = 2 + ((i + 1) % segments);
+            indices.AddRange([0, rim, next, 1, next, rim]);
+        }
+        if (inward) indices.Reverse();
+        return IfcMesh.Create(0, "Bipyramid", vertices, indices);
+    }
+
     // A split edge is often closed by a triangle without area; a move cannot damage what is already flat.
     [Theory]
     [InlineData(false)]

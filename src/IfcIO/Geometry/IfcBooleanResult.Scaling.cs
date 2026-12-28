@@ -84,7 +84,14 @@ public sealed partial class IfcBooleanResult
         IfcMesh ConvertMesh(IfcMesh mesh)
         {
             var converted = transform.ApplyTo(mesh);
-            return converted.Vertices.All(IsFinite) && IfcModel.ScalingPreservesShells(mesh, converted) ? converted : throw CannotConvert();
+            if (!converted.Vertices.All(IsFinite)) throw CannotConvert();
+            return IfcModel.CheckScaledShells(mesh, converted) switch
+            {
+                IfcModel.BooleanSeparation.Preserved => converted,
+                IfcModel.BooleanSeparation.BudgetExceeded => throw new InvalidDataException(
+                    "checking the voids of a mesh operand exceeds the work limit."),
+                _ => throw CannotConvert(),
+            };
         }
 
         static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);

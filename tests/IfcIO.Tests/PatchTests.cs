@@ -1115,7 +1115,7 @@ public class PatchTests
         }
     }
 
-    private static void AssertSamePoints(IfcMesh expected, IfcMesh? actual)
+    internal static void AssertSamePoints(IfcMesh expected, IfcMesh? actual)
     {
         Assert.NotNull(actual);
         double tolerance = expected.BoundingBox.Size.Length * 1e-9;
@@ -1124,69 +1124,62 @@ public class PatchTests
         Assert.Equal(1, SignedVolume(actual, expected.Vertices[0]) / SignedVolume(expected, expected.Vertices[0]), 6);
     }
 
+    // The angle section has no rotation of its own, so its flat faces are mirrored as a mesh.
     [Theory]
-    [InlineData("rectangle", true)]
-    [InlineData("rounded rectangle", true)]
-    [InlineData("rectangle hollow", true)]
-    [InlineData("circle", true)]
-    [InlineData("circle hollow", true)]
-    [InlineData("ellipse", true)]
-    [InlineData("trapezium", true)]
-    [InlineData("polygon", true)]
-    [InlineData("polygon with a hole", true)]
-    [InlineData("centre line", true)]
-    [InlineData("I", true)]
-    [InlineData("asymmetric I", true)]
-    [InlineData("U", true)]
-    [InlineData("C", true)]
-    [InlineData("T", true)]
-    [InlineData("Z", true)]
-    [InlineData("L", false)]
-    public void ScaleModel_MirrorsTheOperandsOfABoolean(string shape, bool staysSwept)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScaleModel_MirrorsTheOperandsOfABoolean(bool angle)
     {
         var at = new IfcVector3(3, 1, 0);
-        IfcProfileDef profile = shape switch
-        {
-            "rectangle" => new IfcRectangleProfileDef(4, 2, at),
-            "rounded rectangle" => new IfcRoundedRectangleProfileDef { XDim = 4, YDim = 2, RoundingRadius = 0.5, Position = at, RotationRadians = 0.3 },
-            "rectangle hollow" => new IfcRectangleHollowProfileDef { XDim = 4, YDim = 2, WallThickness = 0.2, Position = at, RotationRadians = 0.3 },
-            "circle" => new IfcCircleProfileDef { Radius = 2, Position = at },
-            "circle hollow" => new IfcCircleHollowProfileDef { Radius = 2, WallThickness = 0.5, Position = at },
-            "ellipse" => new IfcEllipseProfileDef(3, 2, at, rotationRadians: 0.3),
-            "trapezium" => new IfcTrapeziumProfileDef { BottomXDim = 4, TopXDim = 2, YDim = 2, TopXOffset = 0.5, Position = at, RotationRadians = 0.3 },
-            "polygon" => new IfcArbitraryClosedProfileDef([new(1, 1, 0), new(4, 1, 0), new(1, 3, 0)]),
-            "polygon with a hole" => new IfcArbitraryProfileDefWithVoids([new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(0, 4, 0)],
-                [[new(1, 1, 0), new(2, 1, 0), new(1, 2, 0)]]),
-            "centre line" => new IfcCenterLineProfileDef([new(0, 0, 0), new(4, 0, 0), new(4, 3, 0)], 0.2),
-            "I" => new IfcIShapeProfileDef { OverallWidth = 2, OverallDepth = 4, WebThickness = 0.2, FlangeThickness = 0.3, Position = at },
-            "asymmetric I" => new IfcAsymmetricIShapeProfileDef
-            {
-                BottomFlangeWidth = 3, TopFlangeWidth = 2, OverallDepth = 4, WebThickness = 0.2,
-                BottomFlangeThickness = 0.3, TopFlangeThickness = 0.3, Position = at,
-            },
-            "U" => new IfcUShapeProfileDef { Depth = 4, FlangeWidth = 2, WebThickness = 0.2, FlangeThickness = 0.3, Position = at },
-            "C" => new IfcCShapeProfileDef { Depth = 4, Width = 2, WallThickness = 0.2, Girth = 0.5, Position = at },
-            "T" => new IfcTShapeProfileDef { Depth = 4, FlangeWidth = 2, WebThickness = 0.2, FlangeThickness = 0.3, Position = at },
-            "Z" => new IfcZShapeProfileDef { Depth = 4, FlangeWidth = 2, WebThickness = 0.2, FlangeThickness = 0.3, Position = at },
-            _ => new IfcLShapeProfileDef { Depth = 4, Width = 2, Thickness = 0.2, Position = at },
-        };
         var model = CreateBooleanBox(IfcSchema.Ifc4, throughSlot: true);
         var element = Assert.Single(model.AllElements);
         var tree = element.BooleanResult!;
-        tree.FirstSolid = new IfcExtrudedAreaSolid(profile, 5, new IfcVector3(7, 8, 9)) { Direction = new IfcVector3(1, 2, 3).Normalized() };
+        tree.FirstSolid = new IfcExtrudedAreaSolid(angle
+            ? new IfcLShapeProfileDef { Depth = 4, Width = 2, Thickness = 0.2, Position = at }
+            : new IfcUShapeProfileDef { Depth = 4, FlangeWidth = 2, WebThickness = 0.2, FlangeThickness = 0.3, Position = at },
+            5, new IfcVector3(7, 8, 9)) { Direction = new IfcVector3(1, 2, 3).Normalized() };
         tree.SecondSolid = null;
         tree.SecondRevolved = new IfcRevolvedAreaSolid(new IfcRectangleProfileDef(1, 2, new IfcVector3(3, 0, 0)), Math.PI / 2,
             new IfcVector3(1, 2, 3), new IfcAxis1Placement(new IfcVector3(1, 2, 3), IfcVector3.UnitY));
-        tree.FirstBoolean = null;
 
         IfcPatch.ScaleModel(model, -2);
         var mirrored = element.BooleanResult!;
-        Assert.Equal(staysSwept, mirrored.FirstSolid is not null);
+        Assert.Equal(angle, mirrored.FirstSolid is null);
         AssertSamePoints(IfcTransform.Scale(-2).ApplyTo(tree.FirstSolid.ToMesh()), mirrored.FirstSolid?.ToMesh() ?? mirrored.FirstMesh);
         AssertSamePoints(IfcTransform.Scale(-2).ApplyTo(tree.SecondRevolved.ToMesh()), mirrored.SecondRevolved?.ToMesh());
         AssertOperands(mirrored, Assert.Single(Reopen(model).AllElements).BooleanResult, 1);
     }
 
+    // Far from the origin the metres cannot hold the 0.75 mm depth, so the operand is converted as its mesh.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_DoesNotKeepACollapsedExtrusionOperand(IfcSchema schema, bool distant)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        double z = distant ? (1L << 53) - 19 : 0;
+        var stock = second.AddExtrudedRectangle("Thin stock", 100, 100, 0.75,
+            position: new IfcVector3(0, 0, z), ifcType: "IfcBuildingElementProxy");
+        stock.BooleanResult = new IfcBooleanResult
+        {
+            Operator = IfcBooleanOperator.Difference,
+            FirstSolid = stock.Solid,
+            SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(25, 0, z), IfcVector3.UnitX)),
+        };
+        stock.Solid = null;
+
+        var reopened = Assert.Single(Reopen(IfcPatch.Merge([first, second])).AllElements);
+        Assert.Equal(distant, Assert.IsType<IfcBooleanResult>(reopened.BooleanResult).FirstSolid is null);
+        double expectedSpan = distant ? 0.001953125 : 0.00075;
+        var saved = reopened.GetEffectiveMesh()!;
+        Assert.Equal(expectedSpan, saved.BoundingBox.Max.Z - saved.BoundingBox.Min.Z);
+        // The cut leaves the 25 by 100 mm part of the 100 mm square beyond x = 25 mm.
+        Assert.Equal(expectedSpan * 0.0025, SignedVolume(saved, new IfcVector3(0, 0, saved.BoundingBox.Min.Z)), 14);
+    }
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

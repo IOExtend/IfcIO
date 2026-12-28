@@ -33,7 +33,7 @@ public sealed partial class IfcModel
     }
 
     /// <summary>
-    /// False when rounding to the coordinates of the scaled mesh, which has the same faces, flattened a closed shell or
+    /// False when rounding to the coordinates of the scaled mesh, which has the same shells, flattened a closed one or
     /// took a void out of its outer shell.
     /// </summary>
     // shortcut: a detail of a shell as thin as the rounding of its coordinates may still flatten; compare faces when it matters.

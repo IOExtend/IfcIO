@@ -1520,6 +1520,43 @@ public sealed class TaperedRevolutionTests
         int Placement(string z, string x) => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{Direction(z)},#{Direction(x)})");
     }
 
+    [Theory]
+    [InlineData("plain polyline", 0.125)]
+    [InlineData("polyline", 0.125)]
+    [InlineData("indexed", 0.125)]
+    [InlineData("implicit indexed", 0.125)]
+    [InlineData("trailing comma", 1)]
+    [InlineData("invalid index", 1)]
+    public void Open_EmptyBoundedClipReadsBoundarySeparators(string kind, double expectedVolume)
+    {
+        var body = new StepBody();
+        int position = body.Axis(IfcVector3.Zero, IfcVector3.UnitY);
+        int plane = body.Add($"IFCPLANE(#{position})");
+        int boundary;
+        if (kind == "plain polyline")
+        {
+            int a = body.Point(-20, -20), b = body.Point(20, -20), c = body.Point(20, 20), d = body.Point(-20, 20);
+            boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        }
+        else if (kind is "polyline" or "trailing comma")
+        {
+            int a = body.Point(-20, -20), b = body.Add(@"IFCCARTESIANPOINT((\F\20.\N\,-20.))");
+            int c = body.Point(20, 20), d = body.Point(-20, 20);
+            string tail = kind == "trailing comma" ? @",\N\" : "";
+            boundary = body.Add($@"IFCPOLYLINE(\N\(#{a},\N\#{b}\F\,#{c},#{d},#{a}{tail})\F\)");
+        }
+        else
+        {
+            bool implicitSegments = kind == "implicit indexed";
+            string closing = implicitSegments ? ",(-20.,-20.)" : "";
+            int points = body.Add($@"IFCCARTESIANPOINTLIST2D(\N\((-20.,-20.),\F\(\N\20.,-20.)\N\,(20.,20.),(-20.,20.){closing})\F\)");
+            int last = kind == "invalid index" ? 5 : 1;
+            string segments = implicitSegments ? @"\N\$\F\" : $@"(\N\IFCLINEINDEX\F\((1,\N\2,3)),IFCLINEINDEX((3,4,{last})))";
+            boundary = body.Add($@"IFCINDEXEDPOLYCURVE(\N\#{points}\F\,{segments},.F.)");
+        }
+        AssertRepeatedClip(body, RepeatedClipUnion(body, plane, position, boundary), expectedVolume);
+    }
+
     private static int RepeatedClipUnion(StepBody body, int plane, int position, int boundary)
     {
         int taper = Taper(body);

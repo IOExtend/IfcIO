@@ -535,21 +535,24 @@ public static class IfcPatch
         }
     }
 
+    private readonly record struct PortCopy(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input);
+
     private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput, HashSet<string> globalIds,
         ref int nextId)
     {
-        var ports = new Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>>();
+        var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
         foreach (var (elements, scale) in elementsByInput)
             CopyPortHosts(elements, scale, globalIds, ref nextId, ports);
 
+        var copiesByInput = new Dictionary<IfcDistributionPort, Dictionary<Dictionary<IfcElement, IfcElement>, PortCopy>>();
+        var unmatchedPairs = new Dictionary<(IfcDistributionPort, IfcDistributionPort), Dictionary<IfcDistributionPort, PortCopy>>();
         // Copies of both endpoints from one input belong together, so supplying the same input twice creates two
         // independent networks. The nth copy left without its peer is matched to the nth such copy of the peer.
         foreach (var (source, copies) in ports)
         {
-            for (int ordinal = 0; ordinal < copies.Count; ordinal++)
+            foreach (var current in copies)
             {
-                int current = ordinal;
-                var (copy, input) = copies[ordinal];
+                var (copy, input) = current;
                 copy.CopyConnectionsFrom(source, link =>
                 {
                     if (Find(link.Relating) is not { } relating || Find(link.Related) is not { } related)
@@ -585,21 +588,42 @@ public static class IfcPatch
                     return null;
                 });
 
-                (IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)? Find(IfcDistributionPort port)
+                PortCopy? Find(IfcDistributionPort port)
                 {
-                    if (ReferenceEquals(port, source)) return copies[current];
+                    if (ReferenceEquals(port, source)) return current;
                     if (!ports.TryGetValue(port, out var peers)) return null;
-                    int local = peers.FindIndex(peer => ReferenceEquals(peer.Input, input));
-                    if (local >= 0) return peers[local];
-                    int unmatched = copies.Take(current).Count(earlier => !HasInput(peers, earlier.Input));
-                    var candidates = peers.Where(peer => !HasInput(copies, peer.Input)).Skip(unmatched).Take(1).ToArray();
-                    return candidates.Length == 1 ? candidates[0] : null;
+                    if (copies.Count == 1 && peers.Count == 1) return peers[0];
+                    var peerIndex = IndexCopies(port, peers);
+                    if (peerIndex.TryGetValue(input, out var local)) return local;
+
+                    if (!unmatchedPairs.TryGetValue((source, port), out var pairs))
+                    {
+                        var sourceIndex = IndexCopies(source, copies);
+                        pairs = [];
+                        // Iterate the ordered lists once for the edge; share the matches with the opposite endpoint.
+                        var unmatched = copies.Where(candidate => !peerIndex.ContainsKey(candidate.Input));
+                        var unmatchedPeers = peers.Where(candidate => !sourceIndex.ContainsKey(candidate.Input));
+                        foreach (var (left, right) in unmatched.Zip(unmatchedPeers))
+                        {
+                            pairs.Add(left.Copy, right);
+                            pairs.Add(right.Copy, left);
+                        }
+                        unmatchedPairs.Add((source, port), pairs);
+                        unmatchedPairs.Add((port, source), pairs);
+                    }
+                    return pairs.TryGetValue(copy, out var matched) ? matched : null;
                 }
             }
         }
 
-        static bool HasInput(List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)> copies,
-            Dictionary<IfcElement, IfcElement> input) => copies.Exists(copy => ReferenceEquals(copy.Input, input));
+        Dictionary<Dictionary<IfcElement, IfcElement>, PortCopy> IndexCopies(IfcDistributionPort port, List<PortCopy> copies)
+        {
+            if (copiesByInput.TryGetValue(port, out var index)) return index;
+            index = new(ReferenceEqualityComparer.Instance);
+            foreach (var copy in copies) index.TryAdd(copy.Input, copy);
+            copiesByInput.Add(port, index);
+            return index;
+        }
 
         static void WarnOmittedLink(IfcElement host, IfcDistributionPort first, IfcDistributionPort second) =>
             host.AddUnimportedPortWarning($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
@@ -607,7 +631,7 @@ public static class IfcPatch
 
     private static void CopyPortHosts(Dictionary<IfcElement, IfcElement> elements, double scale, HashSet<string> globalIds,
         ref int nextId,
-        Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>> ports)
+        Dictionary<IfcDistributionPort, List<PortCopy>> ports)
     {
         foreach (var (source, host) in elements)
         {
@@ -636,7 +660,7 @@ public static class IfcPatch
                 };
                 host.Ports.Add(copy);
                 if (!ports.TryGetValue(port, out var copies)) ports[port] = copies = [];
-                copies.Add((copy, elements));
+                copies.Add(new(copy, elements));
             }
             // These operations do not copy openings, or fillings that are reachable only through openings.
             foreach (var opening in source.Openings)

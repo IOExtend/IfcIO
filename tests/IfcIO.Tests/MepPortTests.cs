@@ -638,6 +638,8 @@ public sealed class MepPortTests
     [InlineData(2, 2, false)]
     [InlineData(2, 1, false)]
     [InlineData(1, 1, true)]
+    [InlineData(80, 75, false)]
+    [InlineData(80, 75, true)]
     public void Merge_KeepsCrossInputPortLinksWithoutSharingCopies(int sources, int sinks, bool usePeer)
     {
         var upstream = IfcModel.Create("Upstream", IfcSchema.Ifc4);
@@ -652,6 +654,17 @@ public sealed class MepPortTests
         else IfcModel.ConnectPorts(source, sink);
 
         var merged = IfcModel.Merge(Enumerable.Repeat(upstream, sources).Concat(Enumerable.Repeat(downstream, sinks)));
+        var copiedSources = merged.AllPorts.Where(port => port.FlowDirection == IfcFlowDirection.Source).ToArray();
+        var copiedSinks = merged.AllPorts.Where(port => port.FlowDirection == IfcFlowDirection.Sink).ToArray();
+        Assert.Equal(sources, copiedSources.Length);
+        Assert.Equal(sinks, copiedSinks.Length);
+        for (int i = 0; i < sinks; i++)
+        {
+            Assert.Same(copiedSinks[i], copiedSources[i].ConnectedPort);
+            if (!usePeer) Assert.Same(copiedSources[i], copiedSinks[i].ConnectedPort);
+        }
+        Assert.All(copiedSources.Skip(sinks), port => Assert.Null(port.ConnectedPort));
+
         var output = merged.ToStepString();
         var links = ReadPortLinks(output);
         Assert.Equal(sinks, links.Length);

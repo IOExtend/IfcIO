@@ -214,7 +214,7 @@ public static class IfcSceneReader
         foreach (var pset in element.PropertySets)
         {
             sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name,
-                pset.Properties.SelectMany(p => PropertyValues(p.Name, p))));
+                PropertyValues(pset.Properties)));
         }
         foreach (var qset in element.QuantitySets)
         {
@@ -259,11 +259,52 @@ public static class IfcSceneReader
         return null;
     }
 
-    // A complex property gives one scene property per nested property, named "complex.nested"; other kinds keep their text
-    private static IEnumerable<(string Name, SceneValue Value)> PropertyValues(string name, IfcProperty property) =>
-        property is IfcComplexProperty complex
-            ? complex.Properties.SelectMany(p => PropertyValues($"{name}.{p.Name}", p))
-            : [(name, SceneValue.FromText(property.ToString()))];
+    private static IEnumerable<(string Name, SceneValue Value)> PropertyValues(List<IfcProperty> properties)
+    {
+        if (!properties.Exists(p => p is IfcComplexProperty))
+        {
+            foreach (var property in properties) yield return (property.Name, SceneValue.FromText(property.ToString()));
+            yield break;
+        }
+
+        var active = new HashSet<IfcComplexProperty>();
+        var flattened = properties.SelectMany(p => Flatten(p.Name, p, active, nested: false)).ToList();
+        var used = flattened.Where(p => !p.Nested).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var reserved = flattened.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var lastSuffix = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (name, value, nested) in flattened)
+        {
+            if (!nested || used.Add(name))
+            {
+                yield return (name, value);
+                continue;
+            }
+            // Never rename a top-level property, or use a suffix that is already a natural name in this set.
+            for (int suffix = lastSuffix.GetValueOrDefault(name, 1) + 1; ; suffix++)
+            {
+                string candidate = string.Create(CultureInfo.InvariantCulture, $"{name} ({suffix})");
+                if (reserved.Contains(candidate) || !used.Add(candidate)) continue;
+                lastSuffix[name] = suffix;
+                yield return (candidate, value);
+                break;
+            }
+        }
+    }
+
+    // A complex property gives one scene property per leaf. Like IFC export, skip only edges back into the active path.
+    private static IEnumerable<(string Name, SceneValue Value, bool Nested)> Flatten(string name, IfcProperty property,
+        HashSet<IfcComplexProperty> active, bool nested)
+    {
+        if (property is not IfcComplexProperty complex)
+        {
+            yield return (name, SceneValue.FromText(property.ToString()), nested);
+            yield break;
+        }
+        if (!active.Add(complex)) yield break;
+        foreach (var child in complex.Properties)
+            foreach (var leaf in Flatten($"{name}.{child.Name}", child, active, nested: true)) yield return leaf;
+        active.Remove(complex);
+    }
 
     private static SceneDiagnostic Issue(SceneSeverity severity, string code, string reason, IfcElement element) =>
         new(severity, code, $"{reason}; element #{element.Id} '{element.Name}' ({element.IfcType}) has no geometry in the scene.", element.GlobalId);

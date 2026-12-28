@@ -1,5 +1,7 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
 
@@ -95,18 +97,42 @@ public sealed class BrepWithVoidsTests
         Assert.Equal(8000 - 5832 + 216 - 1 - 8, Volume(reopened), 8);
     }
 
-    [Fact]
-    public void FacetedExport_RefusesContactBetweenVoidsOfOneShell()
+    // Cavities that touch cannot be voids of one shell, and 4,100 more boxes exceed the limit of the check. Each shell
+    // is then written as a solid of its own, which keeps the volume.
+    [Theory]
+    [InlineData(4, 4, 4, 0)]
+    [InlineData(4, 4, 3, 0)]
+    [InlineData(4, 3, 3, 0)]
+    [InlineData(6, 6, 6, 4100)]
+    public void FacetedExport_KeepsTheVolumeOfVoidsItCannotClassify(double x, double y, double z, int otherBoxes)
     {
-        var body = new StepBody();
-        int outer = Shell(body, new(0, 0, 0), new(10, 10, 10), pointsOutwards: true);
-        int first = Shell(body, new(2, 2, 2), new(4, 4, 4), pointsOutwards: false);
-        int second = Shell(body, new(4, 3, 3), new(6, 5, 5), pointsOutwards: false);
-        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},(#{first},#{second}))");
-        var model = Open("IFC2X3", body, "Brep", brep);
+        var vertices = new List<IfcVector3>();
+        var indices = new List<int>();
+        AddBox(new(0, 0, 0), 10, pointsOutwards: true);
+        AddBox(new(2, 2, 2), 2, pointsOutwards: false);
+        AddBox(new(x, y, z), 2, pointsOutwards: false);
+        for (int i = 0; i < otherBoxes; i++) AddBox(new(0, 20 + 2 * i, 0), 1, pointsOutwards: true);
+        var model = IfcModel.Create("Cavities", IfcSchema.Ifc2x3);
+        model.Storeys[0].Elements.Add(new IfcElement
+        {
+            Id = 1, Name = "Box", IfcType = "IfcBuildingElementProxy", Mesh = IfcMesh.Create(1, "Box", vertices, indices),
+        });
 
-        Assert.Contains("faceted void", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message,
-            StringComparison.Ordinal);
+        string output = model.ToStepString();
+        Assert.Empty(StepReader.Read(new StringReader(output)).OfType("IFCFACETEDBREPWITHVOIDS"));
+        Assert.Equal(1000 - 8 - 8 + otherBoxes, Volume(Mesh(IfcModel.Open(new StringReader(output)))!), 6);
+
+        void AddBox(IfcVector3 min, double size, bool pointsOutwards)
+        {
+            int start = vertices.Count;
+            for (int i = 0; i < 8; i++)
+                vertices.Add(min + new IfcVector3((i & 1) != ((i >> 1) & 1) ? size : 0, (i & 2) != 0 ? size : 0, i >= 4 ? size : 0));
+            foreach (var face in OutwardFaces)
+            {
+                var loop = pointsOutwards ? face : face.Reverse().ToArray();
+                indices.AddRange([start + loop[0], start + loop[1], start + loop[2], start + loop[0], start + loop[2], start + loop[3]]);
+            }
+        }
     }
 
     [Fact]

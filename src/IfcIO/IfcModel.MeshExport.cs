@@ -56,11 +56,11 @@ public sealed partial class IfcModel
             if (!(volumes[i] < 0) || !double.IsFinite(volumes[i])) continue;
             foreach (int shell in outward)
             {
-                if (--budget < 0) throw VoidWorkLimit();
+                if (--budget < 0) return Unclassified();
                 if (volumes[shell] <= -volumes[i] || !StrictlyContains(bounds[shell], bounds[i])) continue;
                 var indices = parts[shell].Indices;
                 budget -= indices.Count / 3;
-                if (budget < 0) throw VoidWorkLimit();
+                if (budget < 0) return Unclassified();
                 // Bounds alone cannot establish containment in a concave shell. Of the shells
                 // enclosing this void, the smallest is its owner (there may be solid islands).
                 if (!EnclosesPoint(vertices, indices, vertices[parts[i].Indices[0]])) continue;
@@ -72,16 +72,19 @@ public sealed partial class IfcModel
         if (owners.Any(i => i >= 0))
         {
             // For disjoint connected boundaries, one interior sample proves containment of the
-            // whole shell. Reject contacting boundaries rather than writing an invalid void.
+            // whole shell. A void in contact with its outer shell or another void would be invalid.
             var separation = CheckBooleanFaceSeparation(mesh, mesh, IfcTransform.Identity, (a, b) =>
                 owners[a] == b || owners[b] == a || (owners[a] >= 0 && owners[a] == owners[b]));
-            if (separation == BooleanSeparation.BudgetExceeded) throw VoidWorkLimit();
-            if (separation == BooleanSeparation.Lost)
-                throw new InvalidDataException("Cannot write a faceted void that touches its outer shell or another void.");
+            if (separation != BooleanSeparation.Preserved) return Unclassified();
         }
         return owners;
 
-        static InvalidDataException VoidWorkLimit() => new("Faceted void classification exceeds the work limit.");
+        // Every shell as a solid of its own: the inward ones still subtract their volume when read
+        int[] Unclassified()
+        {
+            Array.Fill(owners, -1);
+            return owners;
+        }
 
         static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
             outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&

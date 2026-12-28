@@ -540,12 +540,46 @@ public class PatchTests
         Assert.NotNull(importedTree.SecondMesh);
         Assert.Empty(metres.BooleanImportWarnings);
         Assert.IsType<IfcRevolvedAreaSolid>(importedTree.SecondRevolved).Angle = Math.PI;
-        var expected = Assert.Single(Reopen(metres).AllElements).Mesh!;
-        Assert.True(SignedVolume(expected) > SignedVolume(imported.Mesh!));
+        // The ring does not touch the 8 x 4 x 4 box
+        double expected = 128 + Math.Abs(SignedVolume(importedTree.SecondRevolved.ToMesh(64, 64)));
+        Assert.True(expected > SignedVolume(imported.Mesh!));
 
         var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
         var merged = Assert.Single(Reopen(IfcPatch.Merge([millimetres, metres])).AllElements).Mesh!;
-        Assert.Equal(SignedVolume(expected), SignedVolume(merged) / 1e9, 8);
+        Assert.Equal(expected, SignedVolume(merged) / 1e9, 8);
+    }
+
+    // The slot was too narrow to evaluate on import; the merge evaluates the operands as they are now
+    [Fact]
+    public void Merge_ConvertsABooleanRepairedAfterItFailedOnImport()
+    {
+        var metres = CreateBooleanBox(IfcSchema.Ifc4, throughSlot: true);
+        var tree = Assert.Single(metres.AllElements).BooleanResult!;
+        tree.FirstSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(10_000, 2), 2);
+        tree.SecondSolid!.Profile = new IfcRectangleProfileDef(0.0005, 4);
+        metres = Reopen(metres);
+        Assert.Contains("not evaluated", Assert.Single(metres.BooleanImportWarnings), StringComparison.Ordinal);
+        Assert.Single(metres.AllElements).BooleanResult!.SecondSolid!.Profile = new IfcRectangleProfileDef(1, 4);
+
+        var merged = Reopen(IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), metres]));
+        Assert.Equal((10_000 - 1) * 4, SignedVolume(Assert.Single(merged.AllElements).GetEffectiveMesh()!) / 1e9, 6);
+    }
+
+    // The hole lies between a 16-sided outline of the cylinder and its 64-sided one
+    [Fact]
+    public void Merge_KeepsAHoleNearTheEdgeOfABooleanCylinder()
+    {
+        var metres = CreateBooleanBox(IfcSchema.Ifc4, throughSlot: true);
+        var tree = Assert.Single(metres.AllElements).BooleanResult!;
+        tree.FirstSolid = new IfcExtrudedAreaSolid(new IfcCircleProfileDef(10), 2);
+        tree.SecondSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.06, 0.06), 4)
+        {
+            Position = new IfcVector3(9.9 * Math.Cos(Math.PI / 16), 9.9 * Math.Sin(Math.PI / 16), -1),
+        };
+
+        var merged = Reopen(IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), Reopen(metres)]));
+        double cylinder = 32 * Math.Sin(Math.PI / 32) * 10 * 10 * 2;
+        Assert.Equal(cylinder - 0.06 * 0.06 * 2, SignedVolume(Assert.Single(merged.AllElements).GetEffectiveMesh()!) / 1e9, 6);
     }
 
     private static IfcModel CreateBooleanBox(IfcSchema schema, bool throughSlot)
@@ -926,7 +960,12 @@ public class PatchTests
         var copy = Assert.Single(merged.AllElements, e => e.Name == "Cut cylinder");
         Assert.Null(copy.BooleanResult);
         Assert.Null(copy.Solid);
-        var expected = cut.BooleanResult.ToMesh();
+        var expected = new IfcBooleanResult
+        {
+            Operator = IfcBooleanOperator.Difference,
+            FirstMesh = cut.BooleanResult.FirstSolid!.ToMesh(64),
+            SecondHalfSpace = cut.BooleanResult.SecondHalfSpace,
+        }.ToMesh();
         Assert.Equal(expected.Indices, copy.Mesh!.Indices);
         Assert.Equal(expected.Vertices.Select(v => v * 1000), copy.Mesh.Vertices);
         // The cut leaves half of the 2 m cylinder

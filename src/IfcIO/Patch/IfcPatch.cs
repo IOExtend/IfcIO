@@ -369,7 +369,8 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = scale == 1 ? CloneElement(elem, nextId++, globalIds, replacements)
+                    var clone = scale == 1
+                        ? CloneElement(elem, nextId++, globalIds, replacements)
                         : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
                 }
@@ -382,8 +383,7 @@ public static class IfcPatch
         return merged;
     }
 
-    private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements,
-        double scale = 1)
+    private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
     {
         // All retained element IDs have been reserved before generating any replacements.
         foreach (var element in replacements)
@@ -395,7 +395,8 @@ public static class IfcPatch
         }
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
+        IfcMesh? convertedBody = null)
     {
         var clone = new IfcElement
         {
@@ -407,14 +408,14 @@ public static class IfcPatch
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
             SurfaceMaterial = source.SurfaceMaterial,
-            Mesh = source.Mesh is not null ? IfcMesh.Create(
+            Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
                 newId,
                 source.Mesh.Name,
                 new List<IfcVector3>(source.Mesh.Vertices),
-                new List<int>(source.Mesh.Indices)) : null,
-            Solid = source.Solid,
-            RevolvedSolid = source.RevolvedSolid,
-            BooleanResult = source.BooleanResult,
+                new List<int>(source.Mesh.Indices)) : null),
+            Solid = convertedBody is null ? source.Solid : null,
+            RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null,
+            BooleanResult = convertedBody is null ? source.BooleanResult : null,
             HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
         };
 
@@ -477,8 +478,7 @@ public static class IfcPatch
             ?? writableRevolution?.ToMesh(segments, segments)
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
             ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
-        var clone = CloneElement(source, newId, globalIds, replacements);
-        clone.Mesh = body is null ? null : ScaledMesh(body, newId, scale);
+        var clone = CloneElement(source, newId, globalIds, replacements, body is null ? null : ScaledMesh(body, newId, scale));
         clone.Solid = source.Solid is { } extrusion && clone.Mesh is { } mesh &&
             IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
             IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
@@ -500,9 +500,9 @@ public static class IfcPatch
         InvalidDataException CannotConvert() =>
             new($"Element '{source.Name}' has a Boolean body that cannot be converted because the operation could not be evaluated.");
 
-        if (boolean.EvaluatedOnImport == false || !boolean.HasRequiredOperands())
+        if (boolean.LostOperandsOnImport || !boolean.HasRequiredOperands())
             throw CannotConvert();
-        // Import success is not a freshness check: the public operands may have changed since open.
+        // The public operands may have changed since open, so neither the imported mesh nor its warnings count.
         bool unevaluated = false;
         var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true, preferWritableSweeps: true);
         return unevaluated ? throw CannotConvert() : mesh;

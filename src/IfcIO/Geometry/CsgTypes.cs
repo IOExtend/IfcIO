@@ -96,8 +96,8 @@ public sealed class IfcBooleanResult
     // operands separately so that export and later public mutations remain supported.
     internal IfcMesh? FirstEvaluationMesh { get; set; }
     internal IfcMesh? SecondEvaluationMesh { get; set; }
-    // Null for an authored tree; false when the imported mesh is only a fallback.
-    internal bool? EvaluatedOnImport { get; set; }
+    // An operand could not be read, so the tree does not describe the whole body.
+    internal bool LostOperandsOnImport { get; set; }
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 
@@ -164,7 +164,8 @@ public sealed class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    /// <param name="preferWritableSweeps">Use retained writable sweeps before their display meshes, as IFC export does.</param>
+    /// <param name="preferWritableSweeps">Use retained writable sweeps before their display meshes, as IFC export does,
+    /// with 64 segments around a full turn.</param>
     internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
         bool preferWritableSweeps = false)
     {
@@ -230,8 +231,8 @@ public sealed class IfcBooleanResult
         {
             if (preferWritableSweeps)
             {
-                if (solid is not null) return solid.ToMesh();
-                if (revolution is not null && IfcModel.CanWriteRevolution(revolution)) return revolution.ToMesh();
+                if (solid is not null) return solid.ToMesh(64);
+                if (revolution is not null && IfcModel.CanWriteRevolution(revolution)) return revolution.ToMesh(64, 64);
             }
             return evaluation ?? mesh ?? solid?.ToMesh() ?? revolution?.ToMesh()
                 ?? nested?.ToMesh(meshName, chargeVertices, reportUnevaluated, preferWritableSweeps);

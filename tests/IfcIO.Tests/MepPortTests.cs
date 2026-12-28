@@ -144,6 +144,94 @@ public sealed class MepPortTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void SaveAndOpen_UsesBothEndpointRolesForDefaultFlowChain(IfcSchema schema, bool reverseSecondLink)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name);
+        var a = AddPort("A");
+        var b = AddPort("B");
+        var c = AddPort("C");
+        IfcModel.ConnectPorts(a, b);
+        if (reverseSecondLink) IfcModel.ConnectPorts(c, b);
+        else IfcModel.ConnectPorts(b, c);
+
+        string saved = model.ToStepString();
+        using var input = new StringReader(saved);
+        var reopened = IfcModel.Open(input);
+        var middle = Assert.Single(reopened.AllElements, e => e.Name == "B");
+        Assert.Equal([a.Name, b.Name, c.Name], IfcModel.TraceConnectedElements(middle).Select(e => e.Name).Order());
+        (string?, string?)[] expected = [(a.GlobalId, b.GlobalId), (b.GlobalId, c.GlobalId)];
+        Assert.Equal(expected, ReadPortLinks(saved));
+        Assert.Equal(expected, ReadPortLinks(reopened.ToStepString()));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_ResolvesFlexibleLinksAgainstFixedEndpointRoles(IfcSchema schema, bool importFixedLink)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name, IfcFlowDirection flow = IfcFlowDirection.SourceAndSink) =>
+            IfcModel.AddDistributionPort(model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var a = AddPort("A");
+        var b = AddPort("B");
+        var c = AddPort("C");
+        var source = AddPort("Source", importFixedLink ? IfcFlowDirection.SourceAndSink : IfcFlowDirection.Source);
+        if (importFixedLink)
+        {
+            IfcModel.ConnectPorts(source, c);
+            using var input = new StringReader(model.ToStepString());
+            model = IfcModel.Open(input);
+            var ports = model.AllPorts.ToDictionary(p => p.Name);
+            (a, b, c, source) = (ports["A"], ports["B"], ports["C"], ports["Source"]);
+        }
+        else
+        {
+            IfcModel.ConnectPorts(c, source);
+        }
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(b, c);
+
+        var links = ReadPortLinks(model.ToStepString());
+        Assert.Equal(3, links.Length);
+        Assert.Contains((source.GlobalId, c.GlobalId), links);
+        Assert.Contains((c.GlobalId, b.GlobalId), links);
+        Assert.Contains((b.GlobalId, a.GlobalId), links);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_OrientsAFlexibleCycleButRefusesAThirdRole(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name);
+        var a = AddPort("A");
+        var b = AddPort("B");
+        var c = AddPort("C");
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(c, b);
+        IfcModel.ConnectPorts(a, c);
+        var links = ReadPortLinks(model.ToStepString());
+        Assert.Equal(3, links.Length);
+        Assert.Contains((a.GlobalId, b.GlobalId), links);
+        Assert.Contains((b.GlobalId, c.GlobalId), links);
+        Assert.Contains((c.GlobalId, a.GlobalId), links);
+
+        IfcModel.ConnectPorts(b, AddPort("D"));
+        var error = Assert.Throws<InvalidDataException>(() => model.ToStepString());
+        Assert.Contains("repeat an endpoint role", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ConnectedPort_AssigningExistingPeerKeepsDirectedLink(IfcSchema schema)

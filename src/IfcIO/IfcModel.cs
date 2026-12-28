@@ -556,16 +556,18 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Connects two distribution ports to model fluid, airflow, or electrical continuity between MEP elements.
-    /// A source is the relating port and a sink is the related port; when neither direction distinguishes the ports,
-    /// the first argument is the relating port. A port can have one connection in each role.
+    /// A source is the relating port and a sink is the related port. When the directions do not distinguish
+    /// the ports, the first argument is preferred as the relating port, but export may reverse the link
+    /// to give each port at most one connection in each role.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {
         ArgumentNullException.ThrowIfNull(portA);
         ArgumentNullException.ThrowIfNull(portB);
 
-        if (PortFlowOrder(portA) > PortFlowOrder(portB)) (portA, portB) = (portB, portA);
-        portA.AddConnection(portB, imported: false);
+        int flowA = PortFlowOrder(portA), flowB = PortFlowOrder(portB);
+        if (flowA > flowB) (portA, portB) = (portB, portA);
+        portA.AddConnection(portB, imported: false, flexible: flowA == flowB);
     }
 
     private static int PortFlowOrder(IfcDistributionPort port) => port.FlowDirection switch
@@ -1587,14 +1589,18 @@ public sealed partial class IfcModel
         var relatingPorts = new HashSet<int>();
         var relatedPorts = new HashSet<int>();
         var connectedPairs = new HashSet<(int, int)>();
+        var flexibleLinks = new List<(int Relating, int Related, string RelatingName, string RelatedName)>();
         foreach (var (port, id) in portEntityMap)
         {
             var links = port.Connections;
             for (int i = 0; i < links.Count; i++)
             {
-                var (relating, related) = links[i];
+                var (relating, related, flexible) = links[i];
                 if (ReferenceEquals(relating, port) && portEntityMap.TryGetValue(related, out int relatedId))
-                    WritePortLink(id, relatedId, port.Name, related.Name);
+                {
+                    if (flexible) flexibleLinks.Add((id, relatedId, port.Name, related.Name));
+                    else WritePortLink(id, relatedId, port.Name, related.Name);
+                }
             }
         }
         foreach (var (port, id) in portEntityMap)
@@ -1603,6 +1609,54 @@ public sealed partial class IfcModel
                 !portEntityMap.TryGetValue(peer, out int peerId)) continue;
             if (connectedPairs.Add((Math.Min(id, peerId), Math.Max(id, peerId))))
                 WritePortLink(id, peerId, port.Name, peer.Name);
+        }
+        if (flexibleLinks.Count > 0) WriteFlexiblePortLinks();
+
+        void WriteFlexiblePortLinks()
+        {
+            var incident = new Dictionary<int, List<int>>();
+            var written = new bool[flexibleLinks.Count];
+            var pending = new Queue<(int Index, bool Reverse)>();
+            for (int i = 0; i < flexibleLinks.Count; i++)
+            {
+                var (relating, related, _, _) = flexibleLinks[i];
+                AddIncident(relating, i);
+                AddIncident(related, i);
+                if (relatingPorts.Contains(relating) || relatedPorts.Contains(related)) pending.Enqueue((i, true));
+                else if (relatedPorts.Contains(relating) || relatingPorts.Contains(related)) pending.Enqueue((i, false));
+            }
+
+            // First propagate roles forced by fixed links. A flexible path or cycle with no fixed
+            // endpoints can start in its preferred direction; every subsequent edge has a forced role.
+            WritePending();
+            for (int i = 0; i < flexibleLinks.Count; i++)
+            {
+                if (written[i]) continue;
+                pending.Enqueue((i, false));
+                WritePending();
+            }
+
+            void AddIncident(int port, int index)
+            {
+                if (!incident.TryGetValue(port, out var indexes)) incident[port] = indexes = [];
+                indexes.Add(index);
+            }
+
+            void WritePending()
+            {
+                while (pending.TryDequeue(out var next))
+                {
+                    if (written[next.Index]) continue;
+                    var (relating, related, relatingName, relatedName) = flexibleLinks[next.Index];
+                    if (next.Reverse) (relating, related, relatingName, relatedName) = (related, relating, relatedName, relatingName);
+                    WritePortLink(relating, related, relatingName, relatedName);
+                    written[next.Index] = true;
+                    foreach (int index in incident[relating])
+                        if (!written[index]) pending.Enqueue((index, flexibleLinks[index].Relating == relating));
+                    foreach (int index in incident[related])
+                        if (!written[index]) pending.Enqueue((index, flexibleLinks[index].Related == related));
+                }
+            }
         }
 
         void WritePortLink(int relating, int related, string relatingName, string relatedName)

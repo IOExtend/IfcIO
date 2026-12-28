@@ -545,6 +545,34 @@ public class PropertyMeasureUnitTests
         AssertKeeps(model, nominal, "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)");
     }
 
+    // Reopening lists such a filling as an element, so only the first save writes its sets from the opening: with the
+    // imported unit, and without giving a unitless time the seconds of an IFC2X3 work schedule
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMASSMEASURE(12.5)", "#9010", false, "IFCMASSMEASURE(12.5)", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9010", false, "IFCMASSMEASURE(12.5)", "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCTIMEMEASURE(12.5)", "$", true, "IFCTEXT('12.5')", null)]
+    public void Save_WritesAnImportedMeasureOfAFillingHeldOnlyByItsOpening(IfcSchema schema, string nominal, string unit,
+        bool workSchedule, string expected, string? expectedUnit)
+    {
+        var imported = Opened(schema, nominal, unit, records: MassUnits);
+        var model = IfcModel.Create("Units", schema);
+        var wall = model.AddExtrudedRectangle("Wall A", 8, 4, 2, ifcType: "IFCWALL");
+        var door = new IfcElement
+        {
+            Id = 88,
+            Name = "Door",
+            IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
+        };
+        door.PropertySets.Add(Assert.Single(Assert.Single(imported.AllElements).PropertySets));
+        model.AddOpening(wall, "DoorOpening",
+            solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
+        if (workSchedule) model.AddWorkSchedule("Plan");
+        Assert.DoesNotContain(door, model.AllElements);
+
+        AssertKeeps(model, expected, expectedUnit);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

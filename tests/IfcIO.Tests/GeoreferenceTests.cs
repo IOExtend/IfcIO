@@ -609,6 +609,52 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(20000, false)]
+    [InlineData(1e12, true)]
+    public void ResetCoordinates_ChecksProjectedPortsBeforeMovingBodies(double wallX, bool refuses)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Eastings = 458000;
+        model.MapConversion.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        var wall = Assert.Single(model.AllElements);
+        wall.Solid!.Position = new(wallX, 0, 0);
+        IfcModel.AddDistributionPort(wall, "Placed port", position: new(0.00004, 0, 0));
+        IfcModel.AddDistributionPort(wall, "Unplaced port").HasPlacement = false;
+        string step = model.ToStepString();
+        var imported = Open(step);
+        var expected = SpatialDatum(step, "IFCDISTRIBUTIONPORT");
+        Assert.Equal(458000.00004, expected.X, 8);
+        var vertex = WallVertices(imported)[0];
+        var corner = MapPoint(step, vertex);
+
+        if (refuses)
+        {
+            var ports = imported.AllPorts.Select(port => (port.Position, port.HasPlacement)).ToArray();
+            var offsets = imported.MapConversion!.Offsets;
+            var vertices = WallVertices(imported).ToArray();
+            var error = Assert.Throws<InvalidDataException>(() => imported.ResetCoordinates(out _));
+            Assert.Contains("Placed port", error.Message, StringComparison.Ordinal);
+            Assert.Equal(vertices, WallVertices(imported));
+            Assert.Equal(offsets, imported.MapConversion.Offsets);
+            Assert.Equal(ports, imported.AllPorts.Select(port => (port.Position, port.HasPlacement)));
+        }
+        else
+        {
+            Assert.True(imported.ResetCoordinates(out var offset));
+            for (int i = 0; i < 2; i++)
+            {
+                string saved = imported.ToStepString();
+                AssertPoint(expected, SpatialDatum(saved, "IFCDISTRIBUTIONPORT"));
+                imported = Open(saved);
+                Assert.False(imported.AllPorts.Single(port => port.Name == "Unplaced port").HasPlacement);
+                var movedVertex = WallVertices(imported).MinBy(v => (v - (vertex + offset)).Length);
+                AssertPoint(corner, MapPoint(saved, movedVertex));
+            }
+        }
+    }
+
     private static IReadOnlyList<IfcVector3> WallVertices(IfcModel model) =>
         Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices;
 

@@ -148,11 +148,12 @@ public sealed partial class IfcModel
             throw new InvalidDataException("Cannot recenter the mapped spatial placements: the shift overflows.");
         var moved = conversion.Copy();
         moved.Offsets = offsets;
-        CheckRecenteredMapDatums(conversion, moved, spatialOffset);
+        CheckRecenteredMapDatums(conversion, moved, spatialOffset, offset);
         return offsets;
     }
 
-    private void CheckRecenteredMapDatums(IfcMapConversion before, IfcMapConversion after, IfcVector3 spatialOffset)
+    private void CheckRecenteredMapDatums(IfcMapConversion before, IfcMapConversion after,
+        IfcVector3 spatialOffset, IfcVector3 offset)
     {
         var oldContext = GetWrittenMapFrame(before, out var oldMap);
         var newContext = GetWrittenMapFrame(after, out var newMap);
@@ -181,6 +182,16 @@ public sealed partial class IfcModel
             var oldLocal = MapStoreyLocalPlacement(storey, oldRoot.UnshiftedBuilding, oldContext);
             var newLocal = MapStoreyLocalPlacement(storey, newRoot.UnshiftedBuilding, newContext);
             Check($"storey '{storey.Name}'", oldBuilding.Apply(oldLocal.Origin), newBuilding.Apply(newLocal.Origin));
+        }
+        foreach (var port in AllPorts)
+        {
+            if (!port.HasPlacement) continue;
+            var position = port.Position + offset;
+            if (!IsFiniteMapVector(position))
+                throw new InvalidDataException($"Cannot recenter port '{port.Name}': its position overflows.");
+            // Port positions are in model coordinates, so use the written operations with their source frames.
+            if (!MapVectorsMatch(oldMap.ToMapCoordinates(port.Position), newMap.ToMapCoordinates(position), tolerance))
+                throw new InvalidDataException($"Cannot recenter without moving the projected position of port '{port.Name}'.");
         }
     }
 

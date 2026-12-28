@@ -108,9 +108,7 @@ public static class IfcPatch
             foreach (var port in model.AllPorts.Distinct())
             {
                 if (!port.HasPlacement) continue;
-                var position = port.Position + offset;
-                if (!IsFinite(position)) throw new InvalidDataException($"Cannot recenter port '{port.Name}': its position overflows.");
-                (movedPorts ??= []).Add((port, position));
+                (movedPorts ??= []).Add((port, port.Position + offset));
             }
         }
         var translation = IfcTransform.Translation(offset);

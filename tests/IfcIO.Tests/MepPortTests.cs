@@ -209,7 +209,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Save_OrientsAFlexibleCycleAndRejectsAThirdLink(IfcSchema schema)
+    public void Save_OrientsAFlexibleCycleAndKeepsAThirdLink(IfcSchema schema)
     {
         var model = IfcModel.Create("Ports", schema);
         IfcDistributionPort AddPort(string name) => IfcModel.AddDistributionPort(
@@ -227,8 +227,13 @@ public sealed class MepPortTests
         Assert.Contains((c.GlobalId, a.GlobalId), links);
 
         var d = AddPort("D");
+        Assert.Empty(model.SaveWarnings);
         IfcModel.ConnectPorts(b, d);
-        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+        var branched = ReadPortLinks(model.ToStepString());
+        Assert.Equal(4, branched.Length);
+        Assert.All(links, link => Assert.Contains(link, branched));
+        Assert.Contains((b.GlobalId, d.GlobalId), branched);
+        Assert.Contains("'B'", Assert.Single(model.SaveWarnings));
         b.ConnectedPort = null;
         IfcModel.ConnectPorts(d, d);
         Assert.Contains("itself", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
@@ -239,32 +244,37 @@ public sealed class MepPortTests
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, true)]
     [InlineData(IfcSchema.Ifc4, false)]
-    public void Save_RefusesADuplicatePortRoleWithoutOverwritingTheDestination(IfcSchema schema, bool sourceBranches)
+    public void SaveAndOpen_KeepsEveryLinkOfABranchingPortAndReportsItOnce(IfcSchema schema, bool sourceBranches)
     {
         var model = IfcModel.Create("Ports", schema);
         IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
             model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
         var hub = AddPort("Hub", sourceBranches ? IfcFlowDirection.Source : IfcFlowDirection.Sink);
         var peerFlow = sourceBranches ? IfcFlowDirection.Sink : IfcFlowDirection.Source;
+        (string?, string?) Link(IfcDistributionPort peer) =>
+            sourceBranches ? (hub.GlobalId, peer.GlobalId) : (peer.GlobalId, hub.GlobalId);
         var first = AddPort("First", peerFlow);
-        var second = AddPort("Second", peerFlow);
         IfcModel.ConnectPorts(hub, first);
-        var expected = sourceBranches ? (hub.GlobalId, first.GlobalId) : (first.GlobalId, hub.GlobalId);
-        Assert.Equal(expected, Assert.Single(ReadPortLinks(model.ToStepString())));
+        Assert.Equal(Link(first), Assert.Single(ReadPortLinks(model.ToStepString())));
+        Assert.Empty(model.SaveWarnings);
+
+        var second = AddPort("Second", peerFlow);
+        var third = AddPort("Third", peerFlow);
         IfcModel.ConnectPorts(second, hub);
-        string path = Path.GetTempFileName();
-        try
+        IfcModel.ConnectPorts(hub, third);
+        for (int save = 0; save < 2; save++)
         {
-            File.WriteAllText(path, "existing destination");
-            var error = Assert.Throws<InvalidDataException>(() => model.Save(path));
-            Assert.Contains("Hub", error.Message);
-            Assert.Contains(sourceBranches ? "ConnectedTo" : "ConnectedFrom", error.Message);
-            Assert.Equal("existing destination", File.ReadAllText(path));
-            Assert.Equal(3, IfcModel.TraceConnectedElements(hub.HostElement!).Count);
-        }
-        finally
-        {
-            File.Delete(path);
+            string saved = model.ToStepString();
+            var links = ReadPortLinks(saved);
+            Assert.Equal(3, links.Length);
+            Assert.All(new[] { first, second, third }, peer => Assert.Contains(Link(peer), links));
+            string warning = Assert.Single(model.SaveWarnings);
+            Assert.Contains("'Hub'", warning);
+            Assert.Contains(sourceBranches ? "ConnectedTo" : "ConnectedFrom", warning);
+            using var reader = new StringReader(saved);
+            model = IfcModel.Open(reader);
+            var loadedHub = Assert.Single(model.AllPorts, port => port.Name == "Hub");
+            Assert.Equal(4, IfcModel.TraceConnectedElements(loadedHub.HostElement!).Count);
         }
     }
 
@@ -481,6 +491,55 @@ public sealed class MepPortTests
         var error = Assert.Throws<InvalidDataException>(() => model.Save(writer));
         Assert.Contains("Distribution port 'End' direction must be finite", error.Message);
         Assert.Empty(writer.ToString());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_WritesTheExactPortPositionAndRejectsANonFiniteOne(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000);
+        var position = new IfcVector3(4e-7, 1.23456789, -2000);
+        var port = IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, position);
+        using var reader = new StringReader(model.ToStepString());
+        Assert.Equal(position, Assert.Single(IfcModel.Open(reader).AllPorts).Position);
+
+        foreach (var invalid in new[] { new IfcVector3(double.PositiveInfinity, 0, 0), new IfcVector3(0, double.NaN, 0), new IfcVector3(0, 0, double.NegativeInfinity) })
+        {
+            port.Position = invalid;
+            using var writer = new StringWriter();
+            Assert.Contains("Distribution port 'End' position must be finite", Assert.Throws<InvalidDataException>(() => model.Save(writer)).Message);
+            Assert.Empty(writer.ToString());
+        }
+    }
+
+    // Print separators around a coordinate list or one of its numbers, of a point or a direction, are not part of the value
+    [Theory]
+    [InlineData(@"\N\({0},{1},{2})\F\")]
+    [InlineData(@"(\N\{0},{1}\F\,\N\ {2} \F\)")]
+    public void Open_ReadsCoordinatesWithPrintSeparators(string list)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, new IfcVector3(64, 25, 7), new IfcVector3(0, 0.6, 0.8));
+        string source = model.ToStepString();
+        using var plain = new StringReader(source);
+        var expected = IfcModel.Open(plain);
+        using var stepReader = new StringReader(source);
+        foreach (var entity in StepReader.Read(stepReader).Entities.Values.Where(e => e.Type is "IFCCARTESIANPOINT" or "IFCDIRECTION"))
+        {
+            var parts = StepEntity.ParseArguments(entity.GetRaw(0)![1..^1]);
+            if (parts.Count == 3)
+                source = ReplaceEntity(source, entity, entity.Type, [string.Format(System.Globalization.CultureInfo.InvariantCulture, list, parts[0], parts[1], parts[2])]);
+        }
+        using var reader = new StringReader(source);
+        var decorated = IfcModel.Open(reader);
+        var port = Assert.Single(decorated.AllPorts);
+        Assert.Equal(new IfcVector3(64, 25, 7), port.Position);
+        Assert.Equal(Assert.Single(expected.AllPorts).Direction, port.Direction);
+        Assert.Equal(PortFrame(expected.ToStepString()), PortFrame(decorated.ToStepString()));
+        Assert.Equal(Assert.Single(expected.AllElements).Mesh!.BoundingBox, Assert.Single(decorated.AllElements).Mesh!.BoundingBox);
     }
 
     // The reference direction changes at fixed distances from +X and -X. These axes are one binary64 step past such a
@@ -1881,9 +1940,11 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
     [InlineData(true, true)]
     [InlineData(false, true)]
-    public void Save_ReportsPortsNestedInAnElementType(bool hasOccurrences, bool nestedPin)
+    public void Save_ReportsPortsNestedInAnElementType(bool hasOccurrences, bool nestedPin, bool twoNests = false)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         IfcElement AddDuct(string name) => model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -1907,7 +1968,9 @@ public sealed class MepPortTests
         var nest = Assert.Single(step.OfType("IFCRELNESTS"));
         var args = nest.Arguments.ToArray();
         args[4] = $"#{typeId}";
-        args[5] = nestedPin ? $"(#{templateId})" : $"(#{templateId},#{pinId})";
+        args[5] = nestedPin || twoNests ? $"(#{templateId})" : $"(#{templateId},#{pinId})";
+        if (twoNests)
+            added += $"#{typeId + 3}=IFCRELNESTS('{IfcGuid.NewGuid()}',$,$,$,#{typeId},(#{pinId}));\n";
         source = ReplaceEntity(source, nest, nest.Type, args);
         source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), added);
 
@@ -1935,7 +1998,7 @@ public sealed class MepPortTests
             candidate.ToStepString();
             var warning = Assert.Single(candidate.SaveWarnings);
             Assert.Contains("IFCDUCTSEGMENTTYPE 'Rect duct'", warning, StringComparison.Ordinal);
-            Assert.Contains($"#{nest.Id}", warning, StringComparison.Ordinal);
+            Assert.Contains($"#{nest.Id}{(twoNests ? $", #{typeId + 3}" : "")} ", warning, StringComparison.Ordinal);
         }
         foreach (var candidate in clean)
         {

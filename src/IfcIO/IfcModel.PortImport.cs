@@ -49,7 +49,7 @@ public sealed partial class IfcModel
         var hosts = model.PortHosts.ToHashSet();
         var visited = new HashSet<int>();
         var pending = new Stack<int>();
-        var reportedOwners = new HashSet<int>();
+        var omittedNests = new Dictionary<int, List<int>>();
         var warnings = new List<string>();
         int? refused = null;
         bool carried = false;
@@ -75,19 +75,26 @@ public sealed partial class IfcModel
                     }
                 }
             }
-            else if (portIds.Exists(id => !ports.TryGetValue(id, out var port) || port.HostElement is null) &&
-                reportedOwners.Add(ownerId) && step.Find(ownerId) is { } owner)
+            else if (portIds.Exists(id => !ports.TryGetValue(id, out var port) || port.HostElement is null))
             {
-                string warning = $"Ports nested in {owner.Type} '{owner.GetString(2)}' by source IfcRelNests #{relationId} are not written: the port nesting on that object is not imported.";
-                bool held = false;
-                foreach (int id in above.GetValueOrDefault(ownerId) ?? [])
-                {
-                    if (!elementsById.TryGetValue(id, out var element) || !hosts.Contains(element)) continue;
-                    element.UnimportedPortWarning ??= warning;
-                    held = true;
-                }
-                if (!held) warnings.Add(warning);
+                if (!omittedNests.TryGetValue(ownerId, out var relationIds)) omittedNests[ownerId] = relationIds = [];
+                relationIds.Add(relationId);
             }
+        }
+
+        // One object may nest its ports in several relations: its one warning names them all.
+        foreach (var (ownerId, relationIds) in omittedNests)
+        {
+            if (step.Find(ownerId) is not { } owner) continue;
+            string warning = $"Ports nested in {owner.Type} '{owner.GetString(2)}' by source IfcRelNests {string.Join(", ", relationIds.Select(id => $"#{id}"))} are not written: the port nesting on that object is not imported.";
+            bool held = false;
+            foreach (int id in above.GetValueOrDefault(ownerId) ?? [])
+            {
+                if (!elementsById.TryGetValue(id, out var element) || !hosts.Contains(element)) continue;
+                element.UnimportedPortWarning ??= warning;
+                held = true;
+            }
+            if (!held) warnings.Add(warning);
         }
 
         // With no occurrence to carry them, the refusal and the warnings stay with the model as a whole.

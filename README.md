@@ -218,7 +218,8 @@ A port link keeps its realizing element when that occurrence is written; otherwi
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
 determined by the port flows.
-The model keeps all links for tracing, but export refuses a port graph that cannot fit one link in each role.
+A port that still has more than one link in a role, which IFC does not allow, is saved with all of them, and
+`SaveWarnings` names it once. Only a port linked to itself is refused.
 `AllPorts` includes ports attached to openings and to the elements that fill them.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
@@ -226,7 +227,7 @@ such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP I
 hierarchy and its connections from the exported file. Merged models retain this export safeguard, and so do
 extracted models that keep an element the nested ports belong to.
 Ports nested in an element type (its port template) are not imported or written; `SaveWarnings`
-names the type and its `IfcRelNests` STEP ID.
+names the type and the STEP IDs of its `IfcRelNests`.
 IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
 the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
 IFCZIP.

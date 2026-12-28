@@ -594,7 +594,7 @@ public sealed partial class IfcModel
     /// By their flow directions when the model is saved, a source is the relating port and a sink is the related port.
     /// When the directions do not distinguish the ports, the first argument is preferred as the relating port, but export
     /// may reverse the link so that each port has at most one connection in each role. IFC allows no more, but further
-    /// links of a port are saved too.
+    /// links of a port are saved too, and <see cref="SaveWarnings"/> reports the port.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {
@@ -2083,6 +2083,7 @@ public sealed partial class IfcModel
 
         var relatingPorts = new HashSet<int>();
         var relatedPorts = new HashSet<int>();
+        var overlinkedPorts = new HashSet<int>();
         var connectedPairs = new HashSet<(int, int)>();
         var flexibleLinks = new List<(int Relating, int Related, string RelatingName, string RelatedName)>();
         foreach (var (port, id) in portEntityMap)
@@ -2138,6 +2139,9 @@ public sealed partial class IfcModel
                 WritePending();
             }
 
+            int TakenRoles(int relating, int related) =>
+                (relatingPorts.Contains(relating) ? 1 : 0) + (relatedPorts.Contains(related) ? 1 : 0);
+
             void AddIncident(int port, int index)
             {
                 if (!incident.TryGetValue(port, out var indexes)) incident[port] = indexes = [];
@@ -2150,9 +2154,10 @@ public sealed partial class IfcModel
                 {
                     if (written[next.Index]) continue;
                     var (relating, related, relatingName, relatedName) = flexibleLinks[next.Index];
-                    bool taken = relatingPorts.Contains(relating) || relatedPorts.Contains(related);
-                    bool reverseTaken = relatingPorts.Contains(related) || relatedPorts.Contains(relating);
-                    if (!reverseTaken && (next.Reverse || taken))
+                    // A port with too many links takes a role twice whichever way they go; its peers should not.
+                    int taken = TakenRoles(relating, related);
+                    int reverseTaken = TakenRoles(related, relating);
+                    if (reverseTaken < taken || next.Reverse && reverseTaken == taken)
                         (relating, related, relatingName, relatedName) = (related, relating, relatedName, relatingName);
                     WritePortLink(relating, related, relatingName, relatedName);
                     written[next.Index] = true;
@@ -2168,10 +2173,12 @@ public sealed partial class IfcModel
         {
             if (relating == related)
                 throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
-            if (!relatingPorts.Add(relating))
-                throw new InvalidDataException($"IFC port '{relatingName}' has more than one ConnectedTo relationship.");
-            if (!relatedPorts.Add(related))
-                throw new InvalidDataException($"IFC port '{relatedName}' has more than one ConnectedFrom relationship.");
+            // IFC allows one link in each role. A further link is already part of the model, so it is written and
+            // reported, once per port, instead of refusing to save the model.
+            if (!relatingPorts.Add(relating) && overlinkedPorts.Add(relating))
+                saveWarnings.Add($"IFC port '{relatingName}' has more than one ConnectedTo relationship; IFC allows one. All of them are written.");
+            if (!relatedPorts.Add(related) && overlinkedPorts.Add(related))
+                saveWarnings.Add($"IFC port '{relatedName}' has more than one ConnectedFrom relationship; IFC allows one. All of them are written.");
             string realizingRef = "$";
             if (link is { RealizingElementSourceId: int sourceId } imported)
             {
@@ -4510,8 +4517,11 @@ public sealed partial class IfcModel
         var direction = port.Direction;
         if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
             throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+        var position = port.Position;
+        if (!double.IsFinite(position.X) || !double.IsFinite(position.Y) || !double.IsFinite(position.Z))
+            throw new InvalidDataException($"Distribution port '{port.Name}' position must be finite.");
 
-        int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
+        int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(position.X), StepWriter.RealRoundTrip(position.Y), StepWriter.RealRoundTrip(position.Z)));
         string axis = "$", refDirection = "$";
         if (NormalizeDirection(direction) is { } unitAxis)
         {
@@ -5509,9 +5519,9 @@ public sealed partial class IfcModel
     private static IfcVector3 ParseCoordinates(StepEntity? ent)
     {
         if (ent is null) return IfcVector3.Zero;
-        var parts = StepEntity.ParseArguments((ent.GetRaw(0) ?? string.Empty).Trim('(', ')'));
+        var parts = StepEntity.ParseArguments(ent.GetToken(0).Trim("()").ToString());
         double Component(int i) =>
-            i < parts.Count && double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
+            i < parts.Count && double.TryParse(StepWriter.TrimSeparators(parts[i]), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
         return new IfcVector3(Component(0), Component(1), Component(2));
     }
 

@@ -42,12 +42,15 @@ public sealed partial class IfcModel
 
         static (PropertyDecimal X, PropertyDecimal Y, PropertyDecimal Z)? ReadRatios(StepEntity entity)
         {
-            var ratios = ParseStepList(entity.GetRaw(0));
+            var ratios = ParseStepList(entity.GetToken(0).ToString());
             return ratios.Count == 3 && ParseRatio(ratios[0]) is { } x && ParseRatio(ratios[1]) is { } y &&
                 ParseRatio(ratios[2]) is { } z ? (x, y, z) : null;
         }
 
-        static PropertyDecimal? ParseRatio(string ratio) =>
-            IsPropertyReal(ratio, out _) || IsPropertyInteger(ratio) ? PropertyDecimal.Parse(ratio) : null;
+        static PropertyDecimal? ParseRatio(string ratio)
+        {
+            var token = StepWriter.TrimSeparators(ratio);
+            return IsPropertyReal(token, out _) || IsPropertyInteger(token) ? PropertyDecimal.Parse(token) : null;
+        }
     }
 }

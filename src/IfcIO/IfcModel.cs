@@ -1915,10 +1915,10 @@ public sealed partial class IfcModel
         var tail = new string[type.Arguments.Count - 8];
         for (int i = 8; i < type.Arguments.Count; i++)
         {
-            string raw = type.GetToken(i).ToString();
+            var raw = type.GetToken(i);
             // A string may hold a #; any other value with one refers to an entity
-            if (!raw.StartsWith('\'') && raw.Contains('#')) return null;
-            tail[i - 8] = raw.StartsWith('\'') ? StepWriter.Str(type.GetString(i)) : raw;
+            if (!raw.StartsWith("'") && raw.Contains('#')) return null;
+            tail[i - 8] = raw.StartsWith("'") ? StepWriter.Str(StepEntity.DecodeString(raw, type.Revision)) : raw.ToString();
         }
         return tail;
     }
@@ -2629,23 +2629,23 @@ public sealed partial class IfcModel
             {
                 var type = new IfcTypeProduct
                 {
-                    Name = typeEnt.GetString(2) ?? string.Empty,
+                    Name = typeEnt.GetTokenString(2) ?? string.Empty,
                     IfcType = typeEnt.Type.ToUpperInvariant(),
-                    GlobalId = typeEnt.GetString(0),
-                    Description = typeEnt.GetString(3),
-                    ApplicableOccurrence = typeEnt.GetString(4),
-                    Tag = typeEnt.GetString(7),
+                    GlobalId = typeEnt.GetTokenString(0),
+                    Description = typeEnt.GetTokenString(3),
+                    ApplicableOccurrence = typeEnt.GetTokenString(4),
+                    Tag = typeEnt.GetTokenString(7),
                     ImportedEntity = typeEnt.Type.ToUpperInvariant(),
                     ImportedSchema = schema,
                     ImportedTail = ImportedTypeTail(typeEnt, schema),
                     ImportedUnitFactors = typeUnitFactors,
                 };
-                foreach (int psetId in typeEnt.GetRefList(5))
+                foreach (int psetId in typeEnt.GetTokenRefList(5))
                 {
                     if (psetMap.TryGetValue(psetId, out var pset)) type.PropertySets.Add(pset);
                     else (type.OmittedDefinitionData ??= []).Add($"unsupported property set definition #{psetId}");
                 }
-                if (!typeEnt.IsNullParameter(6))
+                if (!typeEnt.GetToken(6).SequenceEqual("$"))
                     (type.OmittedDefinitionData ??= []).Add("type representation maps");
                 if (elementPropertySets.TryGetValue(typeEnt.Id, out var related))
                     foreach (var pset in related)
@@ -2657,14 +2657,14 @@ public sealed partial class IfcModel
         if (schema != IfcSchema.Ifc2x3 && projectEntity is not null)
         {
             foreach (var declaration in step.IndexedOfType("IFCRELDECLARES"))
-                if (declaration.GetRef(4) == projectEntity.Id)
-                    foreach (int id in declaration.GetRefList(5))
+                if (StepEntity.ParseRef(declaration.GetToken(4)) == projectEntity.Id)
+                    foreach (int id in declaration.GetTokenRefList(5))
                         if (typeMap.TryGetValue(id, out var declaredType)) declaredType.DeclaredInProject = true;
         }
         foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
         {
-            if (relType.GetRef(5) is not int id || !typeMap.TryGetValue(id, out var type)) continue;
-            foreach (int objectId in relType.GetRefList(4))
+            if (StepEntity.ParseRef(relType.GetToken(5)) is not int id || !typeMap.TryGetValue(id, out var type)) continue;
+            foreach (int objectId in relType.GetTokenRefList(4))
                 if (allElementsMap.TryGetValue(objectId, out var typed) && typed.TypeProduct is null) typed.TypeProduct = type;
         }
 

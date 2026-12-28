@@ -131,6 +131,31 @@ public class TypeProductRoundTripTests
         Assert.Equal("Catalogue slab", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).TypeProducts).Name);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \\N\\ ")]
+    public void Save_KeepsTypeReferencesWithPrintSeparators(string separator)
+    {
+        string source = Fixture(
+            $"#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Wall type',$,$,(#22{separator}){separator},$,$,$,.SOLIDWALL.);",
+            $"""
+            #23=IFCRELDEFINESBYTYPE('AYvctVUKr0kugbFTf53O9L',$,$,$,(#14{separator}){separator},#20{separator});
+            #40=IFCRELDECLARES('3O2Fr$t4X7Zf8NOew3FLOH',$,$,$,#1{separator},(#41{separator}){separator});
+            #41=IFCSLABTYPE('2O2Fr$t4X7Zf8NOew3FLOI',$,'Catalogue slab',$,$,$,$,$,$,.FLOOR.);
+            """, relatedObjects: null);
+        var model = IfcModel.Open(new StringReader(source));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(Assert.Single(step.OfType("IFCWALL")).Id, Assert.Single(assignment.GetRefList(4)));
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        Assert.Equal(type.Id, assignment.GetRef(5));
+        Assert.Equal("Pset_WallCommon", step.Find(Assert.Single(type.GetRefList(5)))!.GetString(2));
+        var declaration = Assert.Single(step.OfType("IFCRELDECLARES"));
+        Assert.Equal(Assert.Single(step.OfType("IFCPROJECT")).Id, declaration.GetRef(4));
+        Assert.Equal(Assert.Single(step.OfType("IFCSLABTYPE")).Id, Assert.Single(declaration.GetRefList(5)));
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
     [Fact]
     public void Open_KeepsAnUnassignedIfc2x3WallTypeBesideAnAssignedOne()
     {
@@ -428,13 +453,16 @@ public class TypeProductRoundTripTests
         Assert.Contains("Same as the wall", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Save_EncodesAnImportedTypesStringsAgain()
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \\N\\ ")]
+    public void Save_EncodesAnImportedTypesStringsAgain(string separator)
     {
         var model = IfcModel.Open(new StringReader(Fixture(
-            """#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,$,$,$,'M\X2\00FC\X0\ller #1',.SOLIDWALL.);""")));
+            $$"""#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH'{{separator}},$,'Solid 200'{{separator}},'Description'{{separator}},$ {{separator}},$,$,'W-200'{{separator}},'M\X2\00FC\X0\ller''s #1'{{separator}},.SOLIDWALL.);""")));
         var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCWALLTYPE"));
-        Assert.Equal((StepWriter.Str("Müller #1"), "Müller #1"), (type.GetRaw(8), type.GetString(8)));
+        Assert.Equal(("2O2Fr$t4X7Zf8NOew3FLOH", "Solid 200", "Description", null, "W-200", "Müller's #1"),
+            (type.GetString(0), type.GetString(2), type.GetString(3), type.GetString(4), type.GetString(7), type.GetString(8)));
     }
 
     [Fact]

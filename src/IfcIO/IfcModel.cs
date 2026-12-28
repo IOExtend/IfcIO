@@ -1881,7 +1881,7 @@ public sealed partial class IfcModel
                 int profDefId = WriteProfileDef(w, mp.Profile);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
-                    $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
+                    $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,{StepWriter.Str(mp.Category)}");
                 mpIds.Add(mpId);
             }
             int psId = w.Add("IFCMATERIALPROFILESET",
@@ -1903,7 +1903,7 @@ public sealed partial class IfcModel
                         int profDefId = WriteProfileDef(w, mp.Profile);
                         string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                         int mpId = w.Add("IFCMATERIALPROFILE",
-                            $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
+                            $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,{StepWriter.Str(mp.Category)}");
                         mpIds.Add(mpId);
                     }
                     psId = w.Add("IFCMATERIALPROFILESET",
@@ -3043,6 +3043,7 @@ public sealed partial class IfcModel
             layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, isVent, lName)
             {
                 Description = lDesc,
+                Category = ReadMaterialLabel(layEnt, 5),
                 HasMaterialPlaceholder = material is null,
             };
         }
@@ -3051,10 +3052,12 @@ public sealed partial class IfcModel
         foreach (var lsEnt in step.IndexedOfType("IFCMATERIALLAYERSET"))
         {
             var layIds = lsEnt.GetRefList(0);
-            string lsName = lsEnt.GetString(1) ?? "Material Layer Set";
+            string? lsName = ReadMaterialLabel(lsEnt, 1);
             string? lsDesc = lsEnt.GetString(2);
             var layers = layIds.Where(id => layerMap.ContainsKey(id)).Select(id => layerMap[id]);
-            var ls = new IfcMaterialLayerSet(lsName, layers) { Description = lsDesc };
+            var ls = new IfcMaterialLayerSet { Description = lsDesc };
+            if (lsName is not null) ls.LayerSetName = lsName;
+            ls.Layers.AddRange(layers);
             layerSetMap[lsEnt.Id] = ls;
             model.MaterialLayerSets.Add(ls);
         }
@@ -3083,7 +3086,7 @@ public sealed partial class IfcModel
             if (prof is not null)
             {
                 IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
-                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName);
+                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName) { Category = ReadMaterialLabel(mpEnt, 5) };
             }
         }
 
@@ -5758,17 +5761,23 @@ public sealed partial class IfcModel
         return styleId;
     }
 
+    private static string? ReadMaterialLabel(StepEntity entity, int index)
+    {
+        var token = entity.GetToken(index);
+        return token.IsEmpty ? null : StepEntity.DecodeString(token, entity.Revision);
+    }
+
     // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
     // category and priority.
     private string MaterialLayerArgs(int? materialId, IfcMaterialLayer layer)
     {
         string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.Real(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
-        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},{StepWriter.Str(layer.Category)},$" : common;
     }
 
     private string MaterialLayerSetArgs(List<int> layerIds, IfcMaterialLayerSet layerSet)
     {
-        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.LayerSetName)}";
+        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.AssignedLayerSetName)}";
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layerSet.Description)}" : common;
     }
 

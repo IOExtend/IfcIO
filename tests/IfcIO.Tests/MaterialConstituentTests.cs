@@ -482,6 +482,61 @@ public class MaterialConstituentTests
         }
     }
 
+    [Fact]
+    public void Ids_MatchesStoredLayerAndProfileLabelsWithoutMatchingPlaceholders()
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        var elements = model.AllElements.ToArray();
+        var material = new IfcMaterial { Name = "Actual material" };
+        elements[0].MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("WallLayers",
+            [new(material, 100, name: "Inner layer")]));
+        elements[1].MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
+            [new(elements[1].Solid!.Profile, material, "Frame profile")]));
+        var unnamed = model.AddExtrudedRectangle("Unnamed set", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        unnamed.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Omit this name", [new(material, 50)]));
+        var explicitDefault = model.AddExtrudedRectangle("Explicit default", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        explicitDefault.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Material Layer Set", [new(material, 75)]));
+
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var layer = Assert.Single(step.OfType("IFCMATERIALLAYER"), l => l.GetString(3) == "Inner layer");
+        var profile = Assert.Single(step.OfType("IFCMATERIALPROFILE"));
+        var unnamedSet = Assert.Single(step.OfType("IFCMATERIALLAYERSET"), s => s.GetString(1) == "Omit this name");
+        source = source.Replace(EntityLine(layer),
+            $"#{layer.Id}=IFCMATERIALLAYER($,100.,.T.,'Inner layer',$,'Insulation',$);", StringComparison.Ordinal)
+            .Replace(EntityLine(profile),
+                $"#{profile.Id}=IFCMATERIALPROFILE('Frame profile',$,{profile.GetRaw(2)},{profile.GetRaw(3)},$,'Structural');", StringComparison.Ordinal)
+            .Replace(EntityLine(unnamedSet),
+                $"#{unnamedSet.Id}=IFCMATERIALLAYERSET({unnamedSet.GetRaw(0)},$,$);", StringComparison.Ordinal);
+
+        var opened = IfcModel.Open(new StringReader(source));
+        string saved = opened.ToStepString();
+        foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(saved)) })
+        {
+            foreach (var (label, owner) in new[]
+            {
+                ("Insulation", "Window A"), ("WallLayers", "Window A"), ("Inner layer", "Window A"),
+                ("Structural", "Window B"), ("Frame profile", "Window B"), ("Material Layer Set", "Explicit default"),
+            })
+            {
+                string literal = $"<value><simpleValue>{label}</simpleValue></value>";
+                string facet = $"<material>{literal}</material>";
+                Assert.Equal(1, candidate.ValidateIds(MaterialIds(facet, "")).TotalApplicableElements);
+                var prohibited = candidate.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{literal}</material>"));
+                Assert.Equal(owner, Assert.Single(prohibited.Failures).ElementName);
+                var required = candidate.ValidateIds(MaterialIds("", facet));
+                Assert.Equal(candidate.AllElements.Count() - 1, required.Failures.Count);
+                Assert.DoesNotContain(required.Failures, f => f.ElementName == owner);
+            }
+            Assert.Equal("Window A", Assert.Single(candidate.ValidateIds(MaterialIds("", "<material/>")).Failures).ElementName);
+            Assert.Equal(0, candidate.ValidateIds(MaterialIds("<material><value><simpleValue>DefaultMaterial</simpleValue></value></material>", "")).TotalApplicableElements);
+        }
+        step = StepReader.Read(new StringReader(saved));
+        Assert.Single(step.OfType("IFCMATERIALLAYERSET"), s => s.GetRaw(1) is null);
+        Assert.Null(Assert.Single(step.OfType("IFCMATERIALLAYER"), l => l.GetString(5) == "Insulation").GetRef(0));
+        Assert.Equal("Structural", Assert.Single(step.OfType("IFCMATERIALPROFILE")).GetString(5));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

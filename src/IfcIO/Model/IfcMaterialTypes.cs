@@ -25,6 +25,7 @@ public sealed class IfcMaterialLayer
     public bool IsVentilated { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
+    public string? Category { get; set; }
 
     public IfcMaterialLayer() { }
 
@@ -44,7 +45,19 @@ public sealed class IfcMaterialLayer
 /// </summary>
 public sealed class IfcMaterialLayerSet
 {
-    public string LayerSetName { get; set; } = "Material Layer Set";
+    private string _layerSetName = "Material Layer Set";
+    public string LayerSetName
+    {
+        get => _layerSetName;
+        set
+        {
+            _layerSetName = value;
+            LayerSetNameOmitted = false;
+        }
+    }
+    // Keep the public display name without writing it into an omitted IFC field.
+    internal bool LayerSetNameOmitted { get; set; } = true;
+    internal string? AssignedLayerSetName => LayerSetNameOmitted ? null : LayerSetName;
     public string? Description { get; set; }
     public List<IfcMaterialLayer> Layers { get; } = [];
 
@@ -103,6 +116,7 @@ public sealed class IfcMaterialLayerSetUsage
 public sealed class IfcMaterialProfile
 {
     public string? Name { get; set; }
+    public string? Category { get; set; }
     public IfcMaterial? Material { get; set; }
     public required IfcProfileDef Profile { get; set; }
 

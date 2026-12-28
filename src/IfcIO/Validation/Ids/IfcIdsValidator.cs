@@ -350,13 +350,15 @@ public static class IfcIdsValidator
         if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
         {
             if (element.MaterialLayerSet is { } layers)
+            {
+                if (includeLabels && layers.ForLayerSet.AssignedLayerSetName is { } setName) yield return setName;
                 foreach (var layer in layers.ForLayerSet.Layers)
-                    if (!layer.HasMaterialPlaceholder)
-                        foreach (string value in Values(layer.Material, layer.Name)) yield return value;
+                    foreach (string value in Values(layer.HasMaterialPlaceholder ? null : layer.Material,
+                        schema == IfcSchema.Ifc2x3 ? null : layer.Name, schema == IfcSchema.Ifc2x3 ? null : layer.Category)) yield return value;
+            }
             if (element.MaterialProfileSet is { } profiles)
                 foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
-                    if (profile.Material is { } material)
-                        foreach (string value in Values(material, profile.Name)) yield return value;
+                    foreach (string value in Values(profile.Material, profile.Name, profile.Category)) yield return value;
         }
         else if (element.GetActiveMaterialConstituentSet(schema) is { } set)
         {

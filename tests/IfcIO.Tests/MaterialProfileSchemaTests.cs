@@ -386,6 +386,63 @@ public sealed class MaterialProfileSchemaTests
         }
     }
 
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("distinct")]
+    [InlineData("replaced")]
+    public void Save_UsesTheSweptProfileReferenceOnlyForTheSameDefinition(string relationship)
+    {
+        var seed = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        seed.AddExtrudedRectangle("Beam", 0.2, 0.3, 1.5, ifcType: "IFCBEAM");
+        string source = seed.ToStepString();
+        var input = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(input.OfType("IFCEXTRUDEDAREASOLID"));
+        var beam = Assert.Single(input.OfType("IFCBEAM"));
+        int profileId = sweep.GetRef(0)!.Value;
+        var definition = input.Find(profileId)!;
+        // Give both definitions the very same fields. Only the source reference can distinguish them.
+        int materialProfileId = relationship == "distinct" ? 900001 : profileId;
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCRECTANGLEPROFILEDEF({definition.RawArgs});
+            #900002=IFCMATERIAL('Steel',$,$);
+            #900003=IFCMATERIALPROFILE('Web',$,#900002,#{materialProfileId},$,$);
+            #900004=IFCMATERIALPROFILESET('Section',$,(#900003),$);
+            #900005=IFCMATERIALPROFILESETUSAGE(#900004,$,$);
+            #900006=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{beam.Id}),#900005);
+
+            """);
+        var opened = IfcModel.Open(new StringReader(source));
+        if (relationship == "replaced")
+            Assert.Single(opened.AllElements).Solid!.Profile = new IfcRectangleProfileDef(0.4, 0.3);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var (savedModel, scale) in new[] { (opened, 1.0), (IfcPatch.Extract(opened, _ => true), 1.0),
+            (IfcPatch.Merge([target, opened]), 1000.0) })
+        {
+            var model = savedModel;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = model.ToStepString();
+                var written = StepReader.Read(new StringReader(saved));
+                var usage = ReadMaterialAssociation(written);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+                var set = written.Find(usage.GetRef(0))!;
+                var profile = written.Find(Assert.Single(set.GetRefList(2)))!;
+                var product = Assert.Single(written.OfType("IFCBEAM"));
+                var shape = written.Find(product.GetRef(6))!;
+                var body = written.Find(Assert.Single(shape.GetRefList(2)))!;
+                var extrusion = written.Find(Assert.Single(body.GetRefList(3)))!;
+                Assert.Equal("IFCEXTRUDEDAREASOLID", extrusion.Type);
+                Assert.Equal(relationship == "shared", profile.GetRef(3) == extrusion.GetRef(0));
+                Assert.Equal(0.2 * scale, written.Find(profile.GetRef(3))!.GetReal(3));
+                Assert.Equal((relationship == "replaced" ? 0.4 : 0.2) * scale,
+                    written.Find(extrusion.GetRef(0))!.GetReal(3));
+                model = IfcModel.Open(new StringReader(saved));
+            }
+        }
+    }
+
     private static StepEntity ReadMaterialAssociation(StepFile file)
     {
         var occurrence = Assert.Single(file.OfType("IFCBEAM"));

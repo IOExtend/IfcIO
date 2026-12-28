@@ -419,6 +419,7 @@ public static class IfcPatch
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
         var scaledLayerSets = new Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>();
         var scaledProfileSets = new Dictionary<(IfcMaterialProfileSet Set, IfcLengthUnit Unit), IfcMaterialProfileSet>();
+        var scaledMaterialProfiles = new Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef>();
 
         foreach (var model in modelList)
         {
@@ -529,9 +530,12 @@ public static class IfcPatch
                         var key = (profileUsage.ForProfileSet, model.LengthUnit);
                         if (!scaledProfileSets.TryGetValue(key, out var set))
                         {
-                            set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, scale);
+                            set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, model.LengthUnit, scale, scaledMaterialProfiles);
                             scaledProfileSets.Add(key, set);
                         }
+                        if (elem.Solid is { } sourceSolid && clone.Solid is { } scaledSolid &&
+                            scaledMaterialProfiles.TryGetValue((sourceSolid.Profile, model.LengthUnit), out var sharedProfile))
+                            scaledSolid.Profile = sharedProfile;
                         clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, profileUsage.CardinalPoint)
                         {
                             CardinalPointOmitted = profileUsage.CardinalPointOmitted,
@@ -568,7 +572,8 @@ public static class IfcPatch
             UnsupportedMemberId = source.UnsupportedMemberId,
         };
 
-    private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, double scale)
+    private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, IfcLengthUnit sourceUnit, double scale,
+        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> scaledMaterialProfiles)
     {
         var set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member =>
             new IfcMaterialProfile(ScaleProfile(member),
@@ -587,9 +592,12 @@ public static class IfcPatch
 
         IfcProfileDef ScaleProfile(IfcMaterialProfile member)
         {
+            var key = (member.Profile, sourceUnit);
+            if (scaledMaterialProfiles.TryGetValue(key, out var existing)) return existing;
             var scaled = IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentableLengths: true);
             if (scaled is null || !IfcModel.CanWriteMaterialProfile(scaled))
                 throw new InvalidDataException($"Material profile '{member.Name}' cannot be converted to the merged project's length unit.");
+            scaledMaterialProfiles.Add(key, scaled);
             return scaled;
         }
     }

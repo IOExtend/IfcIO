@@ -810,6 +810,50 @@ public class SpatialContextTests
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]
+    public void ResetCoordinates_KeepsPortAndDuctOffsetsFromTheSite(IfcSchema schema, bool withPlacement)
+    {
+        var authored = IfcModel.Create("Port datum", schema);
+        authored.LengthUnit = IfcLengthUnit.Metre;
+        var siteOrigin = new IfcVector3(32000, 48000, 6);
+        authored.SiteOrigin = siteOrigin;
+        authored.SiteRefElevation = 117;
+        var duct = authored.AddExtrudedRectangle("Duct", 1, 2, 3, position: siteOrigin,
+            ifcType: schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT");
+        var port = IfcModel.AddDistributionPort(duct, "Inlet", IfcFlowDirection.Sink, siteOrigin + IfcVector3.UnitZ);
+        port.HasPlacement = withPlacement;
+        var model = Open(authored.ToStepString());
+        AssertOffset(model, siteOrigin);
+        Assert.True(model.ResetCoordinates(out var offset));
+        Assert.Equal(new IfcVector3(-32000, -48000, 0), offset);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var (x, y, z) = PlacementOrigin(file, site.GetRef(5));
+            Assert.Equal("117.", site.GetRaw(11));
+            Assert.Equal(withPlacement, Assert.Single(file.OfType("IFCDISTRIBUTIONPORT")).GetRef(5).HasValue);
+            model = Open(saved);
+            AssertOffset(model, new IfcVector3(x, y, z));
+        }
+
+        void AssertOffset(IfcModel opened, IfcVector3 origin)
+        {
+            var vertices = Assert.Single(opened.AllElements).GetEffectiveMesh()!.Vertices;
+            var min = new IfcVector3(vertices.Min(v => v.X), vertices.Min(v => v.Y), vertices.Min(v => v.Z));
+            Assert.Equal(new IfcVector3(-0.5, -1, 0), min - origin);
+            var reopened = Assert.Single(opened.AllPorts);
+            Assert.Equal(withPlacement, reopened.HasPlacement);
+            if (withPlacement) Assert.Equal(IfcVector3.UnitZ, reopened.Position - origin);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
     public void Save_TranslatedSiteAcceptsPrintSeparators(IfcSchema schema, bool decorateAggregate)
     {
         string plain = TranslatedSite(schema);

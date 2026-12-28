@@ -22,8 +22,9 @@ is written with world-aligned axes at the same origin. If the source frame or no
 saving omits the site's latitude, longitude and reference elevation and reports
 the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapConversion` or use its informational
 `TrueNorth` as a replacement. It warns about the lost coordinate operation even when no site reference was supplied.
-`ResetCoordinates` (also `ifcio patch --reset-coords`) shifts the retained site origin with the geometry so the
-latitude, longitude and reference elevation still describe the same point on the site.
+`ResetCoordinates` (also `ifcio patch --reset-coords`) shifts placed ports and the retained site origin with the
+geometry. Ports without a placement stay unplaced, and the site's latitude, longitude and reference elevation
+still describe the same point on the site.
 In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site. A building that no site of the file holds is
 written beside the site, directly under the project, rather than inside it.

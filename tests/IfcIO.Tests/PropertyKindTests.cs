@@ -753,9 +753,10 @@ public class PropertyKindTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Patch_KeepsSharedIfc4ChildrenWithinEachInputCopy(bool merge)
+    [InlineData(false, IfcLengthUnit.Millimetre)]
+    [InlineData(true, IfcLengthUnit.Millimetre)]
+    [InlineData(true, IfcLengthUnit.Metre)]
+    public void Patch_KeepsSharedIfc4ChildrenWithinEachInputCopy(bool merge, IfcLengthUnit outputUnit)
     {
         var source = Opened(IfcSchema.Ifc4,
             "#9101=IFCCOMPLEXPROPERTY('First',$,'Usage',(#9103));\n" +
@@ -763,7 +764,10 @@ public class PropertyKindTests
             "#9103=IFCPROPERTYSINGLEVALUE('Shared',$,IFCINTEGER(1),$);\n", 9101, 9102);
         var original = Assert.IsType<IfcPropertySingleValue>(Child(Properties(source)[0]));
         NewSet(source).Properties.Add(new IfcComplexProperty { Name = "Third", UsageName = "Usage", Properties = { original } });
-        var result = merge ? IfcPatch.Merge([source, source]) : IfcPatch.Extract(source, _ => true);
+        var firstInput = IfcModel.Create("Merge units", IfcSchema.Ifc4);
+        firstInput.LengthUnit = outputUnit;
+        var result = merge ? IfcPatch.Merge([firstInput, source, source]) : IfcPatch.Extract(source, _ => true);
+        Assert.Equal(outputUnit, result.LengthUnit);
         var copies = result.AllElements.SelectMany(e => e.PropertySets).SelectMany(p => p.Properties).ToArray();
         Assert.Equal(merge ? 6 : 3, copies.Length);
         var edited = Assert.IsType<IfcPropertySingleValue>(Child(copies[0]));

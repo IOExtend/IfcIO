@@ -130,7 +130,12 @@ public static partial class IfcPatch
             foreach (var (opening, filling) in _fillings)
                 opening.Filling = _elements.GetValueOrDefault(filling);
             foreach (var (source, copy) in _ports)
-                copy.ConnectedPort = source.ConnectedPort is { } connected ? _ports.GetValueOrDefault(connected) : null;
+            {
+                if (source.OutgoingPort is { } related && _ports.TryGetValue(related, out var relatedCopy))
+                    copy.TryConnectTo(relatedCopy);
+                else if (source.ManualPeer is { } manual && _ports.TryGetValue(manual, out var manualCopy))
+                    copy.ConnectedPort = manualCopy;
+            }
             foreach (var (source, copy) in _spaces)
             {
                 foreach (var boundary in source.Boundaries)

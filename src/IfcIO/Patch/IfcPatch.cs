@@ -183,7 +183,7 @@ public static partial class IfcPatch
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(predicate);
-        source.EnsureImportedPortAttachmentsRetained();
+        source.EnsureImportedPortRelationshipsRetained();
 
         var target = new IfcModel
         {
@@ -265,7 +265,7 @@ public static partial class IfcPatch
 
         if (modelList.Any(model => model.IsIfc4x3Subset))
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
-        foreach (var model in modelList) model.EnsureImportedPortAttachmentsRetained();
+        foreach (var model in modelList) model.EnsureImportedPortRelationshipsRetained();
 
         var baseModel = modelList[0];
         var merged = new IfcModel

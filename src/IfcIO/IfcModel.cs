@@ -594,8 +594,11 @@ public sealed partial class IfcModel
         ArgumentNullException.ThrowIfNull(portA);
         ArgumentNullException.ThrowIfNull(portB);
 
-        portA.ConnectedPort = portB;
-        portB.ConnectedPort = portA;
+        if (ReferenceEquals(portA.OutgoingPort, portB) || ReferenceEquals(portA.IncomingPort, portB)) return;
+
+        var (from, to, fixedDirection) = OrientAuthoredPortConnection(portA, portB);
+        if (!from.TryConnectTo(to) && (fixedDirection || !to.TryConnectTo(from)))
+            throw new InvalidOperationException($"Cannot connect '{portA.Name}' to '{portB.Name}': the port endpoint roles are already occupied or identical.");
     }
 
     /// <summary>
@@ -614,13 +617,8 @@ public sealed partial class IfcModel
         {
             var current = queue.Dequeue();
             foreach (var port in current.Ports)
-            {
-                var targetPort = port.ConnectedPort;
-                if (targetPort?.HostElement is not null && visited.Add(targetPort.HostElement))
-                {
-                    queue.Enqueue(targetPort.HostElement);
-                }
-            }
+                foreach (var targetPort in port.ConnectedNeighbors())
+                    if (targetPort.HostElement is { } host && visited.Add(host)) queue.Enqueue(host);
         }
 
         return visited.ToList();
@@ -2034,20 +2032,7 @@ public sealed partial class IfcModel
             }
         }
 
-        var connectedPairs = new HashSet<(int, int)>();
-        foreach (var (port, portIdA) in portEntityMap)
-        {
-            if (port.ConnectedPort is not null && portEntityMap.TryGetValue(port.ConnectedPort, out int portIdB))
-            {
-                int min = Math.Min(portIdA, portIdB);
-                int max = Math.Max(portIdA, portIdB);
-                if (connectedPairs.Add((min, max)))
-                {
-                    w.Add("IFCRELCONNECTSPORTS",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portIdA)},{StepWriter.Ref(portIdB)},$");
-                }
-            }
-        }
+        WritePortConnections(w, portEntityMap, ownerHistoryId);
 
         TypeProductWriteWarnings = typeWriteWarnings.AsReadOnly();
         return w;
@@ -2059,7 +2044,7 @@ public sealed partial class IfcModel
             throw new NotSupportedException("IFC4X3 is supported for subset import only. Rewriting it as IFC is not supported.");
         if (Schema is not (IfcSchema.Ifc2x3 or IfcSchema.Ifc4))
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
-        EnsureImportedPortAttachmentsRetained();
+        EnsureImportedPortRelationshipsRetained();
     }
 
     // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
@@ -3790,18 +3775,7 @@ public sealed partial class IfcModel
 
         model.AttachImportedPorts(step, portAttachments, portMap, allElementsMap);
 
-        foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
-        {
-            int? portId1 = relPorts.GetRef(4);
-            int? portId2 = relPorts.GetRef(5);
-            if (portId1.HasValue && portId2.HasValue &&
-                portMap.TryGetValue(portId1.Value, out var portA) &&
-                portMap.TryGetValue(portId2.Value, out var portB))
-            {
-                portA.ConnectedPort = portB;
-                portB.ConnectedPort = portA;
-            }
-        }
+        model.ReadPortConnections(step, portMap);
 
         model._reservedElementIds.UnionWith(allElementsMap.Keys);
         model.BooleanImportWarnings = geometry.BooleanWarnings.Order(StringComparer.Ordinal).ToArray();

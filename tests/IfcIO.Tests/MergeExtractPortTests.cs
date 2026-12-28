@@ -49,12 +49,20 @@ public class MergeExtractPortTests
     [Theory]
     [InlineData("IFCPIPESEGMENT", true)]
     [InlineData("IFCWALL", false)]
+    [InlineData("IFCFLOWTERMINAL", false)]
     public void Merge_OnlyUpgradesLegacyDynamicPortsWhenTheWrittenClassAllowsThem(string type, bool supported)
     {
         var legacy = IfcModel.Create("Legacy ports", IfcSchema.Ifc2x3);
         var host = legacy.AddExtrudedRectangle("Legacy host", 25, 25, 1000, ifcType: type);
         IfcModel.AddDistributionPort(host, "Outlet", IfcFlowDirection.Source);
-        var source = Open(legacy.ToStepString());
+        string input = legacy.ToStepString();
+        if (type == "IFCFLOWTERMINAL")
+        {
+            // Supply an actual IFC2x3 distribution element whose class the current writer cannot emit.
+            var proxy = Assert.Single(Read(input).OfType("IFCBUILDINGELEMENTPROXY"));
+            input = Replace(input, proxy, type, string.Join(',', proxy.Arguments.Take(8)));
+        }
+        var source = Open(input);
         var sameSchema = Read(source.Extract(_ => true).ToStepString());
         Assert.Single(sameSchema.OfType("IFCRELCONNECTSPORTTOELEMENT"));
 
@@ -82,14 +90,109 @@ public class MergeExtractPortTests
         IfcModel.AddDistributionPort(pipe, "Parent");
         IfcModel.AddDistributionPort(pipe, "Nested child");
         string input = model.ToStepString();
-        var attachments = Read(input).OfType("IFCRELCONNECTSPORTTOELEMENT").ToArray();
+        var step = Read(input);
+        var attachments = step.OfType("IFCRELCONNECTSPORTTOELEMENT").ToArray();
         var child = attachments[1];
+        var parentPort = step.Find(attachments[0].GetRef(4))!;
+        var childPort = step.Find(child.GetRef(4))!;
+        var placement = step.Find(childPort.GetRef(5))!;
+        input = Replace(input, placement, placement.Type, $"#{parentPort.GetRef(5)},#{placement.GetRef(1)}");
         input = Replace(input, child, "IFCRELNESTS", $"{string.Join(',', child.Arguments.Take(4))},#{attachments[0].GetRef(4)},(#{child.GetRef(4)})");
         var source = Open(input);
         Assert.Single(source.AllPorts);
         Assert.Contains("Nested child", Assert.Throws<NotSupportedException>(() => source.Extract(_ => true)).Message, StringComparison.Ordinal);
         Assert.Throws<NotSupportedException>(() => IfcModel.Merge([IfcModel.Create("Other", IfcSchema.Ifc4), source]));
-        Assert.Throws<NotSupportedException>(() => source.ToStepString());
+        using var destination = new StringWriter();
+        destination.Write("existing content");
+        Assert.Throws<NotSupportedException>(() => source.Save(destination));
+        Assert.Equal("existing content", destination.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public void Copies_KeepBothDirectedEdgesRegardlessOfHostOrder(bool sinkFirst, bool fixedPorts, bool authored)
+    {
+        var model = IfcModel.Create("Port chain", IfcSchema.Ifc4);
+        var ports = new Dictionary<string, IfcDistributionPort>();
+        foreach (string name in sinkFirst ? new[] { "Source", "Sink", "Middle" } : ["Source", "Middle", "Sink"])
+        {
+            var pipe = model.AddExtrudedCircle(name + " pipe", 25, 1000, ifcType: "IFCPIPESEGMENT");
+            var direction = name switch
+            {
+                "Source" => IfcFlowDirection.Source,
+                "Sink" => IfcFlowDirection.Sink,
+                _ => IfcFlowDirection.SourceAndSink,
+            };
+            ports[name] = IfcModel.AddDistributionPort(pipe, name, direction);
+        }
+
+        IfcModel source;
+        if (authored)
+        {
+            IfcModel.ConnectPorts(ports["Sink"], ports["Middle"]);
+            IfcModel.ConnectPorts(ports["Middle"], ports["Source"]);
+            source = model;
+        }
+        else
+        {
+            string text = model.ToStepString();
+            var step = Read(text);
+            if (fixedPorts)
+                foreach (var relation in step.OfType("IFCRELCONNECTSPORTTOELEMENT"))
+                    text = Replace(text, relation, "IFCRELNESTS",
+                        $"{string.Join(',', relation.Arguments.Take(4))},#{relation.GetRef(5)},(#{relation.GetRef(4)})");
+            var ids = step.OfType("IFCDISTRIBUTIONPORT").ToDictionary(port => port.GetString(2)!, port => port.Id);
+            int ownerHistory = Assert.Single(step.OfType("IFCOWNERHISTORY")).Id;
+            int next = step.Entities.Keys.Max() + 1;
+            // Insert in source flow order, independently of the production connection writer.
+            text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                $"#{next}=IFCRELCONNECTSPORTS('{IfcGuid.NewGuid()}',#{ownerHistory},$,$,#{ids["Source"]},#{ids["Middle"]},$);\n"
+                + $"#{next + 1}=IFCRELCONNECTSPORTS('{IfcGuid.NewGuid()}',#{ownerHistory},$,$,#{ids["Middle"]},#{ids["Sink"]},$);\n");
+            source = Open(text);
+        }
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", IfcSchema.Ifc4), source]) })
+        {
+            var saved = copy.ToStepString();
+            for (int i = 0; i < 2; i++, saved = Open(saved).ToStepString())
+            {
+                var step = Read(saved);
+                Assert.Equal(3, step.OfType("IFCDISTRIBUTIONPORT").Count());
+                Assert.Equal(3, step.OfType(fixedPorts ? "IFCRELNESTS" : "IFCRELCONNECTSPORTTOELEMENT").Count());
+                var edges = step.OfType("IFCRELCONNECTSPORTS").Select(link =>
+                    (From: step.Find(link.GetRef(4))!.GetString(2), To: step.Find(link.GetRef(5))!.GetString(2))).ToArray();
+                Assert.Equal(2, edges.Length);
+                Assert.Contains(("Source", "Middle"), edges);
+                Assert.Contains(("Middle", "Sink"), edges);
+                Assert.Single(edges, edge => edge.From == "Middle");
+                Assert.Single(edges, edge => edge.To == "Middle");
+                var middle = Assert.Single(copy.AllElements, element => element.Name == "Middle pipe");
+                Assert.Equal(3, IfcModel.TraceConnectedElements(middle).Count);
+            }
+        }
+    }
+
+    [Fact]
+    public void EditingTheConveniencePeerRemovesBothImportedRoles()
+    {
+        var model = IfcModel.Create("Editable network", IfcSchema.Ifc4);
+        var source = IfcModel.AddDistributionPort(model.AddExtrudedCircle("Supply pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"),
+            "Supply", IfcFlowDirection.Source);
+        var middle = IfcModel.AddDistributionPort(model.AddExtrudedCircle("Middle pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"), "Middle");
+        var sink = IfcModel.AddDistributionPort(model.AddExtrudedCircle("Return pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"),
+            "Return", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(sink, middle);
+        IfcModel.ConnectPorts(middle, source);
+
+        var reopened = Open(model.ToStepString());
+        Assert.Single(reopened.AllPorts, port => port.Name == "Middle").ConnectedPort = null;
+        Assert.All(reopened.AllPorts, port => Assert.Null(port.ConnectedPort));
+        Assert.Empty(Read(reopened.ToStepString()).OfType("IFCRELCONNECTSPORTS"));
     }
 
     private static IfcModel Open(string text)

@@ -6,11 +6,11 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private string? _unretainedPortAttachment;
+    private string? _unretainedPortRelationship;
 
-    internal void EnsureImportedPortAttachmentsRetained()
+    internal void EnsureImportedPortRelationshipsRetained()
     {
-        if (_unretainedPortAttachment is { } reason) throw new NotSupportedException(reason);
+        if (_unretainedPortRelationship is { } reason) throw new NotSupportedException(reason);
     }
 
     private readonly record struct PortAttachment(int RelationId, int PortId, int HostId, bool IsFixed);
@@ -45,7 +45,7 @@ public sealed partial class IfcModel
                 || !elements.TryGetValue(attachment.HostId, out var host) || port.HostElement is not null)
             {
                 string? name = step.Find(attachment.PortId)?.GetTokenString(2);
-                _unretainedPortAttachment ??= $"Cannot retain the distribution port '{name}' attachment #{attachment.RelationId} to host #{attachment.HostId}.";
+                _unretainedPortRelationship ??= $"Cannot retain the distribution port '{name}' attachment #{attachment.RelationId} to host #{attachment.HostId}.";
                 continue;
             }
             port.HostElement = host;

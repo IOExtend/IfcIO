@@ -1698,6 +1698,77 @@ public sealed class MepPortTests
         Assert.Contains((b.GlobalId, a.GlobalId), links);
     }
 
+    // An explicit reference barely off the axis still names the port's roll; one parallel to it does not.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "(0.,0.,1.)", "(0.,5.E-13,1.)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,5.E-13,1.)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.6,0.,0.8)", "(0.6,5.E-13,0.8)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,0.,2.)", 1, 0, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.1,0.2,0.3)", "(0.3,0.6,0.9)", 13, -2, -3)]
+    public void SaveAndOpen_KeepsAPortReferenceThatBarelyLeavesItsAxis(
+        IfcSchema schema, string axis, string reference, double x, double y, double z)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source);
+        string source = WithPortDirections(model.ToStepString(), axis, reference);
+        var expected = UnitDirection(x, y, z);
+
+        for (int save = 0; save < 2; save++)
+        {
+            using var reader = new StringReader(source);
+            source = IfcModel.Open(reader).ToStepString();
+            var written = PortFrame(source).Reference;
+            Assert.Equal(expected.X, written.X, 12);
+            Assert.Equal(expected.Y, written.Y, 12);
+            Assert.Equal(expected.Z, written.Z, 12);
+        }
+    }
+
+    // Resolved placement axes carry the model's length scale, which must not change their directions.
+    [Theory]
+    [InlineData("CENTI")]
+    [InlineData("PICO")]
+    [InlineData("ATTO")]
+    public void SaveAndOpen_KeepsPortDirectionsInAnyLengthUnit(string prefix)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        duct.Solid = null;
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, new IfcVector3(0, 0, 2000), IfcVector3.UnitY);
+        string source = WithPortDirections(model.ToStepString(), "(0.,1.,0.)", "(0.,0.,1.)");
+        Assert.Contains(".LENGTHUNIT.,.MILLI.,", source, StringComparison.Ordinal);
+        source = source.Replace(".LENGTHUNIT.,.MILLI.,", $".LENGTHUNIT.,.{prefix}.,", StringComparison.Ordinal);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        Assert.Equal(1, Assert.Single(imported.AllPorts).Direction.Y, 12);
+        var (axis, reference) = PortFrame(imported.ToStepString());
+        Assert.Equal(1, axis.Y, 12);
+        Assert.Equal(1, reference.Z, 12);
+    }
+
+    private static string WithPortDirections(string source, string axis, string reference)
+    {
+        using var reader = new StringReader(source);
+        var step = StepReader.Read(reader);
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+        var frame = step.Find(step.Find(port.GetRef(5))!.GetRef(1))!;
+        var axisEntity = step.Find(frame.GetRef(1))!;
+        var referenceEntity = step.Find(frame.GetRef(2))!;
+        source = ReplaceEntity(source, axisEntity, axisEntity.Type, [axis]);
+        return ReplaceEntity(source, referenceEntity, referenceEntity.Type, [reference]);
+    }
+
+    private static (IfcVector3 Axis, IfcVector3 Reference) PortFrame(string saved)
+    {
+        using var reader = new StringReader(saved);
+        var step = StepReader.Read(reader);
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+        var frame = step.Find(step.Find(port.GetRef(5))!.GetRef(1))!;
+        return (Direction(step, frame.GetRef(1)), Direction(step, frame.GetRef(2)));
+    }
+
     private static string ReplaceEntity(string source, StepEntity entity, string type, string[] args) =>
         source.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={type}({string.Join(',', args)});", StringComparison.Ordinal);
 

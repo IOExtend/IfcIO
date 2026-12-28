@@ -3566,8 +3566,7 @@ public sealed partial class IfcModel
                 continue;
             }
             var pos = portPlacement.Origin;
-            var dir = portPlacement.Z.Normalized();
-            if (dir == IfcVector3.Zero) dir = IfcVector3.UnitZ;
+            var dir = NormalizeDirection(portPlacement.Z) ?? IfcVector3.UnitZ;
 
             string? rawFlow = portEnt.GetRaw(7);
             var flow = IfcFlowDirection.NotDefined;
@@ -3585,7 +3584,7 @@ public sealed partial class IfcModel
                 Description = desc,
                 ObjectType = hasNativeTypes ? objectType : null,
                 PredefinedType = predefinedType,
-                ReferenceDirection = portPlacement.X,
+                ReferenceDirection = ReadPortReference(geometry, StepEntity.ParseRef(portEnt.GetToken(5)), portPlacement),
             };
             portMap[portEnt.Id] = port;
         }

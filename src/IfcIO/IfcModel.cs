@@ -5923,7 +5923,7 @@ public sealed partial class IfcModel
 
     private static StepEntity? FindProjectUnit(StepFile step, StepEntity? assignment, string unitType) =>
         assignment?.GetTokenRefList(0).Select(id => step.Find(id))
-            .FirstOrDefault(u => string.Equals(u?.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(u => u is not null && u.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase));
 
     private static double? PositiveUnitFactor(StepFile step, StepEntity? unit, string unitType) =>
         ParseUnitFactor(step, unit, unitType, 0) is double value && double.IsFinite(value) && value > 0 ? value : null;
@@ -5931,7 +5931,7 @@ public sealed partial class IfcModel
     /// <summary>Factor of a named unit relative to metres, square/cubic metres, kilograms, seconds or radians.</summary>
     private static double? ParseUnitFactor(StepFile step, StepEntity? unit, string unitType, int depth)
     {
-        if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase))
+        if (unit is null || depth > 8 || !unit.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase))
             return null;
 
         if (unit.Type.Equals("IFCSIUNIT", StringComparison.OrdinalIgnoreCase))
@@ -5971,10 +5971,11 @@ public sealed partial class IfcModel
             ".TIMEUNIT." => ".SECOND.",
             _ => ".RADIAN.",
         };
-        if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-        return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
+        if (!unit.GetToken(3).Equals(baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
+        var prefix = unit.GetToken(2);
+        if (prefix.IsEmpty || prefix.SequenceEqual("$") || prefix.SequenceEqual("*")) return (1.0, 0);
+        return prefix.Trim('.').ToString().ToUpperInvariant() switch
         {
-            null => (1.0, 0),
             "EXA" => (1e18, 18),
             "PETA" => (1e15, 15),
             "TERA" => (1e12, 12),

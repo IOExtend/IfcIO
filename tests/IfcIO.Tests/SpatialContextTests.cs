@@ -793,11 +793,17 @@ public class SpatialContextTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, false)]
-    [InlineData(IfcSchema.Ifc2x3, true)]
-    [InlineData(IfcSchema.Ifc4, false)]
-    [InlineData(IfcSchema.Ifc4, true)]
-    public void Save_KeepsTheSiteFrameWithDecoratedPlacementAndUnitReferences(IfcSchema schema, bool decorateUnit)
+    [InlineData(IfcSchema.Ifc2x3, "placement")]
+    [InlineData(IfcSchema.Ifc2x3, "assignment")]
+    [InlineData(IfcSchema.Ifc2x3, ".LENGTHUNIT.")]
+    [InlineData(IfcSchema.Ifc2x3, ".CENTI.")]
+    [InlineData(IfcSchema.Ifc2x3, ".METRE.")]
+    [InlineData(IfcSchema.Ifc4, "placement")]
+    [InlineData(IfcSchema.Ifc4, "assignment")]
+    [InlineData(IfcSchema.Ifc4, ".LENGTHUNIT.")]
+    [InlineData(IfcSchema.Ifc4, ".CENTI.")]
+    [InlineData(IfcSchema.Ifc4, ".METRE.")]
+    public void Save_KeepsTheSiteFrameWithDecoratedPlacementAndUnitTokens(IfcSchema schema, string decoration)
     {
         string plain = TranslatedSite(schema).Replace(".LENGTHUNIT.,$,.METRE.", ".LENGTHUNIT.,.CENTI.,.METRE.", StringComparison.Ordinal);
         var input = Read(plain);
@@ -806,12 +812,16 @@ public class SpatialContextTests
         var assignment = Assert.Single(input.OfType("IFCUNITASSIGNMENT"));
         var arguments = wall.Arguments.ToArray();
         arguments[5] += " \\N\\";
-        string decorated = decorateUnit
-            ? ReplaceEntity(plain, assignment, assignment.RawArgs.Replace($"#{unit.Id},", $"#{unit.Id} \\F\\,", StringComparison.Ordinal))
-            : ReplaceEntity(plain, wall, string.Join(',', arguments));
+        string decorated = decoration switch
+        {
+            "assignment" => ReplaceEntity(plain, assignment, assignment.RawArgs.Replace($"#{unit.Id},", $"#{unit.Id} \\F\\,", StringComparison.Ordinal)),
+            "placement" => ReplaceEntity(plain, wall, string.Join(',', arguments)),
+            _ => ReplaceEntity(plain, unit, unit.RawArgs.Replace(decoration, decoration + " \\F\\", StringComparison.Ordinal)),
+        };
         Assert.NotEqual(plain, decorated);
 
         var expected = RelativeVertices(plain);
+        Assert.Equal(0.01, expected.Max(vertex => vertex.X) - expected.Min(vertex => vertex.X), 12);
         Assert.Equal(expected, RelativeVertices(decorated));
 
         IfcVector3[] RelativeVertices(string step)
@@ -820,7 +830,11 @@ public class SpatialContextTests
             string saved = model.ToStepString();
             var file = Read(saved);
             var site = Assert.Single(file.OfType("IFCSITE"));
-            Assert.Equal(1.17, site.GetReal(11)!.Value * (model.LengthUnit == IfcLengthUnit.Millimetre ? 0.001 : 1), 12);
+            var project = Assert.Single(file.OfType("IFCPROJECT"));
+            var units = file.Find(project.GetRef(8))!.GetRefList(0).Select(id => file.Find(id)!);
+            var length = Assert.Single(units, entity => entity.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.Equal(1.17, site.GetReal(11)!.Value * (length.GetRaw(2) == ".MILLI." ? 0.001 : 1), 12);
+            Assert.Equal(["*", ".LENGTHUNIT.", "$", ".METRE."], length.Arguments);
             var (x, y, z) = PlacementOrigin(file, site.GetRef(5));
             Assert.Equal((0.32, 0.48, 0.06), (x, y, z));
             return Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!.Vertices

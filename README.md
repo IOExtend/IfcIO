@@ -261,8 +261,9 @@ even when a discarded operand fails placement. IFC export writes the evaluated m
 The evaluated result, not discarded cutters, is checked for volume collapse in the final product frame.
 
 IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries, with or without explicit
-`IfcLineIndex` segments. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported
-by this path.
+`IfcLineIndex` segments. If the final point does not repeat the first, import closes the boundary only if it can
+triangulate the resulting simple, nonzero-area ring within its face limits. Otherwise the swept item is reported
+as skipped. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported by this path.
 
 Ordinary extrusions support `IfcRectangleHollowProfileDef` sections with sharp or independently rounded
 inner and outer corners. Wall thickness, both radii, the interior opening and profile placement are preserved,

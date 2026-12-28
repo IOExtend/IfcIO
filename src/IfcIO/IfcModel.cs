@@ -5681,8 +5681,10 @@ public sealed partial class IfcModel
         // has no IFCFLOWSEGMENT subtypes in IFC2X3.
         bool ifc4 = Schema == IfcSchema.Ifc4;
         // In IFC4 a type that sets the predefined type, the last attribute of the types below, sets it for its occurrences
-        string Predefined(string value) => ifc4 && type is { } written && written.Entity == ifcType + "TYPE" &&
-            !written.Tail.EndsWith(",.NOTDEFINED.", StringComparison.Ordinal) ? StepWriter.Null : value;
+        string Predefined(string value, string? writtenOccurrence = null) => ifc4 && type is { } written &&
+            written.Entity == (writtenOccurrence ?? ifcType) + "TYPE" &&
+            !written.Tail.EndsWith(",.NOTDEFINED.", StringComparison.OrdinalIgnoreCase) &&
+            !written.Tail.EndsWith(",$", StringComparison.Ordinal) ? StepWriter.Null : value;
         return ifcType switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
@@ -5702,7 +5704,7 @@ public sealed partial class IfcModel
             "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
-                ? $"{commonArgs},.NOTDEFINED."
+                ? $"{commonArgs},{Predefined(".NOTDEFINED.", "IFCBUILDINGELEMENTPROXY")}"
                 : $"{commonArgs},.ELEMENT."),
         };
     }

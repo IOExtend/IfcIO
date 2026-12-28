@@ -466,6 +466,26 @@ public class TypeProductRoundTripTests
     }
 
     [Theory]
+    [InlineData(".PROVISIONFORVOID.", "$", false)]
+    [InlineData(".PROVISIONFORVOID.", "$", true)]
+    [InlineData(".NOTDEFINED.", ".NOTDEFINED.", false)]
+    public void Save_LeavesTheWrittenProxysClassificationToItsType(string predefined, string expected, bool fallback)
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            $"#20=IFCBUILDINGELEMENTPROXYTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Proxy type',$,$,$,$,$,$,{predefined});")
+            .Replace("=IFCWALL(", "=IFCBUILDINGELEMENTPROXY(").Replace("$,$,.SOLIDWALL.", "$,$,$")));
+        if (fallback) Assert.Single(model.AllElements).IfcType = "IFCMEMBER";
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var proxy = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        Assert.Equal(expected, proxy.Arguments[8]);
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(proxy.Id, Assert.Single(assignment.GetRefList(4)));
+        var type = step.Find(assignment.GetRef(5))!;
+        Assert.Equal("IFCBUILDINGELEMENTPROXYTYPE", type.Type);
+        Assert.Equal(predefined, type.GetRaw(9));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4)]
     [InlineData(IfcSchema.Ifc2x3)]
     public void Save_KeepsDescriptionsOfTypePropertySetsAndValues(IfcSchema schema)

@@ -542,7 +542,7 @@ public sealed partial class IfcModel
                     perQuantityUnit = true;
                     if (itemRate && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
-                else if (group == used && CostBasis(step, basis) is { ContextCount: true } context)
+                else if (group == used && CostBasis(step, basis, allowGenericCount: true) is { ContextCount: true } context)
                 {
                     keptBasis = context;
                     rate = amount / context.Quantity;
@@ -562,7 +562,7 @@ public sealed partial class IfcModel
             else if (basis is not null)
             {
                 // Without a quantity of its kind, a rate keeps its basis and is not billed for a quantity
-                if (CostBasis(step, basis) is not { } noQuantityBasis)
+                if (CostBasis(step, basis, allowGenericCount: true) is not { } noQuantityBasis)
                 {
                     NotImported(value, "its unit basis cannot be kept without a quantity of its kind");
                     continue;
@@ -614,7 +614,7 @@ public sealed partial class IfcModel
                         cost.Ifc2x3ExactBilledBasis = (label, measure, CaptureCostUnit(step, unit, unitType), amount, total);
                     }
                     else if ((schema != IfcSchema.Ifc2x3 || units[group.Key].Source is null) &&
-                        (keptBasis ?? CostBasis(step, basis)) is { } billed)
+                        (keptBasis ?? CostBasis(step, basis, allowGenericCount: true)) is { } billed)
                     {
                         cost.UnitBasis = billed.Label;
                         cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total, physicalMeasure);
@@ -748,8 +748,20 @@ public sealed partial class IfcModel
         first.Arguments.Count == second.Arguments.Count &&
         first.Arguments.Skip(1).SequenceEqual(second.Arguments.Skip(1), StringComparer.Ordinal);
 
-    private static string? QuantityKindOfBasis(StepFile step, StepEntity basis) =>
-        basis.GetRaw(0)?.TrimStart().Split('(')[0].Trim().ToUpperInvariant() switch
+    private static string? CostBasisMeasureType(StepEntity basis) => basis.GetRaw(0) is { } measure &&
+        measure.IndexOf('(') is > 0 and var open ? measure[..open].Trim().ToUpperInvariant() : null;
+
+    private static bool IsGenericCostBasisMeasure(string? measure) => measure is
+        "IFCREAL" or "IFCINTEGER" or "IFCNUMERICMEASURE" or "IFCCONTEXTDEPENDENTMEASURE";
+
+    private static string? NamedContextCountUnit(StepFile step, StepEntity? unit) =>
+        unit is { Type: "IFCCONTEXTDEPENDENTUNIT" } &&
+        string.Equals(unit.GetRaw(1), ".USERDEFINED.", StringComparison.OrdinalIgnoreCase) &&
+        unit.GetString(2) is { Length: > 0 } name &&
+        step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions &&
+        Enumerable.Range(0, 7).All(i => dimensions.GetInt(i) == 0) ? name : null;
+
+    private static string? QuantityKindOfBasis(StepFile step, StepEntity basis) => CostBasisMeasureType(basis) switch
     {
         "IFCLENGTHMEASURE" or "IFCPOSITIVELENGTHMEASURE" => "IFCQUANTITYLENGTH",
         "IFCAREAMEASURE" => "IFCQUANTITYAREA",
@@ -758,13 +770,14 @@ public sealed partial class IfcModel
         "IFCMASSMEASURE" => "IFCQUANTITYWEIGHT",
         "IFCTIMEMEASURE" => "IFCQUANTITYTIME",
         // Generic numeric values do not carry dimensions; the referenced unit identifies the quantity kind.
-        "IFCREAL" or "IFCINTEGER" or "IFCNUMERICMEASURE" => step.Find(basis.GetRef(1))?.GetRaw(1)?.Trim().ToUpperInvariant() switch
+        var measure when IsGenericCostBasisMeasure(measure) => step.Find(basis.GetRef(1))?.GetRaw(1)?.Trim().ToUpperInvariant() switch
         {
             ".LENGTHUNIT." => "IFCQUANTITYLENGTH",
             ".AREAUNIT." => "IFCQUANTITYAREA",
             ".VOLUMEUNIT." => "IFCQUANTITYVOLUME",
             ".MASSUNIT." => "IFCQUANTITYWEIGHT",
             ".TIMEUNIT." => "IFCQUANTITYTIME",
+            ".USERDEFINED." when NamedContextCountUnit(step, step.Find(basis.GetRef(1))) is not null => "IFCQUANTITYCOUNT",
             _ => null,
         },
         _ => null,

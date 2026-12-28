@@ -274,6 +274,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
     [InlineData("#34,#35", "IFCREAL(1.)")]
     [InlineData("#35,#34", "IFCINTEGER(1)")]
     [InlineData("#35,#34", "IFCNUMERICMEASURE(1.)")]
+    [InlineData("#35,#34", "IFCCONTEXTDEPENDENTMEASURE(1.)")]
     public void SaveAndOpen_PricesARateByTheQuantityOfItsBasis(string order, string measure)
     {
         var model = Open(File(CostSchedule + $"""
@@ -1228,11 +1229,13 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
-    [InlineData(true, "UnitRate")]
-    [InlineData(true, "Quoted")]
-    [InlineData(false, "UnitRate")]
-    [InlineData(false, "Catalogue")]
-    public void SaveAndOpen_KeepTheContextDependentBasisOfARate(bool hasQuantity, string name)
+    [InlineData(true, "UnitRate", "IFCCOUNTMEASURE")]
+    [InlineData(true, "Quoted", "IFCCOUNTMEASURE")]
+    [InlineData(false, "UnitRate", "IFCCOUNTMEASURE")]
+    [InlineData(false, "Catalogue", "IFCCOUNTMEASURE")]
+    [InlineData(true, "Quoted", "IFCREAL")]
+    [InlineData(true, "UnitRate", "IFCCONTEXTDEPENDENTMEASURE")]
+    public void SaveAndOpen_KeepTheContextDependentBasisOfARate(bool hasQuantity, string name, string measure)
     {
         var model = Open(File(CostSchedule + $"""
             #2=IFCUNITASSIGNMENT((#5));
@@ -1240,7 +1243,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
             #5=IFCMONETARYUNIT(.EUR.);
             #6=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
             #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
-            #31=IFCMEASUREWITHUNIT(IFCCOUNTMEASURE(2.),#4);
+            #31=IFCMEASUREWITHUNIT({measure}(2.),#4);
             #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
             """ + (hasQuantity ? """
             #36=IFCQUANTITYCOUNT('Pallets',$,#4,5.);
@@ -1275,7 +1278,30 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData(1, "bags")]
+    [InlineData(0, "pallets")]
+    public void Open_DoesNotExtendAGenericCountQuoteAgainstTheWrongUnit(int lengthExponent, string countUnit)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.USERDEFINED.,'bags');
+            #6=IFCDIMENSIONALEXPONENTS({lengthExponent},0,0,0,0,0,0);
+            #7=IFCCONTEXTDEPENDENTUNIT(#8,.USERDEFINED.,'{countUnit}');
+            #8=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #30=IFCCOSTVALUE('Rate',$,IFCMONETARYMEASURE(20.),#31,$,$,'Rate',$);
+            #31=IFCMEASUREWITHUNIT(IFCREAL(1.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYCOUNT('Count',$,#{(lengthExponent == 0 ? 7 : 4)},5.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        Assert.Equal(0, Assert.Single(Assert.Single(model.CostSchedules).RootCostItems).TotalCost);
+        Assert.Contains("cost value #30 not imported", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("UnitRate", true, "IFCLENGTHMEASURE", false)]
+    [InlineData("UnitRate", true, "IFCCONTEXTDEPENDENTMEASURE", false)]
+    [InlineData("Quoted", false, "IFCCONTEXTDEPENDENTMEASURE", true)]
     [InlineData("UnitRate", true, "IFCLENGTHMEASURE", true)]
     [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE", false)]
     [InlineData("Quoted", false, "IFCPOSITIVELENGTHMEASURE", true)]

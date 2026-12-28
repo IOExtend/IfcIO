@@ -199,16 +199,14 @@ public sealed partial class IfcModel
     }
 
     // A unit basis of length, area, volume, mass or time, as metres, square metres, cubic metres, kilograms or seconds
-    private static (string Label, double Quantity, bool ContextCount)? CostBasis(StepFile step, StepEntity basis)
+    private static (string Label, double Quantity, bool ContextCount)? CostBasis(StepFile step, StepEntity basis, bool allowGenericCount = false)
     {
         if (!TryReadNumber(basis.GetRaw(0), out double amount) || amount <= 0 || step.Find(basis.GetRef(1)) is not { } unit ||
             unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } type)
             return null;
-        if (type == ".USERDEFINED." && unit.Type == "IFCCONTEXTDEPENDENTUNIT" &&
-            basis.GetRaw(0) is { } measure && measure.IndexOf('(') is > 0 and var open &&
-            measure.AsSpan(0, open).Trim().Equals("IFCCOUNTMEASURE", StringComparison.OrdinalIgnoreCase) &&
-            unit.GetString(2) is { Length: > 0 } name && step.Find(unit.GetRef(0)) is { Type: "IFCDIMENSIONALEXPONENTS" } dimensions &&
-            dimensions.Arguments.Count == 7 && Enumerable.Range(0, 7).All(i => dimensions.GetInt(i) == 0))
+        string? measure = CostBasisMeasureType(basis);
+        if (type == ".USERDEFINED." && (measure == "IFCCOUNTMEASURE" || allowGenericCount && IsGenericCostBasisMeasure(measure)) &&
+            NamedContextCountUnit(step, unit) is { } name)
             return (name, amount, true);
         string? label = type switch
         {

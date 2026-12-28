@@ -1988,7 +1988,7 @@ public sealed partial class IfcModel
 
         // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
         IEnumerable<string> PropertySets(IfcTypeProduct type) => type.PropertySets.Where(pset => pset.Properties.Count > 0)
-            .Select(pset => StepWriter.Str(pset.Name) + "," + StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal)))
+            .Select(pset => $"{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal))}")
             .Order(StringComparer.Ordinal);
         return PropertySets(first).SequenceEqual(PropertySets(second), StringComparer.Ordinal);
     }
@@ -2030,7 +2030,7 @@ public sealed partial class IfcModel
             "IfcBoolean" => $"IFCBOOLEAN({property.Value})",
             _ => $"IFCTEXT({StepWriter.Str(property.Value)})",
         };
-        return $"{StepWriter.Str(property.Name)},$,{typeWrapper},$";
+        return $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)},{typeWrapper},$";
     }
 
     private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
@@ -2042,7 +2042,7 @@ public sealed partial class IfcModel
             propIds.Add(w.Add("IFCPROPERTYSINGLEVALUE", WritePropertyArguments(prop)));
 
         return w.Add("IFCPROPERTYSET",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},$,{StepWriter.List(propIds.Select(StepWriter.Ref))}");
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(propIds.Select(StepWriter.Ref))}");
     }
 
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
@@ -2284,7 +2284,7 @@ public sealed partial class IfcModel
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
             string psetName = psetEnt.GetString(2) ?? "PropertySet";
-            var pset = new IfcPropertySet(psetName);
+            var pset = new IfcPropertySet(psetName) { Description = psetEnt.GetTokenString(3) };
             var propIds = psetEnt.GetRefList(4);
 
             foreach (int pId in propIds)
@@ -2316,6 +2316,7 @@ public sealed partial class IfcModel
                     pset.Properties.Add(new IfcPropertySingleValue
                     {
                         Name = propName,
+                        Description = pValEnt.GetTokenString(1),
                         Value = value,
                         ImportedNominalType = nominalType,
                         ImportedStepValue = canKeepUnit && nominalType is not null

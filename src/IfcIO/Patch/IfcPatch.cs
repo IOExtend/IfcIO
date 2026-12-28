@@ -417,12 +417,13 @@ public static class IfcPatch
 
         foreach (var pset in source.PropertySets)
         {
-            var psetClone = new IfcPropertySet(pset.Name);
+            var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
             foreach (var p in pset.Properties)
             {
                 psetClone.Properties.Add(new IfcPropertySingleValue
                 {
                     Name = p.Name,
+                    Description = p.Description,
                     Value = p.Value,
                     Type = p.Type,
                     ImportedNominalType = p.ImportedNominalType,

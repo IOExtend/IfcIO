@@ -465,6 +465,26 @@ public class TypeProductRoundTripTests
             (type.GetString(0), type.GetString(2), type.GetString(3), type.GetString(4), type.GetString(7), type.GetString(8)));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void Save_KeepsDescriptionsOfTypePropertySetsAndValues(IfcSchema schema)
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Wall type',$,$,(#22),$,$,$,.STANDARD.);")
+            .Replace("'FireRating',$,", "'FireRating','Rated for 60 minutes' \\N\\ ,")
+            .Replace("'Pset_WallCommon',$,", "'Pset_WallCommon','Wall type requirements' \\N\\ ,");
+        if (schema == IfcSchema.Ifc2x3)
+            source = source.Replace("'IFC4'", "'IFC2X3'").Replace(",#7,$,$,.SOLIDWALL.);", ",#7,$,$);");
+        for (int i = 0; i < 2; i++)
+            source = IfcModel.Open(new StringReader(source)).ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var set = step.Find(Assert.Single(type.GetRefList(5)))!;
+        Assert.Equal("Wall type requirements", set.GetString(3));
+        var property = step.Find(Assert.Single(set.GetRefList(4)))!;
+        Assert.Equal(("Rated for 60 minutes", "IFCLABEL('EI60')"), (property.GetString(1), property.GetRaw(2)));
+    }
+
     [Fact]
     public void Save_ReportsImportedTypePropertiesWrittenAsText()
     {

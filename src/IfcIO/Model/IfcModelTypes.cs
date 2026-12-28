@@ -24,6 +24,7 @@ public sealed class IfcMaterial
 public sealed class IfcPropertySingleValue
 {
     public string Name { get; set; } = string.Empty;
+    internal string? Description { get; set; }
     public string Value { get; set; } = string.Empty;
     private string _type = "IfcText";
     public string Type
@@ -75,6 +76,7 @@ public sealed class IfcPropertySingleValue
 public sealed class IfcPropertySet
 {
     public string Name { get; set; } = string.Empty;
+    internal string? Description { get; set; }
     public List<IfcPropertySingleValue> Properties { get; } = [];
     internal List<string>? OmittedProperties { get; set; }
 

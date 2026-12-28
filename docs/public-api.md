@@ -32,8 +32,8 @@ occurrences. Project declarations for IFC4 types, `IfcTypeProduct.ApplicableOccu
 imported tags survive an IFC4 round trip. A compatible written occurrence, including an `IfcSpace`, keeps
 its type assignment. After serialization, `IfcModel.TypeProductWriteWarnings` lists incompatible links and
 type data left out of the file or changed in it; the CLI prints these warnings (the first 100) to standard error
-after it saves IFC. Type property sets keep supported single values; no empty property set is written. IFC4 type
-dimensions use the written project units when conversion is supported.
+after it saves IFC. Type property sets keep supported single values and their descriptions; no empty property set is
+written. IFC4 type dimensions use the written project units when conversion is supported.
 
 IFC4 does not let a door or window use an `IfcDoorStyle` or `IfcWindowStyle`, so an IFC4 file gets an `IfcDoorType` or
 `IfcWindowType` instead, with the style's operation. Only a style read from an IFC4 file that no element uses stays a style.

@@ -5123,8 +5123,19 @@ public sealed partial class IfcModel
             {
                 if (curve.GetBool(2) == true ||
                     ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
-                    ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring)
+                    ReadIndexedLinearCurve(curve, points) is not { Count: >= 3 } ring)
                     return null;
+
+                if (ring[0] != ring[^1])
+                {
+                    // Validate the implicit closing edge before keeping a profile that can be written back.
+                    if (ring.Count > IfcFaceTriangulator.MaxFaceVertices ||
+                        IfcFaceTriangulator.Triangulate(ring, [new(Enumerable.Range(0, ring.Count).ToArray(), true)],
+                            strictPolygon: true) is not { } cap || cap.Count != (ring.Count - 2) * 3)
+                        return null;
+                    ring.Add(ring[0]);
+                }
+                else if (ring.Count < 4) return null;
 
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }

@@ -3196,9 +3196,8 @@ public sealed partial class IfcModel
                 element.ImportedEntity = entity.Type.ToUpperInvariant();
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
-                element.ImportedAxesDiffer = schema == IfcSchema.Ifc4 &&
-                    WrittenClass(element.ImportedEntity) is "IFCDOOR" or "IFCWINDOW" &&
-                    !HasWorldAxes(geometry, entity.GetRef(5));
+                if (WrittenClass(element.ImportedEntity) is "IFCDOOR" or "IFCWINDOW")
+                    element.ImportedDoorWindowAxisChanges = DoorWindowAxisChanges(geometry, entity.GetRef(5));
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -4490,7 +4489,7 @@ public sealed partial class IfcModel
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
         public Dictionary<int, IfcTransform> Placements { get; } = [];
-        /// <summary>Whether the chain from a placement holds only local placements, as <c>HasWorldAxes</c> found it.</summary>
+        /// <summary>Whether the chain from a placement holds only local placements.</summary>
         public Dictionary<int, bool> LocalPlacementChains { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
@@ -5193,10 +5192,10 @@ public sealed partial class IfcModel
         return (placed, material, incomplete, inWorldFrame);
     }
 
-    // Whether a product's local axes are the world axes, which the writer gives every product. The chain is checked
+    // Compare a door or window's local axes with the world axes the writer gives every product. The chain is checked
     // first: a grid or linear placement is not resolved, so its axes are unknown, and so are those of a cycle, which
     // only a body-less product opens with.
-    private static bool HasWorldAxes(GeometryReadContext ctx, int? placementId)
+    private static (bool Width, bool Height, bool Operation) DoorWindowAxisChanges(GeometryReadContext ctx, int? placementId)
     {
         var chain = new HashSet<int>();
         bool local = true;
@@ -5216,8 +5215,13 @@ public sealed partial class IfcModel
             id = entity.GetRef(0);
         }
         foreach (int id in chain) ctx.LocalPlacementChains[id] = local;
-        return local && ResolveObjectPlacement(ctx, placementId) is { } frame &&
-            new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero).IsTranslationOnly;
+        if (!local || ResolveObjectPlacement(ctx, placementId) is not { } frame) return (true, true, true);
+        // Ignore the import unit scale. Reversing an axis changes an operation's frame, but not a span.
+        var axes = new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero);
+        return (!Along(axes.X, IfcVector3.UnitX), !Along(axes.Z, IfcVector3.UnitZ), !axes.IsTranslationOnly);
+
+        static bool Along(IfcVector3 axis, IfcVector3 worldAxis) =>
+            (axis - worldAxis).Length <= 1e-9 || (axis + worldAxis).Length <= 1e-9;
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
@@ -6438,11 +6442,13 @@ public sealed partial class IfcModel
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
         var typed = Schema == IfcSchema.Ifc4 ? TypedEnumeration(entityName) : null;
-        if (!clearPredefined && !missingLabel && typed is null) return tail;
+        var axes = element.ImportedDoorWindowAxisChanges;
+        bool checkDimensions = (axes.Width || axes.Height) && entityName is "IFCDOOR" or "IFCWINDOW";
+        if (!clearPredefined && !missingLabel && typed is null && !checkDimensions) return tail;
         var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
         missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
         clearPredefined &= marks.AsSpan().ContainsAny('P', 'p');
-        if (!clearPredefined && !missingLabel && typed is null) return tail;
+        if (!clearPredefined && !missingLabel && typed is null && !checkDimensions) return tail;
 
         var fields = StepEntity.ParseArguments(tail[1..]);
         bool changed = false;
@@ -6467,7 +6473,7 @@ public sealed partial class IfcModel
         if (typed is var (attribute, value, label))
         {
             bool supplied = WrittenTypeSupplies(entityName, type, attribute);
-            bool misaligned = !supplied && element.ImportedAxesDiffer && DependsOnLocalAxes(fields[value]);
+            bool misaligned = !supplied && axes.Operation && DependsOnLocalAxes(fields[value]);
             if (misaligned)
                 saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} {fields[value]} because the saved placement does not keep the local axes it is read along.");
             if (supplied || misaligned)
@@ -6477,7 +6483,20 @@ public sealed partial class IfcModel
                 changed = true;
             }
         }
+        if (checkDimensions)
+        {
+            OmitDimension(axes.Height, 0, "OverallHeight", 'Z');
+            OmitDimension(axes.Width, 1, "OverallWidth", 'X');
+        }
         return changed ? "," + string.Join(',', fields) : tail;
+
+        void OmitDimension(bool axisChanged, int index, string attribute, char axis)
+        {
+            if (!axisChanged || fields[index] == StepWriter.Null) return;
+            saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} because the saved placement does not keep its local {axis} axis.");
+            fields[index] = StepWriter.Null;
+            changed = true;
+        }
     }
 
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure

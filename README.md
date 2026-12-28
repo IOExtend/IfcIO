@@ -221,7 +221,9 @@ are retained independently of the converted measures. An occurrence's retained p
 when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
 reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
 against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
-it. Changing `LengthUnit` changes only the declared unit; retained occurrence
+it. Door and window width and height are omitted independently when the saved placement does not keep
+the corresponding local X or Z axis, respectively; `SaveWarnings` identifies each omitted dimension.
+Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
 `IfcPatch.ScaleModel` discards potentially stale imported lengths and areas but keeps dimensionless attributes

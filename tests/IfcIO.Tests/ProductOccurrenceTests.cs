@@ -922,6 +922,77 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData("IFC4", "IFCDOOR", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
+    [InlineData("IFC4", "IFCDOOR", "1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
+    [InlineData("IFC4", "IFCWINDOW", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
+    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
+    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.", 900, 120, true, false)]
+    [InlineData("IFC4", "IFCDOOR", "-1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
+    [InlineData("IFC2X3", "IFCDOOR", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
+    [InlineData("IFC2X3", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.", 900, 120, true, false)]
+    public void Save_FillingDimensionsFollowTheirOwnOpeningAxis(string schema, string entity, string x, string z,
+        double width, double height, bool keepWidth, bool keepHeight)
+    {
+        bool ifc4 = schema == "IFC4";
+        string attributes = ifc4 ? (entity == "IFCDOOR" ? ",.DOOR.,$,$" : ",.WINDOW.,$,$") : "";
+        string ifc = BuildIfc(schema, $"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#40,#51,${(ifc4 ? ",.STANDARD." : "")});
+            #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Opening',$,$,#45,#14,${(ifc4 ? ",.OPENING." : "")});
+            #22={entity}('3YvctVUKr0kugbFTf53O9L',$,'Filling',$,$,#46,#54,$,2100.,900.{attributes});
+            #23=IFCRELVOIDSELEMENT('0XvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            #24=IFCRELFILLSELEMENT('1XvctVUKr0kugbFTf53O9L',$,$,$,#21,#22);
+            #40=IFCLOCALPLACEMENT($,#41);
+            #41=IFCAXIS2PLACEMENT3D(#42,#43,#44);
+            #42=IFCCARTESIANPOINT((5000.,300.,0.));
+            #43=IFCDIRECTION(({z}));
+            #44=IFCDIRECTION(({x}));
+            #45=IFCLOCALPLACEMENT(#40,#5);
+            #46=IFCLOCALPLACEMENT(#45,#5);
+            #47=IFCRECTANGLEPROFILEDEF(.AREA.,$,#9,3000.,120.);
+            #48=IFCEXTRUDEDAREASOLID(#47,#5,#11,2500.);
+            #50=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#48));
+            #51=IFCPRODUCTDEFINITIONSHAPE($,$,(#50));
+            #52=IFCEXTRUDEDAREASOLID(#10,#5,#11,2100.);
+            #53=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#52));
+            #54=IFCPRODUCTDEFINITIONSHAPE($,$,(#53));
+            """)
+            .Replace("#9,20.,10.)", "#9,900.,120.)", StringComparison.Ordinal)
+            .Replace("#5,#11,100.)", "#5,#11,2100.)", StringComparison.Ordinal);
+        using var input = new StringReader(ifc);
+        var model = IfcModel.Open(input);
+        var originalOpening = Assert.Single(model.AllElements.Single(e => e.IfcType == "IFCWALL").Openings);
+        var originalBounds = originalOpening.Mesh!.BoundingBox;
+        var fillingBounds = originalOpening.Filling!.Mesh!.BoundingBox;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            using var stepInput = new StringReader(saved);
+            var step = StepReader.Read(stepInput);
+            var product = Assert.Single(step.OfType(entity));
+            var fill = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(product.Id, fill.GetRef(5));
+            Assert.Equal(Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5), fill.GetRef(4));
+            AssertWorldAxes(step, product);
+            Assert.Equal(!keepWidth && save == 0, model.SaveWarnings.Any(w => w.Contains("OverallWidth", StringComparison.Ordinal)));
+            Assert.Equal(!keepHeight && save == 0, model.SaveWarnings.Any(w => w.Contains("OverallHeight", StringComparison.Ordinal)));
+
+            using var reopened = new StringReader(saved);
+            model = IfcModel.Open(reopened);
+            var opening = Assert.Single(model.AllElements.Single(e => e.IfcType == "IFCWALL").Openings);
+            Assert.Equal(originalOpening.GlobalId, opening.GlobalId);
+            Assert.Equal(originalOpening.Filling.GlobalId, opening.Filling!.GlobalId);
+            Assert.Equal(originalBounds, opening.Mesh!.BoundingBox);
+            Assert.Equal(fillingBounds, opening.Filling.Mesh!.BoundingBox);
+            // The serialized placement chain is aligned, so these world spans are also the spans in the filling frame.
+            var span = opening.Mesh.BoundingBox.Max - opening.Mesh.BoundingBox.Min;
+            Assert.Equal(width, span.X, 9);
+            Assert.Equal(height, span.Z, 9);
+            Assert.Equal(keepWidth ? span.X : null, product.GetReal(9));
+            Assert.Equal(keepHeight ? span.Z : null, product.GetReal(8));
+        }
+    }
+
+    [Theory]
     [InlineData("IFCDOOR", ".DOOR.,.SINGLE_SWING_LEFT.,$", "0.,1.,0.", ".DOOR.,$,$", true)]
     [InlineData("IFCDOOR", ".DOOR.,.SINGLE_SWING_LEFT.,$", "0.,1.,0.", ".DOOR.,$,$", false)]
     [InlineData("IFCDOOR", ".DOOR.,.USERDEFINED.,'Custom'", "-1.,0.,0.", ".DOOR.,$,$", true)]
@@ -947,7 +1018,8 @@ public class ProductOccurrenceTests
             #44=IFCDIRECTION(({direction}));
             #45=IFCLOCALPLACEMENT(#40,#5);
             """);
-        AssertSavedOperation(ifc, entity.Replace("STANDARDCASE", "", StringComparison.Ordinal), "2100.,900.," + expected,
+        string width = direction is "1.,0.,0." or "-1.,0.,0." ? "900." : "$";
+        AssertSavedOperation(ifc, entity.Replace("STANDARDCASE", "", StringComparison.Ordinal), $"2100.,{width},{expected}",
             omitted: expected != attributes);
     }
 
@@ -967,8 +1039,10 @@ public class ProductOccurrenceTests
         var model = IfcModel.Open(reader);
         using var saved = new StringReader(model.ToStepString());
         Assert.All(StepReader.Read(saved).OfType("IFCDOOR"),
-            door => Assert.Equal("2100.,900.,.DOOR.,$,$", string.Join(",", door.Arguments.Skip(8))));
+            door => Assert.Equal("$,$,.DOOR.,$,$", string.Join(",", door.Arguments.Skip(8))));
         Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("local axes", StringComparison.Ordinal)));
+        Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("OverallHeight", StringComparison.Ordinal)));
+        Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("OverallWidth", StringComparison.Ordinal)));
     }
 
     // A file in a unit IfcIO does not keep is read in metres, which must not count as turned axes.
@@ -994,16 +1068,21 @@ public class ProductOccurrenceTests
             var step = StepReader.Read(savedReader);
             var product = Assert.Single(step.OfType(entity));
             Assert.Equal(expected, string.Join(",", product.Arguments.Skip(8)));
-            // Every placement in the saved chain keeps the world axes.
-            for (int? id = product.GetRef(5); id is not null; id = step.Find(id)!.GetRef(0))
-            {
-                var axes = step.Find(step.Find(id)!.GetRef(1))!;
-                Assert.Equal(("(0.,0.,1.)", "(1.,0.,0.)"),
-                    (step.Find(axes.GetRef(1))!.Arguments[0], step.Find(axes.GetRef(2))!.Arguments[0]));
-            }
+            AssertWorldAxes(step, product);
             using var reopened = new StringReader(saved);
             model = IfcModel.Open(reopened);
             Assert.Equal(bounds, Assert.Single(model.AllElements).Mesh?.BoundingBox);
+        }
+    }
+
+    private static void AssertWorldAxes(StepFile step, StepEntity product)
+    {
+        Assert.NotNull(product.GetRef(5));
+        for (int? id = product.GetRef(5); id is not null; id = step.Find(id)!.GetRef(0))
+        {
+            var axes = step.Find(step.Find(id)!.GetRef(1))!;
+            Assert.Equal(("(0.,0.,1.)", "(1.,0.,0.)"),
+                (step.Find(axes.GetRef(1))!.Arguments[0], step.Find(axes.GetRef(2))!.Arguments[0]));
         }
     }
 

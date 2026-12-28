@@ -425,8 +425,8 @@ public class IfcElement
     internal string? ImportedEntity { get; set; }
     internal IfcSchema? ImportedSchema { get; set; }
     internal string? ImportedTail { get; set; }
-    // A door or window whose local axes, as read, were not the world axes that the writer gives every product
-    internal bool ImportedAxesDiffer { get; set; }
+    // Which door/window attributes would read along different axes after the writer flattens the placement.
+    internal (bool Width, bool Height, bool Operation) ImportedDoorWindowAxisChanges { get; set; }
 
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.

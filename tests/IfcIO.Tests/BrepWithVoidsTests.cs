@@ -97,30 +97,62 @@ public sealed class BrepWithVoidsTests
         Assert.Equal(8000 - 5832 + 216 - 1 - 8, Volume(reopened), 8);
     }
 
-    // Cavities that touch cannot be voids of one shell, and 4,100 more boxes exceed the limit of the check. Each shell
-    // is then written as a solid of its own, which keeps the volume.
     [Theory]
-    [InlineData(4, 4, 4, 0)]
-    [InlineData(4, 4, 3, 0)]
-    [InlineData(4, 3, 3, 0)]
-    [InlineData(6, 6, 6, 4100)]
-    public void FacetedExport_KeepsTheVolumeOfVoidsItCannotClassify(double x, double y, double z, int otherBoxes)
+    [InlineData(4, 4, 4)]
+    [InlineData(4, 4, 3)]
+    [InlineData(4, 3, 3)]
+    public void FacetedExport_RefusesTouchingVoids(double x, double y, double z)
+    {
+        var model = MeshBoxes([(new(0, 0, 0), 10, true), (new(2, 2, 2), 2, false), (new(x, y, z), 2, false)]);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        Assert.Contains("void", Assert.Throws<InvalidDataException>(() => model.Save(destination)).Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetedExport_UnrelatedSolidsDoNotSpendTheVoidBudget(bool staggerAlongX)
+    {
+        const int otherBoxes = 4100;
+        var boxes = new List<(IfcVector3, double, bool)> { (new(0, 0, 0), 10, true), (new(2, 2, 2), 2, false) };
+        for (int i = 0; i < otherBoxes; i++)
+            boxes.Add((new(staggerAlongX ? 20 + 2 * i : 0, 20 + 2 * i, 0), 1, true));
+        string output = MeshBoxes(boxes).ToStepString();
+        var step = StepReader.Read(new StringReader(output));
+        Assert.Equal(otherBoxes, step.OfType("IFCFACETEDBREP").Count());
+        var solid = Assert.Single(step.OfType("IFCFACETEDBREPWITHVOIDS"));
+        Assert.NotEqual(solid.GetRef(0), Assert.Single(solid.GetRefList(1)));
+        var mesh = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(output))));
+        Assert.Equal(-8, SignedVolume(mesh, p => p.X is >= 2 and <= 4 && p.Y is >= 2 and <= 4 && p.Z is >= 2 and <= 4), 8);
+        Assert.Equal(1000 - 8 + otherBoxes, SignedVolume(mesh), 6);
+    }
+
+    [Fact]
+    public void FacetedExport_ReportsWhenTheVoidCheckExceedsItsWorkLimit()
+    {
+        var boxes = new List<(IfcVector3, double, bool)> { (new(0, 0, 0), 9000, true) };
+        for (int i = 0; i < 4100; i++) boxes.Add((new(2, 2 + 2 * i, 2), 1, false));
+        var model = MeshBoxes(boxes);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        Assert.Contains("work limit", Assert.Throws<InvalidDataException>(() => model.Save(destination)).Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    private static IfcModel MeshBoxes(IEnumerable<(IfcVector3 Min, double Size, bool Outward)> boxes)
     {
         var vertices = new List<IfcVector3>();
         var indices = new List<int>();
-        AddBox(new(0, 0, 0), 10, pointsOutwards: true);
-        AddBox(new(2, 2, 2), 2, pointsOutwards: false);
-        AddBox(new(x, y, z), 2, pointsOutwards: false);
-        for (int i = 0; i < otherBoxes; i++) AddBox(new(0, 20 + 2 * i, 0), 1, pointsOutwards: true);
+        foreach (var (min, size, outward) in boxes) AddBox(min, size, outward);
         var model = IfcModel.Create("Cavities", IfcSchema.Ifc2x3);
         model.Storeys[0].Elements.Add(new IfcElement
         {
             Id = 1, Name = "Box", IfcType = "IfcBuildingElementProxy", Mesh = IfcMesh.Create(1, "Box", vertices, indices),
         });
 
-        string output = model.ToStepString();
-        Assert.Empty(StepReader.Read(new StringReader(output)).OfType("IFCFACETEDBREPWITHVOIDS"));
-        Assert.Equal(1000 - 8 - 8 + otherBoxes, Volume(Mesh(IfcModel.Open(new StringReader(output)))!), 6);
+        return model;
 
         void AddBox(IfcVector3 min, double size, bool pointsOutwards)
         {

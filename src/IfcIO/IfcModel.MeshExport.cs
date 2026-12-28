@@ -14,11 +14,11 @@ public sealed partial class IfcModel
         if (tessellate)
             return ("Tessellation", [WriteMeshTriangulatedFaceSet(w, mesh.Vertices, parts.SelectMany(p => p.Indices).ToArray(), closed)]);
 
+        var owners = closed ? FindFacetedVoidOwners(mesh, parts) : null;
         var shells = parts.Select(p => WriteMeshShell(w, mesh.Vertices, p.Indices, p.Closed)).ToList();
-        if (!closed)
+        if (owners is null)
             return ("SurfaceModel", [w.Add("IFCSHELLBASEDSURFACEMODEL", StepWriter.List(shells.Select(StepWriter.Ref)))]);
 
-        var owners = FindFacetedVoidOwners(mesh, parts);
         var voids = Enumerable.Range(0, shells.Count).Where(i => owners[i] >= 0).ToLookup(i => owners[i], i => shells[i]);
         var solids = new List<int>();
         for (int i = 0; i < shells.Count; i++)
@@ -56,11 +56,11 @@ public sealed partial class IfcModel
             if (!(volumes[i] < 0) || !double.IsFinite(volumes[i])) continue;
             foreach (int shell in outward)
             {
-                if (--budget < 0) return Unclassified();
+                if (--budget < 0) throw VoidWorkLimit();
                 if (volumes[shell] <= -volumes[i] || !StrictlyContains(bounds[shell], bounds[i])) continue;
                 var indices = parts[shell].Indices;
                 budget -= indices.Count / 3;
-                if (budget < 0) return Unclassified();
+                if (budget < 0) throw VoidWorkLimit();
                 // Bounds alone cannot establish containment in a concave shell. Of the shells
                 // enclosing this void, the smallest is its owner (there may be solid islands).
                 if (!EnclosesPoint(vertices, indices, vertices[parts[i].Indices[0]])) continue;
@@ -73,18 +73,15 @@ public sealed partial class IfcModel
         {
             // For disjoint connected boundaries, one interior sample proves containment of the
             // whole shell. A void in contact with its outer shell or another void would be invalid.
-            var separation = CheckBooleanFaceSeparation(mesh, mesh, IfcTransform.Identity, (a, b) =>
-                owners[a] == b || owners[b] == a || (owners[a] >= 0 && owners[a] == owners[b]));
-            if (separation != BooleanSeparation.Preserved) return Unclassified();
+            var separation = CheckBooleanFaceSeparation(mesh, mesh, IfcTransform.Identity, parts, owners);
+            if (separation == BooleanSeparation.BudgetExceeded) throw VoidWorkLimit();
+            if (separation == BooleanSeparation.Lost)
+                throw new InvalidDataException($"Cannot write mesh '{mesh.Name}': a void touches its outer shell or another void.");
         }
         return owners;
 
-        // Every shell as a solid of its own: the inward ones still subtract their volume when read
-        int[] Unclassified()
-        {
-            Array.Fill(owners, -1);
-            return owners;
-        }
+        InvalidDataException VoidWorkLimit() =>
+            new($"Cannot write mesh '{mesh.Name}': faceted void classification exceeded the work limit.");
 
         static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
             outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&

@@ -886,6 +886,31 @@ public class PatchTests
         Assert.Equal(!distant, reopened.BooleanResult is not null);
     }
 
+    // A scaled Boolean result is saved at its new size, still as a clipping of the scaled cylinder
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ScaleModel_ScalesABooleanResult(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Millimetres", schema);
+        var cut = model.AddExtrudedCircle("Cut cylinder", 500, 2000);
+        cut.BooleanResult = new IfcBooleanResult
+        {
+            Operator = IfcBooleanOperator.Difference,
+            FirstSolid = cut.Solid,
+            SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane(new IfcVector3(0, 0, 1000), IfcVector3.UnitZ)),
+        };
+        cut.Solid = null;
+        var opened = Reopen(model);
+
+        IfcPatch.ScaleModel(opened, 0.001);
+        var reopened = Assert.Single(Reopen(opened).AllElements);
+        var mesh = reopened.GetEffectiveMesh()!;
+        Assert.Equal(1, mesh.BoundingBox.Max.Z - mesh.BoundingBox.Min.Z, 12);
+        Assert.Equal(0.5, Assert.IsType<IfcCircleProfileDef>(reopened.BooleanResult!.FirstSolid!.Profile).Radius, 12);
+        Assert.Equal(1, reopened.BooleanResult.SecondHalfSpace!.BaseSurface.Location.Z, 12);
+    }
+
     private static void AssertSameBounds(IfcMesh expected, IfcMesh actual, string what)
     {
         static (double, double, double, double, double, double) Bounds(IfcMesh m) => (

@@ -26,8 +26,9 @@ In a file with several sites, the kept site is the first one, or the outermost s
 building when that building does not belong to the first site. A building that no site of the file holds is
 written beside the site, directly under the project, rather than inside it.
 The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving keeps that
-GlobalId on the `IfcSite`, writes the terrain as a separate `IfcBuildingElementProxy` with a GlobalId derived
-from it, and reports this in `SaveWarnings`.
+GlobalId on the `IfcSite`, writes the terrain as a separate `IfcBuildingElementProxy` contained directly in that
+site with a GlobalId derived from it, and reports this in `SaveWarnings`. Terrain from other merge inputs
+does not share the retained site's identity.
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
 and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.

@@ -888,7 +888,7 @@ public sealed partial class IfcModel
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         var spatialGuids = SpatialContextGuids(productGuids, originalTypeGuids, saveWarnings);
         // A terrain whose GlobalId no spatial object took keeps it, so no type may repeat it
-        if (SiteGlobalId is not null && Storeys.Any(storey => storey.Elements.Any(IsSiteTerrain)))
+        if (SiteGlobalId is not null && Storeys.Any(storey => storey.Elements.Any(SharesSiteIdentity)))
             productGuids.Add(SiteGlobalId);
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
@@ -1010,7 +1010,7 @@ public sealed partial class IfcModel
             if (element.GlobalId is { } assigned)
             {
                 // A spatial object that keeps the terrain's GlobalId leaves it one derived from that
-                if (!IsSiteTerrain(element) || (assigned != spatialGuids.Site && assigned != spatialGuids.Project))
+                if (!SharesSiteIdentity(element) || (assigned != spatialGuids.Site && assigned != spatialGuids.Project))
                     return assigned;
                 generated = IfcGuid.FromKey("site-terrain:" + assigned);
             }
@@ -1045,6 +1045,8 @@ public sealed partial class IfcModel
 
         // Openings are emitted with their hosts rather than in the ordinary product map.
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
+        var siteElementIds = new List<int>();
+        int? siteElementAxisId = null;
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -1060,10 +1062,13 @@ public sealed partial class IfcModel
             for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
             {
                 var element = storey.Elements[eIdx];
+                bool inSite = _siteContents?.Contains(element) == true;
 
                 int prodPlacementId = fillingPlacements.TryGetValue(element, out var placement)
                     ? placement.Id
-                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                    : inSite
+                        ? w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(siteElementAxisId ??= TranslatedPlacement(-siteOrigin))}")
+                        : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -1074,7 +1079,7 @@ public sealed partial class IfcModel
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, WrittenType(element));
                 TrackTypeAssignment(element, elemId);
-                storeyElementIds.Add(elemId);
+                (inSite ? siteElementIds : storeyElementIds).Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;
 
@@ -1214,6 +1219,10 @@ public sealed partial class IfcModel
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(storeyId)},{StepWriter.List(storeySpaceIds.Select(StepWriter.Ref))}");
             }
         }
+
+        if (siteElementIds.Count > 0)
+            w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(siteElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(siteId)}");
 
         // 7. RelDefinesByType
         foreach (var (typeEntityId, elemIds) in typeToElementsMap)
@@ -2799,7 +2808,7 @@ public sealed partial class IfcModel
             foreach (var element in storey.Elements)
             {
                 // The kept site's terrain gets its GlobalId reserved only after the site has taken it or not
-                if (!IsSiteTerrain(element)) Product(element, "IfcIO");
+                if (!SharesSiteIdentity(element)) Product(element, "IfcIO");
                 foreach (var port in element.Ports) Reserve(port.GlobalId);
                 foreach (var opening in element.Openings)
                 {
@@ -2890,7 +2899,7 @@ public sealed partial class IfcModel
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
-        ReadSpatialContext(model, step, projectEntity, geometryScale);
+        int? retainedSiteId = ReadSpatialContext(model, step, projectEntity, geometryScale);
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -2918,10 +2927,15 @@ public sealed partial class IfcModel
 
         // 4. Map Elements to Storeys
         var elementToStoreyMap = new Dictionary<int, IfcBuildingStorey>();
+        HashSet<int>? siteContents = null;
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            int? structId = relSpatial.GetRef(5);
-            if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
+            int? structId = ReadPlacementRef(relSpatial, 5);
+            if (structId.HasValue && structId == retainedSiteId)
+            {
+                (siteContents ??= []).UnionWith(relSpatial.GetTokenRefList(4));
+            }
+            else if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
             {
                 var elemIds = relSpatial.GetRefList(4);
                 foreach (int eId in elemIds)
@@ -3164,7 +3178,7 @@ public sealed partial class IfcModel
             int? shapeDefId = entity.GetRef(6);
             if (occurrence.NeedsBody && !voidHosts.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
 
-            string globalId = entity.GetString(0) ?? IfcGuid.NewGuid();
+            string globalId = entity.GetTokenString(0) ?? IfcGuid.NewGuid();
             string name = entity.GetString(2) ?? entity.Type;
             string? description = entity.GetTokenString(3);
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
@@ -3309,6 +3323,8 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
+                if (entity.Id == retainedSiteId) model._siteTerrain = element;
+                if (entity.Id == retainedSiteId || siteContents?.Contains(entity.Id) == true) model.AddSiteContent(element);
             }
         }
 

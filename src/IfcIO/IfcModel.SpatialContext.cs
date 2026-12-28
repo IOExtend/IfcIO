@@ -88,14 +88,24 @@ public sealed partial class IfcModel
     // The opened file has a site and a building, and no site is above the building.
     internal bool BuildingOutsideSite { get; set; }
 
-    // The terrain read from an IfcSite with a body has the site's GlobalId until one of the two is changed.
-    private bool IsSiteTerrain(IfcElement element) =>
-        element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null &&
-        string.Equals(element.IfcType, "IFCSITE", StringComparison.OrdinalIgnoreCase);
+    private IfcElement? _siteTerrain;
+    private HashSet<IfcElement>? _siteContents;
+
+    private bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
+        element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null;
+
+    internal void CopySiteMembership(IfcModel source, IfcElement original, IfcElement clone)
+    {
+        if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
+        if (source._siteContents?.Contains(original) == true) AddSiteContent(clone);
+    }
+
+    private void AddSiteContent(IfcElement element) =>
+        (_siteContents ??= new HashSet<IfcElement>(ReferenceEqualityComparer.Instance)).Add(element);
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
-    private static void ReadSpatialContext(IfcModel model, StepFile step, StepEntity? project, double geometryScale)
+    private static int? ReadSpatialContext(IfcModel model, StepFile step, StepEntity? project, double geometryScale)
     {
         static string? Text(StepEntity entity, int slot)
         {
@@ -161,6 +171,7 @@ public sealed partial class IfcModel
             model.BuildingElevationOfRefHeight = Elevation(building, 9);
             model.BuildingElevationOfTerrain = Elevation(building, 10);
         }
+        return site?.Id;
     }
 
     // The first site, unless the first building belongs to another one: then the outermost site above that building.

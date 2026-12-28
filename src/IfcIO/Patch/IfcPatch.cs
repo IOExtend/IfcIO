@@ -225,6 +225,7 @@ public static class IfcPatch
             {
                 var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
+                target.CopySiteMembership(source, elem, clone);
             }
 
             target.RegisterStorey(targetStorey);
@@ -292,8 +293,9 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
-        foreach (var model in modelList)
+        for (int modelIndex = 0; modelIndex < modelList.Count; modelIndex++)
         {
+            var model = modelList[modelIndex];
             merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
@@ -369,6 +371,7 @@ public static class IfcPatch
                 {
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
                     merged.AddElement(clone, targetStorey);
+                    if (modelIndex == 0) merged.CopySiteMembership(model, elem, clone);
                 }
             }
         }

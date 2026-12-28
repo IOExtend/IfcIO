@@ -190,7 +190,7 @@ public static class IfcPatch
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
-    /// <param name="offset">Output parameter receiving the negative offset vector that was applied.</param>
+    /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
     /// <param name="thresholdDistance">Distance from origin above which coordinates are recentered (default: 10,000 meters).</param>
     /// <returns>True if coordinates were recentered; otherwise false.</returns>
     public static bool ResetCoordinates(IfcModel model, out IfcVector3 offset, double thresholdDistance = 10000.0)
@@ -225,8 +225,9 @@ public static class IfcPatch
             (minY + maxY) * 0.5,
             (minZ + maxZ) * 0.5);
 
-        double distFromOrigin = Math.Sqrt(center.X * center.X + center.Y * center.Y);
-        if (distFromOrigin < thresholdDistance)
+        double metresPerUnit = model.LengthUnit.MetresPerUnit();
+        double distanceInMetres = double.Hypot(center.X * metresPerUnit, center.Y * metresPerUnit);
+        if (distanceInMetres < thresholdDistance)
         {
             return false;
         }

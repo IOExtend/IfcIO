@@ -95,6 +95,7 @@ public class PatchTests
     public void ResetCoordinates_RecentersUTMCoordinatesAndPreservesZ()
     {
         var model = IfcModel.Create("Civil Model", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
         var storey = model.AddStorey("Level 1", 0.0);
 
         // UTM coordinates around (500,000, 6,000,000)
@@ -510,6 +511,7 @@ public class PatchTests
     public void ResetCoordinates_RecentersASpaceOnlyModel(IfcSchema schema)
     {
         var source = IfcModel.Create("Rooms", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
         source.AddSpace("Room").Solid = new IfcExtrudedAreaSolid(
             new IfcRectangleProfileDef(4, 6), 3, new IfcVector3(500_000, 0, 10));
         var model = Reopen(source);
@@ -591,6 +593,37 @@ public class PatchTests
         var saved = Assert.Single(Reopen(edited).AllElements);
         Assert.True(boolean ? saved.BooleanResult is not null : saved.RevolvedSolid is not null);
         AssertSameBounds(expected, saved.Mesh!, saved.Name);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ResetCoordinates_AppliesTheSamePhysicalThresholdInMetresAndMillimetres(IfcSchema schema)
+    {
+        foreach (double metres in new[] { 20.0, 20_000.0 })
+        {
+            Check(IfcLengthUnit.Metre, 1, metres, metres > 10_000);
+            Check(IfcLengthUnit.Millimetre, 1000, metres, metres > 10_000);
+        }
+
+        void Check(IfcLengthUnit unit, double unitsPerMetre, double metres, bool shift)
+        {
+            var source = IfcModel.Create("Wall", schema);
+            source.LengthUnit = unit;
+            double x = metres * unitsPerMetre;
+            source.AddExtrudedRectangle("Wall", 4 * unitsPerMetre, 2 * unitsPerMetre, 3 * unitsPerMetre,
+                position: new(x, 0, 5 * unitsPerMetre), ifcType: "IfcWall");
+
+            var model = Reopen(source);
+            Assert.Equal(unit, model.LengthUnit);
+            Assert.Equal(shift, model.ResetCoordinates(out var offset));
+            Assert.Equal(new IfcVector3(shift ? -x : 0, 0, 0), offset);
+            var saved = Reopen(model);
+            var bounds = Assert.Single(saved.AllElements).Mesh!.BoundingBox;
+            double expectedX = shift ? 0 : metres;
+            Assert.Equal(new IfcVector3(expectedX - 2, -1, 5), bounds.Min * (1 / unitsPerMetre));
+            Assert.Equal(new IfcVector3(expectedX + 2, 1, 8), bounds.Max * (1 / unitsPerMetre));
+        }
     }
 
     [Theory]

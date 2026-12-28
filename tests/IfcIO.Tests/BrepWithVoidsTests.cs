@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
@@ -64,6 +65,48 @@ public sealed class BrepWithVoidsTests
         Assert.Equal(24, exported.TriangleCount);
         Assert.Equal(1000.0 - 64.0, Volume(exported), 9);
         AssertClosed(exported);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
+    public void FacetedExport_AssignsVoidsToTheirOwnShells(string schema)
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(20, 20, 20), pointsOutwards: true);
+        int cavity = Shell(body, new(1, 1, 1), new(19, 19, 19), pointsOutwards: false);
+        int island = Shell(body, new(2, 2, 2), new(8, 8, 8), pointsOutwards: true);
+        int firstIslandVoid = Shell(body, new(3, 3, 3), new(4, 4, 4), pointsOutwards: false);
+        int secondIslandVoid = Shell(body, new(5, 5, 5), new(7, 7, 7), pointsOutwards: false);
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},(#{cavity}))");
+        int innerBrep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{island},(#{firstIslandVoid},#{secondIslandVoid}))");
+        var model = Open(schema, body, "Brep", brep, innerBrep);
+        model.UseTessellationInIfc4 = false;
+
+        string output = model.ToStepString();
+        var step = StepReader.Read(new StringReader(output));
+        Assert.Empty(step.OfType("IFCFACETEDBREP"));
+        Assert.Collection(step.OfType("IFCFACETEDBREPWITHVOIDS"),
+            item => Assert.Single(item.GetRefList(1)),
+            item => Assert.Equal(2, item.GetRefList(1).Count));
+        var reopened = Mesh(IfcModel.Open(new StringReader(output)));
+        Assert.NotNull(reopened);
+        AssertClosed(reopened);
+        Assert.Equal(8000 - 5832 + 216 - 1 - 8, Volume(reopened), 8);
+    }
+
+    [Fact]
+    public void FacetedExport_RefusesContactBetweenVoidsOfOneShell()
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(10, 10, 10), pointsOutwards: true);
+        int first = Shell(body, new(2, 2, 2), new(4, 4, 4), pointsOutwards: false);
+        int second = Shell(body, new(4, 3, 3), new(6, 5, 5), pointsOutwards: false);
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},(#{first},#{second}))");
+        var model = Open("IFC2X3", body, "Brep", brep);
+
+        Assert.Contains("faceted void", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]

@@ -840,29 +840,45 @@ public sealed class IfcRevolvedAreaSolid
     private static bool IsStationary(IfcVector3 ratios, IfcVector3 offset) =>
         IfcVector3.Cross(ratios, offset) == IfcVector3.Zero;
 
-    internal bool PreservesStationaryVertices(IfcRevolvedAreaSolid converted)
+    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcProfileDef reopened, double factor)
     {
         // Use the profile resolution used when STEP sweeps are reopened. Winding and closure
         // duplicates do not affect the classification of individual vertices.
         var points = Profile.GetLocalBoundaryPoints(16);
         var scaledPoints = converted.Profile.GetLocalBoundaryPoints(16);
-        if (points.Count != scaledPoints.Count) return false;
+        var reopenedPoints = ReferenceEquals(reopened, converted.Profile) ? scaledPoints : reopened.GetLocalBoundaryPoints(16);
+        if (points.Count < 3 || points.Count != scaledPoints.Count || points.Count != reopenedPoints.Count) return false;
 
         var placement = ProfilePlacement;
         var convertedPlacement = converted.ProfilePlacement;
+        var reopenedPlacement = IfcTransform.Translation(converted.Position).Multiply(reopened.GetPlacementTransform());
         var ratios = StationaryTestDirection(Axis.Axis.Normalized());
         var convertedRatios = converted.StationaryTestDirection(converted.Axis.Axis.Normalized());
         // STEP writes the axis location relative to the sweep, then adds the sweep origin back on read.
         var reopenedAxis = (converted.Axis.Location - converted.Position) + converted.Position;
         for (int i = 0; i < points.Count; i++)
         {
-            var p = placement.Apply(new IfcVector3(points[i].X, points[i].Y, 0));
-            var q = convertedPlacement.Apply(new IfcVector3(scaledPoints[i].X, scaledPoints[i].Y, 0));
-            bool stationary = IsStationary(ratios, p - Axis.Location);
-            if (stationary != IsStationary(convertedRatios, q - converted.Axis.Location) ||
-                stationary != IsStationary(convertedRatios, q - reopenedAxis)) return false;
+            var p = Place(placement, points[i]);
+            var q = Place(convertedPlacement, scaledPoints[i]);
+            var r = Place(reopenedPlacement, reopenedPoints[i]);
+            var radial = IfcVector3.Cross(ratios, p - Axis.Location);
+            var convertedRadial = IfcVector3.Cross(convertedRatios, q - converted.Axis.Location);
+            var reopenedRadial = IfcVector3.Cross(convertedRatios, r - reopenedAxis);
+            // The radial vector checks both axis contact (zero must stay zero) and a moved
+            // axis on an off-axis sweep. A large sweep origin must not set the tolerance.
+            if (!Matches(radial * factor, convertedRadial) || !Matches(radial * factor, reopenedRadial)) return false;
+            var next = Place(placement, points[(i + 1) % points.Count]);
+            var previous = Place(placement, points[(i + points.Count - 1) % points.Count]);
+            double edgeScale = Math.Max(MaxComponent(next - p), MaxComponent(previous - p)) * factor;
+            if (!(MaxComponent(q - p * factor) <= edgeScale * 1e-6 &&
+                  MaxComponent(r - p * factor) <= edgeScale * 1e-6)) return false;
         }
         return true;
+
+        static IfcVector3 Place(IfcTransform frame, IfcVector3 point) => frame.Apply(new IfcVector3(point.X, point.Y, 0));
+        static double MaxComponent(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        static bool Matches(IfcVector3 expected, IfcVector3 actual) => (expected == IfcVector3.Zero) == (actual == IfcVector3.Zero) &&
+            MaxComponent(expected - actual) <= MaxComponent(expected) * 1e-6;
     }
 
     /// <summary>

@@ -242,8 +242,8 @@ public static class IfcPatch
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved, and so do
     /// Boolean results: their extrusion, revolution and mesh operands are scaled, and their half-spaces moved with the
-    /// plane's normal kept. A revolution whose axis contact changes on conversion, or a Boolean result with such an
-    /// operand, is converted as its triangulated mesh.
+    /// plane's normal kept. A sweep whose geometry cannot be preserved in the converted parameters, or a Boolean result
+    /// with such an operand, is converted as its triangulated mesh.
     /// Curved extrusions and revolutions are tessellated with 64 segments for mesh consumers.
     /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
@@ -478,13 +478,16 @@ public static class IfcPatch
         // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
         var revolution = source.RevolvedSolid;
         var writableRevolution = revolution is not null && IfcModel.CanWriteRevolution(revolution) ? revolution : null;
-        var body = source.Solid?.ToMesh(64)
-            ?? writableRevolution?.ToMesh(64, 64)
+        const int segments = IfcGeometryScaling.ConvertedSweepSegments;
+        var body = source.Solid?.ToMesh(segments)
+            ?? writableRevolution?.ToMesh(segments, segments)
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
-            ?? source.Mesh ?? revolution?.ToMesh(64, 64);
+            ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
         var clone = CloneElement(source, newId, globalIds, replacements);
         clone.Mesh = body is null ? null : ScaledMesh(body, newId, scale);
-        clone.Solid = source.Solid is { } extrusion ? IfcGeometryScaling.Scale(extrusion, scale) : null;
+        clone.Solid = source.Solid is { } extrusion && clone.Mesh is { } mesh &&
+            IfcGeometryScaling.Scale(extrusion, scale) is { } converted && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
+            ? converted : null;
         clone.RevolvedSolid = source.Solid is null && writableRevolution is not null
             ? IfcGeometryScaling.Scale(writableRevolution, scale) : null;
         // A Boolean result stays parametric, with its operands scaled; one with an operand that cannot be scaled is
@@ -505,11 +508,9 @@ public static class IfcPatch
 
         if (boolean.EvaluatedOnImport == false || !boolean.HasRequiredOperands())
             throw CannotConvert();
-        if (boolean.EvaluatedOnImport == true && source.Mesh is { } evaluated)
-            return evaluated;
-
+        // Import success is not a freshness check: the public operands may have changed since open.
         bool unevaluated = false;
-        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true);
+        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true, preferWritableSweeps: true);
         return unevaluated ? throw CannotConvert() : mesh;
     }
 
@@ -532,6 +533,7 @@ public static class IfcPatch
 
     /// <summary>
     /// Uniformly scales all 3D mesh vertices across all elements in the model by a specified scaling factor (e.g. 0.001 to convert mm to m).
+    /// When an element's mesh is scaled, its retained sweep is discarded so that saving uses the scaled mesh.
     /// </summary>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
@@ -553,6 +555,8 @@ public static class IfcPatch
                     element.Mesh.Name,
                     newVerts,
                     element.Mesh.Indices);
+                element.Solid = null;
+                element.RevolvedSolid = null;
             }
         }
 

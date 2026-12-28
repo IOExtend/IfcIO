@@ -6,24 +6,56 @@ namespace IfcIO.Geometry;
 /// </summary>
 internal static class IfcGeometryScaling
 {
+    internal const int ConvertedSweepSegments = 64;
+
     /// <summary>The extrusion with its lengths scaled, or null when its profile type cannot be scaled.</summary>
     internal static IfcExtrudedAreaSolid? Scale(IfcExtrudedAreaSolid solid, double factor) =>
         Scale(solid.Profile, factor) is { } profile
             ? new IfcExtrudedAreaSolid(profile, solid.Depth * factor, solid.Position * factor, solid.Direction)
             : null;
 
-    /// <summary>The scaled revolution, or null if the profile or its topology at the axis cannot be preserved.</summary>
+    // Scaling parameters and then adding the sweep offsets can round differently from
+    // scaling the original vertices. In particular, a short sweep can lose both caps' separation.
+    internal static bool PreservesExtrusionMesh(IfcExtrudedAreaSolid converted, IfcMesh scaledMesh)
+    {
+        var rebuilt = converted.ToMesh(ConvertedSweepSegments);
+        return rebuilt.Indices.Count > 0 && rebuilt.Vertices.Count == scaledMesh.Vertices.Count &&
+            IfcExtrudedAreaSolid.TranslationPreservesEdges(rebuilt.Vertices, scaledMesh.Indices, i => scaledMesh.Vertices[i]);
+    }
+
+    /// <summary>The scaled revolution, or null if its profile or geometry around the axis cannot be preserved.</summary>
     internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor)
     {
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
-        return solid.PreservesStationaryVertices(converted) ? converted : null;
+        return solid.PreservesRevolutionPlacement(converted, ReopenSectionAnchor(profile), factor) ? converted : null;
+    }
+
+    // These sections write bounding-box centres, not the anchors used to construct their vertices.
+    private static IfcProfileDef ReopenSectionAnchor(IfcProfileDef profile)
+    {
+        if (profile is IfcLShapeProfileDef angle)
+        {
+            var offset = IfcLShapeProfileDef.CentreOffset(angle.Width, angle.Depth);
+            return new IfcLShapeProfileDef(angle.Depth, angle.Width, angle.Thickness, angle.FilletRadius,
+                (angle.Position + offset) - offset);
+        }
+        if (profile is IfcUShapeProfileDef channel)
+        {
+            var offset = IfcUShapeProfileDef.CentreOffset(channel.FlangeWidth, channel.RotationRadians);
+            double rotation = IfcModel.ReopenProfileRotation(channel.RotationRadians);
+            var centre = channel.Position + offset;
+            return new IfcUShapeProfileDef(channel.Depth, channel.FlangeWidth, channel.WebThickness, channel.FlangeThickness,
+                channel.FilletRadius, centre - IfcUShapeProfileDef.CentreOffset(channel.FlangeWidth, rotation))
+                { RotationRadians = rotation };
+        }
+        return profile;
     }
 
     /// <summary>
     /// The Boolean tree with every operand scaled: extrusions and revolutions as above, meshes vertex by vertex, and
-    /// half-spaces with their plane moved and its normal kept. Null when an extrusion or revolution in it cannot be scaled.
+    /// half-spaces with their plane moved and its normal kept. Null when an extrusion or revolution in it cannot be scaled or its geometry cannot be preserved.
     /// </summary>
     internal static IfcBooleanResult? Scale(IfcBooleanResult result, double factor)
     {
@@ -46,14 +78,19 @@ internal static class IfcGeometryScaling
             copy.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(Scale(bounded.HalfSpace, factor)!,
                 position with { Origin = position.Origin * factor }, bounded.Boundary.Select(p => p * factor).ToList());
         }
-        if (result.FirstSolid is { } firstSolid && (copy.FirstSolid = Scale(firstSolid, factor)) is null) return null;
-        if (result.SecondSolid is { } secondSolid && (copy.SecondSolid = Scale(secondSolid, factor)) is null) return null;
+        if (result.FirstSolid is { } firstSolid && (copy.FirstSolid = ScalePreserved(firstSolid, factor)) is null) return null;
+        if (result.SecondSolid is { } secondSolid && (copy.SecondSolid = ScalePreserved(secondSolid, factor)) is null) return null;
         if (result.FirstRevolved is { } firstRevolved && (copy.FirstRevolved = Scale(firstRevolved, factor)) is null) return null;
         if (result.SecondRevolved is { } secondRevolved && (copy.SecondRevolved = Scale(secondRevolved, factor)) is null) return null;
         if (result.FirstBoolean is { } firstBoolean && (copy.FirstBoolean = Scale(firstBoolean, factor)) is null) return null;
         if (result.SecondBoolean is { } secondBoolean && (copy.SecondBoolean = Scale(secondBoolean, factor)) is null) return null;
         return copy;
     }
+
+    // An extrusion operand is kept only when its scaled parameters rebuild its scaled mesh, as an element's extrusion is
+    private static IfcExtrudedAreaSolid? ScalePreserved(IfcExtrudedAreaSolid solid, double factor) =>
+        Scale(solid, factor) is { } converted && PreservesExtrusionMesh(converted, Scale(solid.ToMesh(ConvertedSweepSegments), factor))
+            ? converted : null;
 
     [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(mesh))]
     private static IfcMesh? Scale(IfcMesh? mesh, double factor) =>

@@ -164,7 +164,7 @@ may span at most one turn. A full parameter turn still closes when angle-unit co
 below one turn; a distinct near-full trim stays open. Each directrix is limited to 65,536 expanded line or arc
 pieces before trimming. Input curves must not self-intersect; the mesher checks adjacent miters, not intersections
 between distant parts of the sweep.
-A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
+A readable `Body-FallBack` takes precedence when the primary body has unreadable items or an unreadable Boolean operand.
 
 `IfcFacetedBrepWithVoids` import triangulates the faces of the outer shell and of each void shell like an
 `IfcFacetedBrep` and merges them into one mesh. IFC defines void shell normals to point into the void;

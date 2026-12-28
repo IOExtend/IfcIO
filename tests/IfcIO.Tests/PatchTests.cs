@@ -2115,7 +2115,17 @@ public class PatchTests
         Assert.Equal(IfcLengthUnit.Millimetre, saved.LengthUnit);
         Assert.Equal(mapped ? 48 : 96, SignedVolume(GeometryItemFile.Mesh(saved)!) / 1e9, 6);
 
-        IfcModel OpenSource(bool unsupported)
+        // A complete Body-FallBack stands in for the body that lost a cutter; an incomplete one does not.
+        var replaced = OpenSource(unsupported: true, fallback: "");
+        Assert.Equal(mapped ? 48 : 96, SignedVolume(GeometryItemFile.Mesh(replaced)!), 6);
+        Assert.Contains("IFCCSGSOLID", Assert.Single(replaced.BooleanImportWarnings), StringComparison.OrdinalIgnoreCase);
+        var converted = Reopen(IfcPatch.Merge([millimetres, replaced]));
+        Assert.Equal(mapped ? 48 : 96, SignedVolume(GeometryItemFile.Mesh(converted)!) / 1e9, 6);
+        var partial = OpenSource(unsupported: true, fallback: ",#9998");
+        Assert.Equal(mapped ? 64 : 112, SignedVolume(GeometryItemFile.Mesh(partial)!), 6);
+        Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([millimetres, partial]));
+
+        IfcModel OpenSource(bool unsupported, string? fallback = null)
         {
             var body = new StepBody();
             int profileAxis = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
@@ -2141,14 +2151,31 @@ public class PatchTests
                 return body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{host},#{cutter})");
             }
 
+            // The two side prisms that the slot leaves of each box.
+            int? Fallback(params double[] boxes)
+            {
+                if (fallback is null) return null;
+                var sides = boxes.SelectMany(x => new[] { x - 1.25, x + 1.25 }).Select(x =>
+                {
+                    int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{profileAxis},1.5,4.)");
+                    int placement = body.Axis(new(x, 0, 0), IfcVector3.UnitZ);
+                    return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{direction},4.)");
+                }).Select(id => "#" + id).ToArray();
+                return body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',({string.Join(",", sides)}{fallback}))");
+            }
+
             int cut = Difference(0, unsupported);
-            if (!mapped) return GeometryItemFile.Open(schemaName, body, "CSG", cut, Difference(10, false));
+            if (!mapped)
+            {
+                int[] items = [cut, Difference(10, false)];
+                return GeometryItemFile.OpenWithFallback(schemaName, body, "CSG", Fallback(0, 10), items);
+            }
 
             int representation = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{cut}))");
             int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{representation})");
             int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)");
             int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
-            return GeometryItemFile.Open(schemaName, body, "MappedRepresentation", item);
+            return GeometryItemFile.OpenWithFallback(schemaName, body, "MappedRepresentation", Fallback(0), item);
         }
     }
 

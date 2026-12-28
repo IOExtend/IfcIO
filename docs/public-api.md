@@ -15,7 +15,7 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 | `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
-An opened site's geographic reference is kept at its original origin when its placement has a vertical Z axis
+An opened site's geographic reference is kept at its original origin when its local placement chain is upright
 and the model context's north direction can be preserved. When the model's world coordinate system has standard
 axes, its translation is included in the written site origin without changing `TrueNorth`. A site turned about Z
 is written with world-aligned axes at the same origin. If the source frame or north direction cannot be preserved,

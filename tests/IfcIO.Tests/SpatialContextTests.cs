@@ -700,7 +700,7 @@ public class SpatialContextTests
 
         // The datum stays at zero when the heights of the site and the building cancel out, wherever the building
         // stands on the site and however the site is turned.
-        foreach (string turned in new[] { "((1.,0.,0.))", "((0.,1.,0.))" })
+        foreach (string turned in new[] { "(1.,0.,0.)", "(0.,1.,0.)" })
             foreach (string offset in new[] { "((-32.,-48.,-6.))", "((5.,7.,-6.))" })
             {
                 var control = Open(step.Replace("((0.,0.,2.))", offset, StringComparison.Ordinal)
@@ -782,6 +782,50 @@ public class SpatialContextTests
             .Select(entity => entity.GetString(0)).ToArray();
         Assert.All(ids, guid => Assert.NotNull(IfcGuid.Parse(guid!)));
         Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndExtract_ComposeTheRetainedSitesParentPlacement(IfcSchema schema)
+    {
+        foreach (bool yaw in new[] { false, true })
+        {
+            var source = Open(ParentedSite(schema, yaw));
+            var expected = Corners(source);
+            foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true) })
+            {
+                string saved = copy.ToStepString();
+                var written = Read(saved);
+                var site = Assert.Single(written.OfType("IFCSITE"));
+                Assert.Equal(SiteGuid, site.GetString(0));
+                Assert.Equal(yaw ? (-38d, 52d, 9d) : (42d, 68d, 9d), PlacementOrigin(written, site.GetRef(5)));
+                Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
+                Assert.Equal(expected, Corners(Open(saved)));
+            }
+        }
+
+        static (double X, double Y, double Z)[] Corners(IfcModel model) => Assert.Single(model.AllElements)
+            .Mesh!.Vertices.Select(v => (v.X, v.Y, v.Z)).Order().ToArray();
+    }
+
+    private static string ParentedSite(IfcSchema schema, bool yaw)
+    {
+        string step = TranslatedSite(schema).Replace("$,#900002)", "#900020,#900002)", StringComparison.Ordinal);
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var relation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRefList(5).Contains(site.Id));
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append("(#900024)")));
+        step = ReplaceEntity(step, site, string.Join(',', site.Arguments.Take(8).Append(".PARTIAL.").Concat(site.Arguments.Skip(9))));
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900020=IFCLOCALPLACEMENT($,#900021);
+            #900021=IFCAXIS2PLACEMENT3D(#900022,#900007,#900023);
+            #900022=IFCCARTESIANPOINT((10.,20.,3.));
+            #900023=IFCDIRECTION({(yaw ? "(0.,1.,0.)" : "(1.,0.,0.)")});
+            #900024=IFCSITE('{IfcGuid.NewGuid()}',{site.Arguments[1]},'Parent',$,$,#900020,$,$,.COMPLEX.,$,$,$,$,$);
+            #900025=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{relation.Arguments[1]},$,$,#900024,(#{site.Id}));
+
+            """);
     }
 
     private static string WithTerrain(string step, bool sibling = false, bool decorated = false)

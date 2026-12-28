@@ -148,7 +148,7 @@ public sealed partial class IfcModel
         model.BuildingOutsideSite = buildingOutsideSite;
         if (site is not null)
         {
-            var scaled = worldOrigin * geometryScale + ReadSiteOrigin(step, site) * geometryScale;
+            var scaled = worldOrigin is { } world ? ReadSiteOrigin(step, site, world, geometryScale) : null;
             model.SiteOrigin = scaled is { } origin && double.IsFinite(origin.X) && double.IsFinite(origin.Y) &&
                 double.IsFinite(origin.Z) ? origin : null;
             model.SiteGlobalId = Text(site, 0);
@@ -196,15 +196,25 @@ public sealed partial class IfcModel
         return (outermost ?? sites[0], outermost is null);
     }
 
-    private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site)
+    private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site, IfcVector3 world, double geometryScale)
     {
-        // The geometry writer uses a world-aligned frame. Preserve the origin by putting the
-        // inverse translation on the building, without moving any of the already placed bodies.
-        // Nothing written depends on the horizontal axes of the site, so it may be turned about Z.
-        if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
-        if (step.Find(ReadPlacementRef(site, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
-            return null;
-        return ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true);
+        // The writer uses world-aligned axes, so only upright frames can retain the geographic datum.
+        // Compose in the geometry reader's parent-first order: a parent's yaw also rotates the child offset.
+        var frame = IfcTransform.Scale(geometryScale).Multiply(IfcTransform.Translation(world));
+        var chain = new List<IfcTransform>();
+        var visited = new HashSet<int>();
+        var placementToken = site.GetToken(5);
+        while (!placementToken.SequenceEqual("$"))
+        {
+            if (step.Find(StepEntity.ParseRef(placementToken)) is not { Type: "IFCLOCALPLACEMENT" } placement ||
+                !visited.Add(placement.Id) || ReadPlacementRef(placement, 1) is not int axisId ||
+                ReadAlignedTranslation(step, axisId, turnedAboutZ: true) is null) return null;
+            chain.Add(ParseAxis2Placement(step, axisId));
+            placementToken = placement.GetToken(0);
+        }
+        for (int i = chain.Count - 1; i >= 0; i--)
+            frame = frame.Multiply(chain[i]);
+        return frame.Origin;
     }
 
     private static bool HasDatumAtZero(StepFile step, StepEntity building, double worldHeight, double geometryScale)
@@ -238,8 +248,11 @@ public sealed partial class IfcModel
         if (!axis.GetToken(1).SequenceEqual("$") &&
             ReadTriple(ReadPlacementRef(axis, 1), "IFCDIRECTION") is not { X: 0, Y: 0, Z: > 0 }) return null;
         // With +Z established, IfcFirstProjAxis discards the reference direction's Z component.
-        if (!turnedAboutZ && !axis.GetToken(2).SequenceEqual("$") &&
-            ReadTriple(ReadPlacementRef(axis, 2), "IFCDIRECTION") is not { X: > 0, Y: 0 }) return null;
+        if (!axis.GetToken(2).SequenceEqual("$"))
+        {
+            if (ReadTriple(ReadPlacementRef(axis, 2), "IFCDIRECTION") is not { } reference) return null;
+            if (turnedAboutZ ? reference.X == 0 && reference.Y == 0 : !(reference.X > 0 && reference.Y == 0)) return null;
+        }
         return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
 
         IfcVector3? ReadTriple(int? id, string type) => ReadSpatialRatios(step, id, type, 3) is { } ratios

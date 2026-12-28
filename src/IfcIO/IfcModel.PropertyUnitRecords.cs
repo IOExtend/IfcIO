@@ -126,7 +126,9 @@ public sealed partial class IfcModel
     // assignment cannot be read, declares the type twice, or its unit cannot be copied: the measure is then written as
     // text. Found is true with no unit when the project declares none of that type: the measure is written without a
     // unit if the output also has no default of that type.
-    private static (bool Found, ImportedPropertyUnit? Unit) ReadProjectOtherUnit(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
+    // readUnit copies a unit by its record, so that a project default and an explicit reference to the same record share one copy.
+    private static (bool Found, ImportedPropertyUnit? Unit) ReadProjectOtherUnit(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema,
+        Func<int, ImportedPropertyUnit?> readUnit)
     {
         if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] }
             || !TryReadUnitReferences(list, out var ids) || ids.Count == 0 || ids.Distinct().Count() != ids.Count)
@@ -140,7 +142,7 @@ public sealed partial class IfcModel
             match = id;
         }
         if (match is null) return (true, null);
-        return ReadImportedPropertyUnit(step, match, unitType, schema) is { } unit ? (true, unit) : (false, null);
+        return readUnit(match.Value) is { } unit ? (true, unit) : (false, null);
     }
 
     // The type of an IfcUnit: an IfcMonetaryUnit has none, every other member of the select has its UnitType second.
@@ -162,7 +164,9 @@ public sealed partial class IfcModel
             || (kind != unitType && kind != ".USERDEFINED.")) return null;
         var copy = new PropertyUnitCopy(step, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
-        if (kind == ".USERDEFINED." && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
+        // The unit's own dimensions decide, not its label: a derived unit labelled with the measure's kind but built of
+        // other base units is not that kind. A monetary unit has no dimensions.
+        if (unitType != MonetaryUnitType && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
                 ?? DerivedMeasureDimensions(unitType, schema))) return null;
         return new ImportedPropertyUnit { Records = copy.Records };
     }
@@ -338,6 +342,8 @@ public sealed partial class IfcModel
                 "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPositivePropertyInteger(literal),
                 "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),
                 "IFCPOSITIVERATIOMEASURE" => IsPositivePropertyRatio(literal),
+                // A factor's UnitComponent gives its unit, so a context-dependent number is a valid factor too
+                "IFCCONTEXTDEPENDENTMEASURE" => IsPropertyReal(literal, out _),
                 "IFCNORMALISEDRATIOMEASURE" => IsNormalisedPropertyRatio(literal),
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),

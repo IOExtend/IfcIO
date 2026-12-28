@@ -848,7 +848,12 @@ public sealed partial class IfcModel
         var projectUnits = new List<string> { StepWriter.Ref(lengthUnitId), StepWriter.Ref(angleUnitId), StepWriter.Ref(areaUnitId), StepWriter.Ref(volumeUnitId) };
         if (projectCurrency is not null) projectUnits.Add(StepWriter.Ref(MonetaryUnit(projectCurrency)));
         // IFC2X3 gives durations and lags as time measures in the project's time unit: seconds, named so
-        if (Schema == IfcSchema.Ifc2x3 && WorkSchedules.Count > 0) projectUnits.Add(StepWriter.Ref(w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")));
+        bool writesTimeUnit = Schema == IfcSchema.Ifc2x3 && WorkSchedules.Count > 0;
+        if (writesTimeUnit) projectUnits.Add(StepWriter.Ref(w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")));
+        // The kinds of retained measures that the written project gives a default unit the source may not have had
+        var projectOtherUnitTypes = new HashSet<string>(StringComparer.Ordinal);
+        if (projectCurrency is not null) projectOtherUnitTypes.Add(MonetaryUnitType);
+        if (writesTimeUnit) projectOtherUnitTypes.Add(".TIMEUNIT.");
         int unitAssignmentId = w.Add("IFCUNITASSIGNMENT", StepWriter.List(projectUnits));
 
         int originPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(0), StepWriter.Real(0), StepWriter.Real(0)));
@@ -1028,7 +1033,7 @@ public sealed partial class IfcModel
                 }
 
                 // Property sets & Quantity sets
-                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId, projectCurrency is not null);
+                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId, projectOtherUnitTypes);
             }
 
             // Spaces within this storey
@@ -1065,7 +1070,7 @@ public sealed partial class IfcModel
                 elementEntityMap[space] = spaceId;
                 elementPlacementMap[space] = spacePlacementId;
 
-                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectCurrency is not null);
+                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectOtherUnitTypes);
             }
 
             // Space boundaries
@@ -2298,7 +2303,7 @@ public sealed partial class IfcModel
     private static bool IsClassificationCalendarDate(int year, int month, int day) =>
         month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(2000 + year % 400, month);
 
-    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, bool hasProjectCurrency)
+    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
     {
         // Property sets
         if (element.PropertySets.Count > 0)
@@ -2308,7 +2313,7 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    if (WriteProperty(w, prop, [], hasProjectCurrency) is int propId) propIds.Add(propId);
+                    if (WriteProperty(w, prop, [], projectOtherUnitTypes) is int propId) propIds.Add(propId);
                 }
                 // A property set has at least one property
                 if (propIds.Count == 0) continue;
@@ -2565,17 +2570,22 @@ public sealed partial class IfcModel
             ImportedPropertyUnit? ownUnit = null;
             if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
             {
+                ImportedPropertyUnit? OtherUnit(int? id)
+                {
+                    if (!explicitOtherUnits.TryGetValue((id, otherUnitType), out var copied))
+                        explicitOtherUnits[(id, otherUnitType)] = copied = ReadImportedPropertyUnit(step, id, otherUnitType, schema);
+                    return copied;
+                }
                 if (hasExplicitUnit)
                 {
-                    if (!explicitOtherUnits.TryGetValue((unitId, otherUnitType), out ownUnit))
-                        explicitOtherUnits[(unitId, otherUnitType)] = ownUnit = ReadImportedPropertyUnit(step, unitId, otherUnitType, schema);
+                    ownUnit = OtherUnit(unitId);
                     canKeepUnit = ownUnit is not null;
                 }
                 else
                 {
                     if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
                         projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
-                            ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema);
+                            ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema, id => OtherUnit(id));
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }

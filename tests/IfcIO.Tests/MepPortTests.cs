@@ -819,6 +819,70 @@ public sealed class MepPortTests
     private static int? PlacementParent(StepFile step, StepEntity product) => step.Find(product.GetRef(5))!.GetRef(0);
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void SaveAndOpen_KeepsThePortAndConnectionOfAnOpening(IfcSchema targetSchema)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 1000, ifcType: "IFCDUCTSEGMENT");
+        var opening = model.AddOpening(host, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300));
+        opening.GlobalId = IfcGuid.NewGuid();
+        var position = new IfcVector3(25, 15, 150);
+        var inlet = IfcModel.AddDistributionPort(host, "Opening inlet", IfcFlowDirection.Sink, position);
+        var outlet = IfcModel.AddDistributionPort(duct, "Duct outlet", IfcFlowDirection.Source);
+        IfcModel.ConnectPorts(outlet, inlet);
+
+        // Build the input independently of whether the writer knows how to attach a port to an opening.
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var openingEntity = Assert.Single(step.OfType("IFCOPENINGELEMENT"));
+        var portEntity = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"), e => e.GetString(0) == inlet.GlobalId);
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"), e => e.GetRefList(5).Contains(portEntity.Id));
+        var nestArgs = nesting.Arguments.ToArray();
+        nestArgs[4] = $"#{openingEntity.Id}";
+        source = ReplaceEntity(source, nesting, nesting.Type, nestArgs);
+        var placement = step.Find(portEntity.GetRef(5))!;
+        source = ReplaceEntity(source, placement, placement.Type, [$"#{openingEntity.GetRef(5)}", placement.Arguments[1]]);
+
+        using var input = new StringReader(source);
+        var imported = IfcModel.Open(input);
+        AssertOpeningPort(imported);
+        imported.Schema = targetSchema;
+        string saved = imported.ToStepString();
+        using var savedReader = new StringReader(saved);
+        var written = StepReader.Read(savedReader);
+        var writtenOpening = Assert.Single(written.OfType("IFCOPENINGELEMENT"));
+        Assert.Equal(opening.GlobalId, writtenOpening.GetString(0));
+        var link = Assert.Single(written.OfType("IFCRELCONNECTSPORTS"));
+        Assert.Equal(outlet.GlobalId, written.Find(link.GetRef(4))!.GetString(0));
+        var writtenInlet = written.Find(link.GetRef(5))!;
+        Assert.Equal(inlet.GlobalId, writtenInlet.GetString(0));
+        Assert.Equal(writtenOpening.GetRef(5), PlacementParent(written, writtenInlet));
+        if (targetSchema == IfcSchema.Ifc4)
+            Assert.Equal(writtenInlet.Id, Assert.Single(written.OfType("IFCRELNESTS"), e => e.GetRef(4) == writtenOpening.Id).GetRefList(5).Single());
+        else
+            Assert.Equal(writtenOpening.Id, Assert.Single(written.OfType("IFCRELCONNECTSPORTTOELEMENT"), e => e.GetRef(4) == writtenInlet.Id).GetRef(5));
+
+        using var reopened = new StringReader(saved);
+        AssertOpeningPort(IfcModel.Open(reopened));
+
+        void AssertOpeningPort(IfcModel loaded)
+        {
+            var loadedOpening = Assert.Single(loaded.AllOpenings);
+            var loadedInlet = Assert.Single(loadedOpening.Ports);
+            Assert.Same(loadedOpening, loadedInlet.HostElement);
+            Assert.Equal(inlet.GlobalId, loadedInlet.GlobalId);
+            Assert.Equal(position, loadedInlet.Position);
+            var loadedOutlet = Assert.Single(Assert.Single(loaded.AllElements, e => e.Name == "Duct").Ports);
+            Assert.Equal(outlet.GlobalId, loadedOutlet.GlobalId);
+            Assert.Same(loadedOutlet, loadedInlet.ConnectedPort);
+            Assert.Same(loadedInlet, loadedOutlet.ConnectedPort);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]
     [InlineData(IfcSchema.Ifc2x3, false)]

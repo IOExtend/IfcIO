@@ -844,7 +844,7 @@ public sealed partial class IfcModel
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
-        var writtenElementTypes = new Dictionary<IfcElement, string>();
+        var writtenPortHosts = new Dictionary<IfcElement, (int Id, string Type)>();
         HashSet<IfcElement>? storeyElements = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
@@ -926,7 +926,7 @@ public sealed partial class IfcModel
                 var (elemId, writtenType) = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
-                writtenElementTypes[element] = writtenType;
+                writtenPortHosts[element] = (elemId, writtenType);
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
@@ -937,8 +937,9 @@ public sealed partial class IfcModel
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
-                        var (openElemId, _) = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
+                        var (openElemId, writtenOpenType) = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
                             openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
+                        if (opening.Ports.Count > 0) writtenPortHosts[opening] = (openElemId, writtenOpenType);
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
@@ -968,7 +969,7 @@ public sealed partial class IfcModel
                             var (fillElemId, writtenFillType) = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
-                            writtenElementTypes[filling] = writtenFillType;
+                            writtenPortHosts[filling] = (fillElemId, writtenFillType);
 
                             WriteFillingRelation(openElemId, fillElemId);
                         }
@@ -1503,11 +1504,10 @@ public sealed partial class IfcModel
         // 10. MEP Distribution Ports & Network Connectivity
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         var nestedPortIds = new List<int>();
-        foreach (var (elem, writtenHostType) in writtenElementTypes)
+        foreach (var (elem, (hostElemId, writtenHostType)) in writtenPortHosts)
         {
             if (elem.Ports.Count > 0)
             {
-                int hostElemId = elementEntityMap[elem];
                 int hostPlacementId = elementPlacementMap[elem];
                 bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(writtenHostType);
                 foreach (var port in elem.Ports)

@@ -612,6 +612,9 @@ public class TypeProductRoundTripTests
     [InlineData(IfcSchema.Ifc2x3, "IFCFLOWSEGMENT", "IFCCABLECARRIERSEGMENTTYPE")]
     [InlineData(IfcSchema.Ifc2x3, "IFCMEMBER", "IFCMEMBERTYPE")]
     [InlineData(IfcSchema.Ifc4, "IFCFLOWSEGMENT", "IFCPIPESEGMENTTYPE")]
+    [InlineData(IfcSchema.Ifc4, "IFCFLOWTERMINAL", "IFCAIRTERMINALTYPE")]
+    [InlineData(IfcSchema.Ifc4, "IFCDISTRIBUTIONCONTROLELEMENT", "IFCSENSORTYPE")]
+    [InlineData(IfcSchema.Ifc4, "IFCFURNISHINGELEMENT", "IFCFURNITURETYPE")]
     public void Save_KeepsATypeTheSchemaAllowsOnTheWrittenOccurrence(IfcSchema schema, string occurrence, string typeClass)
     {
         var model = IfcModel.Create("Types", schema);

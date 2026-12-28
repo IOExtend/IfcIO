@@ -671,7 +671,9 @@ public class ProductOccurrenceTests
         for (int save = 0; save < 2; save++)
         {
             string saved = model.ToStepString();
-            Assert.Empty(model.SaveWarnings);
+            // The turned wall's offset runs along another world axis once its placement is flattened.
+            if (rotated && save == 0) Assert.Contains("'Wall' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            else Assert.Empty(model.SaveWarnings);
             var step = StepReader.Read(new StringReader(saved));
             Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
             var written = Assert.Single(step.OfType("IFCWALL"));
@@ -693,6 +695,32 @@ public class ProductOccurrenceTests
             var usage = reopened.MaterialLayerSet!;
             Assert.Equal((-50.0, ".AXIS2.", ".POSITIVE."), (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense));
         }
+    }
+
+    [Theory]
+    [InlineData(".AXIS2.", "5000.,0.,0.", 0)]
+    [InlineData(".AXIS2.", "0.,300.,0.", 2)]
+    [InlineData(".AXIS3.", "0.,300.,0.", 0)]
+    [InlineData(".AXIS3.", "0.,0.,3000.", 2)]
+    public void Save_LayerUsageOfAMovedElement_ReportsLostLayerPlanesOnce(string direction, string location, int lost)
+    {
+        string ifc = BuildIfc("IFC4", $"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall A',$,$,#40,#14,$,.STANDARD.);
+            #21=IFCWALL('3YvctVUKr0kugbFTf53O9L',$,'Wall B',$,$,#40,#14,$,.STANDARD.);
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,{direction},.POSITIVE.,-50.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20,#21),#27);
+            #40=IFCLOCALPLACEMENT($,#41);
+            #41=IFCAXIS2PLACEMENT3D(#42,$,$);
+            #42=IFCCARTESIANPOINT(({location}));
+            """);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.All(reopened.AllElements, wall => Assert.Equal(-50, wall.MaterialLayerSet!.OffsetFromReferenceLine));
+        if (lost == 0) Assert.Empty(model.SaveWarnings);
+        else Assert.Contains("'Wall A' and 1 more keeps", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
     }
 
     // A layer set associated without a usage stays bare until its placement is edited
@@ -853,6 +881,9 @@ public class ProductOccurrenceTests
 
     [Theory]
     [InlineData("IFCELECTRICDISTRIBUTIONPOINT", ",.DISTRIBUTIONBOARD.,$", false)]
+    [InlineData("IFCELECTRICALELEMENT", "", false)]
+    [InlineData("IFCEQUIPMENTELEMENT", "", false)]
+    [InlineData("IFCMEMBER", "", true)]
     [InlineData("IFCFLOWCONTROLLER", "", true)]
     public void Save_Ifc2x3DistributionOccurrence_DeclaresOnlyAnApplicableView(string type, string tail, bool coordinationView)
     {

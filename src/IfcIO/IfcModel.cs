@@ -785,14 +785,17 @@ public sealed partial class IfcModel
         WriteStep(BuildStep(), writer, fileName);
     }
 
+    // Occurrence classes that the Coordination View 2.0 entity list excludes
+    private static readonly string[] ClassesOutsideCoordinationView =
+        ["IFCELECTRICDISTRIBUTIONPOINT", "IFCELECTRICALELEMENT", "IFCEQUIPMENTELEMENT"];
+
     private void WriteStep(StepWriter step, TextWriter writer, string fileName)
     {
         string schemaStr = Schema == IfcSchema.Ifc4 ? "IFC4" : "IFC2X3";
         string description = Schema == IfcSchema.Ifc4 ? "ViewDefinition [DesignTransferView_V1.0]"
             : WorkSchedules.Count > 0 || CostSchedules.Count > 0 ? "IFC2X3 schedule or cost data"
             : step.HasFullSchemaClassification ? "IFC2X3 classification data"
-            // The Coordination View 2.0 entity list excludes this deprecated distribution point class.
-            : step.ContainsEntity("IFCELECTRICDISTRIBUTIONPOINT") ? "IFC2X3 distribution point data"
+            : Array.Exists(ClassesOutsideCoordinationView, step.ContainsEntity) ? "IFC2X3 elements outside the Coordination View"
             // IFC2x3 supports these shells, but Coordination View 2.0 excludes the entity.
             : step.ContainsEntity("IFCFACETEDBREPWITHVOIDS") ? "IFC2X3"
             : "ViewDefinition [CoordinationView_V2.0]";
@@ -1924,6 +1927,8 @@ public sealed partial class IfcModel
             layerSetMap[ls] = lsId;
         }
 
+        int lostLayerPlanes = 0;
+        string? lostLayerPlanesOf = null;
         foreach (var elem in AllElements)
         {
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
@@ -1947,6 +1952,7 @@ public sealed partial class IfcModel
                 if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
                     usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
                 {
+                    if (ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
                     materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
                         $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 }
@@ -1954,6 +1960,9 @@ public sealed partial class IfcModel
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
             }
         }
+
+        if (lostLayerPlanes > 0)
+            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file keeps neither the placement nor the Axis representation that its offset is measured from.");
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
         foreach (var ps in MaterialProfileSets)
@@ -2202,9 +2211,11 @@ public sealed partial class IfcModel
     private static bool CanAssignProductType(IfcSchema schema, string occurrence, string type) => occurrence switch
     {
         _ when schema == IfcSchema.Ifc2x3 => true,
-        "IFCFLOWSEGMENT" => type is "IFCCABLECARRIERSEGMENTTYPE" or "IFCCABLESEGMENTTYPE" or "IFCDUCTSEGMENTTYPE" or "IFCPIPESEGMENTTYPE",
         "IFCOPENINGELEMENT" => false, // No writable IFC4 opening type.
-        _ => type == occurrence + "TYPE",
+        _ when type == occurrence + "TYPE" => true,
+        "IFCBUILDINGELEMENTPROXY" => false,
+        // A generic occurrence, such as a flow terminal, also takes the types of its IFC4 subclasses.
+        _ => type.EndsWith("TYPE", StringComparison.Ordinal) && IfcOccurrenceAttributes.Fallback(IfcSchema.Ifc2x3, type[..^4]) == occurrence,
     };
 
     private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, List<string> warnings)
@@ -3265,7 +3276,7 @@ public sealed partial class IfcModel
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
                 if (WrittenClass(element.ImportedEntity) is "IFCDOOR" or "IFCWINDOW")
-                    element.ImportedLocalAxesChanged = LosesLocalAxes(geometry, entity.GetRef(5));
+                    element.ImportedLocalAxesChanged = LocalFrame(geometry, entity.GetRef(5)) is not { IsTranslationOnly: true };
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -3829,6 +3840,8 @@ public sealed partial class IfcModel
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {
                         elem.MaterialLayerSet = lu;
+                        if (!KeepsLayerPlanes(LocalFrame(geometry, step.Find(eId)?.GetRef(5)), lu.LayerSetDirection))
+                            elem.LayerUsageWithLostPlanes = lu;
                     }
                     else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
                     {
@@ -5324,10 +5337,23 @@ public sealed partial class IfcModel
         return (placed, material, incomplete, inWorldFrame);
     }
 
-    // Compare a door or window's local axes with the world axes the writer gives every product. The chain is checked
-    // first: a grid or linear placement is not resolved, so its axes are unknown, and so are those of a cycle, which
-    // only a body-less product opens with.
-    private static bool LosesLocalAxes(GeometryReadContext ctx, int? placementId)
+    // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
+    private static bool KeepsLayerPlanes(IfcTransform? localFrame, string direction)
+    {
+        if (localFrame is not { } frame) return false;
+        var (axis, world) = direction switch
+        {
+            ".AXIS1." => (frame.X, IfcVector3.UnitX),
+            ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
+            _ => (frame.Y, IfcVector3.UnitY),
+        };
+        return (axis - world).Length <= 1e-9 && Math.Abs(IfcVector3.Dot(frame.Origin, world)) <= 1e-6;
+    }
+
+    // A product's local axes, without the import unit scale, and origin in the world. The chain is checked first: a
+    // grid or linear placement is not resolved, so its frame is unknown, and so is that of a cycle, which only a
+    // body-less product opens with.
+    private static IfcTransform? LocalFrame(GeometryReadContext ctx, int? placementId)
     {
         var chain = new HashSet<int>();
         bool local = true;
@@ -5347,9 +5373,8 @@ public sealed partial class IfcModel
             id = entity.GetRef(0);
         }
         foreach (int id in chain) ctx.LocalPlacementChains[id] = local;
-        if (!local || ResolveObjectPlacement(ctx, placementId) is not { } frame) return true;
-        // Ignore the import unit scale.
-        return !new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero).IsTranslationOnly;
+        if (!local || ResolveObjectPlacement(ctx, placementId) is not { } frame) return null;
+        return new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), frame.Origin);
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>

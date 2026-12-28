@@ -481,6 +481,8 @@ public class IfcElement
     internal string? ImportedTail { get; set; }
     // A door's or window's operation would read along different axes after the writer flattens the placement.
     internal bool ImportedLocalAxesChanged { get; set; }
+    // The imported usage whose offset is measured from a placement that the writer does not keep.
+    internal IfcMaterialLayerSetUsage? LayerUsageWithLostPlanes { get; set; }
 
     // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
     internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;

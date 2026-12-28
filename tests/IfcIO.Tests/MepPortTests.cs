@@ -505,6 +505,37 @@ public sealed class MepPortTests
         }
     }
 
+    [Fact]
+    public void Merge_RejectsPortHostsInADifferentLengthUnit()
+    {
+        var target = IfcModel.Create("Target", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Metre;
+
+        IfcModel DuctWithPort(IfcLengthUnit unit, double x)
+        {
+            var model = IfcModel.Create("Duct model", IfcSchema.Ifc4);
+            model.LengthUnit = unit;
+            var duct = model.AddExtrudedRectangle("Duct", 1, 1, 2, ifcType: "IFCDUCTSEGMENT");
+            duct.Solid = null;
+            IfcModel.AddDistributionPort(duct, "Inlet", IfcFlowDirection.Sink, new IfcVector3(x, 0, 0));
+            using var reader = new StringReader(model.ToStepString());
+            return IfcModel.Open(reader);
+        }
+
+        var control = IfcModel.Merge([target, DuctWithPort(IfcLengthUnit.Metre, 1)]);
+        using var output = new StringReader(control.ToStepString());
+        var reopened = IfcModel.Open(output);
+        Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
+        var port = Assert.Single(reopened.AllPorts);
+        Assert.Equal(new IfcVector3(1, 0, 0), port.Position);
+        Assert.Equal("Duct", port.HostElement!.Name);
+
+        var source = DuctWithPort(IfcLengthUnit.Millimetre, 1000);
+        Assert.Equal(1000, Assert.Single(source.AllPorts).Position.X);
+        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([target, source]));
+        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static (string?, string?)[] ReadPortLinks(string saved)
     {
         using var reader = new StringReader(saved);

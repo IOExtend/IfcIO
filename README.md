@@ -220,6 +220,8 @@ Import, network tracing, and export keep both links of a port with one incoming 
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports. `SaveWarnings` reports
 links to omitted ports and ports on openings or opening-only fillings that the copy does not retain.
+Merge rejects an input with retained port hosts in a different length unit from the first model rather than
+reinterpreting its host geometry and port placements in the output unit.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
 determined by the port flows.

@@ -245,6 +245,7 @@ public static class IfcPatch
     /// <remarks>
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// Port hosts must use the first model's length unit; their geometry and port placements are not converted.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
@@ -266,6 +267,15 @@ public static class IfcPatch
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
 
         var baseModel = modelList[0];
+        foreach (var model in modelList)
+        {
+            if (model.LengthUnit != baseModel.LengthUnit &&
+                model.Storeys.Any(storey => storey.Elements.Any(element => element.Ports.Count > 0)))
+            {
+                throw new NotSupportedException($"Cannot merge port hosts from '{model.ProjectName}' in length unit " +
+                    $"{model.LengthUnit} into {baseModel.LengthUnit}: host geometry and port placements are not converted.");
+            }
+        }
         var merged = new IfcModel
         {
             ProjectName = mergedProjectName,

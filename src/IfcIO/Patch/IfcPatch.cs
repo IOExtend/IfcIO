@@ -188,7 +188,6 @@ public static class IfcPatch
         {
             ProjectName = newProjectName ?? $"{source.ProjectName} (Extracted)",
             BuildingName = source.BuildingName,
-            MapConversion = source.MapConversion,
             Author = source.Author,
             Organization = source.Organization,
             Application = source.Application,
@@ -203,6 +202,7 @@ public static class IfcPatch
             SkippedRepresentationItems = source.SkippedRepresentationItems,
             RepresentationImportSummary = source.RepresentationImportSummary,
         };
+        target.CopyMapConversionFrom(source);
         target.Storeys.Clear();
 
         int nextId = 1;
@@ -243,6 +243,7 @@ public static class IfcPatch
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">Inputs mix different map frames, or mix inputs with and without a map frame.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -262,11 +263,13 @@ public static class IfcPatch
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
 
         var baseModel = modelList[0];
+        if (modelList.Skip(1).Any(model => !baseModel.HasSameMapFrame(model)))
+            throw new InvalidOperationException("Cannot merge models with different or missing map frames. Align the inputs first.");
+
         var merged = new IfcModel
         {
             ProjectName = mergedProjectName,
             BuildingName = baseModel.BuildingName,
-            MapConversion = baseModel.MapConversion,
             Author = baseModel.Author,
             Organization = baseModel.Organization,
             Application = baseModel.Application,
@@ -279,6 +282,7 @@ public static class IfcPatch
             SkippedRepresentationItems = Array.AsReadOnly(modelList.SelectMany(m => m.SkippedRepresentationItems).ToArray()),
             RepresentationImportSummary = IfcRepresentationImportSummary.Combine(modelList.Select(m => m.RepresentationImportSummary)),
         };
+        merged.CopyMapConversionFrom(baseModel);
         merged.Storeys.Clear();
 
         int nextId = 1;

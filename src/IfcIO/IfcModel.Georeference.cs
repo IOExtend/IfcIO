@@ -98,6 +98,27 @@ public sealed partial class IfcModel
         return (WritePlacement(frame.Origin, frame.Z, frame.X), WritePlacement(inverseOrigin, inverseZ, inverseX));
     }
 
+    internal void CopyMapConversionFrom(IfcModel source)
+    {
+        MapConversion = source.MapConversion?.Copy();
+        _mapConversionWorldFrame = source._mapConversionWorldFrame;
+    }
+
+    internal bool HasSameMapFrame(IfcModel other)
+    {
+        if (MapConversion is not { } a) return other.MapConversion is null;
+        if (other.MapConversion is not { } b || LengthUnit != other.LengthUnit
+            || _mapConversionWorldFrame != other._mapConversionWorldFrame) return false;
+        var crsA = a.TargetCrs;
+        var crsB = b.TargetCrs;
+        return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
+            && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
+            && (crsA.MapUnit ?? LengthUnit) == (crsB.MapUnit ?? other.LengthUnit)
+            && a.Eastings == b.Eastings && a.Northings == b.Northings && a.OrthogonalHeight == b.OrthogonalHeight
+            && (a.XAxisAbscissa ?? 1) == (b.XAxisAbscissa ?? 1) && (a.XAxisOrdinate ?? 0) == (b.XAxisOrdinate ?? 0)
+            && (a.Scale ?? 1) == (b.Scale ?? 1);
+    }
+
     // Writes the map conversion of the model context, in IFC4 only. A conversion with a value that is not finite, a zero
     // x axis or a scale that is not positive is not written.
     private void WriteMapConversion(StepWriter w, int contextId, List<string> warnings)

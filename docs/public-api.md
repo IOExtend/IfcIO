@@ -26,6 +26,11 @@ Unknown, missing or multiple schema identifiers fail model import.
 world frame. When import normalizes project or map units, it adjusts the map scale to keep the same
 projected positions. Saving as IFC2x3 omits the map conversion and reports it in `SaveWarnings`.
 
+Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
+the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
+length units, and rejects mixing mapped and unmapped inputs. To merge using local coordinates only,
+explicitly clear the map conversion on every input first.
+
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.

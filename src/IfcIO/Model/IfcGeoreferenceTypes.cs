@@ -30,6 +30,8 @@ public sealed class IfcProjectedCrs
     /// <see cref="IfcModel.LengthUnit"/>.
     /// </summary>
     public IfcLengthUnit? MapUnit { get; set; }
+
+    internal IfcProjectedCrs Copy() => (IfcProjectedCrs)MemberwiseClone();
 }
 
 /// <summary>
@@ -58,4 +60,11 @@ public sealed class IfcMapConversion
 
     /// <summary>Scale from model units to map units, for example a grid scale factor. Unset means 1.</summary>
     public double? Scale { get; set; }
+
+    internal IfcMapConversion Copy()
+    {
+        var copy = (IfcMapConversion)MemberwiseClone();
+        copy.TargetCrs = TargetCrs.Copy();
+        return copy;
+    }
 }

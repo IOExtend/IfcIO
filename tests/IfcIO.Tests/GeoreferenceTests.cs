@@ -224,6 +224,10 @@ public class GeoreferenceTests
         var source = Open(step);
         var world = Centre(source);
         var expectedMap = MapPoint(step, world);
+        if (placement != "Identity")
+            Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([source, model]));
+        var extracted = IfcPatch.Extract(source, _ => true).ToStepString();
+        AssertPoint(expectedMap, MapPoint(extracted, Centre(Open(extracted))));
         for (int i = 0; i < 2; i++)
         {
             string saved = source.ToStepString();
@@ -290,12 +294,32 @@ public class GeoreferenceTests
     }
 
     [Fact]
-    public void ExtractAndMerge_KeepTheMapConversionOfTheSourceOrFirstModel()
+    public void ExtractAndMerge_CopyTheMapConversionAndTargetCrs()
     {
         var source = Open(Georeferenced().ToStepString());
-        AssertSame(source.MapConversion!, Open(IfcPatch.Extract(source, _ => true).ToStepString()).MapConversion);
-        AssertSame(source.MapConversion!, Open(IfcPatch.Merge([source, IfcModel.Create("Other")]).ToStepString()).MapConversion);
-        Assert.Null(IfcPatch.Merge([IfcModel.Create("Other"), source]).MapConversion);
+        foreach (var copy in new[] { IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, Open(source.ToStepString())]) })
+        {
+            AssertSame(source.MapConversion!, Open(copy.ToStepString()).MapConversion);
+            copy.MapConversion!.Eastings += 1000;
+            copy.MapConversion.TargetCrs.Name = "EPSG:32635";
+            Assert.Equal(458000.125, source.MapConversion!.Eastings);
+            Assert.Equal("EPSG:32634", source.MapConversion.TargetCrs.Name);
+        }
+    }
+
+    [Fact]
+    public void Merge_RejectsDifferentMapFramesInsteadOfCoincidingTheirGeometry()
+    {
+        var first = Georeferenced();
+        var second = Georeferenced();
+        second.MapConversion!.Eastings += 1000;
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([first, second]));
+        var unmapped = Georeferenced();
+        unmapped.MapConversion = null;
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([first, unmapped]));
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([unmapped, first]));
+        second.MapConversion.Eastings = first.MapConversion!.Eastings;
+        Assert.Equal(2, IfcPatch.Merge([first, second]).AllElements.Count());
     }
 
     private static string Append(string step, string records) =>

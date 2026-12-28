@@ -798,6 +798,9 @@ public sealed partial class IfcModel
     private StepWriter BuildStep()
     {
         EnsureWritableSchema();
+        if (Schema == IfcSchema.Ifc2x3 &&
+            (MaterialProfileSets.Count > 0 || AllElements.Any(element => element.MaterialProfileSet is not null)))
+            throw new InvalidDataException("IFC2X3 has no material profile set entities; remove the profile assignment or save the model as IFC4.");
         var w = new StepWriter();
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;

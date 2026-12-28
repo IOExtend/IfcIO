@@ -24,7 +24,8 @@ public sealed partial class IfcIdsValidationReport
                 CreationAuthor = Author ?? "IfcIO IDS Validator",
             };
 
-            if (!string.IsNullOrEmpty(failure.ElementGuid))
+            // An element id that BCF cannot write as a component stays in the description, without a viewpoint
+            if (BcfZipExporter.CanLinkGlobalId(failure.ElementGuid))
             {
                 var vp = new BcfViewpoint();
                 vp.SelectedElementGuids.Add(failure.ElementGuid);

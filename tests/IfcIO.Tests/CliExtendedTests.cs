@@ -179,4 +179,87 @@ public class CliExtendedTests
             if (File.Exists(bcfPath)) File.Delete(bcfPath);
         }
     }
+
+    [Fact]
+    public void Cli_Cost_ReportsTheBilledCurrencyOrLeavesTheMixedTotalBlank()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var schedule = model.AddCostSchedule("Estimate", "EUR");
+        var mixed = schedule.AddCostItem("Mixed");
+        mixed.AddCostValue(10, "EUR");
+        mixed.AddCostValue(20, "USD");
+        schedule.AddCostItem("Dollar only").AddCostValue(20, "USD");
+        model.AddCostSchedule("Dollar exposure", "EUR").AddCostItem("US supplier").AddCostValue(40, "USD");
+        string path = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        string csv = Path.ChangeExtension(path, ".csv");
+        var original = Console.Out;
+        var originalCulture = CultureInfo.CurrentCulture;
+        using var output = new StringWriter();
+        try
+        {
+            model.Save(path);
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            Console.SetOut(output);
+            Assert.Equal(0, Program.Main(["cost", path, "--export-csv", csv]));
+            Assert.Contains("Grand Total Cost: unavailable", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("  Total Cost: unavailable", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("  Total Cost: 40.00 USD", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Cost: 20.00 USD", output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("30.00 EUR", output.ToString(), StringComparison.Ordinal);
+            var rows = ReadCsv(csv);
+            Assert.Equal(("Mixed", "", ""), (rows[1][2], rows[1][6], rows[1][7]));
+            Assert.Equal(("Dollar only", "20", "USD"), (rows[2][2], rows[2][6], rows[2][7]));
+        }
+        finally
+        {
+            Console.SetOut(original);
+            CultureInfo.CurrentCulture = originalCulture;
+            File.Delete(path);
+            File.Delete(csv);
+        }
+    }
+
+    [Fact]
+    public void Cli_Cost_PrintsWhatTheReaderReportsToStandardError()
+    {
+        string ifcPath = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");
+        var original = Console.Error;
+        using var error = new StringWriter();
+        try
+        {
+            File.WriteAllText(ifcPath, """
+                ISO-10303-21;
+                HEADER;
+                FILE_DESCRIPTION((''),'2;1');
+                FILE_NAME('','',(''),(''),'','','');
+                FILE_SCHEMA(('IFC4'));
+                ENDSEC;
+                DATA;
+                #1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#2);
+                #2=IFCUNITASSIGNMENT((#3));
+                #3=IFCMONETARYUNIT('EUR');
+                #4=IFCMONETARYUNIT('USD');
+                #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,$,$,.ESTIMATE.,$,$,$);
+                #21=IFCCOSTITEM('0000000000000000000021',$,'Parent',$,$,$,$,(#23),$);
+                #23=IFCCOSTVALUE($,$,$,$,$,$,'*',$,$,$);
+                #24=IFCCOSTITEM('0000000000000000000024',$,'Europe',$,$,$,$,(#25),$);
+                #25=IFCCOSTVALUE($,$,IFCMONETARYMEASURE(10.),$,$,$,$,$,$,$);
+                #26=IFCCOSTITEM('0000000000000000000026',$,'America',$,$,$,$,(#27),$);
+                #27=IFCCOSTVALUE($,$,#28,$,$,$,$,$,$,$);
+                #28=IFCMEASUREWITHUNIT(IFCMONETARYMEASURE(20.),#4);
+                #29=IFCRELNESTS('0000000000000000000029',$,$,$,#21,(#24,#26));
+                #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21),$,#20);
+                ENDSEC;
+                END-ISO-10303-21;
+                """);
+            Console.SetError(error);
+            Assert.Equal(0, Program.Main(["cost", ifcPath]));
+        }
+        finally
+        {
+            Console.SetError(original);
+            if (File.Exists(ifcPath)) File.Delete(ifcPath);
+        }
+        Assert.Contains("Warning: IFCCOSTITEM #21: its roll-up sums amounts in EUR, USD", error.ToString(), StringComparison.Ordinal);
+    }
 }

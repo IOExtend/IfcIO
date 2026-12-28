@@ -1092,6 +1092,8 @@ public sealed partial class IfcModel
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
 
+                        WritePropertyAndQuantitySets(w, opening, openElemId, ownerHistoryId, projectOtherUnitTypes);
+
                         if (opening.Filling is { } filling)
                         {
                             if (elementEntityMap.TryGetValue(filling, out int existingId))

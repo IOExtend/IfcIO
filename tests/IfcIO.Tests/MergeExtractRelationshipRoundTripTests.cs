@@ -337,6 +337,49 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void OpeningDefinitionsAreWrittenAgainstTheOpening(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100));
+        host.GetOrCreatePropertySet("Pset_OpeningElementCommon").Add("Reference", "A1");
+        var quantities = new IfcQuantitySet("Opening quantities");
+        quantities.AddLength("Width", 1000);
+        host.QuantitySets.Add(quantities);
+
+        string text = source.ToStepString();
+        var step = Read(text);
+        var voidRelation = Assert.Single(step.OfType("IFCRELVOIDSELEMENT"));
+        foreach (var relation in step.OfType("IFCRELDEFINESBYPROPERTIES"))
+        {
+            string args = relation.RawArgs.Replace($"(#{voidRelation.GetRef(4)})", $"(#{voidRelation.GetRef(5)})", StringComparison.Ordinal);
+            text = text.Replace($"#{relation.Id}=IFCRELDEFINESBYPROPERTIES({relation.RawArgs});",
+                $"#{relation.Id}=IFCRELDEFINESBYPROPERTIES({args});", StringComparison.Ordinal);
+        }
+        var input = Open(text);
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", schema)]) })
+        {
+            AssertOpeningDefinitions(model);
+            string saved = model.ToStepString();
+            step = Read(saved);
+            int openingId = Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5)!.Value;
+            var definitions = step.OfType("IFCRELDEFINESBYPROPERTIES").ToArray();
+            Assert.Equal(2, definitions.Length);
+            Assert.All(definitions, r => Assert.Equal(openingId, Assert.Single(r.GetRefList(4))));
+            AssertOpeningDefinitions(Open(saved));
+        }
+
+        static void AssertOpeningDefinitions(IfcModel model)
+        {
+            var opening = Assert.Single(model.AllOpenings);
+            Assert.Equal("A1", Assert.Single(opening.PropertySets).GetValue("Reference"));
+            Assert.Equal(1000, Assert.Single(opening.QuantitySets).GetLength("Width"));
+        }
+    }
+
     private static StepFile Read(string text)
     {
         using var reader = new StringReader(text);

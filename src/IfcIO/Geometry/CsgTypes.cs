@@ -155,7 +155,7 @@ public sealed partial class IfcBooleanResult
     }
 
     // A moved copy of the whole tree: merged models share the operands of their sources.
-    // A null result means a retained sweep cannot be written reliably at the new position.
+    // A null result means an operand cannot be written reliably at the new position.
     internal IfcBooleanResult? Translated(IfcVector3 offset)
     {
         var translation = IfcTransform.Translation(offset);
@@ -174,9 +174,9 @@ public sealed partial class IfcBooleanResult
         moved.SecondBoolean = SecondBoolean?.Translated(offset);
         if ((FirstBoolean is not null && moved.FirstBoolean is null) ||
             (SecondBoolean is not null && moved.SecondBoolean is null) ||
-            !PreservesSweep(FirstSolid, moved.FirstSolid, FirstRevolved, moved.FirstRevolved) ||
+            !PreservesOperand(FirstSolid, moved.FirstSolid, FirstRevolved, moved.FirstRevolved, FirstMesh, moved.FirstMesh) ||
             (SecondHalfSpace is null && SecondBoundedHalfSpace is null &&
-             !PreservesSweep(SecondSolid, moved.SecondSolid, SecondRevolved, moved.SecondRevolved)))
+             !PreservesOperand(SecondSolid, moved.SecondSolid, SecondRevolved, moved.SecondRevolved, SecondMesh, moved.SecondMesh)))
             return null;
 
         if (SecondHalfSpace is { } halfSpace)
@@ -193,12 +193,16 @@ public sealed partial class IfcBooleanResult
 
         IfcMesh? Move(IfcMesh? mesh) => mesh is null ? null : translation.ApplyTo(mesh);
 
-        bool PreservesSweep(IfcExtrudedAreaSolid? solid, IfcExtrudedAreaSolid? movedSolid,
-            IfcRevolvedAreaSolid? revolution, IfcRevolvedAreaSolid? movedRevolution) =>
-            solid is not null
-                ? IfcGeometryScaling.PreservesTranslatedExtrusion(solid, movedSolid!, translation, IfcGeometryScaling.BaseProfileSegments, out _)
-                : revolution is null || !IfcModel.CanWriteRevolution(revolution) ||
-                    IfcGeometryScaling.PreservesTranslatedRevolution(revolution, movedRevolution!, offset);
+        bool PreservesOperand(IfcExtrudedAreaSolid? solid, IfcExtrudedAreaSolid? movedSolid,
+            IfcRevolvedAreaSolid? revolution, IfcRevolvedAreaSolid? movedRevolution, IfcMesh? mesh, IfcMesh? movedMesh)
+        {
+            // Check the representation that the Boolean writer will select.
+            if (solid is not null)
+                return IfcGeometryScaling.PreservesTranslatedExtrusion(solid, movedSolid!, translation, IfcGeometryScaling.BaseProfileSegments, out _);
+            if (revolution is not null && IfcModel.CanWriteRevolution(revolution))
+                return IfcGeometryScaling.PreservesTranslatedRevolution(revolution, movedRevolution!, offset);
+            return mesh is null || IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh!, offset);
+        }
     }
 
     internal IfcMesh EvaluateForOffset(string meshName, Action<string> reportUnevaluated) =>

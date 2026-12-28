@@ -136,9 +136,9 @@ public static class IfcPatch
                 mesh = tree.EvaluateForOffset(element.Name, reason => unevaluated ??= reason);
                 if (unevaluated is not null) throw CannotMoveBoolean(element);
                 var movedMesh = translation.ApplyTo(mesh);
-                if (mesh.TriangleCount > 0 && (!IfcModel.IsNondegenerateSolidMesh(movedMesh) ||
-                    !IfcExtrudedAreaSolid.TranslationPreservesEdges(movedMesh.Vertices, mesh.Indices, i => mesh.Vertices[i], origin: offset) ||
-                    IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed)))
+                if (mesh.TriangleCount > 0 && (!IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh, offset) ||
+                    IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed) ||
+                    !IfcModel.ScalingPreservesShells(mesh, movedMesh)))
                     throw CannotMoveBoolean(element);
 
                 // A later unit conversion must not confuse a baked curved cut with planar operands.

@@ -666,6 +666,39 @@ public class PatchTests
         Assert.Equal(!fractional, item.BooleanResult?.FirstRevolved is not null);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void OffsetCoordinates_RejectsACollapsedBooleanMeshCutter(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Thin cavity", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var control = model.AddExtrudedRectangle("Stock", 4, 2, 2, ifcType: "IfcBuildingElementProxy");
+        var stock = control.Solid;
+        var tree = new IfcBooleanResult
+        {
+            FirstSolid = new(new IfcRectangleProfileDef(4, 4), 4),
+            SecondMesh = Box(new(-1, 0, 1), new(1, 0.03125, 3)),
+        };
+        var body = model.AddExtrudedRectangle("Thin cavity", 4, 4, 4, ifcType: "IfcBuildingElementProxy");
+        body.Solid = null;
+        body.BooleanResult = tree;
+        var before = Reopen(model).AllElements.Single(e => e.Name == body.Name);
+        Assert.Equal(63.875, SignedVolume(Assert.IsType<IfcMesh>(before.Mesh)), 9);
+
+        Assert.Throws<InvalidDataException>(() => model.OffsetCoordinates(new(0, Math.ScaleB(1, 49), 0)));
+        Assert.Same(stock, control.Solid);
+        Assert.Same(tree, body.BooleanResult);
+        Assert.Null(body.Mesh);
+
+        model.OffsetCoordinates(new(0, 10, 0));
+        var reopened = Reopen(model);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var after = reopened.AllElements.Single(e => e.Name == body.Name);
+        Assert.NotNull(after.BooleanResult?.SecondMesh);
+        Assert.Equal(63.875, SignedVolume(Assert.IsType<IfcMesh>(after.Mesh), new(0, 10, 0)), 9);
+    }
+
     [Fact]
     public void OffsetCoordinates_RejectsAnUnsafeBooleanWithoutMovingOtherBodies()
     {

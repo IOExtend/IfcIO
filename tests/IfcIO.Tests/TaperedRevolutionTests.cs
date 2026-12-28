@@ -1557,6 +1557,40 @@ public sealed class TaperedRevolutionTests
         AssertRepeatedClip(body, RepeatedClipUnion(body, plane, position, boundary), expectedVolume);
     }
 
+    [Fact]
+    public void Open_AllocationsForRepeatedEmptyClipsGrowWithChainLength()
+    {
+        double Allocation(int clips)
+        {
+            var body = new StepBody();
+            int taper = Taper(body);
+            int position = body.Axis(new(0, -2, 0), IfcVector3.UnitY);
+            int plane = body.Add($"IFCPLANE(#{position})");
+            var ring = Enumerable.Range(0, 384).Select(i =>
+            {
+                double angle = i * Math.Tau / 384, radius = (i % 2 == 0 ? 22 : 20);
+                return body.Point(radius * Math.Cos(angle), radius * Math.Sin(angle));
+            }).ToArray();
+            int boundary = body.Add("IFCPOLYLINE((" + string.Join(",", ring.Append(ring[0]).Select(id => $"#{id}")) + "))");
+            int cutoff = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.F.,#{position},#{boundary})");
+            int first = BoundedHalfSpace(body, new(0, -2, 0), IfcVector3.UnitY, false);
+            int clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+            for (int i = 1; i < clips; i++)
+                clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clip},#{cutoff})");
+            int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clip},#{Cube(body, 10, 0, 0, 0.5)})");
+            _ = Open("IFC4", body, "CSG", union);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var model = Open("IFC4", body, "CSG", union);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.Empty(model.SkippedRepresentationItems);
+            Assert.Equal(0.125, SignedVolume(Assert.IsType<IfcMesh>(Mesh(model))), 9);
+            return allocated;
+        }
+
+        double one = Allocation(1), sixteen = Allocation(16), thirtyTwo = Allocation(32);
+        Assert.True(thirtyTwo - one < 2.5 * (sixteen - one), $"Allocated {one:N0}, {sixteen:N0}, {thirtyTwo:N0} bytes.");
+    }
+
     private static int RepeatedClipUnion(StepBody body, int plane, int position, int boundary)
     {
         int taper = Taper(body);

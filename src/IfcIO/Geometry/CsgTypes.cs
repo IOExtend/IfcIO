@@ -131,12 +131,21 @@ public sealed partial class IfcBooleanResult
     /// True when this operation and every nested operation have well-formed source operands, so an evaluated empty
     /// result can be relied on rather than being a remnant of a malformed cutter or a missing operand.
     /// </summary>
-    internal bool HasValidSourceOperands()
+    private bool HasValidSourceOperands(Dictionary<IfcBooleanResult, bool> validated)
     {
-        if (LostOperandsOnImport || !HasValidHalfSpaceSource || !HasRequiredOperands()) return false;
-        if (SecondBoundedHalfSpace is { } bounded && !IfcHalfSpaceBody.IsValidBoundedCutter(bounded)) return false;
-        return (FirstBoolean is null || FirstBoolean.HasValidSourceOperands())
-            && (SecondBoolean is null || SecondBoolean.HasValidSourceOperands());
+        if (validated.TryGetValue(this, out bool valid)) return valid;
+        // Check presence at this node; each nested node will check its own operands and cutter.
+        valid = !LostOperandsOnImport && HasValidHalfSpaceSource
+            && (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection
+                || (FirstBoolean is not null || FirstMesh is not null || FirstSolid is not null || FirstRevolved is not null)
+                && (SeparatedAfterPlacementRejection || SecondBoolean is not null || SecondMesh is not null
+                    || SecondSolid is not null || SecondRevolved is not null || SecondHalfSpace is not null
+                    || SecondBoundedHalfSpace is not null))
+            && (FirstBoolean is null || FirstBoolean.HasValidSourceOperands(validated))
+            && (SecondBoolean is null || SecondBoolean.HasValidSourceOperands(validated))
+            && (SecondBoundedHalfSpace is not { } bounded || IfcHalfSpaceBody.IsValidBoundedCutter(bounded));
+        validated.Add(this, valid);
+        return valid;
     }
 
     /// <summary>
@@ -284,6 +293,16 @@ public sealed partial class IfcBooleanResult
     internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
         bool consumeEvaluationMeshes = true, bool useWrittenOperands = false, bool allowEmptyBoundedClip = false)
     {
+        // Source validation is only needed for empty clips. Keep its memo local to this evaluation.
+        Dictionary<IfcBooleanResult, bool>? validated = null;
+        return EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+            useWrittenOperands, allowEmptyBoundedClip, ref validated);
+    }
+
+    private IfcMesh EvaluateMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        bool consumeEvaluationMeshes, bool useWrittenOperands, bool allowEmptyBoundedClip,
+        ref Dictionary<IfcBooleanResult, bool>? validated)
+    {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
         if (consumeEvaluationMeshes)
@@ -295,8 +314,8 @@ public sealed partial class IfcBooleanResult
             return IfcMesh.Create(0, meshName, [], []);
         var baseMesh = useWrittenOperands ? FirstWrittenMesh(meshName, chargeVertices, reportUnevaluated)
             : firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
-                ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
-                    allowEmptyBoundedClip: allowEmptyBoundedClip);
+                ?? FirstBoolean?.EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+                    useWrittenOperands, allowEmptyBoundedClip, ref validated);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
@@ -317,8 +336,8 @@ public sealed partial class IfcBooleanResult
             // Only the evaluated-mesh export path can preserve a result with a bounded cutter.
             // Validate the cutter itself even when there is no volume left to cut.
             if (allowEmptyBoundedClip && baseMesh.TriangleCount == 0 &&
-                FirstBoolean?.HasValidSourceOperands() == true &&
-                SecondBoundedHalfSpace is { } bounded && IfcHalfSpaceBody.IsValidBoundedCutter(bounded))
+                FirstBoolean is not null && SecondBoundedHalfSpace is not null &&
+                HasValidSourceOperands(validated ??= new()))
                 return baseMesh;
 
             var body = baseMesh.Vertices.Count == 0
@@ -341,8 +360,8 @@ public sealed partial class IfcBooleanResult
         var second = useWrittenOperands ? WrittenMesh(SecondSolid, SecondRevolved, SecondMesh, SecondBoolean,
             meshName, chargeVertices, reportUnevaluated)
             : secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
-                ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
-                    allowEmptyBoundedClip: allowEmptyBoundedClip);
+                ?? SecondBoolean?.EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+                    useWrittenOperands, allowEmptyBoundedClip, ref validated);
         if (second is null)
         {
             // A missing second operand is reported when it is read.

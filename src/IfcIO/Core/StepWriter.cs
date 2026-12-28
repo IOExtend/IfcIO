@@ -29,6 +29,7 @@ public sealed class StepWriter
 {
     private int _nextId = 1;
     private readonly List<(int Id, string Type, string Args)> _entities = new(4096);
+    internal bool HasFullSchemaClassification { get; set; }
 
     // Model objects already written to this file, so that one shared by several entities is written once
     internal Dictionary<object, int> WrittenObjects { get; } = new(ReferenceEqualityComparer.Instance);

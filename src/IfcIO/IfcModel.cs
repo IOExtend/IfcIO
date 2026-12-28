@@ -4760,6 +4760,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcRectangleProfileDef rect)
         {
+            profileXAxis ??= rect.ProfileXAxis;
             return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{Real(rect.XDim)},{Real(rect.YDim)}");
         }
         if (profile is IfcRectangleHollowProfileDef hollow)
@@ -6707,7 +6708,14 @@ public sealed partial class IfcModel
         {
             double xDim = profEnt.GetTokenReal(3) ?? 0.0;
             double yDim = profEnt.GetTokenReal(4) ?? 0.0;
-            return new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+            var rectangle = new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+            // A rotation below the near-identity tolerance would otherwise be dropped from parametric sweeps.
+            if (rotation.IsTranslationOnly && !rotation.IsExactTranslation)
+            {
+                rectangle.ProfileXAxis = placement.X;
+                rotation = IfcTransform.Identity;
+            }
+            return rectangle;
         }
 
         if (profEnt.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))

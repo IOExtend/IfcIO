@@ -85,7 +85,10 @@ internal static class IfcGeometryScaling
         switch (turned)
         {
             // Half a turn does not change these about their centres.
-            case IfcRectangleProfileDef p: p.Position = -p.Position; break;
+            case IfcRectangleProfileDef p:
+                p.Position = -p.Position;
+                if (p.ProfileXAxis is { } axis) p.ProfileXAxis = -axis;
+                break;
             case IfcRoundedRectangleProfileDef p: p.Position = -p.Position; break;
             case IfcRectangleHollowProfileDef p: p.Position = -p.Position; break;
             case IfcCircleProfileDef p: p.Position = -p.Position; break;
@@ -272,6 +275,7 @@ internal static class IfcGeometryScaling
             IfcRectangleProfileDef p => new IfcRectangleProfileDef
             {
                 XDim = Length(p.XDim), YDim = Length(p.YDim), Position = Point(p.Position),
+                ProfileXAxis = p.ProfileXAxis,
             },
             IfcRoundedRectangleProfileDef p => new IfcRoundedRectangleProfileDef
             {

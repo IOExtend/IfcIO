@@ -74,7 +74,7 @@ public sealed partial class IfcBooleanResult
 
     internal static object? ProfileState(IfcProfileDef profile) => profile switch
     {
-        IfcRectangleProfileDef p => (p.XDim, p.YDim, p.Position),
+        IfcRectangleProfileDef p => (p.XDim, p.YDim, p.Position, p.ProfileXAxis),
         IfcRoundedRectangleProfileDef p => (p.XDim, p.YDim, p.RoundingRadius, p.Position, p.RotationRadians),
         IfcCircleProfileDef p => (p.Radius, p.Position),
         IfcCircleHollowProfileDef p => (p.Radius, p.WallThickness, p.Position, p.RotationRadians),

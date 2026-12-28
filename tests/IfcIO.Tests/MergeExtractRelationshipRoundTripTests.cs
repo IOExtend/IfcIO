@@ -603,10 +603,12 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public void GroupKeepsPropertySetsAndReportsOmittedQuantities(bool decorated, bool mixedSelect)
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void GroupKeepsPropertySetsAndReportsOmittedQuantities(bool decorated, bool mixedSelect, bool timeOnly)
     {
         var source = IfcModel.Create("Source", IfcSchema.Ifc4);
         var product = source.AddExtrudedRectangle("Product", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
@@ -627,7 +629,7 @@ public class MergeExtractRelationshipRoundTripTests
                 $"#{a.Id}=IFCRELDEFINESBYPROPERTIES({string.Join(',', a.Arguments.Take(5))},{select});", StringComparison.Ordinal)
             .Replace($"#{b.Id}=IFCRELDEFINESBYPROPERTIES({b.RawArgs});", "", StringComparison.Ordinal);
         text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
-            #5001=IFCQUANTITYLENGTH('Width',$,$,4000.,$);
+            #5001={(timeOnly ? "IFCQUANTITYTIME('Duration',$,$,60.,$)" : "IFCQUANTITYLENGTH('Width',$,$,4000.,$)")};
             #5002=IFCELEMENTQUANTITY('{IfcGuid.NewGuid()}',#{a.GetRef(1)},'Envelope quantities',$,$,(#5001));
 
             """ + (mixedSelect ? "" : $"#5003=IFCRELDEFINESBYPROPERTIES('{IfcGuid.NewGuid()}',#{a.GetRef(1)},$,$,({StepWriter.Ref(Assert.Single(a.GetRefList(4)))}),#5002);\n"));

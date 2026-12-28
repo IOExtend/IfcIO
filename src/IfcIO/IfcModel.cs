@@ -3405,6 +3405,7 @@ public sealed partial class IfcModel
 
         var elementPropertySets = new Dictionary<int, List<IfcPropertySet>>();
         var elementQuantitySets = new Dictionary<int, List<IfcQuantitySet>>();
+        var groupQuantityNames = new Dictionary<int, HashSet<string>>();
         foreach (var relProps in step.IndexedOfType("IFCRELDEFINESBYPROPERTIES"))
         {
             var elemIds = relProps.GetTokenRefList(4);
@@ -3429,10 +3430,20 @@ public sealed partial class IfcModel
                     list.Add(pset);
                 }
             }
-            else if (qsetMap.TryGetValue(propDefId, out var qset))
+            else if (step.Find(propDefId) is { Type: "IFCELEMENTQUANTITY" } quantityDefinition)
             {
+                qsetMap.TryGetValue(propDefId, out var qset);
+                string? quantityName = qset?.Name;
                 foreach (int eId in elemIds)
                 {
+                    if (step.Find(eId) is { Type: "IFCGROUP" or "IFCSYSTEM" or "IFCDISTRIBUTIONSYSTEM" or "IFCZONE" })
+                    {
+                        // An assignment can be lost even when none of its quantities could be decoded.
+                        if (!groupQuantityNames.TryGetValue(eId, out var names))
+                            groupQuantityNames[eId] = names = new(StringComparer.Ordinal);
+                        names.Add(quantityName ??= quantityDefinition.GetString(2) ?? "BaseQuantities");
+                    }
+                    if (qset is null) continue;
                     if (!elementQuantitySets.TryGetValue(eId, out var qlist))
                     {
                         qlist = [];
@@ -3860,8 +3871,8 @@ public sealed partial class IfcModel
         foreach (var (groupId, group) in groupMap)
         {
             if (elementPropertySets.TryGetValue(groupId, out var sets)) group.PropertySets.AddRange(sets);
-            if (elementQuantitySets.TryGetValue(groupId, out var quantities))
-                group.OmittedQuantitySetNames = quantities.Select(set => set.Name).Distinct(StringComparer.Ordinal).ToArray();
+            if (groupQuantityNames.TryGetValue(groupId, out var quantityNames))
+                group.OmittedQuantitySetNames = quantityNames.ToArray();
         }
 
         foreach (var relGroup in step.IndexedOfType("IFCRELASSIGNSTOGROUP"))

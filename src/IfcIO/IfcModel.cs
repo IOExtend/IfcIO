@@ -843,6 +843,20 @@ public sealed partial class IfcModel
 
         bool useTessellation = (Schema == IfcSchema.Ifc4 && UseTessellationInIfc4);
 
+        // A filling may also be a storey member, in either order relative to its host.
+        // Reserve its placement so the ordinary occurrence can still be placed under the opening.
+        var fillingPlacements = new Dictionary<IfcElement, (int Id, int ParentId)>();
+        foreach (var storey in Storeys)
+            foreach (var element in storey.Elements)
+                foreach (var opening in element.Openings)
+                    if (opening.Filling is { } filling) fillingPlacements.TryAdd(filling, default);
+        if (fillingPlacements.Count != 0)
+            foreach (var storey in Storeys)
+                foreach (var element in storey.Elements)
+                    if (fillingPlacements.TryGetValue(element, out var placement) && placement.Id == 0)
+                        fillingPlacements[element] = (w.NextId(), 0);
+        var listedFillings = new List<(int OpeningId, IfcElement Filling)>();
+
         // Openings are emitted with their hosts rather than in the ordinary product map.
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
@@ -861,8 +875,9 @@ public sealed partial class IfcModel
             {
                 var element = storey.Elements[eIdx];
 
-                int prodPlacementId = w.Add("IFCLOCALPLACEMENT",
-                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                int prodPlacementId = fillingPlacements.TryGetValue(element, out var placement)
+                    ? placement.Id
+                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -892,21 +907,35 @@ public sealed partial class IfcModel
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
 
-                        if (opening.Filling is not null)
+                        if (opening.Filling is { } filling)
                         {
-                            var filling = opening.Filling;
-                            int fillPlacementId = w.Add("IFCLOCALPLACEMENT",
-                                $"{StepWriter.Ref(openPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
-                            int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
+                            var fillPlacement = fillingPlacements[filling];
+                            if (fillPlacement.Id != 0)
+                            {
+                                if (fillPlacement.ParentId == 0)
+                                {
+                                    w.AddWithId(fillPlacement.Id, "IFCLOCALPLACEMENT",
+                                        $"{StepWriter.Ref(openPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                                    fillingPlacements[filling] = (fillPlacement.Id, openPlacementId);
+                                }
+                                listedFillings.Add((openElemId, filling));
+                                continue;
+                            }
+                            if (!elementEntityMap.TryGetValue(filling, out int fillElemId))
+                            {
+                                int fillPlacementId = w.Add("IFCLOCALPLACEMENT",
+                                    $"{StepWriter.Ref(openPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                                int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
 
-                            string fillGuid = ProductGuid(filling, "IfcIO-Filling");
-                            string fillType = !string.IsNullOrEmpty(filling.IfcType)
-                                ? filling.IfcType
-                                : ClassifyElement(filling.Name, filling.Material?.Name);
+                                string fillGuid = ProductGuid(filling, "IfcIO-Filling");
+                                string fillType = !string.IsNullOrEmpty(filling.IfcType)
+                                    ? filling.IfcType
+                                    : ClassifyElement(filling.Name, filling.Material?.Name);
 
-                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
-                            storeyElementIds.Add(fillElemId);
-                            elementEntityMap[filling] = fillElemId;
+                                fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
+                                storeyElementIds.Add(fillElemId);
+                                elementEntityMap[filling] = fillElemId;
+                            }
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -1002,6 +1031,9 @@ public sealed partial class IfcModel
             }
         }
 
+        foreach (var (openingId, filling) in listedFillings)
+            w.Add("IFCRELFILLSELEMENT",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(elementEntityMap[filling])}");
         WriteClassifications(w, elementEntityMap.Concat(classifiedOpenings), ownerHistoryId);
 
         if (storeyIds.Count > 0)

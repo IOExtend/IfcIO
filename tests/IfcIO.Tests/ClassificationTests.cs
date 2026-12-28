@@ -193,6 +193,52 @@ public class ClassificationTests
         Assert.Equal("EF_25", saved.Find(relationship.GetRef(5))?.GetString(1));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_ClassifiesTheSingleDoorThatFillsTheOpening(IfcSchema schema, bool fillingFirst)
+    {
+        var model = IfcModel.Create("Classified filling", schema);
+        var host = model.AddExtrudedRectangle("Host", 1000, 200, 3000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var door = new IfcElement
+        {
+            Id = 88, Name = "Door", IfcType = "IFCDOOR",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(190, 190), depth: 980),
+        };
+        door.Classifications.Add(new IfcClassificationReference { Identification = "Doors" });
+        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 200), depth: 1000), filling: door);
+        string saved = model.ToStepString();
+        string? globalId = null;
+        for (int i = 0; i < 3; i++)
+        {
+            var step = ReadStep(saved);
+            var fills = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+            var relationship = Assert.Single(step.OfType("IFCRELASSOCIATESCLASSIFICATION"));
+            Assert.Equal(fills.GetRef(5), Assert.Single(relationship.GetRefList(4)));
+            Assert.Equal("Doors", step.Find(relationship.GetRef(5))?.GetString(1));
+            var writtenDoor = Assert.Single(step.OfType("IFCDOOR"));
+            Assert.Equal(writtenDoor.Id, fills.GetRef(5));
+            globalId ??= writtenDoor.GetString(0);
+            Assert.Equal(globalId, writtenDoor.GetString(0));
+            Assert.Equal(step.Find(fills.GetRef(4))?.GetRef(5), step.Find(writtenDoor.GetRef(5))?.GetRef(0));
+            Assert.Equal(1, step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE").SelectMany(r => r.GetRefList(4)).Count(id => id == writtenDoor.Id));
+
+            var reopened = IfcModel.Open(new StringReader(saved));
+            var elements = Assert.Single(reopened.Storeys).Elements;
+            var filling = Assert.Single(reopened.AllElements, e => e.Name == "Door");
+            Assert.Same(filling, Assert.Single(Assert.Single(elements, e => e.Name == "Host").Openings).Filling);
+            Assert.Equal("Doors", Assert.Single(filling.Classifications).Identification);
+            if (fillingFirst)
+            {
+                elements.Remove(filling);
+                elements.Insert(0, filling);
+            }
+            if (i < 2) saved = reopened.ToStepString();
+        }
+    }
+
     [Fact]
     public void Save_KeepsIfc2x3ClassificationNotationFacets()
     {

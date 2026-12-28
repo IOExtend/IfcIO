@@ -1453,6 +1453,8 @@ public sealed partial class IfcModel
                 string ciGuid = item.GlobalId ?? IfcGuid.NewGuid();
                 if (item.Ifc2x3IncompatibleQuantityUnits)
                     throw new InvalidOperationException($"Cost item '{item.Name}' has incompatible quantity units that cannot be written back.");
+                if (Schema == IfcSchema.Ifc2x3 && (item.Ifc2x3UnrepresentableQuantity || item.Quantity is double quantityValue && !double.IsFinite(quantityValue)))
+                    throw new InvalidOperationException($"Cost item '{item.Name}' has a quantity that cannot be written as a finite IFC2X3 measure.");
 
                 // Cost values are IFCCOSTVALUE: IFC4 lists them on the item, IFC2X3 associates them with it. IFC2X3 has
                 // eight attributes and requires CostType where IFC4 has Category. IFC4 multiplies
@@ -1472,9 +1474,10 @@ public sealed partial class IfcModel
                     (!ifc4 && item.Ifc2x3QuantityContextUnit == item.UnitBasis ? item.Ifc2x3QuantityContextUnit : null);
                 int? contextCountUnit = contextLabel is not null ? ContextCountUnit(contextLabel) : null;
                 bool pricedAsRead = item.Ifc2x3PricedQuantity == (item.Quantity, item.UnitBasis);
-                var sourceQuantities = item.UnitBasis is null && item.Quantity.HasValue
-                    ? (ifc4 ? item.Ifc4SourceQuantities : item.Ifc2x3SourceQuantities) : null;
-                if (sourceQuantities is not null && item.Quantity != sourceQuantities.RawTotal)
+                var sourceQuantities = !ifc4 && pricedAsRead && item.Ifc2x3SourceQuantities is { UsesNamedUnit: true } exactNamed
+                    ? exactNamed : item.UnitBasis is null && item.Quantity.HasValue
+                        ? (ifc4 ? item.Ifc4SourceQuantities : item.Ifc2x3SourceQuantities) : null;
+                if (sourceQuantities is { UsesNamedUnit: false } && item.Quantity != sourceQuantities.RawTotal)
                     throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
                 string QuantityType() => sourceQuantities?.Rows[0].Kind ?? physicalContext?.QuantityType ??
                     (contextCountUnit.HasValue ? "IFCQUANTITYCOUNT" : QuantityKindOfLabel(item.UnitBasis) ?? "IFCQUANTITYCOUNT");
@@ -1495,6 +1498,8 @@ public sealed partial class IfcModel
                 string costValueTail = ifc4 ? ",$,$,$" : ",$";
                 string Money(double amount, string? currency)
                 {
+                    if (!ifc4 && !double.IsFinite(amount))
+                        throw new InvalidOperationException($"Cost item '{item.Name}' has a monetary value that cannot be written as a finite IFC2X3 measure.");
                     // With no project monetary unit, IfcIO can recover a bare amount's currency from its schedule.
                     if (!string.IsNullOrWhiteSpace(currency) && !IsMonetaryUnit(currency) &&
                         !currency.Equals(projectCurrency, StringComparison.OrdinalIgnoreCase))
@@ -1534,8 +1539,12 @@ public sealed partial class IfcModel
                         if (cv.Ifc4BasisQuantity is double basisQuantity && (ifc4 || cv.IsCatalogueRate || item.Quantity is null || pricedAsRead))
                         {
                             var namedUnit = cv.Ifc2x3NamedBasisUnit?.Name == cv.UnitBasis ? cv.Ifc2x3NamedBasisUnit : null;
-                            if (!ifc4 && cv.IsCatalogueRate && item.Quantity.HasValue &&
-                                (cv.Ifc4ContextCountBasis ? "IFCQUANTITYCOUNT" : namedUnit?.QuantityType ?? QuantityKindOfLabel(cv.UnitBasis)) == QuantityType())
+                            string? basisKind = cv.Ifc4ContextCountBasis ? "IFCQUANTITYCOUNT" : namedUnit?.QuantityType ?? QuantityKindOfLabel(cv.UnitBasis);
+                            bool differentNamedUnit = cv.Ifc4ContextCountBasis && item.UnitBasis is { } countName && countName != cv.UnitBasis ||
+                                namedUnit is not null && physicalContext is not null &&
+                                (namedUnit.Name != physicalContext.Name || namedUnit.Dimensions != physicalContext.Dimensions);
+                            if (!ifc4 && cv.IsCatalogueRate && (item.Quantity.HasValue || sourceQuantities is not null) &&
+                                basisKind == QuantityType() && !differentNamedUnit)
                                 throw new InvalidOperationException($"Cost item '{item.Name}' has an informational rate that would price its quantity in IFC2X3. Remove the matching quantity or the informational rate before saving.");
                             if (cv.Ifc4ContextCountBasis && cv.UnitBasis is { Length: > 0 } name)
                                 basis = ContextBasis(basisQuantity, ContextCountUnit(name));
@@ -1594,8 +1603,12 @@ public sealed partial class IfcModel
                     string basis;
                     if (contextRate is { } source && (physicalContextUnit ?? contextCountUnit) is int contextUnit)
                     {
-                        amount = amount == source.NormalizedRate ? source.Amount : amount * source.Denominator;
-                        basis = ContextBasis(source.Denominator, contextUnit, source.PhysicalMeasure ?? "IFCCOUNTMEASURE");
+                        double denominator = source.Denominator;
+                        double price = amount == source.NormalizedRate ? source.Amount : amount * denominator;
+                        // A public rate edit can outgrow the original denominator. Keep the same unit, priced per one.
+                        if (!double.IsFinite(price) || price == 0 && amount != 0) denominator = 1;
+                        else amount = price;
+                        basis = ContextBasis(denominator, contextUnit, source.PhysicalMeasure ?? "IFCCOUNTMEASURE");
                     }
                     else if (physicalContextUnit is int physicalUnit && physicalContext is { } physicalBasis)
                         basis = ContextBasis(1, physicalUnit, physicalBasis.Measure);

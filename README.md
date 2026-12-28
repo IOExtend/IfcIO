@@ -162,18 +162,19 @@ In IFC2x3 a native cost value without a unit basis is a flat amount, even if its
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
 basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
 by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
-If more than one kind of takeoff prices an item, only the selected kind is written; `CostImportWarnings`
-identifies any other priced takeoff whose charge will be saved as a flat amount without its original basis.
+If an item has more than one kind of takeoff, only the selected kind is written; `CostImportWarnings`
+identifies every omitted kind. A charge for an omitted takeoff is saved as a flat amount without its original basis.
 For a generic numeric rate basis (including `IfcContextDependentMeasure`), the referenced unit determines which
 quantity kind it prices. A dimensionless named context-dependent unit prices counts only in the same unit.
 If the kind cannot be determined, the importer warns and omits the rate rather than billing it as a flat amount.
 Named count units are written even when a line has no rate. When quantities of the same kind use incompatible units
 (such as bags and pallets), the importer warns and leaves the total quantity unset; saving refuses that item.
-IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
-Saving refuses an informational catalogue rate alongside a quantity of the same kind: writing them together
-as a native cost value would turn the rate into a charge.
-Cost schedule IDs are kept verbatim, and an omitted or time-only update stays that way unless the model's
-update date is edited.
+IFC2x3 also keeps original typed quantities and their units when rounding would lose a tiny value or the
+sum of compatible named quantities would overflow. A native quote without compatible takeoff is informational,
+including on an estimate. Saving refuses an edit that would make such a quote price the quantity; distinct named
+units such as cartons and bags can be saved together without billing the quote.
+Cost schedule IDs are kept verbatim. Cost update dates keep their original selection, including omitted,
+calendar-only, time-only, and zoned dates, until the update date is edited.
 Applicability dates and conditions are kept on IFC2x3 saves
 but are not evaluated in totals; `CostImportWarnings` reports this.
 

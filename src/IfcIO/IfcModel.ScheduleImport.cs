@@ -506,9 +506,9 @@ public sealed partial class IfcModel
         // The item's quantity is that of its first rate's kind, or its only kind
         var used = GroupOf(read.Where(v => v.IsRate).Select(v => v.Kind).FirstOrDefault(k => k is not null));
         bool legacyQuantityLayout = step.Find(itemId)?.Arguments.Count is 6 or 8;
-        if (kinds.Count > 1 && (used is null || read.Any(v => v.IsRate && GroupOf(v.Kind) is null)))
+        if (kinds.Count > 1 && used is null)
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
-                $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used where a rate does not name one."));
+                $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; saving omits all takeoffs ({string.Join(", ", kinds.Select(k => k.Key))})."));
         var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         CostQuantityUnits UnitsOf(IGrouping<string, StepEntity> group)
         {
@@ -527,7 +527,18 @@ public sealed partial class IfcModel
         }
         else if (used is not null)
         {
-            item.Quantity = used.Sum(q => q.GetReal(3)!.Value);
+            var selected = UnitsOf(used);
+            double raw = selected.Type is null ? used.Sum(q => q.GetReal(3)!.Value) : selected.RawTotal;
+            if (selected.Source is { UsesNamedUnit: true } original)
+                item.Quantity = original.Canonical.DivideAndRound(new PropertyDecimal(1, 0));
+            else if (double.IsFinite(raw)) item.Quantity = raw;
+            else if (selected.CanonicalTotal is double canonical) item.Quantity = canonical;
+            else if (schema == IfcSchema.Ifc2x3)
+            {
+                item.Ifc2x3UnrepresentableQuantity = true;
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{itemId}: its {used.Key} takeoff cannot be represented or written back."));
+            }
             string? description = used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d));
             item.Ifc2x3QuantityDescription = description;
             // Only the old IfcIO layout encoded its unit string in the quantity description.
@@ -542,6 +553,12 @@ public sealed partial class IfcModel
             var group = isRate ? GroupOf(kind) : null;
             // A basis of a known kind prices only a quantity of that kind, even when the item has no other
             if (basis is not null && kind is not null && group is not null && group.Key != kind) group = null;
+            if (schema == IfcSchema.Ifc2x3 && basis is not null && group is not null &&
+                UnitsOf(group) is { Type: { } type, CommonUnit: int quantityUnit } &&
+                step.Find(basis.GetRef(1)) is { } basisUnit &&
+                CaptureNamedCostUnit(step, basisUnit, type) is not null &&
+                CaptureNamedCostUnit(step, step.Find(quantityUnit), type) is not null &&
+                !EquivalentContextUnits(step, basisUnit, step.Find(quantityUnit))) group = null;
             double rate = amount;
             double total = amount;
             // Set when the rate is known per unit of the item's quantity, so that the item's unit rate times its
@@ -622,8 +639,9 @@ public sealed partial class IfcModel
             bool useCanonicalQuantity = perQuantityUnit && keptBasis is null && group is not null;
             double? projectedQuantity = useCanonicalQuantity ? UnitsOf(group!).CanonicalTotal : item.Quantity;
             double? projectedTotal = projectedQuantity * rate;
-            bool canProjectRate = double.IsFinite(rate) && (group is null || amount == 0 ||
-                double.IsNormal(rate) && projectedTotal is double product && double.IsFinite(product) && (product != 0 || total == 0));
+            bool canProjectRate = double.IsFinite(rate) && (group is null || UnitsOf(group).Source is null &&
+                (double.IsNormal(rate) || amount == 0) && projectedTotal is double product && double.IsFinite(product) &&
+                (product != 0 || total == 0));
 
             // The item's unit rate must price the selected takeoff. Keep the already extended cost if
             // it prices a different group or a per-unit rate cannot safely represent the extension.
@@ -653,16 +671,17 @@ public sealed partial class IfcModel
                 {
                     (cost.UnitBasis, cost.Ifc4BasisQuantity, cost.Ifc4ContextCountBasis) = kept;
                     cost.Ifc2x3NamedBasisUnit = namedUnit;
+                    if (schema == IfcSchema.Ifc2x3) cost.IsCatalogueRate = true;
                 }
                 // Only the selected quantity group is emitted. A value for a different group must stay extended.
                 else if (group is not null && group == used && basis is not null)
                 {
-                    if (schema == IfcSchema.Ifc2x3 && units[group.Key] is { Source: not null, Type: { } unitType, CanonicalLabel: { } label } &&
-                        kind == group.Key && basis.GetRaw(0) is { } measure && step.Find(basis.GetRef(1)) is { } unit &&
-                        ReadPropertyUnitFactor(step, unit, unitType, schema) is not null)
+                    if (schema == IfcSchema.Ifc2x3 && units[group.Key] is { Source: not null, Type: { } unitType } &&
+                        (keptBasis?.Label ?? units[group.Key].CanonicalLabel) is { } label && kind == group.Key &&
+                        ReadListedCostQuote(step, value, unitType, label, amount, total) is { } exact)
                     {
                         cost.UnitBasis = label;
-                        cost.Ifc2x3ExactBilledBasis = (label, measure, CaptureCostUnit(step, unit, unitType), amount, total);
+                        cost.Ifc2x3ExactBilledBasis = (label, exact.Measure, exact.Unit, amount, total);
                     }
                     else if ((schema != IfcSchema.Ifc2x3 || units[group.Key].Source is null) &&
                         (keptBasis ?? CostBasis(step, basis, allowGenericCount: true)) is { } billed)
@@ -691,15 +710,20 @@ public sealed partial class IfcModel
             }
         }
 
+        if (schema == IfcSchema.Ifc2x3 && used is not null)
+            foreach (var omitted in kinds.Where(k => k != used && !priced.Any(p => p.Group == k)))
+                warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCCOSTITEM #{itemId}: saving omits the unpriced {omitted.Key} takeoff."));
+
         // An unpriced physical quantity keeps its kind and magnitude regardless of its description.
         if (used is not null && !incompatible && !quantityUsedForUnitRate && (!legacyQuantityLayout || item.UnitRate is null && item.UnitBasis is null))
         {
             var usedUnits = UnitsOf(used);
             if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)
                 (item.Quantity, item.UnitBasis) = (canonical, label);
-            else if (schema == IfcSchema.Ifc2x3 && usedUnits.Source is { } original)
+            if (schema == IfcSchema.Ifc2x3 && usedUnits.Source is { } original)
                 item.Ifc2x3SourceQuantities = original;
-            else if (used.Key == "IFCQUANTITYCOUNT" && step.Find(usedUnits.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
+            if (used.Key == "IFCQUANTITYCOUNT" && step.Find(usedUnits.CommonUnit) is { Type: "IFCCONTEXTDEPENDENTUNIT" } unit &&
                 unit.GetString(2) is { Length: > 0 } name)
                 item.UnitBasis = item.Ifc2x3QuantityContextUnit = name;
             else if (Ifc2x3UnpricedPhysicalContextUnit(step, used.Key, usedUnits) is { } physical)

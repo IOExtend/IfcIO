@@ -564,6 +564,23 @@ public class PatchTests
     }
 
     [Fact]
+    public void ScaleModel_LeavesTheModelUnchangedWhenAnElevationOverflows()
+    {
+        var model = IfcModel.Create("Storeys", IfcSchema.Ifc4);
+        var low = model.Storeys[0];
+        low.Elevation = 3;
+        var high = model.AddStorey("High", double.MaxValue);
+        var box = model.AddExtrudedRectangle("Box", 4, 4, 4);
+        var original = box.Solid;
+
+        Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 2));
+        Assert.Same(original, box.Solid);
+        Assert.Equal(4, box.Solid!.Depth);
+        Assert.Equal(3, low.Elevation);
+        Assert.Equal(double.MaxValue, high.Elevation);
+    }
+
+    [Fact]
     public void ScaleModel_MirrorsASweepAsItsMesh()
     {
         var model = IfcModel.Create("Mirror", IfcSchema.Ifc4);

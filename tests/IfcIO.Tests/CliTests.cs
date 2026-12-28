@@ -273,6 +273,34 @@ public class CliTests
         }
     }
 
+    [Fact]
+    public void Cli_Patch_RejectsAnOverflowingScaleWithoutReplacingOutput()
+    {
+        var model = IfcModel.Create("Scale", IfcSchema.Ifc4);
+        model.AddExtrudedRectangle("Box", 4, 4, 4, ifcType: "IfcBuildingElementProxy");
+        var dir = Directory.CreateTempSubdirectory("ifcio-scale-");
+        try
+        {
+            string input = Path.Combine(dir.FullName, "input.ifc");
+            string output = Path.Combine(dir.FullName, "output.ifc");
+            model.Save(input);
+            File.WriteAllText(output, "previous file");
+            foreach (string scale in new[] { "1e308", "1e999", "NaN" })
+            {
+                Assert.Equal(1, Program.Main(["patch", input, "-o", output, "--scale", scale]));
+                Assert.Equal("previous file", File.ReadAllText(output));
+            }
+
+            Assert.Equal(0, Program.Main(["patch", input, "-o", output, "--scale", "2"]));
+            var saved = Assert.Single(IfcModel.Open(output).AllElements).GetEffectiveMesh()!;
+            Assert.Equal(new IfcVector3(8, 8, 8), saved.BoundingBox.Size);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("clash", ".json")]
     [InlineData("view", ".html")]

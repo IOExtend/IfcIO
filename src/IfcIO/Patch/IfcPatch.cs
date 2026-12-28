@@ -516,6 +516,8 @@ public static class IfcPatch
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
             ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
         if (body is null) return default;
+        var vertices = body.Vertices.Select(v => v * scale).ToArray();
+        EnsureFiniteCoordinates(vertices, source.Name);
         var indices = body.Indices.ToArray();
         // Mirroring reverses orientation as well as position. Keep outer and void shells facing out of the material.
         if (scale < 0)
@@ -523,7 +525,7 @@ public static class IfcPatch
             for (int i = 0; i + 2 < indices.Length; i += 3)
                 (indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
         }
-        var mesh = IfcMesh.Create(meshId, body.Name, body.Vertices.Select(v => v * scale).ToList(), indices);
+        var mesh = IfcMesh.Create(meshId, body.Name, vertices, indices);
         // A mirrored body cannot be kept as a sweep with positive dimensions.
         if (!(scale > 0)) return (mesh, null, null);
         if (source.Solid is { } extrusion)
@@ -533,6 +535,15 @@ public static class IfcPatch
         return (mesh, null, writableRevolution is not null &&
             IfcGeometryScaling.Scale(writableRevolution, scale, mesh) is { } convertedRevolution &&
             IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null);
+    }
+
+    private static void EnsureFiniteCoordinates(IReadOnlyList<IfcVector3> vertices, string name)
+    {
+        foreach (var v in vertices)
+        {
+            if (!double.IsFinite(v.X) || !double.IsFinite(v.Y) || !double.IsFinite(v.Z))
+                throw new InvalidDataException($"Scaling element '{name}' produces non-finite coordinates.");
+        }
     }
 
     private static IfcMesh GetBooleanMeshForConversion(IfcElement source, IfcBooleanResult boolean)
@@ -574,28 +585,45 @@ public static class IfcPatch
     /// revolutions stay parametric when their geometry can be preserved, and other bodies become triangulated meshes.
     /// A negative factor mirrors the mesh without reversing the orientation of its shells relative to the material.
     /// </remarks>
-    /// <exception cref="InvalidDataException">A Boolean body cannot be evaluated. The model is left unchanged.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scaling factor is not finite.</exception>
+    /// <exception cref="InvalidDataException">A Boolean body cannot be evaluated or scaling produces non-finite geometry or elevations. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
+        if (!double.IsFinite(scaleFactor))
+            throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
         // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.
+        var elevations = model.Storeys.Where(s => !s.ElevationOmitted)
+            .Select(s => (Storey: s, Elevation: s.Elevation * scaleFactor)).ToArray();
+        foreach (var (storey, elevation) in elevations)
+        {
+            if (!double.IsFinite(elevation))
+                throw new InvalidDataException($"Scaling storey '{storey.Name}' produces a non-finite elevation.");
+        }
         var scaled = ElementsWithBodies(model)
-            .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema))).ToList();
+            .Select(e => (Element: e, Body: PrepareBody(e))).ToList();
         foreach (var (element, (mesh, solid, revolution)) in scaled)
         {
-            element.Mesh = element.TakesPartInCut && (solid?.ToMesh() ?? revolution?.ToMesh()) is { } coarse ? coarse : mesh;
+            element.Mesh = mesh;
             element.Solid = solid;
             element.RevolvedSolid = revolution;
             element.BooleanResult = null;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
 
-        // Also scale storey elevations; an omitted one stays omitted
-        foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
+        foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+
+        (IfcMesh?, IfcExtrudedAreaSolid?, IfcRevolvedAreaSolid?) PrepareBody(IfcElement element)
         {
-            s.Elevation *= scaleFactor;
+            var (mesh, solid, revolution) = ScaleBody(element, element.Mesh?.Id ?? element.Id, scaleFactor, model.Schema);
+            if (element.TakesPartInCut && (solid?.ToMesh() ?? revolution?.ToMesh()) is { } coarse)
+            {
+                EnsureFiniteCoordinates(coarse.Vertices, element.Name);
+                mesh = coarse;
+            }
+            return (mesh, solid, revolution);
         }
     }
 

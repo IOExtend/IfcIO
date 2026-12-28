@@ -776,6 +776,52 @@ public class PropertyKindTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "set")]
+    [InlineData(IfcSchema.Ifc2x3, "set many")]
+    [InlineData(IfcSchema.Ifc2x3, "csv")]
+    [InlineData(IfcSchema.Ifc4, "set")]
+    [InlineData(IfcSchema.Ifc4, "set many")]
+    [InlineData(IfcSchema.Ifc4, "csv")]
+    public void Edit_ChangesOnlySelectedElementsOfAnImportedSharedSet(IfcSchema schema, string how)
+    {
+        var authored = IfcModel.Create("Shared set", schema);
+        var first = authored.AddExtrudedRectangle("First", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var second = authored.AddExtrudedRectangle("Second", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var set = first.GetOrCreatePropertySet("Pset_Test");
+        set.Description = "Shared description";
+        set.Properties.Add(new IfcPropertyListValue { Name = "Layers", Values = { IfcValue.FromInt(3) } });
+        set.Add("Other", "Unchanged");
+        string text = authored.ToStepString();
+        var file = Read(text);
+        var assignment = Assert.Single(file.OfType("IFCRELDEFINESBYPROPERTIES"));
+        var related = file.OfType("IFCBUILDINGELEMENTPROXY").Select(e => StepWriter.Ref(e.Id));
+        string oldLine = $"#{assignment.Id}={assignment.Type}({string.Join(',', assignment.Arguments)});";
+        var args = assignment.Arguments.ToArray();
+        args[4] = StepWriter.List(related);
+        Assert.Contains(oldLine, text, StringComparison.Ordinal);
+        using var source = new StringReader(text.Replace(oldLine, $"#{assignment.Id}={assignment.Type}({string.Join(',', args)});", StringComparison.Ordinal));
+        var model = IfcModel.Open(source);
+        first = model.AllElements.Single(e => e.Name == "First");
+        second = model.AllElements.Single(e => e.Name == "Second");
+        Assert.Same(Assert.Single(first.PropertySets), Assert.Single(second.PropertySets));
+        const string selector = "IfcBuildingElementProxy[Name=First]";
+        if (how == "csv") Assert.Equal((1, 1), model.ImportCsv(new StringReader($"Id;Pset_Test.Layers\n{first.Id};flat\n"), ";"));
+        else if (how == "set") Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", "Layers", "flat"));
+        else Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", new Dictionary<string, string> { ["Layers"] = "flat" }));
+
+        var reopened = Reopened(model);
+        var edited = Assert.Single(reopened.AllElements.Single(e => e.Name == "First").PropertySets);
+        var untouched = Assert.Single(reopened.AllElements.Single(e => e.Name == "Second").PropertySets);
+        Assert.Equal("flat", Assert.IsType<IfcPropertySingleValue>(edited.Properties[0]).Value);
+        Assert.Equal("3", Assert.Single(Assert.IsType<IfcPropertyListValue>(untouched.Properties[0]).Values).Value);
+        Assert.All(new[] { edited, untouched }, item =>
+        {
+            Assert.Equal("Shared description", item.Description);
+            Assert.Equal("Unchanged", item.GetValue("Other"));
+        });
+    }
+
+    [Theory]
     [InlineData("set", false)]
     [InlineData("set", true)]
     [InlineData("set many", false)]

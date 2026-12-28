@@ -598,6 +598,111 @@ public sealed class MepPortTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Copy_ReportsThePortNetworkOfTheSpacesItDoesNotRetain(bool inSpaces)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        IfcElement Host(string name) => inSpaces
+            ? model.AddSpace(name)
+            : model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var outlet = IfcModel.AddDistributionPort(Host("First host"), "Outlet", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(Host("Second host"), "Inlet", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(outlet, inlet);
+        using var reader = new StringReader(model.ToStepString());
+        var imported = IfcModel.Open(reader);
+        Assert.Equal(2, imported.AllPorts.Count());
+        Assert.Empty(imported.SaveWarnings);
+
+        var other = IfcModel.Create("Unrelated");
+        var extracted = imported.Extract(_ => true);
+        foreach (var copy in new[]
+        {
+            extracted, extracted.Extract(_ => true), IfcModel.Merge([imported, other]), IfcModel.Merge([other, extracted]),
+        })
+        {
+            string saved = copy.ToStepString();
+            using var savedReader = new StringReader(saved);
+            var reopened = IfcModel.Open(savedReader);
+            if (inSpaces)
+            {
+                Assert.Empty(reopened.AllPorts);
+                Assert.Empty(ReadPortLinks(saved));
+                Assert.Equal(2, copy.SaveWarnings.Count);
+                Assert.Contains(copy.SaveWarnings, w => w.Contains("'First host'") && w.Contains("not copied"));
+                Assert.Contains(copy.SaveWarnings, w => w.Contains("'Second host'") && w.Contains("not copied"));
+            }
+            else
+            {
+                Assert.Equal(2, reopened.AllPorts.Count());
+                Assert.Single(ReadPortLinks(saved));
+                Assert.Empty(copy.SaveWarnings);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Copy_ReportsALinkHeldOnlyByAPortItDoesNotRetain(bool inSpace, bool heldByBothPorts)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var retained = IfcModel.AddDistributionPort(duct, "Retained port", IfcFlowDirection.Sink);
+        IfcElement host = inSpace
+            ? model.AddSpace("Office")
+            : model.AddExtrudedRectangle("Other duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var omitted = IfcModel.AddDistributionPort(host, "Omitted port", IfcFlowDirection.Source);
+        omitted.ConnectedPort = retained;
+        if (heldByBothPorts) retained.ConnectedPort = omitted;
+
+        var copies = new List<IfcModel> { model.Extract(e => e.Name == "Duct") };
+        // Merge keeps every element, so it leaves out only the space.
+        if (inSpace) copies.Add(IfcModel.Merge([IfcModel.Create("Unrelated"), model, model]));
+        foreach (var copy in copies)
+        {
+            _ = copy.ToStepString();
+            var link = Assert.Single(copy.SaveWarnings, w => w.Contains("IFC port connection"));
+            Assert.Contains("'Retained port'", link);
+            Assert.Contains("'Omitted port'", link);
+        }
+    }
+
+    [Fact]
+    public void Copy_KeepsAnEarlierPortOmissionOfASpaceItDoesNotRetain()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        model.AddSpace("Office");
+        IfcModel.AddDistributionPort(duct, "Template", IfcFlowDirection.Source);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        int typeId = step.Entities.Keys.Max() + 1;
+        var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+        var args = nest.Arguments.ToArray();
+        args[4] = $"#{typeId}";
+        source = ReplaceEntity(source, nest, nest.Type, args);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#{typeId}=IFCSPACETYPE('{IfcGuid.NewGuid()}',$,'Office type',$,$,$,$,$,$,.NOTDEFINED.,$);\n" +
+            $"#{typeId + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',$,$,$,(#{Assert.Single(step.OfType("IFCSPACE")).Id}),#{typeId});\n");
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        _ = imported.ToStepString();
+        var warning = Assert.Single(imported.SaveWarnings);
+        Assert.Contains("IFCSPACETYPE", warning);
+
+        var extracted = imported.Extract(_ => true);
+        foreach (var copy in new[] { extracted, extracted.Extract(_ => true), IfcModel.Merge([extracted, IfcModel.Create("Unrelated")]) })
+        {
+            _ = copy.ToStepString();
+            Assert.Equal(warning, Assert.Single(copy.SaveWarnings));
+        }
+    }
+
     [Fact]
     public void Merge_ConvertsPortsInADifferentLengthUnit()
     {

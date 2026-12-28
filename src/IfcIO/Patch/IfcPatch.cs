@@ -318,6 +318,7 @@ public static class IfcPatch
             Schema = source.Schema,
             SourceSchemaIdentifier = source.SourceSchemaIdentifier,
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
+            OmittedSpacePortWarnings = SpacePortWarnings([source]),
             BooleanImportWarnings = source.BooleanImportWarnings,
             GeometryImportWarnings = source.GeometryImportWarnings,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
@@ -354,7 +355,7 @@ public static class IfcPatch
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
-        CopyPorts([(elementCopies, 1)], globalIds, ref nextId);
+        CopyPorts([(elementCopies, 1)], source.PortHosts, globalIds, ref nextId);
         return target;
     }
 
@@ -404,6 +405,7 @@ public static class IfcPatch
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
             UnsupportedPortNestingId = modelList.Select(m => m.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
             UnimportedPortWarnings = modelList.SelectMany(m => m.UnimportedPortWarnings).ToArray(),
+            OmittedSpacePortWarnings = SpacePortWarnings(modelList),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
@@ -517,7 +519,7 @@ public static class IfcPatch
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
-        CopyPorts(elementCopiesByInput, globalIds, ref nextId);
+        CopyPorts(elementCopiesByInput, modelList.SelectMany(model => model.PortHosts), globalIds, ref nextId);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
@@ -537,8 +539,8 @@ public static class IfcPatch
 
     private readonly record struct PortCopy(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input);
 
-    private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput, HashSet<string> globalIds,
-        ref int nextId)
+    private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput,
+        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId)
     {
         var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
         foreach (var (elements, scale) in elementsByInput)
@@ -616,6 +618,16 @@ public static class IfcPatch
             }
         }
 
+        // ConnectedPort links one end only. No copy visits such a link when the port that holds it was not copied.
+        foreach (var port in sourceHosts.SelectMany(host => host.Ports).Distinct())
+        {
+            // A peer that holds the link too has already been reported above.
+            if (ports.ContainsKey(port) || port.Connections.Count != 0 || port.ConnectedPort is not { } peer ||
+                ReferenceEquals(peer.ConnectedPort, port) || !ports.TryGetValue(peer, out var copies))
+                continue;
+            foreach (var (copy, _) in copies) WarnOmittedLink(copy.HostElement!, port, peer);
+        }
+
         Dictionary<Dictionary<IfcElement, IfcElement>, PortCopy> IndexCopies(IfcDistributionPort port, List<PortCopy> copies)
         {
             if (copiesByInput.TryGetValue(port, out var index)) return index;
@@ -672,12 +684,22 @@ public static class IfcPatch
 
         static void ReportOmittedHost(IfcElement omitted, IfcElement retained)
         {
-            if (omitted.UnimportedPortWarnings is { } warnings)
-                foreach (var warning in warnings) retained.AddUnimportedPortWarning(warning);
-            if (omitted.Ports.Count > 0)
-                retained.AddUnimportedPortWarning($"IFC ports and connections on '{omitted.Name}' were omitted because their host was not copied.");
+            foreach (var warning in OmittedHostWarnings(omitted)) retained.AddUnimportedPortWarning(warning);
         }
     }
+
+    private static IEnumerable<string> OmittedHostWarnings(IfcElement omitted)
+    {
+        foreach (var warning in omitted.UnimportedPortWarnings ?? []) yield return warning;
+        if (omitted.Ports.Count > 0)
+            yield return $"IFC ports and connections on '{omitted.Name}' were omitted because their host was not copied.";
+    }
+
+    // These operations copy no spaces, whether or not anything connected to their ports is kept.
+    private static string[] SpacePortWarnings(IReadOnlyList<IfcModel> sources) =>
+        sources.SelectMany(source => source.OmittedSpacePortWarnings
+                .Concat(source.AllSpaces.SelectMany(OmittedHostWarnings)))
+            .Distinct(StringComparer.Ordinal).ToArray();
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         IfcMesh? convertedBody = null)

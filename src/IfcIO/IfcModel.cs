@@ -27,6 +27,8 @@ public sealed partial class IfcModel
     internal bool IsIfc4x3Subset => Schema == IfcSchema.Ifc4x3 || IsIfc4x3Identifier(SourceSchemaIdentifier);
     internal int? UnsupportedPortNestingId { get; set; }
     internal IReadOnlyList<string> UnimportedPortWarnings { get; set; } = [];
+    // Ports of spaces that Extract or Merge left out. The copy has no space to keep these warnings on.
+    internal IReadOnlyList<string> OmittedSpacePortWarnings { get; set; } = [];
     /// <summary>Number of IFC4X3 product representations or ports omitted because their placement is unsupported.</summary>
     public int UnsupportedPlacementCount { get; internal set; }
 
@@ -821,6 +823,7 @@ public sealed partial class IfcModel
         SaveWarnings = saveWarnings;
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
+            .Concat(OmittedSpacePortWarnings)
             .Concat(PortHosts.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))
             .Distinct(StringComparer.Ordinal));
 

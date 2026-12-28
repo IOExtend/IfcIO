@@ -245,6 +245,8 @@ IFCZIP.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
 parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
 spatial containment inherits the storey of the element its opening voids.
+When a new filling is added only through `AddOpening`, it saves in the host's written spatial container,
+including when that container is the site or building rather than a storey.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 
 ## Supported geometry representations

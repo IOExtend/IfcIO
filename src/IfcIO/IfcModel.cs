@@ -1115,6 +1115,10 @@ public sealed partial class IfcModel
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
         var siteElementIds = new List<int>();
         var buildingElementIds = new List<int>();
+        List<int>? RetainedContainerElements(IfcElement element) =>
+            _siteContents?.Contains(element) == true ? siteElementIds :
+            _buildingContents?.Contains(element) == true ? buildingElementIds : null;
+
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -1130,8 +1134,7 @@ public sealed partial class IfcModel
             for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
             {
                 var element = storey.Elements[eIdx];
-                bool inSite = _siteContents?.Contains(element) == true;
-                bool inBuilding = _buildingContents?.Contains(element) == true;
+                var containerElements = RetainedContainerElements(element) ?? storeyElementIds;
 
                 int prodPlacementId = PlaceElement(element, sIdx);
 
@@ -1143,7 +1146,7 @@ public sealed partial class IfcModel
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, WrittenType(element));
                 TrackPortHost(element, elemId);
                 TrackTypeAssignment(element, elemId);
-                (inSite ? siteElementIds : inBuilding ? buildingElementIds : storeyElementIds).Add(elemId);
+                containerElements.Add(elemId);
                 elementEntityMap[element] = elemId;
 
                 // Openings (voids) and fillings
@@ -1188,7 +1191,7 @@ public sealed partial class IfcModel
                             int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling, fillPlacementId, fillShapeId, WrittenType(filling));
                             TrackPortHost(filling, fillElemId);
                             TrackTypeAssignment(filling, fillElemId);
-                            storeyElementIds.Add(fillElemId);
+                            (RetainedContainerElements(filling) ?? containerElements).Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
                             // A filling that only its opening holds has its property and quantity sets written here
                             WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);

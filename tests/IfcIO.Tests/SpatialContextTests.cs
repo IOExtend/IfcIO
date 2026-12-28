@@ -648,6 +648,49 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING")]
+    public void Save_OpeningOnlyFillingInheritsTheWrittenHostContainer(IfcSchema schema, string containerType)
+    {
+        var source = Described(schema);
+        source.BuildingOutsideSite = true;
+        string step = source.ToStepString();
+        var file = Read(step);
+        var containment = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        var container = Assert.Single(file.OfType(containerType));
+        var model = Open(ReplaceEntity(step, containment, string.Join(',', containment.Arguments.Take(5).Append($"#{container.Id}"))));
+        var wall = Assert.Single(model.AllElements);
+        string doorGuid = IfcGuid.NewGuid();
+        var door = new IfcElement { Id = 8000, GlobalId = doorGuid, Name = "Door", IfcType = "IFCDOOR", Solid =
+            new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(100, 900), depth: 2100) };
+        model.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: door);
+        Assert.DoesNotContain(door, model.AllElements);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            var writtenContainer = Assert.Single(written.OfType(containerType));
+            Assert.Equal("IFCPROJECT", WholeOf(written, BuildingGuid).Type);
+            var host = Assert.Single(written.OfType("IFCWALL"));
+            var filling = Assert.Single(written.OfType("IFCDOOR"));
+            var opening = Assert.Single(written.OfType("IFCOPENINGELEMENT"));
+            Assert.Equal(doorGuid, filling.GetString(0));
+            AssertContainer(written, host, writtenContainer);
+            var fillingContainment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(filling.Id));
+            Assert.Equal(writtenContainer.Id, fillingContainment.GetRef(5));
+            var fills = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(opening.Id, fills.GetRef(4));
+            Assert.Equal(filling.Id, fills.GetRef(5));
+            Assert.Equal(opening.GetRef(5), written.Find(filling.GetRef(5))!.GetRef(0));
+            Assert.Equal(host.GetRef(5), written.Find(opening.GetRef(5))!.GetRef(0));
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Merge_ConvertsWallWidthToTheRetainedProjectsUnit(IfcSchema schema)

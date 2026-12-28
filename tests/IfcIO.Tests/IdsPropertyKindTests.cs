@@ -515,23 +515,28 @@ public class IdsPropertyKindTests
         }
     }
 
-    [Fact]
-    public void PropertyOfTheType_AppliesUnlessTheElementOverridesIt()
+    [Theory]
+    [InlineData("Pset_Test", "Value", true)]
+    [InlineData("Pset_Test", "VALUE", false)]
+    [InlineData("Pset_TEST", "Value", false)]
+    public void PropertyOfTheType_AppliesUnlessTheElementOverridesTheExactName(string setName, string propertyName, bool overrides)
     {
-        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('own'),$);\n", 9101);
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('{propertyName}',$,IFCLABEL('own'),$);\n", 9101);
+        var element = model.AllElements.Single();
+        element.PropertySets.Single().Name = setName;
         var type = model.GetOrCreateType("Wall type", "IFCWALLTYPE");
         var set = new IfcPropertySet { Name = "Pset_Test" };
         set.Add("Value", "of the type");
         set.Add("Shared", "yes");
         type.PropertySets.Add(set);
-        model.AllElements.Single().TypeProduct = type;
+        element.TypeProduct = type;
 
         foreach (var candidate in new[] { model, Reopen(model) })
         {
             Assert.True(Passes(candidate, "Shared", "yes"));
             Assert.False(Passes(candidate, "Shared", null, cardinality: "prohibited"));
-            Assert.True(Passes(candidate, "Value", "own"));
-            Assert.False(Passes(candidate, "Value", "of the type"));
+            Assert.Equal(overrides, Passes(candidate, "Value", "own"));
+            Assert.Equal(!overrides, Passes(candidate, "Value", "of the type"));
         }
     }
 

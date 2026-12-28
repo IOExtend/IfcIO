@@ -391,12 +391,12 @@ public static class IfcIdsValidator
         // An element has the properties of its type too, and its own property of the same name overrides them.
         foreach (var ps in elem.PropertySets.Concat(elem.TypeProduct?.PropertySets ?? []))
         {
-            if (!string.IsNullOrEmpty(pset) && !ps.Name.Equals(pset, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(pset) && !ps.Name.Equals(pset, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            if (ps.Find(baseName) is not { } found) continue;
+            if (ps.Properties.Find(p => p.Name.Equals(baseName, StringComparison.Ordinal)) is not { } found) continue;
             property = found;
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of

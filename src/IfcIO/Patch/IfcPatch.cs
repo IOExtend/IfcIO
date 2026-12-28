@@ -299,6 +299,8 @@ public static class IfcPatch
         {
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            // Each type of this input converted once, so that its elements still share it
+            var scaledTypes = new Dictionary<IfcTypeProduct, IfcTypeProduct>(ReferenceEqualityComparer.Instance);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -369,7 +371,7 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++, globalIds, replacements, scale);
+                    var clone = CloneElement(elem, nextId++, globalIds, replacements, scale, scaledTypes);
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -395,9 +397,11 @@ public static class IfcPatch
     }
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        double scale = 1)
+        double scale = 1, Dictionary<IfcTypeProduct, IfcTypeProduct>? scaledTypes = null)
     {
-        if (scale != 1) return ScaledClone(source, newId, globalIds, replacements, scale);
+        if (scale != 1)
+            return ScaledClone(source, newId, globalIds, replacements, scale,
+                scaledTypes ?? new Dictionary<IfcTypeProduct, IfcTypeProduct>(ReferenceEqualityComparer.Instance));
 
         var clone = new IfcElement
         {
@@ -465,7 +469,8 @@ public static class IfcPatch
 
     // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
     // square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
+    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale,
+        Dictionary<IfcTypeProduct, IfcTypeProduct> scaledTypes)
     {
         if (source.HasUnwritableBooleanBody && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
@@ -485,7 +490,54 @@ public static class IfcPatch
         clone.BooleanResult = null;
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;
+        if (source.TypeProduct is { } type)
+        {
+            if (!scaledTypes.TryGetValue(type, out var scaledType)) scaledTypes[type] = scaledType = ScaledType(type, scale);
+            clone.TypeProduct = scaledType;
+        }
         return clone;
+    }
+
+    // A copy of a type with the lengths of its material layer or profile set multiplied by the scale. A profile set
+    // with a profile that cannot be scaled is left out, and its material kept when it has one.
+    private static IfcTypeProduct ScaledType(IfcTypeProduct source, double scale)
+    {
+        var type = new IfcTypeProduct
+        {
+            Name = source.Name,
+            IfcType = source.IfcType,
+            GlobalId = source.GlobalId,
+            Description = source.Description,
+            Tag = source.Tag,
+            Material = source.Material,
+            ImportedEntity = source.ImportedEntity,
+            ImportedSchema = source.ImportedSchema,
+            ImportedTail = source.ImportedTail,
+        };
+        type.PropertySets.AddRange(source.PropertySets);
+        type.Classifications.AddRange(source.Classifications);
+        if (source.MaterialLayerSet is { } layers)
+        {
+            type.MaterialLayerSet = new IfcMaterialLayerSet(layers.LayerSetName, layers.Layers.Select(layer =>
+                new IfcMaterialLayer(layer.Material, layer.LayerThickness * scale, layer.IsVentilated, layer.Name)
+                {
+                    Description = layer.Description,
+                })) { Description = layers.Description };
+        }
+        if (source.MaterialProfileSet is { } profiles)
+        {
+            var scaledProfiles = profiles.MaterialProfiles
+                .Select(mp => IfcGeometryScaling.Scale(mp.Profile, scale) is { } profile
+                    ? new IfcMaterialProfile(profile, mp.Material, mp.Name)
+                    : null)
+                .ToList();
+            if (scaledProfiles.All(mp => mp is not null))
+                type.MaterialProfileSet = new IfcMaterialProfileSet(profiles.Name, scaledProfiles!) { Description = profiles.Description };
+            else if (type.Material is null &&
+                     profiles.MaterialProfiles.Select(mp => mp.Material).OfType<IfcMaterial>().Distinct().ToList() is [var only])
+                type.Material = only;
+        }
+        return type;
     }
 
     private static IfcMesh ScaledMesh(IfcMesh mesh, int id, double scale) =>

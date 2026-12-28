@@ -18,6 +18,8 @@ internal static class IdsSiValues
     {
         converted = false;
         if (value.ImportedNominalType is null || (literal is null && value.Value != value.ImportedValue)) return value.Value;
+        // An amount of money has no SI value: IDS compares it in its own currency.
+        if (value.ImportedNominalType == "IFCMONETARYMEASURE") return value.Value;
         if (value.ImportedUnitUnresolved) return null;
         if (value.ImportedUnitFactor is { } factor)
         {

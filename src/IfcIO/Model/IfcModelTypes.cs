@@ -107,7 +107,13 @@ public sealed class IfcPropertySet
     {
         int index = Properties.FindIndex(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
         if (index < 0) Add(propName, value);
-        else if (Properties[index] is IfcPropertySingleValue single) single.Value = value;
+        else if (Properties[index] is IfcPropertySingleValue single)
+        {
+            // Other elements may hold the same property object, so only this set gets the edited copy
+            var edited = (IfcPropertySingleValue)single.Clone();
+            edited.Value = value;
+            Properties[index] = edited;
+        }
         else Properties[index] = IfcPropertySingleValue.FromText(propName, value);
     }
 

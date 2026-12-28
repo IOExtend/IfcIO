@@ -72,16 +72,9 @@ public static class IfcIdsValidator
             var occurrence = ReadSpecificationCardinality(specElem, applicabilityElem);
 
             // Reject unsupported constraints rather than silently dropping them before matching.
-            if (HasPropertyRestriction(applicabilityElem)
-                || (occurrence != IdsCardinality.Prohibited && HasPropertyRestriction(requirementsElem)))
+            if (HasPropertyRestriction(applicabilityElem))
             {
-                report.Failures.Add(new IfcIdsFailure
-                {
-                    SpecificationName = specName,
-                    ElementType = "Specification",
-                    FacetType = "Property",
-                    Message = "IDS restrictions on propertySet, baseName or value are not supported; use simple values instead.",
-                });
+                report.Failures.Add(CreateRestrictionFailure(specName));
                 report.FailedSpecifications++;
                 continue;
             }
@@ -115,7 +108,9 @@ public static class IfcIdsValidator
             }
             else if (requirementsElem is not null)
             {
-                // 2. Evaluate requirements against applicable elements
+                // 2. Evaluate requirements against applicable elements. A restricted property is reported once
+                // and left out; the other requirements still apply.
+                if (HasPropertyRestriction(requirementsElem)) report.Failures.Add(CreateRestrictionFailure(specName));
                 foreach (var elem in applicableElements)
                 {
                     EvaluateRequirements(elem, specName, requirementsElem, report.Failures);
@@ -216,7 +211,7 @@ public static class IfcIdsValidator
     private static void EvaluateRequirements(IfcElement elem, string specName, XElement requirementsElem, List<IfcIdsFailure> failures)
     {
         // 1. Property requirements
-        var propReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase));
+        var propReqs = requirementsElem.Elements().Where(e => IsProperty(e) && !IsRestricted(e));
         foreach (var pr in propReqs)
         {
             string? pset = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
@@ -307,6 +302,14 @@ public static class IfcIdsValidator
         }
     }
 
+    private static IfcIdsFailure CreateRestrictionFailure(string specName) => new()
+    {
+        SpecificationName = specName,
+        ElementType = "Specification",
+        FacetType = "Property",
+        Message = "IDS restrictions on propertySet, baseName or value are not supported; use simple values instead.",
+    };
+
     private static IfcIdsFailure CreateFailure(IfcElement elem, string specName, string facetType, string message) => new()
     {
         SpecificationName = specName,
@@ -364,11 +367,14 @@ public static class IfcIdsValidator
 
     private static string? DataType(XElement facet) => facet.Attribute("dataType")?.Value.Trim() is { Length: > 0 } type ? type : null;
 
-    private static bool HasPropertyRestriction(XElement? facets) => facets is not null && facets.Elements()
-        .Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
-        .SelectMany(e => e.Elements().Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)
+    private static bool HasPropertyRestriction(XElement? facets) => facets is not null && facets.Elements().Any(e => IsProperty(e) && IsRestricted(e));
+
+    private static bool IsProperty(XElement facet) => facet.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsRestricted(XElement property) => property.Elements()
+        .Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)
             || v.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)
-            || v.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)))
+            || v.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase))
         .Any(v => v.Elements().Any(r => r.Name.LocalName.Equals("restriction", StringComparison.OrdinalIgnoreCase)));
 
     private static string PropertyLabel(string? pset, string? baseName) =>
@@ -382,7 +388,8 @@ public static class IfcIdsValidator
         populated = false;
         if (string.IsNullOrEmpty(baseName)) return true;
 
-        foreach (var ps in elem.PropertySets)
+        // An element has the properties of its type too, and its own property of the same name overrides them.
+        foreach (var ps in elem.PropertySets.Concat(elem.TypeProduct?.PropertySets ?? []))
         {
             if (!string.IsNullOrEmpty(pset) && !ps.Name.Equals(pset, StringComparison.OrdinalIgnoreCase))
             {
@@ -436,6 +443,10 @@ public static class IfcIdsValidator
         int rows = property is IfcPropertyTableValue t ? Math.Min(t.DefiningValues.Count, t.DefinedValues.Count) : 0;
         IEnumerable<List<IfcValue>> slots = property switch
         {
+            // The writer replaces the selections by the enumeration's own values they match
+            IfcPropertyEnumeratedValue { Enumeration: { } enumeration } enumerated
+                when IfcModel.MatchEnumerationValues(enumerated.Values, enumeration.Values) is { } members
+                => [members.ConvertAll(i => enumeration.Values[i])],
             IfcPropertyEnumeratedValue enumerated => [enumerated.Values],
             IfcPropertyListValue list => [list.Values],
             IfcPropertyBoundedValue bounded => [new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList()],
@@ -480,7 +491,7 @@ public static class IfcIdsValidator
         // even when its result happens to be an integer.
         bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" || (!converted && ifcType == "IFCINTEGERCOUNTRATEMEASURE");
         // EXPRESS NUMBER can hold an integer or a real. The STEP value distinguishes them.
-        if (integer || ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE")
+        if (integer || (!converted && ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE"))
         {
             if (BigInteger.TryParse(actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var actualInteger))
                 return BigInteger.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expectedInteger)

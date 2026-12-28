@@ -2253,6 +2253,16 @@ public sealed partial class IfcModel
         {
             foreach (string property in pset.OmittedProperties ?? [])
                 warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
+            var pending = new Stack<IfcComplexProperty>(pset.Properties.OfType<IfcComplexProperty>());
+            var visited = new HashSet<IfcComplexProperty>();
+            while (pending.TryPop(out var complex))
+            {
+                if (!visited.Add(complex)) continue;
+                foreach (string child in complex.OmittedChildren ?? [])
+                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}', complex property '{complex.Name}': omitted {child}.");
+                foreach (var nested in complex.Properties.OfType<IfcComplexProperty>()) pending.Push(nested);
+            }
+
             foreach (var property in pset.Properties.OfType<IfcPropertySingleValue>())
             {
                 string? original = property.ImportedNominalType;
@@ -2343,8 +2353,7 @@ public sealed partial class IfcModel
         _ => "IFCTEXT",
     };
 
-    // The property as the writer would write it, with references to the records it writes replaced by those
-    // records, so that written definitions can be compared without their generated references
+    // The property as the writer would write it, with canonical identities in place of generated references.
     private string PropertyDefinition(IfcProperty property, HashSet<string> projectOtherUnitTypes)
     {
         var scratch = new StepWriter();
@@ -2360,8 +2369,44 @@ public sealed partial class IfcModel
             var (entityId, type, args) = scratch.EntityAt(i);
             entities[entityId] = (type, args);
         }
-        // Replace references by their definitions. Sort only the SET attributes, never list or table values.
-        string Describe(int entityId)
+        // Compute heights of the reachable records once. Then give each distinct definition at a height a
+        // canonical ID in sorted order, using only IDs from lower heights. This compares the values even when
+        // the inputs share different records, without copying a child's entire definition into every parent.
+        var heights = new Dictionary<int, int>();
+        var levels = new SortedDictionary<int, List<int>>();
+        Visit(id);
+        var ids = new Dictionary<int, int>();
+        var definition = new System.Text.StringBuilder();
+        int next = 0;
+        foreach (var level in levels.Values)
+        {
+            string? previous = null;
+            foreach (var (entityId, record) in level.Select(entityId => (entityId, Normalize(entityId, child => ids[child])))
+                .OrderBy(entry => entry.Item2, StringComparer.Ordinal))
+            {
+                if (record != previous)
+                {
+                    previous = record;
+                    next++;
+                    definition.Append(record.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(record);
+                }
+                ids.Add(entityId, next);
+            }
+        }
+        return definition.ToString(); // The root is the only record at the greatest height.
+
+        int Visit(int entityId)
+        {
+            if (heights.TryGetValue(entityId, out int height)) return height;
+            Normalize(entityId, child => { height = Math.Max(height, Visit(child) + 1); return 0; });
+            heights.Add(entityId, height);
+            if (!levels.TryGetValue(height, out var level)) levels.Add(height, level = []);
+            level.Add(entityId);
+            return height;
+        }
+
+        // Sort only the SET attributes, never list or table values.
+        string Normalize(int entityId, Func<int, int> reference)
         {
             var (type, args) = entities[entityId];
             var text = new System.Text.StringBuilder(type).Append('(');
@@ -2380,23 +2425,23 @@ public sealed partial class IfcModel
                 else if (c == '(' && (type == "IFCCOMPLEXPROPERTY" || (type == "IFCDERIVEDUNIT" && i == 0)))
                 {
                     int close = args.IndexOf(')', i + 1);
-                    var members = args[(i + 1)..close].Split(',').Select(member => Describe(
-                        int.Parse(member.AsSpan(1), CultureInfo.InvariantCulture))).Order(StringComparer.Ordinal);
-                    text.Append('(').AppendJoin(',', members).Append(')');
+                    var members = args[(i + 1)..close].Split(',').Select(member => reference(
+                        int.Parse(member.AsSpan(1), CultureInfo.InvariantCulture))).Order();
+                    text.Append('(').AppendJoin(',', members.Select(member => $"#{member.ToString(CultureInfo.InvariantCulture)}")).Append(')');
                     i = close;
                 }
                 else if (c == '#')
                 {
                     int end = i + 1;
                     while (end < args.Length && char.IsAsciiDigit(args[end])) end++;
-                    text.Append(Describe(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture)));
+                    int child = reference(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture));
+                    text.Append('#').Append(child.ToString(CultureInfo.InvariantCulture));
                     i = end - 1;
                 }
                 else text.Append(c);
             }
             return text.Append(')').ToString();
         }
-        return Describe(id);
     }
 
     private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
@@ -2893,7 +2938,7 @@ public sealed partial class IfcModel
             bool hasExplicitUnit = !unitToken.SequenceEqual("$");
             int? unitId = StepEntity.ParseRef(unitToken);
             bool canKeepUnit = !hasExplicitUnit;
-            bool unitUnresolved = hasExplicitUnit;
+            bool unitUnresolved = false;
             ImportedPropertyUnit? ownUnit = null;
             if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
             {
@@ -3010,7 +3055,7 @@ public sealed partial class IfcModel
                 }
                 case "IFCPROPERTYLISTVALUE":
                 {
-                    var list = new IfcPropertyListValue { Name = name, Description = description };
+                    var list = new IfcPropertyListValue { Name = name, Description = description, DeclaredUnit = ReadDeclaredUnit(3) };
                     ReadPropertyValues(list.Values, entity, 2, entity.GetToken(3));
                     return list;
                 }
@@ -3053,7 +3098,13 @@ public sealed partial class IfcModel
                     var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetTokenString(2) ?? string.Empty };
                     foreach (int nestedId in entity.GetTokenRefList(3))
                     {
-                        if (ReadProperty(step.Find(nestedId), depth + 1, out int nestedHeight) is not { } nested) continue;
+                        if (openComplexProperties.Contains(nestedId)) continue; // A pruned back edge is not an unsupported property.
+                        var child = step.Find(nestedId);
+                        if (ReadProperty(child, depth + 1, out int nestedHeight) is not { } nested)
+                        {
+                            (complex.OmittedChildren ??= []).Add(OmittedProperty(child, nestedId));
+                            continue;
+                        }
                         complex.Properties.Add(nested);
                         height = Math.Max(height, 1 + nestedHeight);
                     }
@@ -3068,6 +3119,9 @@ public sealed partial class IfcModel
                 && ParseCopiedUnitRef(entity.GetToken(index)) is int id ? CopyOtherUnit(id, null) : null;
         }
 
+        static string OmittedProperty(StepEntity? entity, int id) => entity is null
+            ? $"missing property #{id}" : $"{entity.Type} '{entity.GetTokenString(0)}' (#{id})";
+
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -3077,8 +3131,7 @@ public sealed partial class IfcModel
             {
                 var propertyEntity = step.Find(pId);
                 if (ReadProperty(propertyEntity, 0, out _) is { } property) pset.Properties.Add(property);
-                else (pset.OmittedProperties ??= []).Add(propertyEntity is null
-                    ? $"missing property #{pId}" : $"{propertyEntity.Type} '{propertyEntity.GetTokenString(0)}' (#{pId})");
+                else (pset.OmittedProperties ??= []).Add(OmittedProperty(propertyEntity, pId));
             }
             psetMap[psetEnt.Id] = pset;
         }

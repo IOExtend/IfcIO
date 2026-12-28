@@ -316,21 +316,24 @@ keeps the type and unit when the edit is valid for that type. The legacy single-
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
 Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
 compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
-that cannot be matched or, without an enumeration reference, preserved in the written project units. It also refuses
+that cannot be matched or, without an enumeration reference, preserved in the written project units. A referenced
+enumeration also refuses saving if its allowed measures would lose their type and unit. Saving also refuses
 a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
 bounds would become equal when converted to the written project unit. A table is written up to its shorter column
 and keeps the first pair for each genuinely equal defining value.
-IFC4 ranges and tables keep their declared units even when their values are omitted.
+IFC4 lists, ranges and tables keep their declared units even when their values are omitted.
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
 write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
-copies to respect its one-parent limit. Opening and saving support up to 32
-complex properties on a path and refuse deeper trees rather than truncating them. Saving also refuses duplicate child
-names within a complex property. Type comparison ignores the order of each complex property's children, not the order
+copies to respect its one-parent limit. Setting `Value` on a shared property object changes it for every element that
+holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
+complex properties on a path and refuse deeper trees rather than truncating them. Saving refuses distinct children with
+the same name in one complex property, as required by IFC2X3 and IFC4. Type comparison ignores the order of each complex property's children, not the order
 of list or table values.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
-`IfcPropertyReferenceValue` is not read.
+`IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are
+reported in `TypeProductWriteWarnings` on save.
 
 ## Import & Export
 

@@ -401,8 +401,113 @@ public class IdsPropertyKindTests
         string restriction = $"<xs:restriction base=\"xs:string\"><xs:pattern value=\"{pattern}\"/></xs:restriction>";
         var report = Validate(model, "Value", "right", "IFCLABEL", restriction: restriction,
             inApplicability: inApplicability, restrictionField: field);
-        Assert.Equal(0, report.TotalApplicableElements);
+        Assert.Equal(inApplicability ? 0 : 1, report.TotalApplicableElements);
         Assert.Contains("restriction", Assert.Single(report.Failures).Message);
+    }
+
+    [Theory]
+    [InlineData("IFCWALL", 1, 2)]
+    [InlineData("IFCPUMP", 0, 0)]
+    public void RestrictedRequirement_LeavesTheOtherRequirementsChecked(string entity, int applicable, int failures)
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('right'),$);\n", 9101);
+        model.AllElements.Single().Tag = null;
+        var report = model.ValidateIds(XDocument.Parse($"""
+            <ids xmlns="http://standards.buildingsmart.org/IDS" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <specifications><specification name="Tagged" ifcVersion="IFC4">
+                <applicability minOccurs="0" maxOccurs="unbounded"><entity><name><simpleValue>{entity}</simpleValue></name></entity></applicability>
+                <requirements>
+                  <property><propertySet><simpleValue>Pset_Test</simpleValue></propertySet><baseName><simpleValue>Value</simpleValue></baseName>
+                    <value><xs:restriction base="xs:string"><xs:pattern value="r.*"/></xs:restriction></value></property>
+                  <attribute><name><simpleValue>Tag</simpleValue></name></attribute>
+                </requirements>
+              </specification></specifications>
+            </ids>
+            """));
+
+        Assert.Equal(applicable, report.TotalApplicableElements);
+        Assert.Equal(failures, report.Failures.Count);
+        if (failures == 0) return;
+        Assert.Contains("restriction", Assert.Single(report.Failures, f => f.FacetType == "Property").Message);
+        Assert.Contains("Tag", Assert.Single(report.Failures, f => f.FacetType == "Attribute").Message);
+    }
+
+    [Theory]
+    [InlineData("IFCPROPERTYSINGLEVALUE('Value',$,IFCREAL(5.),#9001)", "IFCREAL", "5", "6")]
+    [InlineData("IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('a'),#9001)", "IFCLABEL", "a", "b")]
+    [InlineData("IFCPROPERTYLISTVALUE('Value',$,(IFCREAL(5.),IFCREAL(6.)),#9001)", "IFCREAL", "6", "7")]
+    [InlineData("IFCPROPERTYLISTVALUE('Value',$,(IFCLABEL('a'),IFCLABEL('b')),#9001)", "IFCLABEL", "b", "c")]
+    public void ExplicitUnitOfATypeWithoutAUnit_DoesNotHideTheValue(string property, string type, string matching, string wrong)
+    {
+        var model = Wall($"#9101={property};\n", 9101);
+        Assert.Empty(Validate(model, "Value", matching, type).Failures);
+        Assert.Contains("expected", Assert.Single(Validate(model, "Value", wrong, type).Failures).Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MonetaryValue_IsComparedInItsCurrency(bool projectCurrency)
+    {
+        var source = IfcModel.Create("Ids", IfcSchema.Ifc4);
+        source.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL").GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        string step = source.ToStepString().Replace("IFCTEXT('placeholder'),$", $"IFCMONETARYMEASURE(100.),{(projectCurrency ? "$" : "#9051")}", StringComparison.Ordinal);
+        if (projectCurrency) step = step.Replace("IFCUNITASSIGNMENT((", "IFCUNITASSIGNMENT((#9051,", StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        using var reader = new StringReader(step[..end] + "#9051=IFCMONETARYUNIT('EUR');\n" + step[end..]);
+        var model = IfcModel.Open(reader);
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.Empty(Validate(candidate, "Value", "100", "IFCMONETARYMEASURE").Failures);
+            Assert.Contains("expected", Assert.Single(Validate(candidate, "Value", "101", "IFCMONETARYMEASURE").Failures).Message);
+        }
+    }
+
+    [Fact]
+    public void ConvertedNumericValue_IsComparedAsReal()
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCNUMERICMEASURE(5000),#9001);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "5.0", "IFCNUMERICMEASURE"));
+            Assert.False(Passes(candidate, "Value", "5000", "IFCNUMERICMEASURE"));
+        }
+    }
+
+    [Fact]
+    public void SelectionMadeFromText_HasTheTypeOfItsEnumerationMember()
+    {
+        var model = Wall("#9101=IFCPROPERTYENUMERATEDVALUE('Value',$,(IFCLABEL('Matte')),#9020);\n", 9101);
+        var property = Assert.IsType<IfcPropertyEnumeratedValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        property.Values.Clear();
+        property.Values.Add(IfcValue.FromText("Gloss"));
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "Gloss", "IFCLABEL"));
+            Assert.False(Passes(candidate, "Value", "Gloss", "IFCTEXT"));
+        }
+    }
+
+    [Fact]
+    public void PropertyOfTheType_AppliesUnlessTheElementOverridesIt()
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('own'),$);\n", 9101);
+        var type = model.GetOrCreateType("Wall type", "IFCWALLTYPE");
+        var set = new IfcPropertySet { Name = "Pset_Test" };
+        set.Add("Value", "of the type");
+        set.Add("Shared", "yes");
+        type.PropertySets.Add(set);
+        model.AllElements.Single().TypeProduct = type;
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Shared", "yes"));
+            Assert.False(Passes(candidate, "Shared", null, cardinality: "prohibited"));
+            Assert.True(Passes(candidate, "Value", "own"));
+            Assert.False(Passes(candidate, "Value", "of the type"));
+        }
     }
 
     [Theory]

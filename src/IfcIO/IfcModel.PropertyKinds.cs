@@ -160,12 +160,20 @@ public sealed partial class IfcModel
         }
         if (!units.TryGetValue(unit, out string? definition))
         {
-            var scratch = new StepWriter();
-            int id = StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value;
-            units.Add(unit, definition = DescribePropertyRecord(scratch, id));
+            units.Add(unit, definition = DescribeUnit(unit));
         }
         return (type, key, definition);
     }
+
+    private static string DescribeUnit(ImportedPropertyUnit unit)
+    {
+        var scratch = new StepWriter();
+        return DescribePropertyRecord(scratch, StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value);
+    }
+
+    // Values from different properties or files can carry separate declarations of one unit
+    private static bool IsSameUnit(ImportedPropertyUnit? first, ImportedPropertyUnit? second) =>
+        ReferenceEquals(first, second) || (first is not null && second is not null && DescribeUnit(first) == DescribeUnit(second));
 
     private static string ExactNumberKey(PropertyDecimal number) =>
         string.Create(CultureInfo.InvariantCulture, $"{number.Significand}E{number.Exponent}");
@@ -173,7 +181,7 @@ public sealed partial class IfcModel
     private static bool HasImportedUnit(IfcValue value) => value.ImportedNominalType is not null
         && (value.ImportedUnit is not null || value.ImportedUnitFactor.HasValue);
 
-    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members)
+    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members)
     {
         var units = new Dictionary<ImportedPropertyUnit, string>();
         var indices = new Dictionary<(string Type, string Value, string? Unit), int>();
@@ -225,7 +233,7 @@ public sealed partial class IfcModel
         internal bool TryAdd(string type, ImportedPropertyUnit? unit, bool hasUnitAttribute)
         {
             if (!hasUnitAttribute && unit is not null) return false;
-            if (Type is not null) return type == Type && ReferenceEquals(unit, Unit);
+            if (Type is not null) return type == Type && IsSameUnit(unit, Unit);
             Type = type;
             Unit = unit;
             return true;
@@ -256,6 +264,12 @@ public sealed partial class IfcModel
     {
         if (enumeration.Values.Count == 0) return null;
         var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
+        for (int i = 0; i < literals.Count; i++)
+        {
+            var member = enumeration.Values[i];
+            if (HasImportedUnit(member) && LiteralType(literals[i]) != member.ImportedNominalType)
+                throw new InvalidOperationException($"Cannot write enumeration '{enumeration.Name}': its allowed values' units and types cannot be preserved in the written schema and units.");
+        }
         var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
         for (int i = 0; i < literals.Count; i++)
@@ -359,7 +373,7 @@ public sealed partial class IfcModel
             case IfcPropertyListValue list:
             {
                 if (list.Values.Count == 0 && ifc2x3) return null;
-                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, projectOtherUnitTypes);
+                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, projectOtherUnitTypes, emptyUnit: list.DeclaredUnit);
                 return w.Add("IFCPROPERTYLISTVALUE", $"{head},{(literals.Count == 0 ? "$" : StepWriter.List(literals))},{unit}");
             }
             case IfcPropertyBoundedValue bounded:
@@ -408,13 +422,16 @@ public sealed partial class IfcModel
                 openComplexProperties.Add(complex);
                 height = 1;
                 var ids = new List<int>();
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                var members = new Dictionary<string, IfcProperty>(StringComparer.Ordinal);
                 foreach (var nested in complex.Properties)
                 {
+                    members.TryGetValue(nested.Name, out var prior);
+                    if (ReferenceEquals(prior, nested)) continue;
                     if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes, depth + 1, out int nestedHeight) is not int id)
                         continue;
-                    if (!names.Add(nested.Name))
-                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': child name '{nested.Name}' is not unique.");
+                    if (prior is not null)
+                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': its children contain the duplicate name '{nested.Name}' (IfcComplexProperty.WR22).");
+                    members.Add(nested.Name, nested);
                     ids.Add(id);
                     height = Math.Max(height, 1 + nestedHeight);
                 }

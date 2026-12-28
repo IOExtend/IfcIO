@@ -782,13 +782,14 @@ public static class IfcPatch
         ArgumentNullException.ThrowIfNull(properties);
 
         var selector = IfcSelector.Parse(selectorQuery);
+        var sharedSets = FindSharedPropertySets(model);
         int updated = 0;
 
         foreach (var element in model.AllElements)
         {
             if (selector.Matches(element, model))
             {
-                var pset = element.GetOrCreatePropertySet(psetName);
+                var pset = PropertySetForEdit(element, psetName, sharedSets);
                 foreach (var (k, v) in properties)
                 {
                     pset.SetText(k, v);
@@ -812,17 +813,44 @@ public static class IfcPatch
         ArgumentNullException.ThrowIfNull(propName);
 
         var selector = IfcSelector.Parse(selectorQuery);
+        var sharedSets = FindSharedPropertySets(model);
         int updated = 0;
 
         foreach (var element in model.AllElements)
         {
             if (selector.Matches(element, model))
             {
-                element.GetOrCreatePropertySet(psetName).SetText(propName, value);
+                PropertySetForEdit(element, psetName, sharedSets).SetText(propName, value);
                 updated++;
             }
         }
 
         return updated;
+    }
+
+    internal static HashSet<IfcPropertySet> FindSharedPropertySets(IfcModel model)
+    {
+        var elements = ElementsWithBodies(model);
+        var types = new HashSet<IfcTypeProduct>(model.TypeProducts, ReferenceEqualityComparer.Instance);
+        foreach (var element in elements)
+            if (element.TypeProduct is { } type) types.Add(type);
+        var seen = new HashSet<IfcPropertySet>(ReferenceEqualityComparer.Instance);
+        var shared = new HashSet<IfcPropertySet>(ReferenceEqualityComparer.Instance);
+        foreach (var set in elements.SelectMany(e => e.PropertySets).Concat(types.SelectMany(t => t.PropertySets))
+            .Concat(model.Groups.SelectMany(g => g.PropertySets)))
+            if (!seen.Add(set)) shared.Add(set);
+        return shared;
+    }
+
+    internal static IfcPropertySet PropertySetForEdit(IfcElement element, string name, HashSet<IfcPropertySet> sharedSets)
+    {
+        int index = element.PropertySets.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return element.GetOrCreatePropertySet(name);
+        var original = element.PropertySets[index];
+        if (!sharedSets.Contains(original)) return original;
+        // Only the membership changes here. The edit replaces its single property rather than mutating it.
+        var copy = new IfcPropertySet(original.Name) { Description = original.Description, OmittedProperties = original.OmittedProperties };
+        copy.Properties.AddRange(original.Properties);
+        return element.PropertySets[index] = copy;
     }
 }

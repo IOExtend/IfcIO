@@ -133,9 +133,11 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void RepeatedListedFillingsKeepTheirOwnOpeningsAndStorey(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void RepeatedFillingsKeepTheirOwnOpeningsAndStorey(IfcSchema schema, bool listed)
     {
         var source = IfcModel.Create("Source", schema);
         var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
@@ -146,18 +148,31 @@ public class MergeExtractRelationshipRoundTripTests
         var input = Open(source.ToStepString());
         var hostStorey = Assert.Single(input.Storeys, s => s.Name != "Upper");
         hostStorey.Elements.Add(Assert.Single(hostStorey.Elements));
+        if (!listed) Assert.Single(input.Storeys, s => s.Name == "Upper").Elements.Clear();
 
         foreach (var model in new[] { input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", schema)]) })
         {
             var current = model;
             for (int round = 0; round < 2; round++)
             {
-                var reopened = Open(current.ToStepString());
+                string saved = current.ToStepString();
+                var step = Read(saved);
+                var voids = step.OfType("IFCRELVOIDSELEMENT").ToArray();
+                foreach (var fill in step.OfType("IFCRELFILLSELEMENT"))
+                {
+                    int panelId = fill.GetRef(5)!.Value;
+                    var innerVoid = Assert.Single(voids, v => v.GetRef(4) == panelId);
+                    Assert.Equal("Panel cut", step.Find(innerVoid.GetRef(5))!.GetString(2));
+                    var outerVoid = Assert.Single(voids, v => v.GetRef(5) == fill.GetRef(4));
+                    Assert.Equal(step.Find(outerVoid.GetRef(5))!.GetRef(5), step.Find(step.Find(panelId)!.GetRef(5))!.GetRef(0));
+                }
+                var reopened = Open(saved);
                 var panels = reopened.AllElements.Where(e => e.Name == "Panel").ToArray();
                 Assert.Equal(2, panels.Length);
                 Assert.All(panels, p => Assert.Equal("Panel cut", Assert.Single(p.Openings).Name));
+                var containingStorey = Assert.Single(reopened.Storeys, s => (s.Name == "Upper") == listed);
                 Assert.Equal(panels.Select(p => p.GlobalId).Order(),
-                    Assert.Single(reopened.Storeys, s => s.Name == "Upper").Elements.Select(e => e.GlobalId).Order());
+                    containingStorey.Elements.Where(e => e.Name == "Panel").Select(e => e.GlobalId).Order());
                 var fillings = reopened.AllOpenings.Where(o => o.Name == "Outer opening").Select(o => o.Filling).ToArray();
                 Assert.Equal(2, fillings.Length);
                 Assert.All(panels, p => Assert.Single(fillings, filling => ReferenceEquals(p, filling)));

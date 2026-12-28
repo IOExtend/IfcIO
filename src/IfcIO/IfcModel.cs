@@ -911,10 +911,36 @@ public sealed partial class IfcModel
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
 
+        // Discover opening-only hosts before reserving identities and placing any filling. A listed filling may
+        // be encountered before the opening it belongs to, even below an unlisted host.
+        HashSet<IfcElement>? storeyElements = null;
+        var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
+        var unlistedOpeningHosts = new List<IfcElement>();
+        for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
+            foreach (var host in Storeys[sIdx].Elements)
+                RegisterFillings(host, sIdx);
+        for (int i = 0; i < unlistedOpeningHosts.Count; i++)
+        {
+            var host = unlistedOpeningHosts[i];
+            RegisterFillings(host, openingOfFilling[host].StoreyIndex);
+        }
+
+        void RegisterFillings(IfcElement host, int storeyIndex)
+        {
+            foreach (var opening in host.Openings)
+            {
+                if (opening.Filling is not { } filling) continue;
+                if (!openingOfFilling.TryAdd(filling, (opening, host, storeyIndex)))
+                    throw new InvalidDataException($"IFC filling '{filling.Name}' cannot fill more than one opening.");
+                if (filling.Openings.Count > 0 && !(storeyElements ??= AllElements.ToHashSet()).Contains(filling))
+                    unlistedOpeningHosts.Add(filling);
+            }
+        }
+
         // 5. Type products: catalogue entries that no occurrence uses, then types that only an element refers to. The
         // GlobalIds of the other objects are reserved first, so that no type repeats one
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
-        var duplicatedProductIds = ReserveProductIdentities(productGuids);
+        var duplicatedProductIds = ReserveProductIdentities(productGuids, unlistedOpeningHosts);
         var virtualTargetGuids = new Dictionary<IfcVirtualBoundaryTarget, string>(ReferenceEqualityComparer.Instance);
         foreach (var boundary in AllSpaces.SelectMany(space => space.Boundaries))
         {
@@ -924,9 +950,11 @@ public sealed partial class IfcModel
             while (!productGuids.Add(guid)) guid = IfcGuid.NewGuid();
             virtualTargetGuids.Add(target, guid);
         }
-        var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
-                e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
-            .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
+        var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e => OpeningTypes(e).Prepend(e.TypeProduct))
+            .Concat(s.Spaces.Select(space => space.TypeProduct)))
+            .Concat(unlistedOpeningHosts.SelectMany(OpeningTypes)).OfType<IfcTypeProduct>().ToHashSet();
+        static IEnumerable<IfcTypeProduct?> OpeningTypes(IfcElement host) =>
+            host.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct });
         var typesToWrite = TypeProducts.Concat(assignedTypes).Distinct().ToArray();
         var originalTypeGuids = typesToWrite.Select(type => type.GlobalId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var typeWriteWarnings = new List<string>();
@@ -972,7 +1000,6 @@ public sealed partial class IfcModel
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
         var writtenPortHosts = new Dictionary<IfcElement, (int Id, string Type)>();
-        HashSet<IfcElement>? storeyElements = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         void TrackPortHost(IfcElement element, int occurrenceId) =>
             writtenPortHosts[element] = (occurrenceId, w.EntityAt(w.EntityCount - 1).Type);
@@ -1010,15 +1037,8 @@ public sealed partial class IfcModel
         bool useTessellation = (Schema == IfcSchema.Ifc4 && UseTessellationInIfc4);
 
         var storeyPlacementIds = new int[Storeys.Count];
-        var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
-        {
             storeyPlacementIds[sIdx] = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
-            foreach (var host in Storeys[sIdx].Elements)
-                foreach (var opening in host.Openings)
-                    if (opening.Filling is { } filling && !openingOfFilling.TryAdd(filling, (opening, host, sIdx)))
-                        throw new InvalidDataException($"IFC filling '{filling.Name}' cannot fill more than one opening.");
-        }
 
         int Place(IfcElement product, int parentPlacementId)
         {
@@ -1045,6 +1065,7 @@ public sealed partial class IfcModel
             return placementId;
         }
 
+        var pendingOpeningHosts = new Queue<(IfcElement Host, int EntityId, int PlacementId)>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -1075,11 +1096,12 @@ public sealed partial class IfcModel
                 elementEntityMap[element] = elemId;
 
                 // Openings (voids) and fillings
-                if (element.Openings.Count > 0)
+                if (element.Openings.Count > 0) pendingOpeningHosts.Enqueue((element, elemId, prodPlacementId));
+                while (pendingOpeningHosts.TryDequeue(out var host))
                 {
-                    foreach (var opening in element.Openings)
+                    foreach (var opening in host.Host.Openings)
                     {
-                        int openPlacementId = Place(opening, prodPlacementId);
+                        int openPlacementId = Place(opening, host.PlacementId);
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
@@ -1090,7 +1112,7 @@ public sealed partial class IfcModel
                         elementEntityMap[opening] = openElemId;
 
                         w.Add("IFCRELVOIDSELEMENT",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(host.EntityId)},{StepWriter.Ref(openElemId)}");
 
                         WritePropertyAndQuantitySets(w, opening, openElemId, ownerHistoryId, projectOtherUnitTypes);
 
@@ -1124,6 +1146,7 @@ public sealed partial class IfcModel
                             WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);
 
                             WriteFillingRelation(openElemId, fillElemId);
+                            if (filling.Openings.Count > 0) pendingOpeningHosts.Enqueue((filling, fillElemId, fillPlacementId));
                         }
                     }
                 }
@@ -2979,7 +3002,7 @@ public sealed partial class IfcModel
         }
     }
 
-    private HashSet<(int Id, string Domain)> ReserveProductIdentities(HashSet<string> guids)
+    private HashSet<(int Id, string Domain)> ReserveProductIdentities(HashSet<string> guids, List<IfcElement> unlistedOpeningHosts)
     {
         var generatedIds = new HashSet<(int Id, string Domain)>();
         var duplicates = new HashSet<(int Id, string Domain)>();
@@ -2997,6 +3020,17 @@ public sealed partial class IfcModel
         void Ports(IfcElement host)
         {
             foreach (var port in host.Ports) Reserve(port.GlobalId);
+        }
+        void Openings(IfcElement host)
+        {
+            foreach (var opening in host.Openings)
+            {
+                Product(opening, "IfcIO-Opening");
+                Ports(opening);
+                if (opening.Filling is not { } filling) continue;
+                Product(filling, "IfcIO-Filling");
+                Ports(filling);
+            }
         }
 
         foreach (var group in Groups) Reserve(group.GlobalId);
@@ -3019,16 +3053,7 @@ public sealed partial class IfcModel
             {
                 Product(element, "IfcIO");
                 Ports(element);
-                foreach (var opening in element.Openings)
-                {
-                    Product(opening, "IfcIO-Opening");
-                    Ports(opening);
-                    if (opening.Filling is { } filling)
-                    {
-                        Product(filling, "IfcIO-Filling");
-                        Ports(filling);
-                    }
-                }
+                Openings(element);
             }
             foreach (var space in storey.Spaces)
             {
@@ -3036,6 +3061,7 @@ public sealed partial class IfcModel
                 if (Schema == IfcSchema.Ifc4) Ports(space);
             }
         }
+        foreach (var host in unlistedOpeningHosts) Openings(host);
         return duplicates;
     }
 

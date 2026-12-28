@@ -918,7 +918,7 @@ public sealed partial class IfcModel
         var virtualTargetGuids = new Dictionary<IfcVirtualBoundaryTarget, string>(ReferenceEqualityComparer.Instance);
         foreach (var boundary in AllSpaces.SelectMany(space => space.Boundaries))
         {
-            if (boundary.PhysicalOrVirtual != IfcPhysicalOrVirtual.Virtual || boundary.RelatedBuildingElement is not null ||
+            if (boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Physical || boundary.RelatedBuildingElement is not null ||
                 boundary.ImportedVirtualTarget is not { } target || virtualTargetGuids.ContainsKey(target)) continue;
             string guid = target.GlobalId;
             while (!productGuids.Add(guid)) guid = IfcGuid.NewGuid();
@@ -1208,7 +1208,8 @@ public sealed partial class IfcModel
                         // IFC4 CorrectPhysOrVirt also accepts an opening.
                         bool valid = isVirtual
                             ? written.Type == "IFCVIRTUALELEMENT" || (Schema == IfcSchema.Ifc4 && written.Type == "IFCOPENINGELEMENT")
-                            : written.Type is not ("IFCVIRTUALELEMENT" or "IFCSPACE");
+                            : written.Type != "IFCSPACE" && (written.Type != "IFCVIRTUALELEMENT" ||
+                                boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.NotDefined);
                         if (valid) relatedElemId = written.Id;
                         else
                         {
@@ -1218,7 +1219,7 @@ public sealed partial class IfcModel
                     }
                     if (relatedElemId is null && boundary.ImportedVirtualTarget is { } target &&
                         virtualTargetGuids.TryGetValue(target, out string? targetGuid) &&
-                        boundary.RelatedBuildingElement is null && isVirtual)
+                        boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual != IfcPhysicalOrVirtual.Physical)
                     {
                         if (!writtenVirtualTargets.TryGetValue(target, out int virtualId))
                         {
@@ -1228,19 +1229,25 @@ public sealed partial class IfcModel
                         }
                         relatedElemId = virtualId;
                     }
-                    if (relatedElemId is null && Schema == IfcSchema.Ifc4)
+                    if (relatedElemId is null)
                     {
-                        // IFC4 requires the bounding element, and has one for a boundary that is only virtual.
-                        if (!isVirtual)
+                        // IFC2x3 permits omission for virtual and unclassified boundaries only; IFC4 requires an element.
+                        if (boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Physical || (Schema == IfcSchema.Ifc4 && !isVirtual))
                         {
-                            saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}' is not written: IFC4 requires a physical boundary to name its element.");
+                            saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}' is not written: {Schema} requires a bounding element for this boundary.");
                             continue;
                         }
-                        relatedElemId = w.Add("IFCVIRTUALELEMENT",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},$,$,$,$,$");
+                        if (Schema == IfcSchema.Ifc4)
+                            relatedElemId = w.Add("IFCVIRTUALELEMENT",
+                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},$,$,$,$,$");
                     }
                     string relatedRef = relatedElemId.HasValue ? StepWriter.Ref(relatedElemId.Value) : "$";
-                    string physVirt = isVirtual ? ".VIRTUAL." : ".PHYSICAL.";
+                    string physVirt = boundary.PhysicalOrVirtual switch
+                    {
+                        IfcPhysicalOrVirtual.Virtual => ".VIRTUAL.",
+                        IfcPhysicalOrVirtual.NotDefined => ".NOTDEFINED.",
+                        _ => ".PHYSICAL.",
+                    };
                     string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
 
                     w.Add("IFCRELSPACEBOUNDARY",
@@ -3666,18 +3673,21 @@ public sealed partial class IfcModel
 
                 string bName = relBound.GetString(2) ?? "Boundary";
                 string? bDesc = relBound.GetString(3);
-                string? physVirtStr = relBound.GetString(7);
+                var physVirtToken = relBound.GetToken(7);
                 string? intExtStr = relBound.GetString(8);
 
                 var bound = new IfcSpaceBoundary
                 {
                     Name = bName,
                     Description = bDesc,
-                    PhysicalOrVirtual = physVirtStr?.Contains("VIRTUAL", StringComparison.OrdinalIgnoreCase) == true ? IfcPhysicalOrVirtual.Virtual : IfcPhysicalOrVirtual.Physical,
+                    PhysicalOrVirtual = physVirtToken.Equals(".VIRTUAL.", StringComparison.OrdinalIgnoreCase)
+                        ? IfcPhysicalOrVirtual.Virtual
+                        : physVirtToken.Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase)
+                            ? IfcPhysicalOrVirtual.NotDefined : IfcPhysicalOrVirtual.Physical,
                     InternalOrExternal = intExtStr?.Contains("EXTERNAL", StringComparison.OrdinalIgnoreCase) == true ? IfcInternalOrExternal.External : IfcInternalOrExternal.Internal,
                     RelatedBuildingElement = relElem,
                 };
-                if (relElem is null && bound.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual &&
+                if (relElem is null && bound.PhysicalOrVirtual != IfcPhysicalOrVirtual.Physical &&
                     step.Find(relElemId) is { Type: "IFCVIRTUALELEMENT" } virtualElement)
                 {
                     if (!virtualTargets.TryGetValue(virtualElement.Id, out var target))

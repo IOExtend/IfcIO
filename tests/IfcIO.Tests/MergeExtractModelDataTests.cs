@@ -167,29 +167,42 @@ public class MergeExtractModelDataTests
         var source = IfcModel.Create("Open plan", IfcSchema.Ifc2x3);
         var room = source.AddSpace("Room");
         room.Boundaries.Add(new IfcSpaceBoundary { Name = "Open side", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual });
-        room.Boundaries.Add(new IfcSpaceBoundary { Name = "Unknown wall" });
+        var wall = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        room.Boundaries.Add(new() { Name = "Partition", RelatedBuildingElement = wall });
+        // Create a valid IFC2x3 boundary with an explicit NOTDEFINED and omitted element.
+        var inputText = source.ToStepString().Replace("'Open side',$,", "'Unclassified',$,", StringComparison.Ordinal)
+            .Replace(",$,$,.VIRTUAL.,.INTERNAL.", ",$,$,\\N\\.NOTDEFINED.\\F\\,.INTERNAL.", StringComparison.Ordinal);
+        using var inputReader = new StringReader(inputText);
+        var input = IfcModel.Open(inputReader);
+        var importedRoom = Assert.Single(input.AllSpaces);
+        Assert.Equal(IfcPhysicalOrVirtual.NotDefined, Assert.Single(importedRoom.Boundaries, b => b.Name == "Unclassified").PhysicalOrVirtual);
+        importedRoom.Boundaries.Add(new() { Name = "Open side", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual });
+        importedRoom.Boundaries.Add(new() { Name = "Unknown wall" });
 
-        var merged = IfcModel.Merge([IfcModel.Create("Other", schema), source]);
-        using var reader = new StringReader(merged.ToStepString());
-        var step = StepReader.Read(reader);
-        var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToDictionary(b => b.GetString(2)!);
-        if (schema == IfcSchema.Ifc2x3)
+        var extracted = input.Extract(_ => true);
+        extracted.Schema = schema;
+        foreach (var copy in new[] { extracted, IfcModel.Merge([IfcModel.Create("Other", schema), input]) })
         {
-            Assert.Equal(2, boundaries.Count);
-            Assert.All(boundaries.Values, boundary => Assert.Null(boundary.GetRef(5)));
-            Assert.Empty(merged.SaveWarnings);
-            return;
+            using var reader = new StringReader(copy.ToStepString());
+            var step = StepReader.Read(reader);
+            var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToDictionary(b => b.GetString(2)!);
+            Assert.Equal("IFCBUILDINGELEMENTPROXY", step.Find(boundaries["Partition"].GetRef(5))!.Type);
+            Assert.DoesNotContain("Unknown wall", boundaries.Keys);
+            Assert.Contains(copy.SaveWarnings, warning => warning.Contains("'Unknown wall'", StringComparison.Ordinal));
+            if (schema == IfcSchema.Ifc2x3)
+            {
+                Assert.Equal(".NOTDEFINED.", boundaries["Unclassified"].Arguments[7]);
+                Assert.Null(boundaries["Unclassified"].GetRef(5));
+                Assert.Null(boundaries["Open side"].GetRef(5));
+                Assert.Single(copy.SaveWarnings);
+            }
+            else
+            {
+                Assert.DoesNotContain("Unclassified", boundaries.Keys);
+                Assert.Contains(copy.SaveWarnings, warning => warning.Contains("'Unclassified'", StringComparison.Ordinal));
+                Assert.Equal("IFCVIRTUALELEMENT", step.Find(boundaries["Open side"].GetRef(5))!.Type);
+            }
         }
-        // IFC4 requires RelatedBuildingElement.
-        var open = Assert.Single(boundaries).Value;
-        var bounding = step.Find(open.GetRef(5))!;
-        Assert.Equal("IFCVIRTUALELEMENT", bounding.Type);
-        Assert.Equal(8, bounding.Arguments.Count);
-        Assert.Contains("'Unknown wall'", Assert.Single(merged.SaveWarnings), StringComparison.Ordinal);
-        var reopened = Reopen(merged);
-        Assert.Equal(IfcPhysicalOrVirtual.Virtual, Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries).PhysicalOrVirtual);
-        using var savedAgain = new StringReader(reopened.ToStepString());
-        Assert.Single(StepReader.Read(savedAgain).OfType("IFCVIRTUALELEMENT"));
     }
 
     // A storey that lists a wall twice writes it twice, so the second copy needs its own GlobalId

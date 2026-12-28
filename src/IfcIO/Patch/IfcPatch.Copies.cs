@@ -97,7 +97,7 @@ public static partial class IfcPatch
                     IfcElement? related = null;
                     if (boundary.RelatedBuildingElement is { } bounding && !Elements.TryGetValue(bounding, out related)) continue;
                     IfcVirtualBoundaryTarget? virtualTarget = null;
-                    if (boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual &&
+                    if (boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual != IfcPhysicalOrVirtual.Physical &&
                         boundary.ImportedVirtualTarget is { } imported && !virtualTargets.TryGetValue(imported, out virtualTarget))
                     {
                         string id = imported.GlobalId;

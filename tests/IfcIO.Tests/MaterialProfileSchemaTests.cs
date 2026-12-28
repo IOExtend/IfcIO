@@ -66,6 +66,44 @@ public sealed class MaterialProfileSchemaTests
         Assert.Equal(0.2, Assert.IsType<IfcRectangleProfileDef>(original.Profile).XDim);
     }
 
+    [Theory]
+    [InlineData(IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 1e308, 0, null)]
+    [InlineData(IfcLengthUnit.Millimetre, IfcLengthUnit.Metre, double.Epsilon, 0, null)]
+    [InlineData(IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 1, 1e308, null)]
+    [InlineData(IfcLengthUnit.Millimetre, IfcLengthUnit.Metre, 1, double.Epsilon, null)]
+    [InlineData(IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 1e304, 0, 1e307)]
+    public void Merge_ChecksMaterialProfileLengthsEvenWithoutABody(
+        IfcLengthUnit sourceUnit, IfcLengthUnit targetUnit, double width, double offset, double? expectedWidth)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        source.LengthUnit = sourceUnit;
+        var beam = source.AddStorey("Level").AddBeam("Beam");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Section",
+            [new(new IfcRectangleProfileDef(width, 1, new IfcVector3(offset, 0, 0)), new IfcMaterial { Name = "Steel" }, "Web")]));
+        var opened = IfcModel.Open(new StringReader(source.ToStepString()));
+        var imported = Assert.Single(opened.AllElements);
+        Assert.Null(imported.GetEffectiveMesh());
+        var profile = Assert.IsType<IfcRectangleProfileDef>(Assert.Single(imported.MaterialProfileSet!.ForProfileSet.MaterialProfiles).Profile);
+        Assert.Equal(width, profile.XDim);
+        Assert.Equal(offset, profile.Position.X);
+        var target = IfcModel.Create("Target", IfcSchema.Ifc4);
+        target.LengthUnit = targetUnit;
+
+        if (expectedWidth is double expected)
+        {
+            var merged = IfcPatch.Merge([target, opened]);
+            var saved = StepReader.Read(new StringReader(merged.ToStepString()));
+            var materialProfile = Assert.Single(saved.OfType("IFCMATERIALPROFILE"));
+            Assert.Equal(expected, saved.Find(materialProfile.GetRef(3))!.GetReal(3));
+            Assert.Empty(merged.SaveWarnings);
+        }
+        else
+        {
+            var error = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, opened]));
+            Assert.Contains("'Web'", error.Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void Save_Ifc2x3_LeavesOutAnUnusedProfileSetWithAWarning()
     {

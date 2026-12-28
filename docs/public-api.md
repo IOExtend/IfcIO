@@ -354,7 +354,8 @@ these fields: it writes plain layers and usages without them and adds a warning 
 Saving refuses a material layer set with missing or unsupported members.
 `IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
 and reference extents to the first model's length unit, together with the element's geometry.
-It rejects a conversion if a layer length or a reference extent cannot be represented.
+It rejects a conversion if a layer length, material profile length or placement coordinate, or a reference
+extent cannot be represented.
 An imported layer's unknown or omitted ventilation stays distinct from explicit false on export until
 `IsVentilated` is edited.
 Elements that share a layer or profile set still share it after conversion. In IFC4, layer and profile categories are

@@ -571,7 +571,7 @@ public static class IfcPatch
     private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, double scale)
     {
         var set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member =>
-            new IfcMaterialProfile(IfcGeometryScaling.Scale(member.Profile, scale) ??
+            new IfcMaterialProfile(IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentableLengths: true) ??
                 throw new InvalidDataException($"Material profile '{member.Name}' cannot be converted to the merged project's length unit."),
                 member.Material, member.Name)
             {

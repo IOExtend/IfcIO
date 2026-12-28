@@ -247,95 +247,107 @@ internal static class IfcGeometryScaling
         return profile;
     }
 
-    /// <summary>The profile with its lengths scaled, or null for a profile type that is not listed here.</summary>
-    internal static IfcProfileDef? Scale(IfcProfileDef profile, double k)
+    /// <summary>The scaled profile, or null when the type or a required length cannot be represented.</summary>
+    internal static IfcProfileDef? Scale(IfcProfileDef profile, double k, bool requireRepresentableLengths = false)
     {
+        bool lostLength = false;
+        double Length(double value)
+        {
+            double scaledValue = value * k;
+            if (requireRepresentableLengths && (!double.IsFinite(scaledValue) || scaledValue == 0 && value != 0))
+                lostLength = true;
+            return scaledValue;
+        }
+        double? Optional(double? value) => value is double length ? Length(length) : null;
+        IfcVector3 Point(IfcVector3 value) => new(Length(value.X), Length(value.Y), Length(value.Z));
+
         IfcProfileDef? scaled = profile switch
         {
             IfcRectangleProfileDef p => new IfcRectangleProfileDef
             {
-                XDim = p.XDim * k, YDim = p.YDim * k, Position = p.Position * k,
+                XDim = Length(p.XDim), YDim = Length(p.YDim), Position = Point(p.Position),
             },
             IfcRoundedRectangleProfileDef p => new IfcRoundedRectangleProfileDef
             {
-                XDim = p.XDim * k, YDim = p.YDim * k, RoundingRadius = p.RoundingRadius * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                XDim = Length(p.XDim), YDim = Length(p.YDim), RoundingRadius = Length(p.RoundingRadius),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
-            IfcCircleProfileDef p => new IfcCircleProfileDef { Radius = p.Radius * k, Position = p.Position * k },
+            IfcCircleProfileDef p => new IfcCircleProfileDef { Radius = Length(p.Radius), Position = Point(p.Position) },
             IfcCircleHollowProfileDef p => new IfcCircleHollowProfileDef
             {
-                Radius = p.Radius * k, WallThickness = p.WallThickness * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                Radius = Length(p.Radius), WallThickness = Length(p.WallThickness),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcEllipseProfileDef p => new IfcEllipseProfileDef
             {
-                SemiAxis1 = p.SemiAxis1 * k, SemiAxis2 = p.SemiAxis2 * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                SemiAxis1 = Length(p.SemiAxis1), SemiAxis2 = Length(p.SemiAxis2),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcTrapeziumProfileDef p => new IfcTrapeziumProfileDef
             {
-                BottomXDim = p.BottomXDim * k, TopXDim = p.TopXDim * k, YDim = p.YDim * k, TopXOffset = p.TopXOffset * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                BottomXDim = Length(p.BottomXDim), TopXDim = Length(p.TopXDim), YDim = Length(p.YDim), TopXOffset = Length(p.TopXOffset),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
-            IfcArbitraryClosedProfileDef p => new IfcArbitraryClosedProfileDef(p.CurvePoints.Select(v => v * k)),
+            IfcArbitraryClosedProfileDef p => new IfcArbitraryClosedProfileDef(p.CurvePoints.Select(Point)),
             IfcArbitraryProfileDefWithVoids p => new IfcArbitraryProfileDefWithVoids(
-                p.OuterBoundary.Select(v => v * k), p.InnerBoundaries.Select(loop => loop.Select(v => v * k))),
-            IfcCenterLineProfileDef p => new IfcCenterLineProfileDef(p.CurvePoints.Select(v => v * k).ToArray(), p.Thickness * k),
+                p.OuterBoundary.Select(Point), p.InnerBoundaries.Select(loop => loop.Select(Point))),
+            IfcCenterLineProfileDef p => new IfcCenterLineProfileDef(p.CurvePoints.Select(Point).ToArray(), Length(p.Thickness)),
             IfcIShapeProfileDef p => new IfcIShapeProfileDef
             {
-                OverallWidth = p.OverallWidth * k, OverallDepth = p.OverallDepth * k,
-                WebThickness = p.WebThickness * k, FlangeThickness = p.FlangeThickness * k,
-                FilletRadius = p.FilletRadius * k, Position = p.Position * k,
+                OverallWidth = Length(p.OverallWidth), OverallDepth = Length(p.OverallDepth),
+                WebThickness = Length(p.WebThickness), FlangeThickness = Length(p.FlangeThickness),
+                FilletRadius = Optional(p.FilletRadius), Position = Point(p.Position),
             },
             IfcAsymmetricIShapeProfileDef p => new IfcAsymmetricIShapeProfileDef
             {
-                BottomFlangeWidth = p.BottomFlangeWidth * k, TopFlangeWidth = p.TopFlangeWidth * k,
-                OverallDepth = p.OverallDepth * k, WebThickness = p.WebThickness * k,
-                BottomFlangeThickness = p.BottomFlangeThickness * k, TopFlangeThickness = p.TopFlangeThickness * k,
-                BottomFlangeFilletRadius = p.BottomFlangeFilletRadius * k, TopFlangeFilletRadius = p.TopFlangeFilletRadius * k,
-                BottomFlangeEdgeRadius = p.BottomFlangeEdgeRadius * k, TopFlangeEdgeRadius = p.TopFlangeEdgeRadius * k,
+                BottomFlangeWidth = Length(p.BottomFlangeWidth), TopFlangeWidth = Length(p.TopFlangeWidth),
+                OverallDepth = Length(p.OverallDepth), WebThickness = Length(p.WebThickness),
+                BottomFlangeThickness = Length(p.BottomFlangeThickness), TopFlangeThickness = Length(p.TopFlangeThickness),
+                BottomFlangeFilletRadius = Optional(p.BottomFlangeFilletRadius), TopFlangeFilletRadius = Optional(p.TopFlangeFilletRadius),
+                BottomFlangeEdgeRadius = Optional(p.BottomFlangeEdgeRadius), TopFlangeEdgeRadius = Optional(p.TopFlangeEdgeRadius),
                 BottomFlangeSlope = p.BottomFlangeSlope, TopFlangeSlope = p.TopFlangeSlope,
-                CentreOfGravityInY = p.CentreOfGravityInY * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                CentreOfGravityInY = Optional(p.CentreOfGravityInY),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcLShapeProfileDef p => new IfcLShapeProfileDef
             {
-                Depth = p.Depth * k, Width = p.Width * k, Thickness = p.Thickness * k,
-                FilletRadius = p.FilletRadius * k, Position = p.Position * k,
+                Depth = Length(p.Depth), Width = Length(p.Width), Thickness = Length(p.Thickness),
+                FilletRadius = Optional(p.FilletRadius), Position = Point(p.Position),
             },
             IfcUShapeProfileDef p => new IfcUShapeProfileDef
             {
-                Depth = p.Depth * k, FlangeWidth = p.FlangeWidth * k, WebThickness = p.WebThickness * k,
-                FlangeThickness = p.FlangeThickness * k, FilletRadius = p.FilletRadius * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                Depth = Length(p.Depth), FlangeWidth = Length(p.FlangeWidth), WebThickness = Length(p.WebThickness),
+                FlangeThickness = Length(p.FlangeThickness), FilletRadius = Optional(p.FilletRadius),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcCShapeProfileDef p => new IfcCShapeProfileDef
             {
-                Depth = p.Depth * k, Width = p.Width * k, WallThickness = p.WallThickness * k, Girth = p.Girth * k,
-                InternalFilletRadius = p.InternalFilletRadius * k, CentreOfGravityInX = p.CentreOfGravityInX * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                Depth = Length(p.Depth), Width = Length(p.Width), WallThickness = Length(p.WallThickness), Girth = Length(p.Girth),
+                InternalFilletRadius = Optional(p.InternalFilletRadius), CentreOfGravityInX = Optional(p.CentreOfGravityInX),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcZShapeProfileDef p => new IfcZShapeProfileDef
             {
-                Depth = p.Depth * k, FlangeWidth = p.FlangeWidth * k, WebThickness = p.WebThickness * k,
-                FlangeThickness = p.FlangeThickness * k, FilletRadius = p.FilletRadius * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                Depth = Length(p.Depth), FlangeWidth = Length(p.FlangeWidth), WebThickness = Length(p.WebThickness),
+                FlangeThickness = Length(p.FlangeThickness), FilletRadius = Optional(p.FilletRadius),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcTShapeProfileDef p => new IfcTShapeProfileDef
             {
-                Depth = p.Depth * k, FlangeWidth = p.FlangeWidth * k, WebThickness = p.WebThickness * k,
-                FlangeThickness = p.FlangeThickness * k, FilletRadius = p.FilletRadius * k,
-                CentreOfGravityInY = p.CentreOfGravityInY * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                Depth = Length(p.Depth), FlangeWidth = Length(p.FlangeWidth), WebThickness = Length(p.WebThickness),
+                FlangeThickness = Length(p.FlangeThickness), FilletRadius = Optional(p.FilletRadius),
+                CentreOfGravityInY = Optional(p.CentreOfGravityInY),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             IfcRectangleHollowProfileDef p => new IfcRectangleHollowProfileDef
             {
-                XDim = p.XDim * k, YDim = p.YDim * k, WallThickness = p.WallThickness * k,
-                InnerFilletRadius = p.InnerFilletRadius * k, OuterFilletRadius = p.OuterFilletRadius * k,
-                Position = p.Position * k, RotationRadians = p.RotationRadians,
+                XDim = Length(p.XDim), YDim = Length(p.YDim), WallThickness = Length(p.WallThickness),
+                InnerFilletRadius = Optional(p.InnerFilletRadius), OuterFilletRadius = Optional(p.OuterFilletRadius),
+                Position = Point(p.Position), RotationRadians = p.RotationRadians,
             },
             _ => null,
         };
+        if (lostLength) return null;
         if (scaled is not null)
         {
             scaled.ProfileName = profile.ProfileName;

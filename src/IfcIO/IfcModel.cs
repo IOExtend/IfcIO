@@ -2927,6 +2927,7 @@ public sealed partial class IfcModel
                 // The explicit IfcUnit supplies the meaning of this number; its wrapper says nothing about dimensions.
                 ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), null);
                 canKeepUnit = ownUnit is not null;
+                unitUnresolved = !canKeepUnit;
             }
             return new IfcValue
             {

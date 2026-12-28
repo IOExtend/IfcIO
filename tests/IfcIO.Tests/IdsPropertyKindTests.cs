@@ -204,6 +204,29 @@ public class IdsPropertyKindTests
         Assert.False(Passes(opened, "Value", "2500"));
     }
 
+    [Theory]
+    [InlineData("IFCNUMERICMEASURE")]
+    [InlineData("IFCLENGTHMEASURE")]
+    public void ExplicitMillimetreUnit_IsComparedInMetresAfterImportAndResave(string type)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{type}(2500.),#9001);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.Empty(Validate(candidate, "Value", "2.5", type).Failures);
+            Assert.False(Passes(candidate, "Value", "2500", type));
+        }
+    }
+
+    [Theory]
+    [InlineData(9025)]
+    [InlineData(9999)]
+    public void ExplicitNumericUnit_StillDiagnosesAnUnavailableConversion(int unit)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCNUMERICMEASURE(2500.),#{unit});\n", 9101);
+        var failure = Assert.Single(Validate(model, "Value", "2500", "IFCNUMERICMEASURE").Failures);
+        Assert.Contains("cannot be converted to SI", failure.Message);
+    }
+
     [Fact]
     public void CyclicComplexProperty_IsRejectedWithoutFormattingItsChildren()
     {

@@ -2160,7 +2160,8 @@ public sealed partial class IfcModel
                         else
                         {
                             if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
-                                projectOtherUnits[otherUnitType] = projectUnit = ReadProjectOtherUnit(step, projectAssignment, otherUnitType, schema);
+                                projectOtherUnits[otherUnitType] = projectUnit = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$")
+                                    ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema);
                             ownUnit = projectUnit.Unit;
                             canKeepUnit = projectUnit.Found;
                         }

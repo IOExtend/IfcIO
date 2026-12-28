@@ -256,13 +256,16 @@ public class BcfSchemaValidationTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void OpenAndSave_KeepReadableTopicWhenALinkedSnapshotIsCorrupt(bool corruptSnapshot, bool linkOnlyToPrimary)
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void OpenAndSave_KeepReadableTopicWhenALinkedSnapshotIsCorrupt(bool corruptSnapshot, bool linkOnlyToPrimary, bool truncate = false)
     {
         var topic = Topic(true, false, false, true, true);
-        using var stream = new MemoryStream();
-        BcfZipExporter.Write(stream, [topic]);
         var first = topic.Viewpoints[0];
         var second = topic.Viewpoints[1];
+        if (truncate) second.SnapshotData = LargeImage();
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
         string linkedImage = $"snapshot_{second.ViewpointGuid:D}.png";
         if (linkOnlyToPrimary)
         {
@@ -280,18 +283,7 @@ public class BcfSchemaValidationTests
             using var updated = zip.CreateEntry(markupName).Open();
             markup.Save(updated);
         }
-        if (corruptSnapshot)
-        {
-            // The member name first appears in its local header. Break only the DEFLATE payload.
-            var data = stream.GetBuffer().AsSpan(0, (int)stream.Length);
-            var name = Encoding.UTF8.GetBytes($"{topic.TopicGuid:D}/{linkedImage}");
-            int nameOffset = data.IndexOf(name);
-            Assert.True(nameOffset >= 30);
-            Assert.True(data.Slice(nameOffset - 30, 4).SequenceEqual("PK\u0003\u0004"u8));
-            Assert.Equal(8, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 22)..]));
-            int extraLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 2)..]);
-            data[nameOffset + name.Length + extraLength] = 0x07; // Reserved DEFLATE block type.
-        }
+        if (corruptSnapshot) DamageMember(stream, $"{topic.TopicGuid:D}/{linkedImage}", truncate);
         stream.Position = 0;
         var reopened = BcfArchive.Open(stream);
         var loaded = Assert.Single(reopened.Topics);
@@ -308,6 +300,116 @@ public class BcfSchemaValidationTests
         using var saved = new MemoryStream();
         reopened.Save(saved);
         AssertSnapshotLinks(saved, loaded);
+    }
+
+    [Fact]
+    public void OpenAndSave_KeepAnUnclaimedSnapshotWhenOnlyThePrimaryLinkIsCorrupt()
+    {
+        var topic = Topic(true, false, false, true, true);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            EditMember(zip, $"{topic.TopicGuid:D}/markup.bcf",
+                markup => markup.Root!.Elements("Viewpoints").First().Element("Snapshot")!.Value = "primary.png");
+            using var image = zip.CreateEntry($"{topic.TopicGuid:D}/primary.png").Open();
+            image.Write(LargeImage());
+        }
+        DamageMember(stream, $"{topic.TopicGuid:D}/primary.png", truncate: true);
+        stream.Position = 0;
+
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        foreach (var expected in topic.Viewpoints)
+            Assert.Equal(expected.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid).SnapshotData);
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        AssertSnapshotLinks(saved, topic);
+    }
+
+    // BCF 2.0 declares no Guid on a viewpoint file, and some 2.1 files leave it out; the markup reference gives it
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenAndSave_MatchViewpointFilesWithoutAGuidByTheirMarkupReference(bool guidOfFirstIsTaken)
+    {
+        var topic = Topic(true, false, false, true, true);
+        var first = topic.Viewpoints[0];
+        var second = topic.Viewpoints[1];
+        second.CameraPosition = new IfcVector3(20, 6, 4);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            foreach (string member in zip.Entries.Select(e => e.FullName).Where(n => n.EndsWith(".bcfv", StringComparison.Ordinal)).ToArray())
+                EditMember(zip, member, view => view.Root!.SetAttributeValue("Guid",
+                    guidOfFirstIsTaken && !member.EndsWith("/viewpoint.bcfv", StringComparison.Ordinal) ? first.ViewpointGuid : null));
+        }
+        stream.Position = 0;
+
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        if (guidOfFirstIsTaken)
+        {
+            Assert.Equal(second.CameraPosition, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == first.ViewpointGuid).CameraPosition);
+            return;
+        }
+        saved.Position = 0;
+        foreach (var topicRead in new[] { loaded, Assert.Single(BcfArchive.Open(saved).Topics) })
+        {
+            Assert.Equal(2, topicRead.Viewpoints.Count);
+            foreach (var expected in topic.Viewpoints)
+            {
+                var actual = Assert.Single(topicRead.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid);
+                Assert.Equal(expected.CameraPosition, actual.CameraPosition);
+                Assert.Equal(expected.SnapshotData, actual.SnapshotData);
+            }
+        }
+    }
+
+    // Random bytes do not compress, so half of the member still decodes to a nonempty prefix
+    private static byte[] LargeImage()
+    {
+        var image = new byte[12_000];
+        new Random(1).NextBytes(image);
+        return image;
+    }
+
+    private static void EditMember(ZipArchive zip, string name, Action<XDocument> edit)
+    {
+        var entry = zip.GetEntry(name)!;
+        XDocument document;
+        using (var member = entry.Open()) document = XDocument.Load(member);
+        edit(document);
+        entry.Delete();
+        using var updated = zip.CreateEntry(name).Open();
+        document.Save(updated);
+    }
+
+    private static void DamageMember(MemoryStream stream, string member, bool truncate)
+    {
+        var data = stream.GetBuffer().AsSpan(0, (int)stream.Length);
+        var name = Encoding.UTF8.GetBytes(member);
+        if (truncate)
+        {
+            // The member name last appears in the central directory. Halve the compressed size it gives.
+            int entryOffset = data.LastIndexOf(name) - 46;
+            Assert.True(data.Slice(entryOffset, 4).SequenceEqual("PK\u0001\u0002"u8));
+            var size = data.Slice(entryOffset + 20, 4);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(size) / 2);
+            return;
+        }
+        // The member name first appears in its local header. Break only the DEFLATE payload.
+        int nameOffset = data.IndexOf(name);
+        Assert.True(nameOffset >= 30);
+        Assert.True(data.Slice(nameOffset - 30, 4).SequenceEqual("PK\u0003\u0004"u8));
+        Assert.Equal(8, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 22)..]));
+        int extraLength = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[(nameOffset - 2)..]);
+        data[nameOffset + name.Length + extraLength] = 0x07; // Reserved DEFLATE block type.
     }
 
     [Theory]

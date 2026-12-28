@@ -254,11 +254,13 @@ of circular hollow profiles as unsupported.
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
 
-BCF snapshots are read by viewpoint GUID using the markup references. An unclaimed legacy
+BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
+BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy
 `snapshot.png` can be retained even when another viewpoint links to a different image. The fallback
 uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
 camera when markup does not identify one. If no linked image can be read, the fallback still applies
-even when the legacy camera declares its own image. An unreadable snapshot is skipped without discarding
+even when the legacy camera declares its own image; it also replaces that camera's own image when the archive
+has the image but it is damaged. An unreadable or truncated snapshot is skipped without discarding
 the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 

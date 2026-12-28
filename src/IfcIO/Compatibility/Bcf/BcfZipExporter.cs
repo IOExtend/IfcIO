@@ -303,6 +303,7 @@ public static class BcfZipExporter
 
             // Viewpoint files
             var viewpointMembers = new Dictionary<string, BcfViewpoint>(StringComparer.OrdinalIgnoreCase);
+            var withoutGuid = new HashSet<BcfViewpoint>();
             foreach (var entry in archive.Entries)
             {
                 if (entry.FullName.StartsWith($"{folder}/", StringComparison.OrdinalIgnoreCase) &&
@@ -315,11 +316,12 @@ public static class BcfZipExporter
                     {
                         topic.Viewpoints.Add(vp);
                         viewpointMembers.TryAdd(entry.FullName, vp);
+                        if (!Guid.TryParse((string?)vpDoc.Root!.Attribute("Guid"), out _)) withoutGuid.Add(vp);
                     }
                 }
             }
 
-            ReadSnapshots(archive, folder, doc.Root!, topic.Viewpoints, viewpointMembers);
+            ReadSnapshots(archive, folder, doc.Root!, topic.Viewpoints, viewpointMembers, withoutGuid);
 
             result.Add(topic);
         }
@@ -381,9 +383,19 @@ public static class BcfZipExporter
     }
 
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints,
-        Dictionary<string, BcfViewpoint> viewpointMembers)
+        Dictionary<string, BcfViewpoint> viewpointMembers, HashSet<BcfViewpoint> withoutGuid)
     {
         var references = markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase));
+        // BCF 2.0 declares no Guid on a viewpoint file, and some 2.1 files leave it out: the reference to the file gives it
+        foreach (var reference in references)
+        {
+            if (viewpointMembers.GetValueOrDefault($"{folder}/{reference.ChildValue("Viewpoint")}") is { } named &&
+                Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) &&
+                viewpoints.All(v => v.ViewpointGuid != guid) && withoutGuid.Remove(named))
+            {
+                named.ViewpointGuid = guid;
+            }
+        }
         var legacyViewpoint = viewpointMembers.GetValueOrDefault($"{folder}/viewpoint.bcfv")
             ?? references.Select(reference => viewpointMembers.GetValueOrDefault($"{folder}/{reference.ChildValue("Viewpoint")}"))
                 .FirstOrDefault(viewpoint => viewpoint is not null)
@@ -413,6 +425,8 @@ public static class BcfZipExporter
         {
             if (ReadSnapshot(viewpoint, snapshots[viewpoint.ViewpointGuid]))
                 readLinkedSnapshot = true;
+            else if (viewpoint == legacyViewpoint)
+                legacyViewpointHasSnapshotReference = false; // Its own image is there but damaged, so the fallback may replace it
         }
         if (legacyViewpoint is null) return;
 
@@ -443,7 +457,8 @@ public static class BcfZipExporter
             // A broken optional image must not discard the topic or any other viewpoint data.
             return false;
         }
-        if (bytes.Length == 0) return false;
+        // A truncated member can end early without an exception
+        if (bytes.Length == 0 || bytes.Length != entry.Length) return false;
         viewpoint.SnapshotData = bytes.ToArray();
         viewpoint.SnapshotFileName = Path.GetFileName(entry.FullName);
         return true;

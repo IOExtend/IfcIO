@@ -53,6 +53,23 @@ Factory methods allocate element IDs across a model's storeys, including after i
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
+### Classifications
+
+`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces.
+Both writer schemas retain item references and system edition dates. On IFC4 round trips an entire system
+can be associated without an item (`IsSystemAssociation`). `ParentReference` exposes the immediate parent
+of an item, while `Classification` resolves the system at the top of the chain. IFC4 also retains the system
+description, URI and ordered reference tokens, and the item's description and sort key. IFC2x3 retains
+`IfcClassificationNotation` associations as `NotationFacets`, distinct from external item references.
+Saving refuses a notation whose source facets are linked to in-model `IfcClassificationItem` records:
+IfcIO exposes the labels on import but does not preserve the connected item hierarchy.
+An IFC2x3 export containing a notation or a classification edition date does not claim Coordination View V2.0.
+
+Cyclic classification sources are rejected, and ordinary item references must have an identification, location
+or name before saving. When changing schema, the writer refuses to flatten IFC4 parent chains, replace direct
+IFC4 system associations with item references, or convert IFC2x3 notation facets to IFC4. IFC4-only descriptive
+fields have no IFC2x3 counterpart and are omitted when writing IFC2x3.
+
 ## Geometry & Representation
 
 | Type | Description |
@@ -273,6 +290,26 @@ of circular hollow profiles as unsupported.
 
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
+
+BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
+BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy
+`snapshot.png` can be retained even when another viewpoint links to a different image. The exact name
+takes precedence over case variants; without an exact match, only a unique case variant is accepted.
+The fallback uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
+camera when markup does not identify one. If no linked image can be read, the fallback still applies
+even when the legacy camera declares its own image; it also replaces that camera's own image when the archive
+has the image but it is damaged. An unreadable or truncated snapshot is skipped without discarding
+the topic, cameras or other images. On save, the first nonempty image in each topic is named
+`snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
+
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
+inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
+before the destination file is created or truncated or any bytes are written to the destination stream.
+Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit
+must be `0` to `3`); only the component selection link is omitted. A vertical report camera uses
+the Y axis as its up vector to keep the camera basis usable. If a clash or diff report cannot frame
+a usable camera, the topic and its valid component selections are still written without it.
 
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 

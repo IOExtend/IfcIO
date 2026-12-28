@@ -104,6 +104,27 @@ public class TypeProductRoundTripTests
         else Assert.Contains("PredefinedType", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("IFCWALLTYPE", "$", ".NOTDEFINED.")]
+    [InlineData("IFCWALLTYPE", "'Custom masonry'", ".USERDEFINED.")]
+    [InlineData("IFCSPACETYPE", "$", ".NOTDEFINED.")]
+    [InlineData("IFCSPACETYPE", "'Custom room'", ".USERDEFINED.")]
+    public void MigrateSchema_RequiresElementTypeForUserDefinedPredefinedType(string entity, string label, string expected)
+    {
+        string source = Fixture($"#20={entity}('2O2Fr$t4X7Zf8NOew3FLOH',$,'Custom type',$,$,$,$,$,{label},.USERDEFINED.);",
+            relatedObjects: null).Replace("'IFC4'", "'IFC2X3'").Replace(",#7,$,$,.SOLIDWALL.);", ",#7,$,$);");
+        var model = IfcModel.Open(new StringReader(source));
+        var legacy = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(entity));
+        Assert.Equal(".USERDEFINED.", legacy.GetRaw(9));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(entity));
+        Assert.Equal((label, expected), (type.Arguments[8], type.Arguments[9]));
+        if (label == "$")
+            Assert.Contains("ElementType", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
     // IFC4 forbids relating a property set to a type (NoRelatedTypeObject). The reader accepts it, and the set is saved
     // where it belongs, among the type's own ones
     [Fact]

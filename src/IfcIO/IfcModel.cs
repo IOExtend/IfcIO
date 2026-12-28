@@ -1988,6 +1988,17 @@ public sealed partial class IfcModel
             else if (!value.Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase))
                 warnings.Add($"Type '{type.Name}' ({source}): omitted {attribute} when writing {entity} in {Schema}.");
         }
+        if (Schema == IfcSchema.Ifc4)
+        {
+            // CorrectPredefinedType also requires ElementType when the mapped enumeration is USERDEFINED.
+            int predefined = Array.FindIndex(target.Attributes, field => field.Name == "PredefinedType") + 1;
+            int label = Array.FindIndex(target.Attributes, field => field.Name == "ElementType") + 1;
+            if (predefined > 0 && label > 0 && fields[predefined] == ".USERDEFINED." && fields[label] == StepWriter.Null)
+            {
+                fields[predefined] = ".NOTDEFINED.";
+                warnings.Add($"Type '{type.Name}' ({source}): omitted USERDEFINED PredefinedType when writing {entity} in {Schema} because ElementType is missing.");
+            }
+        }
         return (entity, string.Join(',', fields));
     }
 

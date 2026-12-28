@@ -1790,6 +1790,59 @@ public sealed class MepPortTests
         Assert.Equal(port.GlobalId, written.Find(Assert.Single(nesting.GetRefList(5)))!.GetString(0));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_FillingInheritsVoidHostsStoreyUnlessExplicitlyContained(bool explicitContainment)
+    {
+        var model = IfcModel.Create("Upper storey opening", IfcSchema.Ifc4);
+        var ground = model.AddStorey("Ground");
+        var upper = model.AddStorey("Upper", 3000);
+        model.AddExtrudedRectangle("Ground marker", 200, 200, 100, storey: ground, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var wall = upper.AddWall("Wall");
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, storey: ground, ifcType: "IFCDUCTSEGMENT");
+        var position = new IfcVector3(125, 15, 3100);
+        var port = IfcModel.AddDistributionPort(duct, "Port", IfcFlowDirection.Source, position);
+        model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: duct);
+
+        string source = model.ToStepString();
+        if (!explicitContainment)
+        {
+            using var generated = new StringReader(source);
+            var original = StepReader.Read(generated);
+            int ductId = Assert.Single(original.OfType("IFCDUCTSEGMENT")).Id;
+            var containment = Assert.Single(original.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), c => c.GetRefList(4).Contains(ductId));
+            var args = containment.Arguments.ToArray();
+            args[4] = $"(#{Assert.Single(containment.GetRefList(4), id => id != ductId)})";
+            source = ReplaceEntity(source, containment, containment.Type, args);
+        }
+
+        string expected = explicitContainment ? "Ground" : "Upper";
+        for (int save = 0; save < 2; save++)
+        {
+            using var reader = new StringReader(source);
+            var imported = IfcModel.Open(reader);
+            var filling = Assert.Single(imported.AllOpenings).Filling;
+            Assert.NotNull(filling);
+            Assert.Equal(expected, Assert.Single(imported.Storeys, s => s.Elements.Contains(filling)).Name);
+            var importedPort = Assert.Single(imported.AllPorts);
+            Assert.Same(filling, importedPort.HostElement);
+            Assert.Equal(port.GlobalId, importedPort.GlobalId);
+            Assert.Equal(position, importedPort.Position);
+
+            source = imported.ToStepString();
+            using var saved = new StringReader(source);
+            var written = StepReader.Read(saved);
+            var occurrence = Assert.Single(written.OfType("IFCDUCTSEGMENT"));
+            var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), c => c.GetRefList(4).Contains(occurrence.Id));
+            Assert.Equal(expected, written.Find(containment.GetRef(5))!.GetString(2));
+            var fill = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(occurrence.Id, fill.GetRef(5));
+            Assert.Equal(written.Find(fill.GetRef(4))!.GetRef(5), PlacementParent(written, occurrence));
+            Assert.Equal(occurrence.GetRef(5), PlacementParent(written, Assert.Single(written.OfType("IFCDISTRIBUTIONPORT"))));
+        }
+    }
+
     // A ConnectedPort peer is directed by the flows like a ConnectPorts link, so the two ways of linking fit together.
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]

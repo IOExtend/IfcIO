@@ -6376,10 +6376,26 @@ public sealed partial class IfcModel
             foreach (int id in rel.GetTokenRefList(5))
             {
                 if (step.Find(id) is not { } child || !productTypes.ContainsKey(child.Type)) continue;
-                if (!children.TryGetValue(parent.Id, out var group)) children[parent.Id] = group = [];
-                group.Add(id);
+                AddChild(parent.Id, id);
             }
         }
+        // An opening does not have spatial containment of its own. Carry its void host's storey through
+        // to its filling; the assignments seeded from explicit containment above still take precedence.
+        foreach (var rel in step.IndexedOfType("IFCRELVOIDSELEMENT"))
+            if (step.Find(rel.GetTokenRef(4)) is { } host && productTypes.ContainsKey(host.Type) &&
+                step.Find(rel.GetTokenRef(5)) is { } opening && productTypes.TryGetValue(opening.Type, out var type) && type.IsOpening)
+                AddChild(host.Id, opening.Id);
+        foreach (var rel in step.IndexedOfType("IFCRELFILLSELEMENT"))
+            if (step.Find(rel.GetTokenRef(4)) is { } opening && productTypes.TryGetValue(opening.Type, out var type) && type.IsOpening &&
+                step.Find(rel.GetTokenRef(5)) is { } filling && productTypes.ContainsKey(filling.Type))
+                AddChild(opening.Id, filling.Id);
+
+        void AddChild(int parent, int child)
+        {
+            if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
+            group.Add(child);
+        }
+
         foreach (int id in assignments.Keys)
             if (children.ContainsKey(id)) pending.Enqueue(id);
         foreach (var (id, storey) in storeys)

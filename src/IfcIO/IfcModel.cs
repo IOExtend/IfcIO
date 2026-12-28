@@ -788,7 +788,9 @@ public sealed partial class IfcModel
         string schemaStr = Schema == IfcSchema.Ifc4 ? "IFC4" : "IFC2X3";
         string viewDef = Schema == IfcSchema.Ifc4
             ? "ViewDefinition [DesignTransferView_V1.0]"
-            : "ViewDefinition [CoordinationView_V2.0]";
+            : WorkSchedules.Count > 0 || CostSchedules.Count > 0
+                ? "IFC2X3 schedule or cost data"
+                : "ViewDefinition [CoordinationView_V2.0]";
         step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
     }
 

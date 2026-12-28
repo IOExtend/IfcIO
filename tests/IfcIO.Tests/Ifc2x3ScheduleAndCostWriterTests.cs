@@ -2038,6 +2038,26 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void Save_DoesNotClaimCoordinationViewForIfc2x3SchedulesOrCosts()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        Assert.Contains("ViewDefinition [CoordinationView_V2.0]", model.ToStepString());
+        model.AddWorkSchedule("Works").AddTask("Build", start: BuildStart);
+        string withWork = model.ToStepString();
+        Assert.Contains("FILE_SCHEMA(('IFC2X3'))", withWork);
+        Assert.Contains("IFCRELASSIGNSTASKS(", withWork);
+        Assert.DoesNotContain("ViewDefinition", withWork);
+
+        model.WorkSchedules.Clear();
+        model.AddCostSchedule("Costs").AddCostItem("Materials", unitRate: 10, quantity: 2);
+        string withCost = model.ToStepString();
+        Assert.Contains("FILE_SCHEMA(('IFC2X3'))", withCost);
+        Assert.Contains("IFCRELSCHEDULESCOSTITEMS(", withCost);
+        Assert.DoesNotContain("ViewDefinition", withCost);
+        Assert.Contains("ViewDefinition [DesignTransferView_V1.0]", IfcModel.Create("IFC4", IfcSchema.Ifc4).ToStepString());
+    }
+
+    [Fact]
     public void SaveAndOpen_KeepIfc2x3TaskStatusAndConvertAdditionalTimeMeasuresToSeconds()
     {
         var model = Open(File("""

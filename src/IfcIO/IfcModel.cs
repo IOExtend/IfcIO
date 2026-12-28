@@ -3179,7 +3179,7 @@ public sealed partial class IfcModel
 
         if (model.Storeys.Count == 0)
         {
-            var defStorey = new IfcBuildingStorey { Name = "Level 1", Elevation = 0.0 };
+            var defStorey = new IfcBuildingStorey { Name = "Level 1", Elevation = 0.0, IsSyntheticImportFallback = true };
             model.RegisterStorey(defStorey);
         }
 

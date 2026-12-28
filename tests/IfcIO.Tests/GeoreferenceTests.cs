@@ -1031,15 +1031,22 @@ public class GeoreferenceTests
         Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([first, second]));
     }
 
-    [Fact]
-    public void Merge_AFileWithoutStoreysJoinsAStoreyOfItsNameAndTakesItsPlacement()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_AFileWithoutStoreysTakesRealStoreyPlacementAndElevation(bool elevationOmitted)
     {
         var model = LocalModel();
         string step = model.ToStepString();
         IfcModel Storeyless(double siteX) => Open(WithoutStorey(MakeWallPlacementAbsolute(WithLocalDatum(step, "IFCSITE", siteX))));
         Assert.Equal("Level 1", Assert.Single(Storeyless(25).Storeys).Name);
-        Assert.Single(model.Storeys).Name = "Level 1";
-        var real = Open(MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", 40)));
+        var storey = Assert.Single(model.Storeys);
+        storey.Name = "Level 1";
+        storey.Elevation = 3;
+        storey.ElevationOmitted = elevationOmitted;
+        string realStep = WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", 40)
+            .Replace("#9051=IFCCARTESIANPOINT((40.,0.,0.));", "#9051=IFCCARTESIANPOINT((40.,0.,3.));", StringComparison.Ordinal);
+        var real = Open(MakeWallPlacementAbsolute(realStep));
 
         Assert.Single(IfcPatch.Merge([Storeyless(25), Storeyless(125)]).Storeys);
         foreach (var merged in new[]
@@ -1050,8 +1057,16 @@ public class GeoreferenceTests
         {
             Assert.Single(merged.Storeys);
             string saved = merged.ToStepString();
-            Assert.Equal(458040, SpatialDatum(saved, "IFCBUILDINGSTOREY").X, 8);
-            Assert.All(Open(saved).AllElements, element => AssertPoint(Bounds(real).Max, element.GetEffectiveMesh()!.BoundingBox.Max));
+            for (int i = 0; i < 2; i++)
+            {
+                var file = Read(saved);
+                Assert.Equal(elevationOmitted ? null : 3.0, Assert.Single(file.OfType("IFCBUILDINGSTOREY")).GetReal(9));
+                AssertPoint(new IfcVector3(40, 0, 3), PlacementOrigin(file, "IFCBUILDINGSTOREY"));
+                var reopened = Open(saved);
+                Assert.Equal(3, reopened.AllElements.Count());
+                Assert.All(reopened.AllElements, element => AssertPoint(Bounds(real).Max, element.GetEffectiveMesh()!.BoundingBox.Max));
+                saved = reopened.ToStepString();
+            }
         }
     }
 

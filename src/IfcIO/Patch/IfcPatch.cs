@@ -366,6 +366,7 @@ public static class IfcPatch
                 Elevation = srcStorey.Elevation,
                 ElevationOmitted = srcStorey.ElevationOmitted,
                 ImportedMapPlacement = srcStorey.ImportedMapPlacement,
+                IsSyntheticImportFallback = srcStorey.IsSyntheticImportFallback,
             };
 
             foreach (var elem in matchedElements)
@@ -484,12 +485,24 @@ public static class IfcPatch
             bool Free(IfcBuildingStorey target, string name) =>
                 !taken.TryGetValue(target, out var other) || other.Equals(name, StringComparison.OrdinalIgnoreCase);
 
+            void AdoptStoreyDatum(int index, IfcBuildingStorey target)
+            {
+                var source = model.Storeys[index];
+                if (target.IsSyntheticImportFallback && !source.IsSyntheticImportFallback)
+                {
+                    target.Elevation = elevations[index];
+                    target.ElevationOmitted = source.ElevationOmitted;
+                    target.IsSyntheticImportFallback = false;
+                }
+                target.ImportedMapPlacement ??= mapPlacements?[index];
+            }
+
             void Assign(int index, IfcBuildingStorey target)
             {
                 targets[index] = target;
                 taken[target] = model.Storeys[index].Name;
                 storeyNames[target].Add(model.Storeys[index].Name);
-                target.ImportedMapPlacement ??= mapPlacements?[index];
+                AdoptStoreyDatum(index, target);
             }
 
             // A merged storey of the same name and placement matches, whatever its elevation.
@@ -540,11 +553,12 @@ public static class IfcPatch
                         Name = storey.Name,
                         Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
+                        IsSyntheticImportFallback = storey.IsSyntheticImportFallback,
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
-                targetStorey.ImportedMapPlacement ??= mapPlacements?[i];
+                AdoptStoreyDatum(i, targetStorey);
 
                 foreach (var elem in storey.Elements)
                 {

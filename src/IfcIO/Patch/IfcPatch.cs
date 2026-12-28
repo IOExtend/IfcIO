@@ -289,9 +289,11 @@ public static class IfcPatch
 
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
+        var scaledLayerSets = new Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>();
 
         foreach (var model in modelList)
         {
+            double lengthScale = model.LengthUnit.MetresPerUnit() / merged.LengthUnit.MetresPerUnit();
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -365,6 +367,17 @@ public static class IfcPatch
                 foreach (var elem in storey.Elements)
                 {
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                    if (lengthScale != 1 && elem.MaterialLayerSet is { } usage)
+                    {
+                        var key = (usage.ForLayerSet, model.LengthUnit);
+                        if (!scaledLayerSets.TryGetValue(key, out var set))
+                        {
+                            set = ScaleMaterialLayerSet(usage.ForLayerSet, lengthScale);
+                            scaledLayerSets.Add(key, set);
+                        }
+                        clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(set,
+                            usage.OffsetFromReferenceLine * lengthScale, usage.LayerSetDirection, usage.DirectionSense);
+                    }
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -375,6 +388,15 @@ public static class IfcPatch
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
     }
+
+    private static IfcMaterialLayerSet ScaleMaterialLayerSet(IfcMaterialLayerSet source, double scale) =>
+        new(source.LayerSetName, source.Layers.Select(layer =>
+            new IfcMaterialLayer(layer.Material, layer.LayerThickness * scale, layer.IsVentilated, layer.Name)
+            {
+                Description = layer.Description,
+                Category = layer.Category,
+                HasMaterialPlaceholder = layer.HasMaterialPlaceholder,
+            })) { Description = source.Description, LayerSetNameOmitted = source.LayerSetNameOmitted };
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
     {

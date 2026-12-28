@@ -406,20 +406,41 @@ public class SpatialContextTests
     }
 
     [Theory]
-    [InlineData("type")]
-    [InlineData("project")]
-    public void Save_GivesASiteWithABodyNoRepeatedGlobalId(string holder)
+    [InlineData(IfcSchema.Ifc2x3, "type", "IFCWALLTYPE")]
+    [InlineData(IfcSchema.Ifc2x3, "project", "IFCPROJECT")]
+    [InlineData(IfcSchema.Ifc2x3, "wall", "IFCWALL")]
+    [InlineData(IfcSchema.Ifc4, "type", "IFCWALLTYPE")]
+    [InlineData(IfcSchema.Ifc4, "project", "IFCPROJECT")]
+    [InlineData(IfcSchema.Ifc4, "wall", "IFCWALL")]
+    public void Save_GivesASiteWithABodyNoRepeatedGlobalId(IfcSchema schema, string holder, string owner)
     {
-        var model = Open(WithTerrain(Described(IfcSchema.Ifc4).ToStepString()));
+        var model = Open(WithTerrain(Described(schema).ToStepString()));
         var wall = Assert.Single(model.AllElements, element => element.IfcType == "IFCWALL");
         if (holder == "project") model.ProjectGlobalId = SiteGuid;
+        else if (holder == "wall") wall.GlobalId = SiteGuid;
         else wall.TypeProduct = new IfcTypeProduct { Name = "Wall type", IfcType = "IFCWALLTYPE", GlobalId = SiteGuid };
 
-        var written = Read(model.ToStepString());
+        string? terrainGuid = null;
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            AssertUniqueRootIds(written);
+            Assert.Equal(owner, Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+            var proxy = Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY"));
+            Assert.NotEqual(SiteGuid, proxy.GetString(0));
+            terrainGuid ??= proxy.GetString(0);
+            Assert.Equal(terrainGuid, proxy.GetString(0));
+            AssertContainer(written, proxy, Assert.Single(written.OfType("IFCSITE")));
+            model = Open(saved);
+        }
+    }
 
-        AssertUniqueRootIds(written);
-        Assert.Equal(holder == "project" ? "IFCPROJECT" : "IFCBUILDINGELEMENTPROXY",
-            Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+    private static void AssertContainer(StepFile file, StepEntity element, StepEntity container)
+    {
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(element.Id));
+        Assert.Equal(container.Id, relation.GetRef(5));
+        Assert.Equal(container.GetRef(5), file.Find(element.GetRef(5))!.GetRef(0));
     }
 
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)

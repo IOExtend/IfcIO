@@ -889,9 +889,6 @@ public sealed partial class IfcModel
 
         // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
         var spatialGuids = SpatialContextGuids(productGuids, originalTypeGuids, saveWarnings);
-        // A terrain whose GlobalId no spatial object took keeps it, so no type may repeat it
-        if (SiteGlobalId is not null && Storeys.Any(storey => storey.Elements.Any(SharesSiteIdentity)))
-            productGuids.Add(SiteGlobalId);
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
@@ -982,6 +979,9 @@ public sealed partial class IfcModel
             typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId, sets, projectOtherUnitTypes), entity, tail);
         }
         foreach (var type in typesToWrite) WriteType(type);
+        // Keep the terrain's original ID only if no spatial object, occurrence or type took it.
+        bool terrainKeepsSiteGuid = SiteGlobalId is { } terrainGuid &&
+            Storeys.Any(storey => storey.Elements.Any(SharesSiteIdentity)) && productGuids.Add(terrainGuid);
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<int, List<int>>();
@@ -1011,8 +1011,7 @@ public sealed partial class IfcModel
             string generated;
             if (element.GlobalId is { } assigned)
             {
-                // A spatial object that keeps the terrain's GlobalId leaves it one derived from that
-                if (!SharesSiteIdentity(element) || (assigned != spatialGuids.Site && assigned != spatialGuids.Project))
+                if (!SharesSiteIdentity(element) || terrainKeepsSiteGuid)
                     return assigned;
                 generated = IfcGuid.FromKey("site-terrain:" + assigned);
             }

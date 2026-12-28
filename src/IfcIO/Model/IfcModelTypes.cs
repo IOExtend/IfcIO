@@ -402,6 +402,8 @@ public class IfcElement
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
+    /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
 
     // The attributes after Tag, as read, so that an element saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model

@@ -5195,7 +5195,7 @@ public sealed partial class IfcModel
             int? axisId;
             if (ent is not null && ent.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase))
             {
-                axisId = ent.GetRef(1);
+                axisId = ReadPlacementRef(ent, 1);
             }
             else if (ctx.Schema == IfcSchema.Ifc4x3 && ent is not null &&
                 ent.Type.Equals("IFCLINEARPLACEMENT", StringComparison.OrdinalIgnoreCase) &&
@@ -5220,7 +5220,7 @@ public sealed partial class IfcModel
             }
 
             chain.Add((ent.Id, axisId));
-            id = ent.GetRef(0);
+            id = ReadPlacementRef(ent, 0);
         }
 
         for (int i = chain.Count - 1; i >= 0; i--)
@@ -5233,7 +5233,7 @@ public sealed partial class IfcModel
 
     /// <summary>WorldCoordinateSystem of the 3D 'Model' context: absolute placements are relative to it.</summary>
     private static IfcTransform ParseWorldCoordinateSystem(StepFile step)
-        => ParseAxis2Placement(step, FindModelGeometricContext(step)?.GetRef(4));
+        => ParseAxis2Placement(step, FindModelGeometricContext(step) is { } context ? ReadPlacementRef(context, 4) : null);
 
     private static StepEntity? FindModelGeometricContext(StepFile step)
     {
@@ -5248,17 +5248,17 @@ public sealed partial class IfcModel
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(ent.GetRef(0)));
+        var location = ParseCoordinates(step.Find(ReadPlacementRef(ent, 0)));
         if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetRef(1)));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ReadPlacementRef(ent, 1)));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
         if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
 
-        var z = ParseOptionalDirection(step, ent.GetRef(1)) ?? IfcVector3.UnitZ;
-        var x = FirstProjAxis(z, ParseOptionalDirection(step, ent.GetRef(2)));
+        var z = ParseOptionalDirection(step, ReadPlacementRef(ent, 1)) ?? IfcVector3.UnitZ;
+        var x = FirstProjAxis(z, ParseOptionalDirection(step, ReadPlacementRef(ent, 2)));
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
     }
 
@@ -5330,9 +5330,10 @@ public sealed partial class IfcModel
     private static IfcVector3 ParseCoordinates(StepEntity? ent)
     {
         if (ent is null) return IfcVector3.Zero;
-        var parts = StepEntity.ParseArguments((ent.GetRaw(0) ?? string.Empty).Trim('(', ')'));
+        var parts = StepEntity.ParseArguments(ent.GetToken(0).ToString().Trim('(', ')'));
         double Component(int i) =>
-            i < parts.Count && double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
+            i < parts.Count && double.TryParse(StepWriter.TrimSeparators(parts[i]), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out double v) ? v : 0.0;
         return new IfcVector3(Component(0), Component(1), Component(2));
     }
 

@@ -248,6 +248,51 @@ public class SpatialContextTests
     private static string ReplaceEntity(string step, StepEntity entity, string arguments) =>
         step.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={entity.Type}({arguments});", StringComparison.Ordinal);
 
+    private static string TranslatedSite(IfcSchema schema)
+    {
+        var model = Described(schema, metres: true);
+        model.SiteRefElevation = 117;
+        model.BuildingElevationOfRefHeight = 119;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var building = Assert.Single(file.OfType("IFCBUILDING"));
+        step = ReplaceEntity(step, file.Find(site.GetRef(5))!, "$,#900002");
+        step = ReplaceEntity(step, file.Find(building.GetRef(5))!, $"#{site.GetRef(5)},#900004");
+        return step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
+            #900001=IFCCARTESIANPOINT((32.,48.,6.));
+            #900002=IFCAXIS2PLACEMENT3D(#900001,#900007,#900005);
+            #900003=IFCCARTESIANPOINT((0.,0.,2.));
+            #900004=IFCAXIS2PLACEMENT3D(#900003,$,$);
+            #900005=IFCDIRECTION((1.,0.,0.));
+            #900006=IFCDIRECTION((1.,0.));
+            #900007=IFCDIRECTION((0.,0.,1.));
+
+            """);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_TranslatedSiteAcceptsPrintSeparators(IfcSchema schema, bool decorateAggregate)
+    {
+        string plain = TranslatedSite(schema);
+        string decorated = decorateAggregate
+            ? plain.Replace("((32.,48.,6.))", "(\\N\\ (32. \\F\\,48.,\\N\\ 6.) \\F\\)", StringComparison.Ordinal)
+            : plain.Replace("(#900001,#900007,#900005)", "(\\N\\ #900001,#900007,\\F\\ #900005 \\N\\)", StringComparison.Ordinal)
+                .Replace("($,#900002)", "(\\F\\ $,\\N\\ #900002 \\F\\)", StringComparison.Ordinal);
+        var expected = Assert.Single(Open(plain).AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+        var model = Open(decorated);
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
+        Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+        Assert.Equal(expected, Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

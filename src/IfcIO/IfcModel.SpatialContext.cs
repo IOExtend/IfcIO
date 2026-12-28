@@ -115,12 +115,12 @@ public sealed partial class IfcModel
     {
         // The geometry writer uses a world-aligned frame. Preserve a translation by putting the
         // inverse translation on the building, without moving any of the already placed bodies.
-        if (FindModelGeometricContext(step) is { } context && ReadTranslation(context.GetRef(4)) != IfcVector3.Zero)
+        if (FindModelGeometricContext(step) is { } context && ReadTranslation(ReadPlacementRef(context, 4)) != IfcVector3.Zero)
             return null;
         if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
-        if (step.Find(site.GetRef(5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
+        if (step.Find(ReadPlacementRef(site, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
             return null;
-        if (ReadTranslation(placement.GetRef(1)) is not { } translation) return null;
+        if (ReadTranslation(ReadPlacementRef(placement, 1)) is not { } translation) return null;
         var origin = translation * geometryScale;
         return double.IsFinite(origin.X) && double.IsFinite(origin.Y) && double.IsFinite(origin.Z) ? origin : null;
 
@@ -128,21 +128,25 @@ public sealed partial class IfcModel
         {
             if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis ||
                 !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) || !HasDefaultDirection(axis, 2, IfcVector3.UnitX)) return null;
-            return ReadTriple(axis.GetRef(0), "IFCCARTESIANPOINT");
+            return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
         }
 
         bool HasDefaultDirection(StepEntity axis, int slot, IfcVector3 expected) => axis.GetToken(slot).SequenceEqual("$") ||
-            (ReadTriple(axis.GetRef(slot), "IFCDIRECTION") is { } direction && NormalizeDirection(direction) == expected);
+            (ReadTriple(ReadPlacementRef(axis, slot), "IFCDIRECTION") is { } direction && NormalizeDirection(direction) == expected);
 
         IfcVector3? ReadTriple(int? id, string type)
         {
-            if (step.Find(id) is not { } entity || entity.Type != type ||
-                entity.GetRaw(0) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')') return null;
-            var parts = StepEntity.ParseArguments(raw[1..^1]);
-            return parts.Count == 3 && TryFiniteReal(parts[0], out double x) && TryFiniteReal(parts[1], out double y) &&
-                TryFiniteReal(parts[2], out double z) ? new IfcVector3(x, y, z) : null;
+            if (step.Find(id) is not { } entity || entity.Type != type) return null;
+            var raw = entity.GetToken(0);
+            if (raw.Length < 2 || raw[0] != '(' || raw[^1] != ')') return null;
+            var parts = StepEntity.ParseArguments(raw[1..^1].ToString());
+            return parts.Count == 3 && TryFiniteReal(StepWriter.TrimSeparators(parts[0]), out double x) &&
+                TryFiniteReal(StepWriter.TrimSeparators(parts[1]), out double y) &&
+                TryFiniteReal(StepWriter.TrimSeparators(parts[2]), out double z) ? new IfcVector3(x, y, z) : null;
         }
     }
+
+    private static int? ReadPlacementRef(StepEntity entity, int slot) => StepEntity.ParseRef(entity.GetToken(slot));
 
     private static bool TryFiniteReal(ReadOnlySpan<char> token, out double value) =>
         double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);

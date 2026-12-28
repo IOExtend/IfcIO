@@ -3196,7 +3196,6 @@ public sealed partial class IfcModel
                 element.ImportedEntity = entity.Type.ToUpperInvariant();
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
-                element.ImportedTailLengthUnit = model.LengthUnit;
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -6294,7 +6293,7 @@ public sealed partial class IfcModel
                 element.ImportedEntity is { } importedEntity &&
                 (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
                     entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
-        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, saveWarnings, entityName, type) : null;
+        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, entityName, type) : null;
         if (retainedTail is null && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
             if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
@@ -6383,57 +6382,40 @@ public sealed partial class IfcModel
             !fields[predefined].Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase);
     }
 
-    private string? WrittenOccurrenceTail(IfcElement element, List<string> saveWarnings, string entityName,
+    private string? WrittenOccurrenceTail(IfcElement element, string entityName,
         (int Id, string Entity, string Tail)? type)
     {
         string tail = element.ImportedTail!;
-        bool convertLengths = element.ImportedTailLengthUnit != LengthUnit;
         bool clearPredefined = WrittenTypeSuppliesPredefined(entityName, type);
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
-        if (!convertLengths && !missingLabel && !clearPredefined) return tail;
+        if (!clearPredefined && !missingLabel) return tail;
         var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
-        convertLengths &= marks.AsSpan().ContainsAny('L', 'l');
         missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
         clearPredefined &= marks.AsSpan().ContainsAny('P', 'p');
-        if (!convertLengths && !missingLabel && !clearPredefined) return tail;
+        if (!clearPredefined && !missingLabel) return tail;
 
         var fields = StepEntity.ParseArguments(tail[1..]);
-        bool omittedLength = false;
-        if (convertLengths)
-        {
-            var from = PropertyDecimal.Parse(StepWriter.Real(element.ImportedTailLengthUnit.MetresPerUnit()))!.Value;
-            var to = PropertyDecimal.Parse(StepWriter.Real(LengthUnit.MetresPerUnit()))!.Value;
-            for (int i = 0; i < marks.Length; i++)
-            {
-                if (marks[i] is not ('L' or 'l') || fields[i] == StepWriter.Null) continue;
-                var length = PropertyDecimal.Parse(fields[i])?.Multiply(from).DivideAndRound(to);
-                if (length is double converted)
-                    fields[i] = StepWriter.RealQuantity(converted);
-                else if (marks[i] == 'l')
-                    return null; // The occurrence cannot be written without this measure.
-                else
-                {
-                    fields[i] = StepWriter.Null;
-                    omittedLength = true;
-                }
-            }
-        }
-        if (omittedLength)
-            saveWarnings.Add($"Some occurrence lengths of '{element.Name}' were omitted because they could not be converted to {LengthUnit}.");
+        bool changed = false;
         if (missingLabel)
         {
             for (int i = 0; i < marks.Length; i++)
                 if (marks[i] is 'P' or 'p' && fields[i].Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
+                {
                     fields[i] = marks[i] == 'P' ? StepWriter.Null : ".NOTDEFINED.";
+                    changed = true;
+                }
         }
         if (clearPredefined)
         {
             for (int i = 0; i < marks.Length; i++)
-                if (marks[i] is 'P' or 'p')
+                if (marks[i] is 'P' or 'p' && fields[i] != StepWriter.Null)
+                {
                     fields[i] = StepWriter.Null;
+                    changed = true;
+                }
         }
-        return "," + string.Join(',', fields);
+        return changed ? "," + string.Join(',', fields) : tail;
     }
 
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure

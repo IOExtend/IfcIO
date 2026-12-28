@@ -217,11 +217,12 @@ IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when
 be written in the output units. Otherwise these occurrences are written as building element proxies and
 `SaveWarnings` reports them.
 When import converts project lengths, dimensionless occurrence attributes such as a slab's predefined type
-are retained independently of the converted measures. Changing `LengthUnit` also converts retained occurrence
-lengths to the unit the file declares. User-defined predefined types need a valid `ObjectType`; without one,
-the writer omits or resets that enum without discarding other attributes. `IfcPatch.ScaleModel` discards
-potentially stale imported lengths and areas but keeps dimensionless attributes where the class does not
-require those measures.
+are retained independently of the converted measures. An occurrence's retained predefined type is omitted
+when its written type supplies one. Changing `LengthUnit` changes only the declared unit; retained occurrence
+lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
+`ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
+`IfcPatch.ScaleModel` discards potentially stale imported lengths and areas but keeps dimensionless attributes
+where the class does not require those measures.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

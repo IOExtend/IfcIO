@@ -115,6 +115,8 @@ public sealed partial class IfcModel
         return mesh;
     }
 
+    internal static bool IsNondegenerateSolidMesh(IfcMesh mesh) => SweepSurvivesPlacement(mesh, null);
+
     private static bool SweepSurvivesPlacement(IfcMesh mesh, GeometryPlacementPath? placementPath)
     {
         IReadOnlyList<IfcVector3> vertices = mesh.Vertices;

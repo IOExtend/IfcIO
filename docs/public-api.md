@@ -68,6 +68,23 @@ absent. Quantities with unusable units or values are omitted and reported by `Va
 `IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
 of the geometry's length unit.
 
+Mixed-unit merge rejects non-finite converted storey elevations or length quantities, and void shells
+that would touch another shell (including a solid island) after rounding. It also refuses conversions that
+would round an operand onto a clipping plane and erase its cut or intersection, or would use a Boolean preview
+with unreadable operands in place of the complete body. These checks do not cover every
+detail as thin as the rounding of its coordinates. `IfcPatch.OffsetCoordinates`
+leaves the model unchanged if an extrusion, revolution or Boolean body cannot be moved safely. An overlapping
+curved Boolean is not replaced by a tessellated preview when its operands cannot be retained: the preview can
+miss a cut even when its mesh is closed.
+`IfcPatch.ResetCoordinates` measures retained bodies rather than stale display meshes, and rebuilds stale
+displays when it moves them. It translates a Boolean mesh known to match the current operands without
+remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
+updated display to `IfcElement.Mesh` if you have one.
+It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
+When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
+Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted
+Boolean operands are still saved.
+
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use
 `IfcModel.Open(path, new IfcReadOptions { LegacyIfcIoRevolvedAnglesInRadians = true })`, then save the model, or run
@@ -153,7 +170,7 @@ may span at most one turn. A full parameter turn still closes when angle-unit co
 below one turn; a distinct near-full trim stays open. Each directrix is limited to 65,536 expanded line or arc
 pieces before trimming. Input curves must not self-intersect; the mesher checks adjacent miters, not intersections
 between distant parts of the sweep.
-A readable `Body-FallBack` takes precedence when the primary body has unreadable items.
+A readable `Body-FallBack` takes precedence when the primary body has unreadable items or an unreadable Boolean operand.
 
 `IfcFacetedBrepWithVoids` import triangulates the faces of the outer shell and of each void shell like an
 `IfcFacetedBrep` and merges them into one mesh. IFC defines void shell normals to point into the void;
@@ -291,14 +308,28 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 | `IfcComplexProperty` | Nested properties of any kind, with a `UsageName`. |
 | `IfcValue` | One value of a property: `Type`, such as `IfcLabel` or `IfcLengthMeasure`, and `Value` as text. |
 
-An unchanged imported value keeps its IFC type and unit when the model is saved in the schema it was read from;
-lengths, areas, volumes and plane angles are converted to the written project unit. Values that are created or
-changed are written by `Type` as `IfcInteger`, `IfcReal`, `IfcBoolean` or `IfcText`. The values of one list, range,
-table column or enumeration share a type and a unit in IFC, so when one of them is changed, all of them are written by
-`Type`, and as `IfcText` when their Types differ. An enumerated value refers to its enumeration only while each of its
-values is one of the enumeration's values. A table is written up to its shorter column, and a pair whose defining value
-repeats an earlier one is left out. In IFC2X3, an empty list, enumerated value or table and a range without a bound are
-not written; neither is an empty complex property in either schema, nor a property set that is left with no property.
+An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
+Lengths, areas, volumes and plane angles are converted to the written project unit. A generic `IfcNumericMeasure`
+can keep a validated explicit unit without implying a project default. Imported `IfcValue.Type` identifies the original
+wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
+keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
+Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
+Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
+compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
+that cannot be matched or, without an enumeration reference, preserved in the written project units. It also refuses
+a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
+bounds would become equal when converted to the written project unit. A table is written up to its shorter column
+and keeps the first pair for each genuinely equal defining value.
+IFC4 ranges and tables keep their declared units even when their values are omitted.
+
+Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
+write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
+copies to respect its one-parent limit. Opening and saving support up to 32
+complex properties on a path and refuse deeper trees rather than truncating them. Saving also refuses duplicate child
+names within a complex property. Type comparison ignores the order of each complex property's children, not the order
+of list or table values.
+In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
+complex property in either schema, nor a property set that is left with no property.
 `IfcPropertyReferenceValue` is not read.
 
 ## Import & Export

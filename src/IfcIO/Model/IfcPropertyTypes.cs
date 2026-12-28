@@ -18,8 +18,8 @@ public abstract class IfcProperty
     /// <summary>The property's value as text.</summary>
     public abstract override string ToString();
 
-    // A copy for another model: values and nested properties are copied; the enumeration that values come from and the
-    // imported units they were read with are shared, as materials are
+    // A copy for another model, without child properties. Values are copied, but their enumeration and imported units
+    // are shared, as materials are.
     internal abstract IfcProperty Clone();
 
     // Values joined as text, for display and comparison
@@ -27,9 +27,9 @@ public abstract class IfcProperty
 }
 
 /// <summary>
-/// One value of a property: its IFC type, such as IfcLabel, IfcReal or IfcLengthMeasure, and its text. Values that are
-/// created or changed are written by <see cref="Type"/> as IfcInteger, IfcReal, IfcBoolean or else IfcText; an
-/// unchanged imported value is written with the type it was read with.
+/// One value of a property: its IFC type, such as IfcLabel, IfcReal or IfcLengthMeasure, and its text.
+/// Imported types may use uppercase STEP names. A compatible text-only edit keeps the imported type;
+/// explicitly setting <see cref="Type"/> discards the imported representation.
 /// </summary>
 public sealed class IfcValue
 {
@@ -153,6 +153,9 @@ public sealed class IfcPropertyBoundedValue : IfcProperty
     public IfcValue? LowerBound { get; set; }
     public IfcValue? SetPoint { get; set; }
 
+    // The declared IFC4 unit can exist independently of the bounds and set point.
+    internal ImportedPropertyUnit? DeclaredUnit { get; set; }
+
     /// <summary>The range as text: "lower..upper", with "; set point" after it when there is one.</summary>
     public override string ToString()
     {
@@ -167,6 +170,7 @@ public sealed class IfcPropertyBoundedValue : IfcProperty
         UpperBound = UpperBound?.Clone(),
         LowerBound = LowerBound?.Clone(),
         SetPoint = SetPoint?.Clone(),
+        DeclaredUnit = DeclaredUnit,
     };
 }
 
@@ -178,6 +182,9 @@ public sealed class IfcPropertyTableValue : IfcProperty
 {
     public List<IfcValue> DefiningValues { get; } = [];
     public List<IfcValue> DefinedValues { get; } = [];
+
+    internal ImportedPropertyUnit? DeclaredDefiningUnit { get; set; }
+    internal ImportedPropertyUnit? DeclaredDefinedUnit { get; set; }
 
     /// <summary>The expression that the table follows, as text.</summary>
     public string? Expression { get; set; }
@@ -198,6 +205,8 @@ public sealed class IfcPropertyTableValue : IfcProperty
             Description = Description,
             Expression = Expression,
             CurveInterpolation = CurveInterpolation,
+            DeclaredDefiningUnit = DeclaredDefiningUnit,
+            DeclaredDefinedUnit = DeclaredDefinedUnit,
         };
         copy.DefiningValues.AddRange(DefiningValues.Select(v => v.Clone()));
         copy.DefinedValues.AddRange(DefinedValues.Select(v => v.Clone()));
@@ -207,7 +216,7 @@ public sealed class IfcPropertyTableValue : IfcProperty
 
 /// <summary>
 /// A property made of other properties, such as the panes of a glazing unit. Conforms to buildingSMART
-/// IFCCOMPLEXPROPERTY.
+/// IFCCOMPLEXPROPERTY. Traversals skip members that refer to a complex property already on the current path.
 /// </summary>
 public sealed class IfcComplexProperty : IfcProperty
 {
@@ -217,12 +226,25 @@ public sealed class IfcComplexProperty : IfcProperty
     public List<IfcProperty> Properties { get; } = [];
 
     /// <summary>The nested properties as text: "name: text", separated by "; ".</summary>
-    public override string ToString() => string.Join("; ", Properties.Select(p => $"{p.Name}: {p}"));
+    public override string ToString() => Format([]);
 
-    internal override IfcProperty Clone()
+    private string Format(HashSet<IfcComplexProperty> active)
     {
-        var copy = new IfcComplexProperty { Name = Name, Description = Description, UsageName = UsageName };
-        copy.Properties.AddRange(Properties.Select(p => p.Clone()));
-        return copy;
+        active.Add(this);
+        var text = new List<string>(Properties.Count);
+        foreach (var property in Properties)
+        {
+            if (property is not IfcComplexProperty complex) text.Add($"{property.Name}: {property}");
+            else if (!active.Contains(complex)) text.Add($"{complex.Name}: {complex.Format(active)}");
+        }
+        active.Remove(this);
+        return string.Join("; ", text);
     }
+
+    internal override IfcProperty Clone() => new IfcComplexProperty
+    {
+        Name = Name,
+        Description = Description,
+        UsageName = UsageName,
+    };
 }

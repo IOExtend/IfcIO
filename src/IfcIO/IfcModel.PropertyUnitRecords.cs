@@ -163,7 +163,7 @@ public sealed partial class IfcModel
     }
 
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
-    private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
+    private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string? unitType, IfcSchema schema)
     {
         if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
         // Only an IfcMonetaryUnit can be the unit of a monetary measure; a user-defined physical unit is not a currency.
@@ -173,8 +173,10 @@ public sealed partial class IfcModel
         // The unit's own dimensions decide, not its label or kind: an explicit override may name another unit of the
         // same dimensions, such as an MPa SI pressure unit for a modulus of elasticity. A derived unit labelled with
         // the measure's kind but built of other base units is not that kind. A monetary unit has no dimensions.
-        if (unitType != MonetaryUnitType && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
-                ?? DerivedMeasureDimensions(unitType, schema))) return null;
+        string expectedKind = unitType ?? kind;
+        if (expectedKind != MonetaryUnitType && (unitType is not null || expectedKind != ".USERDEFINED.")
+            && !copy.MatchesDimensions(index, NamedUnitDimensions(expectedKind, schema)
+                ?? DerivedMeasureDimensions(expectedKind, schema))) return null;
         return new ImportedPropertyUnit { Records = copy.Records };
     }
 

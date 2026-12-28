@@ -19,8 +19,6 @@ public sealed partial class IfcModel
         // The written form of the literal; a complex number or binary drops the print controls between its tokens
         string canonical = literal.ToString();
         bool ifc4 = schema != IfcSchema.Ifc2x3;
-        bool isString = type is "IFCLABEL" or "IFCIDENTIFIER" or "IFCTEXT" or "IFCDESCRIPTIVEMEASURE"
-            or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";
         bool valid = type switch
         {
             "IFCLABEL" or "IFCIDENTIFIER" => IsPropertyString(literal, revision)
@@ -43,8 +41,11 @@ public sealed partial class IfcModel
         if (!valid) return null;
         // A string is written again from its decoded value, so that the file holds only the escapes the writer uses: a
         // raw non-ASCII character or a legacy surrogate pair in \X2\ is not kept as it was read
-        return isString ? $"{type}({StepWriter.Str(value)})" : $"{type}({canonical})";
+        return IsPropertyStringType(type) ? $"{type}({StepWriter.Str(value)})" : $"{type}({canonical})";
     }
+
+    private static bool IsPropertyStringType(string type) => type is "IFCLABEL" or "IFCIDENTIFIER" or "IFCTEXT" or "IFCDESCRIPTIVEMEASURE"
+        or "IFCDATE" or "IFCDATETIME" or "IFCDURATION" or "IFCTIME";
 
     private static bool IsPositivePropertyInteger(ReadOnlySpan<char> literal) => IsPropertyInteger(literal)
         && literal[0] != '-' && UnsignedPropertyNumber(literal).IndexOfAnyExcept('0') >= 0;

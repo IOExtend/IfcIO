@@ -1,0 +1,95 @@
+using IfcIO.Core;
+using IfcIO.Model;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public sealed class MaterialUsageRoundTripTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedUnitMerge_DoesNotWriteLayerUsageInTheWrongFrame(bool rotated)
+    {
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var wall = source.AddExtrudedRectangle("Wall", 4, 0.2, 3, ifcType: "IFCWALL");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 0.2)]));
+        string text = source.ToStepString();
+        if (rotated)
+        {
+            var step = Read(text);
+            var product = Assert.Single(step.OfType("IFCWALL"));
+            var placement = step.Find(product.GetRef(5))!;
+            var axis = step.Find(placement.GetRef(1))!;
+            int next = step.Entities.Keys.Max() + 1;
+            text = text.Replace($"#{placement.Id}=IFCLOCALPLACEMENT({placement.RawArgs});",
+                $"#{placement.Id}=IFCLOCALPLACEMENT({placement.GetRaw(0)},#{next + 2});", StringComparison.Ordinal);
+            text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                $"#{next}=IFCDIRECTION((0.,0.,1.));\n#{next + 1}=IFCDIRECTION((0.,1.,0.));\n" +
+                $"#{next + 2}=IFCAXIS2PLACEMENT3D({axis.GetRaw(0)},#{next},#{next + 1});\n");
+        }
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var merged = IfcPatch.Merge([target, Open(text)]);
+        string output = merged.ToStepString();
+        var usage = ReadAssignment(output, "IFCWALL", out var records);
+        Assert.Equal(rotated ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", usage.Type);
+        Assert.Equal(rotated, merged.SaveWarnings.Any(w => w.Contains("alignment", StringComparison.OrdinalIgnoreCase)));
+        var set = rotated ? usage : records.Find(usage.GetRef(0))!;
+        var layer = records.Find(Assert.Single(set.GetRefList(0)))!;
+        Assert.Equal(200, layer.GetReal(1)!.Value, 8);
+        var reopened = Open(output);
+        var bounds = Assert.Single(reopened.AllElements).GetEffectiveMesh()!.BoundingBox;
+        Assert.Equal(rotated ? 200 : 4000, bounds.Max.X - bounds.Min.X, 8);
+        Assert.Equal(rotated ? 4000 : 200, bounds.Max.Y - bounds.Min.Y, 8);
+        Assert.Equal(usage.Type, ReadAssignment(reopened.ToStepString(), "IFCWALL", out _).Type);
+    }
+
+    [Theory]
+    [InlineData(".KILO.", "1.E+308", null)]
+    [InlineData(".CENTI.", "5.E-324", null)]
+    [InlineData(".KILO.", "2.", 2_000_000d)]
+    public void Merge_OmitsOnlyUnrepresentableImportedProfileExtent(string prefix, string extent, double? expectedMillimetres)
+    {
+        var source = IfcModel.Create("Beam", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var beam = source.AddExtrudedRectangle("Beam", 1, 2, 3, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]));
+        beam.Solid = null;
+        string text = source.ToStepString().Replace(".LENGTHUNIT.,$,.METRE.", $".LENGTHUNIT.,{prefix},.METRE.", StringComparison.Ordinal);
+        var usage = ReadAssignment(text, "IFCBEAM", out _);
+        text = text.Replace($"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({usage.RawArgs});",
+            $"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({usage.GetRaw(0)},{usage.GetRaw(1)},{extent});", StringComparison.Ordinal);
+        var opened = Open(text);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var merged = IfcPatch.Merge([target, opened]);
+        string output = merged.ToStepString();
+        var saved = ReadAssignment(output, "IFCBEAM", out var step);
+        Assert.Equal("IFCMATERIALPROFILESETUSAGE", saved.Type);
+        Assert.Equal(expectedMillimetres, saved.GetReal(2));
+        var set = step.Find(saved.GetRef(0))!;
+        var member = step.Find(Assert.Single(set.GetRefList(2)))!;
+        Assert.Equal("Steel", step.Find(member.GetRef(2))!.GetString(0));
+        var warnings = merged.SaveWarnings.Where(w => w.Contains("reference extent", StringComparison.OrdinalIgnoreCase));
+        if (expectedMillimetres is null)
+            Assert.Contains($"#{usage.Id}", Assert.Single(warnings), StringComparison.Ordinal);
+        else
+            Assert.Empty(warnings);
+        Assert.Equal(expectedMillimetres, ReadAssignment(Open(output).ToStepString(), "IFCBEAM", out _).GetReal(2));
+    }
+
+    private static StepEntity ReadAssignment(string text, string productType, out StepFile records)
+    {
+        records = Read(text);
+        var product = Assert.Single(records.OfType(productType));
+        var relation = Assert.Single(records.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(product.Id));
+        return records.Find(relation.GetRef(5))!;
+    }
+
+    private static StepFile Read(string text) => StepReader.Read(new StringReader(text));
+    private static IfcModel Open(string text) => IfcModel.Open(new StringReader(text));
+}

@@ -1966,13 +1966,14 @@ public sealed partial class IfcModel
         var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         foreach (var (element, id) in elementEntityMap)
         {
+            if (element.MaterialLayerSet is not null) continue;
             IfcMaterialConstituentSet? set;
-            if (element.MaterialProfileSet is { } profileUsage && !CanWriteProfiles(profileUsage.ForProfileSet))
+            if (element.ActiveMaterialProfileSet is { } profileUsage)
             {
+                if (CanWriteProfiles(profileUsage.ForProfileSet)) continue;
                 set = ReduceProfileSet(profileUsage.ForProfileSet);
                 if (set.Constituents.Count == 0) continue;
             }
-            else if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
             else
             {
                 set = element.GetActiveMaterialConstituentSet(Schema);
@@ -2031,6 +2032,15 @@ public sealed partial class IfcModel
         int? WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
             if (layerSetMap.TryGetValue(layerSet, out int? existing)) return existing;
+            if (layerSet.RequiresMaterialList(Schema))
+            {
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' cannot retain its layer details in IFC2X3 because layer thickness must be finite and positive; only assigned materials are retained.");
+                var materialIds = layerSet.Layers.Where(layer => !layer.HasMaterialPlaceholder)
+                    .Select(layer => StepWriter.Ref(WriteMaterial(layer.Material))).ToArray();
+                int? listId = materialIds.Length == 0 ? null : w.Add("IFCMATERIALLIST", StepWriter.List(materialIds));
+                layerSetMap.Add(layerSet, listId);
+                return listId;
+            }
             string? omittedMembers = layerSet.UnsupportedMemberIds is { Count: > 0 } ids
                 ? string.Join(", ", ids.Select(id => $"#{id}")) : null;
             if (layerSet.Layers.Count == 0)
@@ -2062,25 +2072,26 @@ public sealed partial class IfcModel
         }
 
         var omittedExtents = new HashSet<IfcMaterialLayerSet>();
-        var layerNormalizationWarnings = new HashSet<string>(StringComparer.Ordinal);
+        var materialUsageWarnings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var elem in AllElements)
         {
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
-                if (usage.LengthNormalizationWarning is string warning && layerNormalizationWarnings.Add(warning))
+                if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
                     saveWarnings.Add(warning);
                 if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
+                bool writeUsage = !usage.IsBareSet && !usage.ForLayerSet.RequiresMaterialList(Schema);
                 string extent = "$";
-                if (!usage.IsBareSet && usage.ReferenceExtent is double value)
+                if (writeUsage && usage.ReferenceExtent is double value)
                 {
                     if (Schema == IfcSchema.Ifc4 && double.IsFinite(value) && value > 0) extent = StepWriter.RealRoundTrip(value);
                     else if (omittedExtents.Add(usage.ForLayerSet))
                         saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because " +
                             (Schema == IfcSchema.Ifc2x3 ? "IFC2X3 has none." : "it is not a positive number."));
                 }
-                int assignmentId = usage.IsBareSet ? lsId : w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}");
+                int assignmentId = writeUsage ? w.Add("IFCMATERIALLAYERSETUSAGE",
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}") : lsId;
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
@@ -2116,8 +2127,10 @@ public sealed partial class IfcModel
 
         foreach (var elem in AllElements)
         {
-            if (elem.MaterialProfileSet is { } usage && CanWriteProfiles(usage.ForProfileSet) && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.ActiveMaterialProfileSet is { } usage && CanWriteProfiles(usage.ForProfileSet) && elementEntityMap.TryGetValue(elem, out int elemId))
             {
+                if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
+                    saveWarnings.Add(warning);
                 int psId = WriteMaterialProfileSet(usage.ForProfileSet);
                 string extent = "$";
                 if (!usage.IsBareSet && usage.ReferenceExtent is double value)
@@ -4181,11 +4194,18 @@ public sealed partial class IfcModel
             if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
             {
                 bool hasCardinalPoint = int.TryParse(usageEnt.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value);
-                profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
+                var usage = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
                 {
                     CardinalPointOmitted = !hasCardinalPoint,
-                    ReferenceExtent = usageEnt.GetTokenReal(2) * geometryScale,
                 };
+                if (usageEnt.GetTokenReal(2) is double extent)
+                {
+                    if (IfcGeometryScaling.TryScaleLength(extent, geometryScale, out double scaledExtent))
+                        usage.ReferenceExtent = scaledExtent;
+                    else
+                        usage.LengthNormalizationWarning = $"The reference extent of material profile usage #{usageEnt.Id} is omitted because it cannot be represented in the normalized length unit.";
+                }
+                profileSetUsageMap[usageEnt.Id] = usage;
             }
         }
 
@@ -4251,11 +4271,26 @@ public sealed partial class IfcModel
         bool inheritsMaterials = typeRelations.Any();
         var occurrenceMaterialIds = new HashSet<int>();
         var typeMaterialIds = new Dictionary<int, int>();
-        void ApplyMaterialAssociation(IfcElement elem, int materialId)
+        void ApplyMaterialAssociation(IfcElement elem, int elementId, int materialId)
         {
             if (layerSetUsageMap.TryGetValue(materialId, out var lu))
             {
-                elem.MaterialLayerSet = lu;
+                // The exported occurrence has world-aligned axes. Keeping a local layer direction
+                // after flattening a rotated placement can point the layers along a different axis.
+                var frame = lu.IsBareSet ? null : ResolveObjectPlacement(geometry, step.Find(elementId)?.GetTokenRef(5), requireComplete: true);
+                bool retainsDirection = (lu.LayerSetDirection, frame) switch
+                {
+                    (".AXIS1.", { X: { X: > 0, Y: 0, Z: 0 } }) => true,
+                    (".AXIS2.", { Y: { X: 0, Y: > 0, Z: 0 } }) => true,
+                    (".AXIS3.", { Z: { X: 0, Y: 0, Z: > 0 } }) => true,
+                    _ => false,
+                };
+                elem.MaterialLayerSet = lu.IsBareSet || retainsDirection ? lu : new IfcMaterialLayerSetUsage(lu.ForLayerSet)
+                {
+                    IsBareSet = true,
+                    LengthNormalizationWarning = $"The alignment of material layer usage #{materialId} on element #{elementId} '{elem.Name}' was not retained because its direction cannot be preserved in the exported placement." +
+                        (lu.LengthNormalizationWarning is { } warning ? " " + warning : ""),
+                };
             }
             else if (layerSetMap.TryGetValue(materialId, out var lset))
             {
@@ -4292,7 +4327,7 @@ public sealed partial class IfcModel
                 {
                     // An explicit occurrence assignment blocks inheritance, even if its SELECT arm is unsupported.
                     if (inheritsMaterials) occurrenceMaterialIds.Add(eId);
-                    ApplyMaterialAssociation(elem, matRelId.Value);
+                    ApplyMaterialAssociation(elem, eId, matRelId.Value);
                 }
                 else if (inheritsMaterials)
                     typeMaterialIds[eId] = matRelId.Value;
@@ -4309,7 +4344,7 @@ public sealed partial class IfcModel
 
                 foreach (int id in relation.GetTokenRefList(4))
                     if (!occurrenceMaterialIds.Contains(id) && allElementsMap.TryGetValue(id, out var element))
-                        ApplyMaterialAssociation(element, materialId);
+                        ApplyMaterialAssociation(element, id, materialId);
             }
         }
 
@@ -4671,7 +4706,7 @@ public sealed partial class IfcModel
 
         int? SharedProfileId(IfcProfileDef profile)
         {
-            if (Schema != IfcSchema.Ifc4 || element.MaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
+            if (Schema != IfcSchema.Ifc4 || element.ActiveMaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
                 member => member.ProfileXAxis is null && ProfileDefinitionComparer.Instance.Equals(member.Profile, profile)) != true)
                 return null;
             if (!sharedSweepProfiles.TryGetValue(profile, out int id))

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO.Model;
 
@@ -81,6 +82,9 @@ public sealed class IfcMaterialLayerSet
     public List<IfcMaterialLayer> Layers { get; } = [];
 
     public double TotalThickness => Layers.Sum(l => l.LayerThickness);
+
+    internal bool RequiresMaterialList(IfcSchema schema) => schema == IfcSchema.Ifc2x3 &&
+        Layers.Any(layer => !double.IsFinite(layer.LayerThickness) || layer.LayerThickness <= 0);
 
     public IfcMaterialLayerSet() { }
 
@@ -222,6 +226,7 @@ public sealed class IfcMaterialProfileSetUsage
     public required IfcMaterialProfileSet ForProfileSet { get; set; }
     internal bool IsBareSet { get; set; }
     internal double? ReferenceExtent { get; set; }
+    internal string? LengthNormalizationWarning { get; set; }
     // The public default is not an explicit alignment in an imported usage.
     internal bool CardinalPointOmitted { get; set; }
     private int _cardinalPoint = 5;

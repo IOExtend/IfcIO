@@ -548,6 +548,7 @@ public static class IfcPatch
                             CardinalPointOmitted = profileUsage.CardinalPointOmitted,
                             IsBareSet = profileUsage.IsBareSet,
                             ReferenceExtent = profileUsage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "profile reference extent") : null,
+                            LengthNormalizationWarning = profileUsage.LengthNormalizationWarning,
                         };
                     }
                     merged.AddElement(clone, targetStorey);

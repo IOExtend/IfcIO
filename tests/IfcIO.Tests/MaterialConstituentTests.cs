@@ -692,6 +692,73 @@ public class MaterialConstituentTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void SaveAndIds_PreferTheLayerAssignmentOverProfiles(IfcSchema schema, bool addProfile)
+    {
+        var model = IfcModel.Create("Layered wall", schema);
+        var wall = model.AddExtrudedRectangle("Wall", 4000, 200, 3000, ifcType: "IFCWALL");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 200)]));
+        if (addProfile)
+            wall.MaterialProfileSet = new(new IfcMaterialProfileSet("Glass profile", [new(wall.Solid!.Profile, new IfcMaterial { Name = "Glass" })]));
+
+        string output = model.ToStepString();
+        var step = StepReader.Read(new StringReader(output));
+        var occurrence = Assert.Single(step.OfType("IFCWALL"));
+        var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(occurrence.Id));
+        Assert.Equal("IFCMATERIALLAYERSETUSAGE", step.Find(relation.GetRef(5))!.Type);
+        foreach (var candidate in new[] { model, IfcModel.Open(new StringReader(output)) })
+        {
+            Assert.Equal(1, candidate.ValidateIds(MaterialIds("<material><value><simpleValue>Steel</simpleValue></value></material>", "", "IFCWALL")).TotalApplicableElements);
+            Assert.Equal(0, candidate.ValidateIds(MaterialIds("<material><value><simpleValue>Glass</simpleValue></value></material>", "", "IFCWALL")).TotalApplicableElements);
+        }
+    }
+
+    [Theory]
+    [InlineData("save")]
+    [InlineData("extract")]
+    [InlineData("merge")]
+    public void SaveIfc2x3_KeepsZeroThicknessMembraneAsMaterialInventory(string operation)
+    {
+        var model = IfcModel.Create("Membrane", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var (name, thickness) in new[] { ("Membrane", 0d), ("Positive control", 0.002) })
+        {
+            var wall = model.AddExtrudedRectangle(name, 4, 0.2, 3, ifcType: "IFCWALL");
+            wall.MaterialLayerSet = new(new IfcMaterialLayerSet(name,
+                [new(new IfcMaterial { Name = "Foil" }, thickness), new(new IfcMaterial { Name = "Steel" }, 0.2)]));
+        }
+
+        var opened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var candidate = operation switch
+        {
+            "merge" => IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc2x3), opened]),
+            "extract" => IfcPatch.Extract(opened, _ => true),
+            _ => opened,
+        };
+        candidate.Schema = IfcSchema.Ifc2x3;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string output = candidate.ToStepString();
+            if (pass == 0)
+                Assert.Contains(candidate.SaveWarnings, warning => warning.Contains("Membrane", StringComparison.Ordinal) && warning.Contains("IFC2X3", StringComparison.Ordinal));
+            var step = StepReader.Read(new StringReader(output));
+            var walls = step.OfType("IFCWALL").ToDictionary(wall => wall.GetString(2)!);
+            StepEntity Assignment(string name) => step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"),
+                r => r.GetRefList(4).Contains(walls[name].Id)).GetRef(5))!;
+
+            var inventory = Assignment("Membrane");
+            Assert.Equal("IFCMATERIALLIST", inventory.Type);
+            Assert.Equal(["Foil", "Steel"], inventory.GetRefList(0).Select(id => step.Find(id)!.GetString(0)));
+            var positive = Assignment("Positive control");
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", positive.Type);
+            Assert.All(step.OfType("IFCMATERIALLAYER"), layer => Assert.True(layer.GetReal(1) > 0));
+            candidate = IfcModel.Open(new StringReader(output));
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4, 0)]
     [InlineData(IfcSchema.Ifc2x3, 1)]
     public void Ids_UsesSingleMaterialFallbackOnlyIfExportWouldUseIt(IfcSchema schema, int matches)

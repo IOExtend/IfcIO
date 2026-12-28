@@ -347,22 +347,20 @@ public static class IfcIdsValidator
             if (category is not null) yield return category;
         }
 
-        if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
+        if (element.MaterialLayerSet is { } layers)
         {
-            if (element.MaterialLayerSet is { } layers)
-            {
-                if (includeLabels && layers.ForLayerSet.AssignedLayerSetName is { } setName) yield return setName;
-                foreach (var layer in layers.ForLayerSet.Layers)
-                    foreach (string value in Values(layer.HasMaterialPlaceholder ? null : layer.Material,
-                        layer.Name, layer.Category)) yield return value;
-            }
-            if (element.MaterialProfileSet is { } profiles)
-            {
-                foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
-                    foreach (string value in Values(profile.Material, profile.Name, profile.Category)) yield return value;
-                foreach (var (material, name, category) in profiles.ForProfileSet.UnsupportedMemberMaterials)
-                    foreach (string value in Values(material, name, category)) yield return value;
-            }
+            if (includeLabels && !layers.ForLayerSet.RequiresMaterialList(schema) &&
+                layers.ForLayerSet.AssignedLayerSetName is { } setName) yield return setName;
+            foreach (var layer in layers.ForLayerSet.Layers)
+                foreach (string value in Values(layer.HasMaterialPlaceholder ? null : layer.Material,
+                    layer.Name, layer.Category)) yield return value;
+        }
+        else if (element.ActiveMaterialProfileSet is { } profiles)
+        {
+            foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
+                foreach (string value in Values(profile.Material, profile.Name, profile.Category)) yield return value;
+            foreach (var (material, name, category) in profiles.ForProfileSet.UnsupportedMemberMaterials)
+                foreach (string value in Values(material, name, category)) yield return value;
         }
         else if (element.GetActiveMaterialConstituentSet(schema) is { } set)
         {

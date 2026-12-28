@@ -152,7 +152,7 @@ public sealed partial class IfcModel
                 if (timeOf.TryGetValue(taskId, out int kept))
                 {
                     // Each assignment has a time control of its own; one that gives the same time is no conflict
-                    if (kept != time.Id && !SameScheduleTime(step.Find(kept)!, time))
+                    if (kept != time.Id && !SameScheduleTime(step, step.Find(kept)!, time))
                         warnings.Add(string.Create(CultureInfo.InvariantCulture,
                             $"IFCTASK #{taskId}: its time #{time.Id} in IFCRELASSIGNSTASKS #{relation.Id} not imported, the task keeps its time #{kept} from another schedule."));
                     continue;
@@ -335,16 +335,17 @@ public sealed partial class IfcModel
             return null;
         try
         {
-            var value = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc);
+            var value = new DateTime(year, month, day);
             if (time is { Type: "IFCLOCALTIME" })
             {
                 value = value.AddHours(time.GetInt(0) ?? 0).AddMinutes(time.GetInt(1) ?? 0)
                     .AddTicks((long)Math.Round((time.GetReal(2) ?? 0) * TimeSpan.TicksPerSecond));
-                // A zone ahead of UTC is subtracted to give UTC; a time without a zone is taken as UTC
+                // A zone ahead of UTC is subtracted to give UTC; a time without a zone stays unspecified
                 if (step.Find(time.GetRef(3)) is { Type: "IFCCOORDINATEDUNIVERSALTIMEOFFSET" } zone)
                 {
                     var offset = TimeSpan.FromHours(zone.GetInt(0) ?? 0) + TimeSpan.FromMinutes(zone.GetInt(1) ?? 0);
                     value = zone.GetRaw(2)?.Equals(".BEHIND.", StringComparison.OrdinalIgnoreCase) == true ? value + offset : value - offset;
+                    value = DateTime.SpecifyKind(value, DateTimeKind.Utc);
                 }
                 // Daylight saving time is ahead of the basis time by its offset
                 if (time.GetInt(4) is int daylightSaving) value = value.AddHours(-daylightSaving);
@@ -523,14 +524,11 @@ public sealed partial class IfcModel
             if (legacyQuantityLayout && description is not null) item.UnitBasis = description;
         }
 
-        // Preserve a distinct value when the item's single UnitRate cannot carry its attributes.
-        bool singleRate = read.Count == 1;
-        bool quantityUsedForUnitRate = false;
+        var priced = new List<(StepEntity Value, double Amount, string Currency, bool IsRate, StepEntity? Basis, string? Kind,
+            IGrouping<string, StepEntity>? Group, double Rate, double Total, bool PerQuantityUnit,
+            (string Label, double Quantity, bool ContextCount)? KeptBasis, Model.Cost.Ifc2x3PhysicalContextUnit? NamedUnit)>();
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
-            bool nativeCostValue = value is { Type: "IFCCOSTVALUE", Arguments.Count: 8 };
-            bool qualified = nativeCostValue && (value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null);
-            bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value) && !qualified;
             var group = isRate ? GroupOf(kind) : null;
             // A basis of a known kind prices only a quantity of that kind, even when the item has no other
             if (basis is not null && kind is not null && group is not null && group.Key != kind) group = null;
@@ -540,7 +538,7 @@ public sealed partial class IfcModel
             // quantity gives the same total
             bool perQuantityUnit = false;
             (string Label, double Quantity, bool ContextCount)? keptBasis = null;
-            string? physicalMeasure = null;
+            Model.Cost.Ifc2x3PhysicalContextUnit? namedUnit = null;
             if (basis is not null && group is not null)
             {
                 // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
@@ -550,11 +548,10 @@ public sealed partial class IfcModel
                     NotImported(value, problem);
                     continue;
                 }
-                if (perUnit is double converted && groupUnits.CanonicalTotal is double canonical)
+                if (perUnit is double converted && groupUnits.CanonicalTotal is not null)
                 {
                     rate = converted;
                     perQuantityUnit = true;
-                    if (itemRate && group == used) (item.Quantity, item.UnitBasis) = (canonical, groupUnits.CanonicalLabel);
                 }
                 else if (group == used && CostBasis(step, basis, allowGenericCount: true) is { ContextCount: true } context)
                 {
@@ -567,7 +564,7 @@ public sealed partial class IfcModel
                 {
                     item.Ifc2x3PhysicalQuantityUnit = source.Unit;
                     item.UnitBasis = source.Unit.Name;
-                    physicalMeasure = source.Unit.Measure;
+                    namedUnit = source.Unit;
                     keptBasis = (source.Unit.Name, source.Denominator, false);
                     rate = amount / source.Denominator;
                     perQuantityUnit = true;
@@ -576,11 +573,13 @@ public sealed partial class IfcModel
             else if (basis is not null)
             {
                 // Without a quantity of its kind, a rate keeps its basis and is not billed for a quantity
-                if (CostBasis(step, basis, allowGenericCount: true) is not { } noQuantityBasis)
+                var named = ReadIfc2x3PhysicalContextUnit(step, kind!, basis);
+                if ((named is { } known ? (known.Unit.Name, known.Denominator, false) : CostBasis(step, basis, allowGenericCount: true)) is not { } noQuantityBasis)
                 {
                     NotImported(value, "its unit basis cannot be kept without a quantity of its kind");
                     continue;
                 }
+                namedUnit = named?.Unit;
                 keptBasis = noQuantityBasis;
                 rate = amount / noQuantityBasis.Quantity;
             }
@@ -598,6 +597,20 @@ public sealed partial class IfcModel
                 NotImported(value, "its amount for the quantity is out of range");
                 continue;
             }
+            priced.Add((value, amount, valueCurrency, isRate, basis, kind, group, rate, total, perQuantityUnit, keptBasis, namedUnit));
+        }
+
+        // Preserve a distinct value when the item's single UnitRate cannot carry its attributes. A value that is not
+        // imported does not count: it is not saved either, and the item must read back the same.
+        bool singleRate = priced.Count == 1;
+        bool quantityUsedForUnitRate = false;
+        foreach (var (value, amount, valueCurrency, isRate, basis, kind, group, rate, total, perQuantityUnit, keptBasis, namedUnit) in priced)
+        {
+            bool nativeCostValue = value is { Type: "IFCCOSTVALUE", Arguments.Count: 8 };
+            bool qualified = nativeCostValue && (value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null);
+            bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value) && !qualified;
+            if (itemRate && perQuantityUnit && keptBasis is null && group == used)
+                (item.Quantity, item.UnitBasis) = (UnitsOf(group!).CanonicalTotal, UnitsOf(group!).CanonicalLabel);
 
             // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
             // A rate that prices none of the item's quantities is not its unit rate, which would be billed for that quantity
@@ -610,8 +623,9 @@ public sealed partial class IfcModel
                 if (keptBasis is { } rateBasis)
                 {
                     item.UnitBasis = rateBasis.Label;
-                    if (rateBasis.ContextCount || physicalMeasure is not null)
-                        item.Ifc2x3ContextRate = (rateBasis.Label, rateBasis.Quantity, amount, rate, physicalMeasure);
+                    if (rateBasis.ContextCount || namedUnit is not null)
+                        item.Ifc2x3ContextRate = (rateBasis.Label, rateBasis.Quantity, amount, rate, namedUnit?.Measure);
+                    if (namedUnit is not null) item.Ifc2x3PhysicalQuantityUnit = namedUnit;
                 }
                 else if (basis is null && value.GetString(1) is { Length: > 0 } label) item.UnitBasis = label;
             }
@@ -621,7 +635,10 @@ public sealed partial class IfcModel
                 var cost = item.CostValues[^1];
                 if (Bare(value)) bareAmounts!.Add((itemId, cost));
                 if (group is null && keptBasis is { } kept)
+                {
                     (cost.UnitBasis, cost.Ifc4BasisQuantity, cost.Ifc4ContextCountBasis) = kept;
+                    cost.Ifc2x3NamedBasisUnit = namedUnit;
+                }
                 // Only the selected quantity group is emitted. A value for a different group must stay extended.
                 else if (group is not null && group == used && basis is not null)
                 {
@@ -636,7 +653,7 @@ public sealed partial class IfcModel
                         (keptBasis ?? CostBasis(step, basis, allowGenericCount: true)) is { } billed)
                     {
                         cost.UnitBasis = billed.Label;
-                        cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total, physicalMeasure);
+                        cost.Ifc2x3BilledBasis = (billed.Label, billed.Quantity, billed.ContextCount, amount, total, namedUnit?.Measure);
                     }
                     else warnings.Add(string.Create(CultureInfo.InvariantCulture,
                         $"IFCCOSTITEM #{itemId}: the unit basis of cost value #{value.Id} cannot be saved; only its extended amount is retained."));
@@ -700,11 +717,16 @@ public sealed partial class IfcModel
     }
 
     private static (Model.Cost.Ifc2x3PhysicalContextUnit Unit, double Denominator)? ReadIfc2x3PhysicalContextUnit(
-        StepFile step, string kind, CostQuantityUnits quantities, StepEntity basis)
+        StepFile step, string kind, CostQuantityUnits quantities, StepEntity basis) =>
+        quantities.CanonicalLabel is not null && EquivalentContextUnits(step, step.Find(quantities.CommonUnit), step.Find(basis.GetRef(1)))
+            ? ReadIfc2x3PhysicalContextUnit(step, kind, basis) : null;
+
+    // The named length, area, volume, mass or time unit of a basis, which has no conversion to metres, kilograms or seconds
+    private static (Model.Cost.Ifc2x3PhysicalContextUnit Unit, double Denominator)? ReadIfc2x3PhysicalContextUnit(
+        StepFile step, string kind, StepEntity basis)
     {
-        if (quantities.CanonicalLabel is null || quantities.Type is not { } unitType ||
-            step.Find(quantities.CommonUnit) is not { Type: "IFCCONTEXTDEPENDENTUNIT" } unit || unit.GetString(2) is not { } name ||
-            !EquivalentContextUnits(step, unit, step.Find(basis.GetRef(1))) ||
+        if (step.Find(basis.GetRef(1)) is not { Type: "IFCCONTEXTDEPENDENTUNIT" } unit || unit.GetString(2) is not { } name ||
+            unit.GetRaw(1)?.Trim().ToUpperInvariant() is not { } unitType || QuantityKindOfUnitType(unitType) != kind ||
             step.Find(unit.GetRef(0)) is not { Type: "IFCDIMENSIONALEXPONENTS", Arguments.Count: 7 } dimensions ||
             basis.GetRaw(0) is not { } token || token.IndexOf('(') is not (> 0 and var open) ||
             !TryReadNumber(token, out double denominator) || denominator <= 0)
@@ -763,9 +785,18 @@ public sealed partial class IfcModel
     }
 
     // Two IFC2X3 schedule time controls give the same time when all but their GlobalId are the same
-    private static bool SameScheduleTime(StepEntity first, StepEntity second) =>
-        first.Arguments.Count == second.Arguments.Count &&
-        first.Arguments.Skip(1).SequenceEqual(second.Arguments.Skip(1), StringComparer.Ordinal);
+    private static bool SameScheduleTime(StepFile step, StepEntity first, StepEntity second)
+    {
+        return first.Arguments.Count == second.Arguments.Count &&
+            Enumerable.Range(1, first.Arguments.Count - 1).All(i => SameArgument(first, second, i, depth: 0));
+
+        // The dates are references, which each control may give to records of its own: a date, its local time and its
+        // zone, of five attributes at most
+        bool SameArgument(StepEntity a, StepEntity b, int index, int depth) =>
+            string.Equals(a.GetRaw(index), b.GetRaw(index), StringComparison.Ordinal) ||
+            depth < 3 && step.Find(a.GetRef(index)) is { } x && step.Find(b.GetRef(index)) is { } y && x.Type == y.Type &&
+            x.Arguments.Count <= 5 && x.Arguments.Count == y.Arguments.Count && Enumerable.Range(0, x.Arguments.Count).All(i => SameArgument(x, y, i, depth + 1));
+    }
 
     private static string? CostBasisMeasureType(StepEntity basis) => basis.GetRaw(0) is { } measure &&
         measure.IndexOf('(') is > 0 and var open ? measure[..open].Trim().ToUpperInvariant() : null;
@@ -789,16 +820,18 @@ public sealed partial class IfcModel
         "IFCMASSMEASURE" => "IFCQUANTITYWEIGHT",
         "IFCTIMEMEASURE" => "IFCQUANTITYTIME",
         // Generic numeric values do not carry dimensions; the referenced unit identifies the quantity kind.
-        var measure when IsGenericCostBasisMeasure(measure) => step.Find(basis.GetRef(1))?.GetRaw(1)?.Trim().ToUpperInvariant() switch
-        {
-            ".LENGTHUNIT." => "IFCQUANTITYLENGTH",
-            ".AREAUNIT." => "IFCQUANTITYAREA",
-            ".VOLUMEUNIT." => "IFCQUANTITYVOLUME",
-            ".MASSUNIT." => "IFCQUANTITYWEIGHT",
-            ".TIMEUNIT." => "IFCQUANTITYTIME",
-            ".USERDEFINED." when NamedContextCountUnit(step, step.Find(basis.GetRef(1))) is not null => "IFCQUANTITYCOUNT",
-            _ => null,
-        },
+        var measure when IsGenericCostBasisMeasure(measure) => NamedContextCountUnit(step, step.Find(basis.GetRef(1))) is not null
+            ? "IFCQUANTITYCOUNT" : QuantityKindOfUnitType(step.Find(basis.GetRef(1))?.GetRaw(1)),
+        _ => null,
+    };
+
+    private static string? QuantityKindOfUnitType(string? unitType) => unitType?.Trim().ToUpperInvariant() switch
+    {
+        ".LENGTHUNIT." => "IFCQUANTITYLENGTH",
+        ".AREAUNIT." => "IFCQUANTITYAREA",
+        ".VOLUMEUNIT." => "IFCQUANTITYVOLUME",
+        ".MASSUNIT." => "IFCQUANTITYWEIGHT",
+        ".TIMEUNIT." => "IFCQUANTITYTIME",
         _ => null,
     };
 
@@ -854,10 +887,10 @@ public sealed partial class IfcModel
     // An IFC2X3 time measure, in seconds
     private static string Seconds(TimeSpan? span) => span.HasValue ? StepWriter.RealRoundTrip(span.Value.TotalSeconds) : "$";
 
-    // IFC2X3 dates as IFCDATEANDTIME entities in UTC, one per distinct date
+    // IFC2X3 dates as IFCDATEANDTIME entities, in UTC or without a zone when unspecified, one per distinct date
     private sealed class Ifc2x3Dates(StepWriter writer)
     {
-        private readonly Dictionary<DateTime, int> _written = [];
+        private readonly Dictionary<(DateTime Date, bool HasZone), int> _written = [];
         private readonly Dictionary<Ifc2x3DateSelect, int> _selects = new(ReferenceEqualityComparer.Instance);
         private int _utc;
 
@@ -884,13 +917,14 @@ public sealed partial class IfcModel
         private int Add(DateTime date)
         {
             var utc = date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : date;
-            if (_written.TryGetValue(utc, out int id)) return id;
-            if (_utc == 0) _utc = writer.Add("IFCCOORDINATEDUNIVERSALTIMEOFFSET", "0,$,.AHEAD.");
+            bool hasZone = utc.Kind != DateTimeKind.Unspecified;
+            if (_written.TryGetValue((utc, hasZone), out int id)) return id;
+            if (hasZone && _utc == 0) _utc = writer.Add("IFCCOORDINATEDUNIVERSALTIMEOFFSET", "0,$,.AHEAD.");
             int day = writer.Add("IFCCALENDARDATE", $"{utc.Day},{utc.Month},{utc.Year}");
             double seconds = utc.Second + (utc.Ticks % TimeSpan.TicksPerSecond / (double)TimeSpan.TicksPerSecond);
-            int time = writer.Add("IFCLOCALTIME", $"{utc.Hour},{utc.Minute},{StepWriter.RealRoundTrip(seconds)},{StepWriter.Ref(_utc)},$");
+            int time = writer.Add("IFCLOCALTIME", $"{utc.Hour},{utc.Minute},{StepWriter.RealRoundTrip(seconds)},{(hasZone ? StepWriter.Ref(_utc) : "$")},$");
             id = writer.Add("IFCDATEANDTIME", $"{StepWriter.Ref(day)},{StepWriter.Ref(time)}");
-            _written.Add(utc, id);
+            _written.Add((utc, hasZone), id);
             return id;
         }
     }

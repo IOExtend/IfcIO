@@ -715,6 +715,119 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Empty(model.CostImportWarnings);
     }
 
+    // The start and the finish show the same clock time, one with no time zone and one in UTC
+    [Fact]
+    public void SaveAndOpen_DoNotGiveADateATimeZoneItDoesNotHave()
+    {
+        var model = Open(File("""
+            #4=IFCCOORDINATEDUNIVERSALTIMEOFFSET(3,$,.AHEAD.);
+            #5=IFCLOCALTIME(13,30,0.,#4,$);
+            #6=IFCDATEANDTIME(#7,#5);
+            #7=IFCCALENDARDATE(2,4,2050);
+            #8=IFCLOCALTIME(10,30,0.,$,$);
+            #9=IFCDATEANDTIME(#7,#8);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'WS',$,$,'WS-1',#7,$,$,$,$,#9,#6,.PLANNED.,$);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            var schedule = Assert.Single(model.WorkSchedules);
+            var day = new DateTime(2050, 4, 2);
+            Assert.Equal((day, DateTimeKind.Unspecified), (schedule.CreationDate, schedule.CreationDate.Kind));
+            Assert.Equal((day.AddHours(10.5), DateTimeKind.Unspecified), (schedule.StartTime!.Value, schedule.StartTime.Value.Kind));
+            Assert.Equal((day.AddHours(10.5), DateTimeKind.Utc), (schedule.FinishTime!.Value, schedule.FinishTime.Value.Kind));
+
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var written = Assert.Single(step.Entities.Values, e => e.Type == "IFCWORKSCHEDULE");
+            StepEntity LocalTime(int index) => step.Find(step.Find(written.GetRef(index))!.GetRef(1))!;
+            Assert.Null(LocalTime(6).GetRaw(3));
+            Assert.Null(LocalTime(11).GetRaw(3));
+            Assert.Equal(["0", "$", ".AHEAD."], step.Find(LocalTime(12).GetRef(3))!.Arguments);
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
+    [InlineData(10, 0)]
+    [InlineData(11, 1)]
+    public void Open_ComparesTaskTimesByTheirDatesNotByTheRecordsThatGiveThem(int secondHour, int warnings)
+    {
+        var model = Open(File($"""
+            #4=IFCCALENDARDATE(2,4,2050);
+            #5=IFCLOCALTIME(10,0,0.,$,$);
+            #3=IFCDATEANDTIME(#4,#5);
+            #7=IFCCALENDARDATE(2,4,2050);
+            #8=IFCLOCALTIME({secondHour},0,0.,$,$);
+            #6=IFCDATEANDTIME(#7,#8);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'A',$,$,'A',#3,$,$,$,$,#3,$,.PLANNED.,$);
+            #11=IFCWORKSCHEDULE('0000000000000000000011',$,'B',$,$,'B',#3,$,$,$,$,#3,$,.PLANNED.,$);
+            #12=IFCTASK('0000000000000000000012',$,'Build',$,$,'A',$,$,.F.,$);
+            #13=IFCSCHEDULETIMECONTROL('0000000000000000000013',$,$,$,$,$,$,$,#3,$,$,$,$,$,$,$,$,$,$,#3,$,$,$);
+            #14=IFCSCHEDULETIMECONTROL('0000000000000000000014',$,$,$,$,$,$,$,#3,$,$,$,$,$,$,$,$,$,$,#6,$,$,$);
+            #15=IFCRELASSIGNSTASKS('0000000000000000000015',$,$,$,(#12),$,#10,#13);
+            #16=IFCRELASSIGNSTASKS('0000000000000000000016',$,$,$,(#12),$,#11,#14);
+            """));
+        Assert.Equal(warnings, model.ScheduleImportWarnings.Count);
+    }
+
+    [Theory]
+    [InlineData("UnitRate", ".ESTIMATE.", 0)]
+    [InlineData("Quoted", ".ESTIMATE.", 100)]
+    [InlineData("Quoted", ".SCHEDULEOFRATES.", 0)]
+    public void SaveAndOpen_KeepARatePerNamedLengthUnitWithoutAQuantity(string name, string scheduleType, double total)
+    {
+        var model = Open(File(CostSchedule.Replace(".ESTIMATE.", scheduleType, StringComparison.Ordinal) + $"""
+            #2=IFCUNITASSIGNMENT((#4,#5));
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'panel-length');
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE(100.),#31,$,$,'{name}',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Empty(model.CostImportWarnings);
+            var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+            Assert.Equal(total, item.TotalCost);
+            if (name == "UnitRate") Assert.Equal((50d, "panel-length"), (item.UnitRate, item.UnitBasis));
+
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            Assert.Equal("IFCMONETARYMEASURE(100.)", value.GetRaw(2));
+            var basis = Assert.IsType<StepEntity>(step.Find(value.GetRef(3)));
+            var unit = Assert.IsType<StepEntity>(step.Find(basis.GetRef(1)));
+            Assert.Equal(("IFCLENGTHMEASURE(2.)", "IFCCONTEXTDEPENDENTUNIT", ".LENGTHUNIT.", "panel-length"),
+                (basis.GetRaw(0), unit.Type, unit.GetRaw(1), unit.GetString(2)));
+            Assert.Equal(["1", "0", "0", "0", "0", "0", "0"], step.Find(unit.GetRef(0))!.Arguments);
+            model = Open(saved);
+        }
+    }
+
+    // The second value's basis is negative, so only the unit rate is imported and saved
+    [Fact]
+    public void SaveAndOpen_TakeTheOnlyImportedValueAsTheUnitRateBothTimes()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #30=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(23.),#31,$,$,'UnitRate',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #32=IFCCOSTVALUE('Fee',$,IFCMONETARYMEASURE(7.),#33,$,$,'Fee',$);
+            #33=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(-1.),#3);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #35=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000035',$,$,$,(#21),#32);
+            """));
+        Assert.Contains("#32", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+        foreach (var version in new[] { model, Open(model.ToStepString()) })
+        {
+            var item = Assert.Single(Assert.Single(version.CostSchedules).RootCostItems);
+            Assert.Equal((11.5, "m", 0d), (item.UnitRate, item.UnitBasis, item.TotalCost));
+        }
+    }
+
     [Fact]
     public void Open_TakesADaylightSavingOffsetOffTheLocalTime()
     {

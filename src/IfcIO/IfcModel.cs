@@ -1455,12 +1455,12 @@ public sealed partial class IfcModel
                 bool ifc4 = Schema == IfcSchema.Ifc4;
                 var contextRate = ifc4 || item.Ifc2x3ContextRate?.Unit != item.UnitBasis ? null : item.Ifc2x3ContextRate;
                 var physicalContext = !ifc4 && item.Ifc2x3PhysicalQuantityUnit?.Name == item.UnitBasis ? item.Ifc2x3PhysicalQuantityUnit : null;
-                int? physicalContextUnit = null;
-                if (physicalContext is { } physical)
+                int NamedUnit(Model.Cost.Ifc2x3PhysicalContextUnit named)
                 {
-                    int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", physical.Dimensions);
-                    physicalContextUnit = w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},{physical.UnitType},{StepWriter.Str(physical.Name)}");
+                    int dimensions = w.Add("IFCDIMENSIONALEXPONENTS", named.Dimensions);
+                    return w.Add("IFCCONTEXTDEPENDENTUNIT", $"{StepWriter.Ref(dimensions)},{named.UnitType},{StepWriter.Str(named.Name)}");
                 }
+                int? physicalContextUnit = physicalContext is { } physical ? NamedUnit(physical) : null;
                 string? contextLabel = (contextRate is { PhysicalMeasure: null } countRate ? countRate.Unit : null) ??
                     (!ifc4 && item.Ifc2x3QuantityContextUnit == item.UnitBasis ? item.Ifc2x3QuantityContextUnit : null);
                 int? contextCountUnit = contextLabel is not null ? ContextCountUnit(contextLabel) : null;
@@ -1526,11 +1526,13 @@ public sealed partial class IfcModel
                         // IFC2X3 would price the item's quantity by a kept basis of its kind, which the model does not
                         if (cv.Ifc4BasisQuantity is double basisQuantity && (ifc4 || cv.IsCatalogueRate || item.Quantity is null || pricedAsRead))
                         {
+                            var namedUnit = cv.Ifc2x3NamedBasisUnit?.Name == cv.UnitBasis ? cv.Ifc2x3NamedBasisUnit : null;
                             if (!ifc4 && cv.IsCatalogueRate && item.Quantity.HasValue &&
-                                (cv.Ifc4ContextCountBasis ? "IFCQUANTITYCOUNT" : QuantityKindOfLabel(cv.UnitBasis)) == QuantityType())
+                                (cv.Ifc4ContextCountBasis ? "IFCQUANTITYCOUNT" : namedUnit?.QuantityType ?? QuantityKindOfLabel(cv.UnitBasis)) == QuantityType())
                                 throw new InvalidOperationException($"Cost item '{item.Name}' has an informational rate that would price its quantity in IFC2X3. Remove the matching quantity or the informational rate before saving.");
                             if (cv.Ifc4ContextCountBasis && cv.UnitBasis is { Length: > 0 } name)
                                 basis = ContextBasis(basisQuantity, ContextCountUnit(name));
+                            else if (namedUnit is not null) basis = ContextBasis(basisQuantity, NamedUnit(namedUnit), namedUnit.Measure);
                             else basis = Basis(cv.UnitBasis, basisQuantity);
                         }
                         double amount;

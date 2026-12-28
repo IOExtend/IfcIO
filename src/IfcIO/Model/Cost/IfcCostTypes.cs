@@ -44,6 +44,8 @@ public sealed class IfcCostValue
     // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
     internal double? Ifc4BasisQuantity { get; set; }
     internal bool Ifc4ContextCountBasis { get; set; }
+    // The named unit of UnitBasis, such as a panel length, when it has no conversion to metres, kilograms or seconds
+    internal Ifc2x3PhysicalContextUnit? Ifc2x3NamedBasisUnit { get; set; }
     internal bool Ifc4ListedQuoteRequired { get; set; }
     internal IfcModel.ListedCostQuote? Ifc4ListedQuote { get; set; }
 

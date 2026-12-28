@@ -20,7 +20,7 @@ public class MaterialConstituentTests
             Name = "Glazing", Material = new IfcMaterial { Name = "Glass" }, Fraction = 0.7, Category = "Glazing",
         });
         foreach (var name in new[] { "Window A", "Window B" })
-            model.AddExtrudedRectangle(name, 1200, 100, 1500, ifcType: "IFCWINDOW").MaterialConstituentSet = set;
+            model.AddExtrudedRectangle(name, 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").MaterialConstituentSet = set;
         return model;
     }
 
@@ -29,8 +29,17 @@ public class MaterialConstituentTests
     {
         string saved = WindowModel(IfcSchema.Ifc4, out _).ToStepString();
         var step = StepReader.Read(new StringReader(saved));
-        Assert.Equal(3, Assert.Single(step.OfType("IFCMATERIALCONSTITUENTSET")).Arguments.Count);
+        var set = Assert.Single(step.OfType("IFCMATERIALCONSTITUENTSET"));
+        Assert.Equal(3, set.Arguments.Count);
         Assert.All(step.OfType("IFCMATERIALCONSTITUENT"), c => Assert.Equal(5, c.Arguments.Count));
+        var products = step.OfType("IFCBUILDINGELEMENTPROXY").ToArray();
+        Assert.Equal(2, products.Length);
+        foreach (var product in products)
+        {
+            Assert.Equal(9, product.Arguments.Count);
+            var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(product.Id));
+            Assert.Equal(set.Id, relation.GetRef(5));
+        }
 
         var reopened = IfcModel.Open(new StringReader(saved));
         var a = Assert.Single(reopened.AllElements, e => e.Name == "Window A").MaterialConstituentSet!;
@@ -39,6 +48,75 @@ public class MaterialConstituentTests
         Assert.Equal(
             [("Frame", "Aluminium", 0.3, "Framing"), ("Glazing", "Glass", 0.7, "Glazing")],
             a.Constituents.Select(c => (c.Name, c.Material.Name, c.Fraction, c.Category)).ToArray());
+    }
+
+    [Fact]
+    public void SaveAndOpen_Ifc4_RetainsConstituentDescriptionAndOmission()
+    {
+        const string description = "Laminated safety unit";
+        string input = WindowModel(IfcSchema.Ifc4, out _).ToStepString()
+            .Replace("IFCMATERIALCONSTITUENT('Glazing',$,", $"IFCMATERIALCONSTITUENT('Glazing','{description}',", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(input));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var members = step.OfType("IFCMATERIALCONSTITUENT").ToDictionary(c => c.GetString(0)!);
+        Assert.Equal(description, members["Glazing"].GetString(1));
+        Assert.Equal("$", members["Frame"].Arguments[1]);
+        Assert.Equal(description, model.AllElements.First().MaterialConstituentSet!.Constituents[1].Description);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void SaveAndOpen_EmptySetIsAnIfc4AssociationButNotAnIfc2x3List(IfcSchema schema)
+    {
+        var model = WindowModel(schema, out var set);
+        set.Constituents.Clear();
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        Assert.Empty(step.OfType("IFCMATERIALLIST"));
+        if (schema == IfcSchema.Ifc2x3)
+        {
+            Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+            return;
+        }
+
+        var writtenSet = Assert.Single(step.OfType("IFCMATERIALCONSTITUENTSET"));
+        Assert.Equal("$", writtenSet.Arguments[2]);
+        var reopened = IfcModel.Open(new StringReader(saved));
+        Assert.All(reopened.AllElements, element =>
+        {
+            var assignment = Assert.IsType<IfcMaterialConstituentSet>(element.MaterialConstituentSet);
+            Assert.Equal((set.Name, set.Description), (assignment.Name, assignment.Description));
+            Assert.Empty(assignment.Constituents);
+        });
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(1.0)]
+    public void SaveAndOpen_Ifc4_AcceptsOmittedAndBoundaryFractions(double? fraction)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out var set);
+        set.Constituents[0].Fraction = fraction;
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal(fraction, reopened.AllElements.First().MaterialConstituentSet!.Constituents[0].Fraction);
+    }
+
+    [Theory]
+    [InlineData(-0.25)]
+    [InlineData(1.25)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Save_Ifc4_RejectsInvalidFractionsBeforeWriting(double fraction)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out var set);
+        set.Constituents[0].Fraction = fraction;
+        using var destination = new StringWriter();
+        destination.Write("Existing content");
+        Assert.Throws<InvalidDataException>(() => model.Save(destination));
+        Assert.Equal("Existing content", destination.ToString());
     }
 
     // IFC2X3 has no constituents: the materials are written as a list, and read back without names or fractions

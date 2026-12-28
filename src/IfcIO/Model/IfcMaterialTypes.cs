@@ -165,6 +165,7 @@ public sealed class IfcMaterialProfileSetUsage
 public sealed class IfcMaterialConstituent
 {
     public string? Name { get; set; }
+    public string? Description { get; set; }
     public required IfcMaterial Material { get; set; }
     /// <summary>The share of the element made of this material, from 0 to 1.</summary>
     public double? Fraction { get; set; }
@@ -174,7 +175,7 @@ public sealed class IfcMaterialConstituent
 
 /// <summary>
 /// The materials of an element made of several, such as a window's frame and glazing. Conforms to buildingSMART
-/// standard IFCMATERIALCONSTITUENTSET, and is written as IFCMATERIALLIST in IFC2X3.
+/// standard IFCMATERIALCONSTITUENTSET. Nonempty sets are written as IFCMATERIALLIST in IFC2X3.
 /// </summary>
 public sealed class IfcMaterialConstituentSet
 {

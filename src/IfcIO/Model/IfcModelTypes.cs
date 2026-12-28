@@ -389,6 +389,12 @@ public class IfcElement
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
     /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>
     public IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
+
+    internal IfcMaterialConstituentSet? GetActiveMaterialConstituentSet(IfcSchema schema) =>
+        MaterialLayerSet is null && MaterialProfileSet is null &&
+        MaterialConstituentSet is { } set && (schema != IfcSchema.Ifc2x3 || set.Constituents.Count > 0)
+            ? set : null;
+
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];

@@ -1330,7 +1330,7 @@ public sealed partial class IfcModel
         {
             if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
             int matId;
-            if (element.MaterialConstituentSet is { Constituents.Count: > 0 } set)
+            if (element.GetActiveMaterialConstituentSet(Schema) is { } set)
             {
                 if (!constituentSetMap.TryGetValue(set, out matId))
                 {
@@ -1342,11 +1342,22 @@ public sealed partial class IfcModel
                     }
                     else
                     {
-                        var constituentIds = set.Constituents.Select(c => w.Add("IFCMATERIALCONSTITUENT",
-                            $"{StepWriter.Str(c.Name)},$,{StepWriter.Ref(WriteMaterial(c.Material))}," +
-                            $"{(c.Fraction is double fraction ? StepWriter.RealRoundTrip(fraction) : "$")},{StepWriter.Str(c.Category)}")).ToList();
+                        var constituentIds = new List<int>(set.Constituents.Count);
+                        foreach (var constituent in set.Constituents)
+                        {
+                            string fractionValue = "$";
+                            if (constituent.Fraction is double fraction)
+                            {
+                                if (!double.IsFinite(fraction) || fraction < 0 || fraction > 1)
+                                    throw new InvalidDataException($"Material constituent '{constituent.Name}' must have a finite fraction between 0 and 1, or omit it.");
+                                fractionValue = StepWriter.RealRoundTrip(fraction);
+                            }
+                            constituentIds.Add(w.Add("IFCMATERIALCONSTITUENT",
+                                $"{StepWriter.Str(constituent.Name)},{StepWriter.Str(constituent.Description)},{StepWriter.Ref(WriteMaterial(constituent.Material))},{fractionValue},{StepWriter.Str(constituent.Category)}"));
+                        }
+                        string members = constituentIds.Count == 0 ? "$" : StepWriter.List(constituentIds.Select(StepWriter.Ref));
                         matId = w.Add("IFCMATERIALCONSTITUENTSET",
-                            $"{StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{StepWriter.List(constituentIds.Select(StepWriter.Ref))}");
+                            $"{StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{members}");
                     }
                     constituentSetMap[set] = matId;
                 }
@@ -2535,6 +2546,7 @@ public sealed partial class IfcModel
                     set.Constituents.Add(new IfcMaterialConstituent
                     {
                         Name = constituent.GetString(0),
+                        Description = constituent.GetString(1),
                         Material = material,
                         Fraction = constituent.GetReal(3),
                         Category = constituent.GetString(4),

@@ -505,7 +505,7 @@ public static class IfcPatch
     private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution) ScaleBody(
         IfcElement source, int meshId, double scale, IfcSchema schema)
     {
-        if (source.BooleanMeshFallback == IfcBooleanMeshFallback.Incomplete && source.BooleanResult is null)
+        if (source.BooleanMeshFallback is IfcBooleanMeshFallback.Incomplete or IfcBooleanMeshFallback.PreviewOnly && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
 
         // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.
@@ -556,7 +556,7 @@ public static class IfcPatch
             throw CannotConvert("the operation is missing operands.");
         // The public operands may have changed since open, so neither the imported mesh nor its warnings count.
         string? unevaluated = null;
-        var mesh = boolean.ToMesh(source.Name, null, reason => unevaluated ??= reason, preferWritableSweeps: true);
+        var mesh = boolean.ToConversionMesh(source.Name, reason => unevaluated ??= reason);
         return unevaluated is not null ? throw CannotConvert(unevaluated) : mesh;
     }
 

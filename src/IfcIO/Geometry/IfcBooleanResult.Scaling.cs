@@ -58,9 +58,10 @@ public sealed partial class IfcBooleanResult
         if (SecondHalfSpace is { } halfSpace)
         {
             var (location, normal) = (transform.Apply(halfSpace.BaseSurface.Location), halfSpace.BaseSurface.Normal);
-            if (!IsFinite(location)) throw CannotConvert();
             result.SecondHalfSpace = new IfcHalfSpaceSolid(
                 new IfcPlane { Location = location, Normal = transform.Determinant < 0 ? -normal : normal }, halfSpace.AgreementFlag);
+            if (!PreservesHalfSpaceSides(result))
+                throw new InvalidDataException("rounding would change which sides of the clipping plane contain the operand.");
         }
         return result;
 
@@ -98,6 +99,33 @@ public sealed partial class IfcBooleanResult
 
         static InvalidDataException CannotConvert() =>
             new("an operand would lose its shape in the new length unit.");
+    }
+
+    private bool PreservesHalfSpaceSides(IfcBooleanResult converted)
+    {
+        var before = SecondHalfSpace!.BaseSurface;
+        var after = converted.SecondHalfSpace!.BaseSurface;
+        if (!double.IsFinite(after.Location.X) || !double.IsFinite(after.Location.Y) || !double.IsFinite(after.Location.Z))
+            return false;
+        if (Operator == IfcBooleanOperator.Union) return true;
+
+        // Compare support relative to each plane, not world-coordinate projections. Absolute
+        // rounding may leave the solid and plane valid separately but bring a cap onto the plane.
+        return Sides(before, FirstWrittenMesh()) == Sides(after, converted.FirstWrittenMesh());
+
+        static (bool Negative, bool Positive) Sides(IfcPlane plane, IfcMesh? mesh)
+        {
+            bool negative = false, positive = false;
+            if (mesh is not null)
+                foreach (var vertex in mesh.Vertices)
+                {
+                    double distance = IfcVector3.Dot(plane.Normal, vertex - plane.Location);
+                    negative |= distance < 0;
+                    positive |= distance > 0;
+                    if (negative && positive) break;
+                }
+            return (negative, positive);
+        }
     }
 
     // A box around an operand, whatever the evaluation of a nested operation leaves of it.

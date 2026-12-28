@@ -106,7 +106,7 @@ internal static class IfcGeometryScaling
         return turned;
     }
 
-    private static IfcMesh ReopenExtrusionMesh(IfcExtrudedAreaSolid solid, int segments) =>
+    internal static IfcMesh ReopenExtrusionMesh(IfcExtrudedAreaSolid solid, int segments) =>
         new IfcExtrudedAreaSolid(ReopenSectionAnchor(solid.Profile), solid.Depth, solid.Position, solid.Direction).ToMesh(segments);
 
     private static bool PreservesMesh(IfcMesh rebuilt, IfcMesh scaledMesh) =>
@@ -222,7 +222,7 @@ internal static class IfcGeometryScaling
 
     private static double Spacing(double coordinate) => Math.BitIncrement(coordinate) - coordinate;
 
-    private static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
+    internal static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
         ReopenSectionAnchor(solid.Profile), solid.Angle, solid.Position,
         new IfcAxis1Placement((solid.Axis.Location - solid.Position) + solid.Position, solid.Axis.Axis, solid.Axis.DirectionRatios));
 

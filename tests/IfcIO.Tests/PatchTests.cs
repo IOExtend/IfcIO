@@ -1345,6 +1345,91 @@ public class PatchTests
         AssertOperands(mirrored, Assert.Single(Reopen(model).AllElements).BooleanResult, 1);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Patch_DoesNotEraseAThinHalfSpaceIntersection(IfcSchema schema, bool merge)
+    {
+        var source = IfcModel.Create("Metres", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        double start = merge ? 1_000_000_000_000.0026 : 0;
+        double planeZ = merge ? Math.BitIncrement(start) : 0.03125;
+        var body = source.AddExtrudedRectangle("Slice", 2, 2, 4, position: new(0, 0, start),
+            ifcType: "IfcBuildingElementProxy");
+        var plane = new IfcPlane(new(0, 0, planeZ), IfcVector3.UnitZ);
+        var tree = new IfcBooleanResult(body.Solid!, new IfcHalfSpaceSolid(plane, true), IfcBooleanOperator.Intersection);
+        body.BooleanResult = tree;
+        body.Solid = null;
+
+        var before = Assert.IsType<IfcMesh>(Assert.Single(Reopen(source).AllElements).Mesh);
+        Assert.Equal(planeZ - start, before.BoundingBox.Max.Z - before.BoundingBox.Min.Z);
+        Assert.Equal(4 * (planeZ - start), SignedVolume(before, new(0, 0, start)), 10);
+        var target = IfcModel.Create("Millimetres", schema);
+        double savedStart, span, width;
+        IfcModel patched;
+        if (merge)
+        {
+            Assert.Equal(start * 1000, planeZ * 1000);
+            Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source]));
+            Assert.Same(tree, body.BooleanResult);
+            plane.Location = new(0, 0, Math.BitIncrement(planeZ));
+            patched = IfcPatch.Merge([target, source]);
+            savedStart = start * 1000;
+            span = 0.125;
+            width = 2000;
+        }
+        else
+        {
+            // A stale preview would report an empty source cut and let the fallback discard the slice.
+            tree.FirstMesh = Box(new(-1, -1, 1), new(1, 1, 5));
+            Assert.Throws<InvalidDataException>(() => source.OffsetCoordinates(new(0, 0, Math.ScaleB(1, 49))));
+            Assert.Same(tree, body.BooleanResult);
+            source.OffsetCoordinates(new(0, 0, 10));
+            patched = source;
+            savedStart = 10;
+            span = 0.03125;
+            width = 2;
+        }
+
+        var reopened = Reopen(patched);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var saved = Assert.Single(reopened.AllElements);
+        Assert.NotNull(saved.BooleanResult?.SecondHalfSpace);
+        var mesh = Assert.IsType<IfcMesh>(saved.Mesh);
+        Assert.Equal(savedStart, mesh.BoundingBox.Min.Z);
+        Assert.Equal(span, mesh.BoundingBox.Max.Z - mesh.BoundingBox.Min.Z);
+        Assert.Equal(width * width * span, SignedVolume(mesh, new(0, 0, savedStart)), 8);
+    }
+
+    [Fact]
+    public void Merge_ChecksTheClippedOperandOfANestedHalfSpace()
+    {
+        const double start = 1_000_000_000_000.0026;
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var body = source.AddExtrudedRectangle("Slice", 2, 2, 4, position: new(0, 0, start - 1),
+            ifcType: "IfcBuildingElementProxy");
+        var plane = new IfcPlane(new(0, 0, Math.BitIncrement(start)), IfcVector3.UnitZ);
+        body.BooleanResult = new IfcBooleanResult
+        {
+            FirstBoolean = new IfcBooleanResult(body.Solid!, new IfcHalfSpaceSolid(new IfcPlane(new(0, 0, start), IfcVector3.UnitZ))),
+            SecondHalfSpace = new IfcHalfSpaceSolid(plane),
+            Operator = IfcBooleanOperator.Intersection,
+        };
+        body.Solid = null;
+        var before = Assert.IsType<IfcMesh>(Assert.Single(Reopen(source).AllElements).Mesh);
+        Assert.InRange(SignedVolume(before, new(0, 0, start)) / (4 * (plane.Location.Z - start)), 0.999999, 1.000001);
+
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source]));
+        plane.Location = new(0, 0, Math.BitIncrement(plane.Location.Z));
+        var saved = Assert.IsType<IfcMesh>(Assert.Single(Reopen(IfcPatch.Merge([target, source])).AllElements).Mesh);
+        Assert.Equal(0.125, saved.BoundingBox.Max.Z - saved.BoundingBox.Min.Z);
+        Assert.Equal(500_000, SignedVolume(saved, new(0, 0, start * 1000)), 8);
+    }
+
     // Far from the origin the metres cannot hold the 0.75 mm depth, so the operand is converted as its mesh.
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]

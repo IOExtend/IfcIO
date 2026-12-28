@@ -609,14 +609,19 @@ public sealed partial class IfcModel
             bool nativeCostValue = value is { Type: "IFCCOSTVALUE", Arguments.Count: 8 };
             bool qualified = nativeCostValue && (value.GetRaw(4) is not null || value.GetRaw(5) is not null || value.GetRaw(7) is not null);
             bool itemRate = singleRate && isRate && IsIfcIOUnitRate(value) && !qualified;
-            if (itemRate && perQuantityUnit && keptBasis is null && group == used)
-                (item.Quantity, item.UnitBasis) = (UnitsOf(group!).CanonicalTotal, UnitsOf(group!).CanonicalLabel);
+            bool useCanonicalQuantity = perQuantityUnit && keptBasis is null && group is not null;
+            double? projectedQuantity = useCanonicalQuantity ? UnitsOf(group!).CanonicalTotal : item.Quantity;
+            double? projectedTotal = projectedQuantity * rate;
+            bool canProjectRate = double.IsFinite(rate) && (group is null || amount == 0 ||
+                double.IsNormal(rate) && projectedTotal is double product && double.IsFinite(product) && (product != 0 || total == 0));
 
-            // A rate with a basis that the item's quantity cannot be priced by per unit is billed as its extension
-            // A rate that prices none of the item's quantities is not its unit rate, which would be billed for that quantity
-            if (itemRate && (group is not null || used is null) && double.IsFinite(rate) &&
+            // The item's unit rate must price the selected takeoff. Keep the already extended cost if
+            // it prices a different group or a per-unit rate cannot safely represent the extension.
+            if (itemRate && group == used && canProjectRate &&
                 (basis is null || keptBasis is not null || perQuantityUnit))
             {
+                if (useCanonicalQuantity)
+                    (item.Quantity, item.UnitBasis) = (projectedQuantity, UnitsOf(group!).CanonicalLabel);
                 item.UnitRate = rate;
                 item.UnitRateCurrency = Bare(value) ? null : valueCurrency;
                 quantityUsedForUnitRate = group is not null;
@@ -658,6 +663,9 @@ public sealed partial class IfcModel
                     else warnings.Add(string.Create(CultureInfo.InvariantCulture,
                         $"IFCCOSTITEM #{itemId}: the unit basis of cost value #{value.Id} cannot be saved; only its extended amount is retained."));
                 }
+                else if (group is not null && schema == IfcSchema.Ifc2x3)
+                    warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                        $"IFCCOSTITEM #{itemId}: saving omits the {group.Key} takeoff; cost value #{value.Id} ('{value.GetString(0)}') is written as its extended amount without its rate basis."));
                 if (qualified)
                 {
                     cost.Ifc2x3ApplicableDate = ReadIfc2x3DateSelect(step, value.GetRef(4));

@@ -473,24 +473,28 @@ public sealed partial class IfcModel
                     return true;
                 }
             }
-            // Extend the original price before rounding a per-unit projection. Keep the significands near
-            // one so neither the price per unit nor the converted basis needs to fit in a double by itself.
-            if (amount != 0 && converted != 0)
-            {
-                int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(converted);
-                int basisPower = Math.ILogB(basisAmount), factorPower = Math.ILogB(factor);
-                double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(converted, -quantityPower);
-                double denominator = Math.ScaleB(basisAmount, -basisPower) * Math.ScaleB(factor, -factorPower);
-                total = Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
-            }
+            total = ExtendCostRateScaled(amount, converted, basisAmount, factor);
             return true;
         }
         if (EquivalentContextUnits(step, unit, step.Find(quantities.CommonUnit)))
         {
-            total = amount * (quantities.RawTotal / basisAmount);
+            total = ExtendCostRateScaled(amount, quantities.RawTotal, basisAmount, 1);
             return true;
         }
         return Fail(out problem, "its quantity units cannot be converted to the cost unit basis");
+    }
+
+    // Keep the significands near one so neither the converted basis nor the quantity-to-basis ratio
+    // needs to fit in a double before the price is applied.
+    private static double ExtendCostRateScaled(double amount, double quantity, double basis, double factor)
+    {
+        if (amount == 0 || quantity == 0) return 0;
+        if (!double.IsFinite(quantity)) return double.NaN;
+        int pricePower = Math.ILogB(amount), quantityPower = Math.ILogB(quantity);
+        int basisPower = Math.ILogB(basis), factorPower = Math.ILogB(factor);
+        double numerator = Math.ScaleB(amount, -pricePower) * Math.ScaleB(quantity, -quantityPower);
+        double denominator = Math.ScaleB(basis, -basisPower) * Math.ScaleB(factor, -factorPower);
+        return Math.ScaleB(numerator / denominator, pricePower + quantityPower - basisPower - factorPower);
     }
 
     /// <summary>Sum of the values of physical quantities, as IFC4 totals a cost item's quantities; null with none.</summary>

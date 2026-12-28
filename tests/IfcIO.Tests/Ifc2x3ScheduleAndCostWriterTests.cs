@@ -949,7 +949,75 @@ public class Ifc2x3ScheduleAndCostWriterTests
             """));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
         Assert.Equal([250.0, 360.0], item.CostValues.Select(v => v.Amount));
-        Assert.Empty(model.CostImportWarnings);
+        string text = model.ToStepString();
+        Assert.Contains(model.CostImportWarnings, w => w.Contains("IFCQUANTITYAREA", StringComparison.Ordinal) && w.Contains("Paving", StringComparison.Ordinal));
+        Assert.Equal(610d, Open(text).CostSchedules[0].GetTotalCost());
+    }
+
+    [Fact]
+    public void SaveAndOpen_DoesNotApplyTheSurvivingAreaRateToTheLengthQuantity()
+    {
+        var model = Open(File(CostSchedule + """
+            #2=IFCUNITASSIGNMENT((#3,#4,#5));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #4=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #7=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'panel-length');
+            #30=IFCCOSTVALUE('Kerb',$,IFCMONETARYMEASURE(100.),#31,$,$,'Material',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#7);
+            #32=IFCCOSTVALUE('UnitRate',$,IFCMONETARYMEASURE(100.),#33,$,$,'UnitRate',$);
+            #33=IFCMEASUREWITHUNIT(IFCAREAMEASURE(2.),#4);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #35=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000035',$,$,$,(#21),#32);
+            #36=IFCQUANTITYLENGTH('Length',$,#3,5.);
+            #37=IFCQUANTITYAREA('Area',$,#4,7.);
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36,#37));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        Assert.Contains(model.CostImportWarnings, w => w.Contains("#30", StringComparison.Ordinal) && w.Contains("not imported", StringComparison.Ordinal));
+        Assert.Equal(350d, model.CostSchedules[0].GetTotalCost());
+        string text = model.ToStepString();
+        var step = Step(text);
+        Assert.Equal(5d, Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH").GetReal(3));
+        Assert.Null(Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE").GetRef(3));
+        Assert.Equal(350d, Open(text).CostSchedules[0].GetTotalCost());
+    }
+
+    [Theory]
+    [InlineData("Kerb", "1.E+308", "1.E+100", "1.E-300", 1e-92)]
+    [InlineData("Kerb", "1.E-308", "1.E-308", "1.E+308", 1e308)]
+    [InlineData("UnitRate", "1.E+308", "1.E+100", "1.E-300", 1e-92)]
+    [InlineData("UnitRate", "1.E-308", "1.E-308", "1.E+308", 1e308)]
+    [InlineData("UnitRate", "1.E-300", "1.E+100", "1.E+300", 1e-100)]
+    [InlineData("UnitRate", "1.E+308", "0.1", "0.01", 1e307)]
+    public void SaveAndOpen_ExtendsNamedUnitAmountsWithoutIntermediateUnderflowOrOverflow(string name, string amount, string basis, string takeoff, double expected)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #2=IFCUNITASSIGNMENT((#3,#5));
+            #3=IFCCONTEXTDEPENDENTUNIT(#6,.LENGTHUNIT.,'panel-length');
+            #5=IFCMONETARYUNIT(.EUR.);
+            #6=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #30=IFCCOSTVALUE('{name}',$,IFCMONETARYMEASURE({amount}),#31,$,$,'{name}',$);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({basis}),#3);
+            #34=IFCRELASSOCIATESAPPLIEDVALUE('0000000000000000000034',$,$,$,(#21),#30);
+            #36=IFCQUANTITYLENGTH('Length',$,#3,{takeoff});
+            #38=IFCELEMENTQUANTITY('0000000000000000000038',$,'Quantity',$,$,(#36));
+            #39=IFCRELDEFINESBYPROPERTIES('0000000000000000000039',$,$,$,(#21),#38);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Empty(model.CostImportWarnings);
+            Assert.InRange(model.CostSchedules[0].GetTotalCost() / expected, 1 - 1e-14, 1 + 1e-14);
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var value = Assert.Single(step.Entities.Values, e => e.Type == "IFCCOSTVALUE");
+            var savedBasis = step.Find(value.GetRef(3))!;
+            var quantity = Assert.Single(step.Entities.Values, e => e.Type == "IFCQUANTITYLENGTH");
+            Assert.Equal("panel-length", step.Find(savedBasis.GetRef(1))!.GetString(2));
+            Assert.Equal("panel-length", step.Find(quantity.GetRef(2))!.GetString(2));
+            model = Open(saved);
+        }
     }
 
     [Fact]

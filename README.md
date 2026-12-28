@@ -162,6 +162,8 @@ In IFC2x3 a native cost value without a unit basis is a flat amount, even if its
 item lists a quantity. When the item's saved quantity prices an imported rate, the export keeps the rate and its
 basis rather than substituting the calculated total. This includes a dimensioned context-dependent unit shared
 by the quantity and its rate, and rates whose extended amount is finite even if a per-unit rate would overflow.
+If more than one kind of takeoff prices an item, only the selected kind is written; `CostImportWarnings`
+identifies any other priced takeoff whose charge will be saved as a flat amount without its original basis.
 For a generic numeric rate basis (including `IfcContextDependentMeasure`), the referenced unit determines which
 quantity kind it prices. A dimensionless named context-dependent unit prices counts only in the same unit.
 If the kind cannot be determined, the importer warns and omits the rate rather than billing it as a flat amount.

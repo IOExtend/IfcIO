@@ -2121,9 +2121,10 @@ public sealed partial class IfcModel
         {
             if (relating == related)
                 throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
-            // A role that is already taken is more than IFC allows, but the model or its source file has that link.
-            relatingPorts.Add(relating);
-            relatedPorts.Add(related);
+            if (!relatingPorts.Add(relating))
+                throw new InvalidDataException($"IFC port '{relatingName}' has more than one ConnectedTo relationship.");
+            if (!relatedPorts.Add(related))
+                throw new InvalidDataException($"IFC port '{relatedName}' has more than one ConnectedFrom relationship.");
             w.Add("IFCRELCONNECTSPORTS",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(relating)},{StepWriter.Ref(related)},$");
         }

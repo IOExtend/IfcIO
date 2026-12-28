@@ -3146,10 +3146,7 @@ public sealed partial class IfcModel
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
                 element.BooleanMeshFallback = booleanMeshFallback;
-                if (mesh is not null)
-                {
-                    element.Mesh = mesh;
-                }
+                element.SetBooleanDisplay(boolResult, mesh, current: true);
                 if (solid is not null)
                 {
                     element.Solid = solid;
@@ -3157,10 +3154,6 @@ public sealed partial class IfcModel
                 if (revSolid is not null)
                 {
                     element.RevolvedSolid = revSolid;
-                }
-                if (boolResult is not null)
-                {
-                    element.BooleanResult = boolResult;
                 }
                 if (mat is not null)
                 {

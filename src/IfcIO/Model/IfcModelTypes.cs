@@ -402,10 +402,60 @@ public class IfcElement
     public string? GridLocation { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
-    public IfcMesh? Mesh { get; set; }
+    private IfcMesh? _mesh;
+    private IfcBooleanResult? _booleanResult;
+    private Func<bool>? _booleanDisplayState;
+    private bool _meshAwaitingBoolean;
+
+    /// <summary>The display mesh. After editing Boolean operands, assign a new mesh to mark it current.</summary>
+    public IfcMesh? Mesh
+    {
+        get => _mesh;
+        set
+        {
+            _mesh = value;
+            BooleanPreviewWarning = null;
+            _meshAwaitingBoolean = value is not null && _booleanResult is null && Solid is null && RevolvedSolid is null;
+            _booleanDisplayState = value is null ? null : _booleanResult?.CaptureDisplayState();
+        }
+    }
     public IfcExtrudedAreaSolid? Solid { get; set; }
     public IfcRevolvedAreaSolid? RevolvedSolid { get; set; }
-    public IfcBooleanResult? BooleanResult { get; set; }
+    public IfcBooleanResult? BooleanResult
+    {
+        get => _booleanResult;
+        set
+        {
+            if (ReferenceEquals(_booleanResult, value)) return;
+            _booleanResult = value;
+            BooleanPreviewWarning = null;
+            _booleanDisplayState = _meshAwaitingBoolean ? value?.CaptureDisplayState() : null;
+            _meshAwaitingBoolean = false;
+        }
+    }
+
+    internal bool HasCurrentBooleanDisplay => _booleanDisplayState?.Invoke() == true;
+
+    /// <summary>Why a patch could not fully evaluate the Boolean display mesh; its retained operands are separate.</summary>
+    public string? BooleanPreviewWarning { get; private set; }
+
+    internal void SetBooleanDisplay(IfcBooleanResult? boolean, IfcMesh? mesh, bool current, string? warning = null)
+    {
+        _booleanResult = boolean;
+        _mesh = mesh;
+        _meshAwaitingBoolean = false;
+        _booleanDisplayState = current && mesh is not null ? boolean?.CaptureDisplayState() : null;
+        BooleanPreviewWarning = warning;
+    }
+
+    // An extract or same-unit merge shares the tree. Do not take a fresh snapshot of an edited tree.
+    internal void CopyBooleanDisplayFrom(IfcElement source)
+    {
+        _booleanResult = source._booleanResult;
+        _booleanDisplayState = source._booleanDisplayState;
+        _meshAwaitingBoolean = false;
+        BooleanPreviewWarning = source.BooleanPreviewWarning;
+    }
     internal IfcBooleanMeshFallback BooleanMeshFallback { get; set; }
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>

@@ -91,7 +91,7 @@ public static class IfcPatch
         MoveBodies(model, offset, remeshRetainedBodies: false);
     }
 
-    // With remeshRetainedBodies the display mesh of a retained body is rebuilt from the moved body.
+    // Reset rebuilds stale displays from the moved bodies, not from their former placement.
     private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
     {
         if (Math.Abs(offset.X) < 1e-9 && Math.Abs(offset.Y) < 1e-9 && Math.Abs(offset.Z) < 1e-9)
@@ -101,7 +101,8 @@ public static class IfcPatch
 
         var translation = IfcTransform.Translation(offset);
         var bodies = new List<(IfcElement Element, IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid,
-            IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean, IfcBooleanMeshFallback Fallback)>();
+            IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean, IfcBooleanMeshFallback Fallback,
+            bool CurrentDisplay, string? Warning)>();
         foreach (var element in ElementsWithBodies(model))
         {
             var mesh = element.Mesh;
@@ -117,7 +118,7 @@ public static class IfcPatch
                     if (!IfcGeometryScaling.PreservesMovedShape(extrusion.ToMesh(segments), movedMesh))
                         throw new InvalidDataException($"Element '{element.Name}' has an extrusion that cannot be moved without losing geometry.");
                     // A lower-priority representation must not replace the moved mesh on save.
-                    bodies.Add((element, movedMesh, null, null, null, fallback));
+                    bodies.Add((element, movedMesh, null, null, null, fallback, false, null));
                     continue;
                 }
             }
@@ -131,7 +132,7 @@ public static class IfcPatch
                     var movedMesh = translation.ApplyTo(original);
                     if (!IfcGeometryScaling.PreservesTranslatedSolidMesh(original, movedMesh, offset))
                         throw new InvalidDataException($"Element '{element.Name}' has a revolution that cannot be moved without losing geometry.");
-                    bodies.Add((element, movedMesh, null, null, null, fallback));
+                    bodies.Add((element, movedMesh, null, null, null, fallback, false, null));
                     continue;
                 }
             }
@@ -158,21 +159,35 @@ public static class IfcPatch
 
                 // A later unit conversion must not confuse a baked curved cut with planar operands.
                 fallback = tree.HasCurvedOperand ? IfcBooleanMeshFallback.PreviewOnly : IfcBooleanMeshFallback.None;
-                bodies.Add((element, movedMesh, null, null, null, fallback));
+                bodies.Add((element, movedMesh, null, null, null, fallback, false, null));
                 continue;
             }
             var moved = mesh is null ? null : translation.ApplyTo(mesh);
-            if (remeshRetainedBodies && moved is not null &&
-                RetainedBodyMesh(element.Name, element.TakesPartInCut, solid, revolution, boolean) is { } body)
+            bool booleanBody = boolean is not null && solid is null &&
+                (revolution is null || !IfcModel.CanWriteRevolution(revolution));
+            bool currentDisplay = booleanBody && element.HasCurrentBooleanDisplay;
+            string? warning = booleanBody && (!remeshRetainedBodies || currentDisplay) ? element.BooleanPreviewWarning : null;
+            if (remeshRetainedBodies && currentDisplay)
+            {
+                // Even a successful coarse Boolean evaluation can silently miss a curved cut.
+                if (!moved!.Vertices.All(IsFinite) || !IfcGeometryScaling.PreservesMovedShape(mesh!, moved))
+                    throw CannotMoveBoolean(element);
+            }
+            else if (remeshRetainedBodies && moved is not null &&
+                RetainedBodyMesh(element.Name, element.TakesPartInCut, solid, revolution, boolean, Warn) is { } body)
+            {
                 moved = IfcMesh.Create(moved.Id, moved.Name, body.Vertices, body.Indices);
-            bodies.Add((element, moved, solid, revolution, boolean, fallback));
+                currentDisplay = booleanBody;
+            }
+            bodies.Add((element, moved, solid, revolution, boolean, fallback, currentDisplay, warning));
+
+            void Warn(string reason) => warning = reason;
         }
-        foreach (var (element, mesh, solid, revolution, boolean, fallback) in bodies)
+        foreach (var (element, mesh, solid, revolution, boolean, fallback, currentDisplay, warning) in bodies)
         {
-            element.Mesh = mesh;
+            element.SetBooleanDisplay(boolean, mesh, currentDisplay, warning);
             element.Solid = solid;
             element.RevolvedSolid = revolution;
-            element.BooleanResult = boolean;
             element.BooleanMeshFallback = fallback;
         }
 
@@ -244,18 +259,19 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        // The bounds came from the retained bodies, so their display meshes must come from them too.
         MoveBodies(model, offset, remeshRetainedBodies: true);
         return true;
     }
 
     private static IfcMesh? MeshForReset(IfcElement element) =>
+        element.Solid is null && (element.RevolvedSolid is null || !IfcModel.CanWriteRevolution(element.RevolvedSolid)) &&
+        element.HasCurrentBooleanDisplay ? element.Mesh :
         RetainedBodyMesh(element.Name, element.TakesPartInCut, element.Solid, element.RevolvedSolid, element.BooleanResult)
         ?? element.Mesh ?? element.RevolvedSolid?.ToMesh();
 
     // Match WriteElementShape's precedence; the display mesh can predate edits to a retained body.
     private static IfcMesh? RetainedBodyMesh(string name, bool takesPartInCut, IfcExtrudedAreaSolid? solid,
-        IfcRevolvedAreaSolid? revolution, IfcBooleanResult? boolean)
+        IfcRevolvedAreaSolid? revolution, IfcBooleanResult? boolean, Action<string>? warn = null)
     {
         int segments = takesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
         if (solid is not null) return IfcGeometryScaling.ReopenExtrusionMesh(solid, segments);
@@ -264,7 +280,7 @@ public static class IfcPatch
             int radialSegments = takesPartInCut ? IfcGeometryScaling.BaseRevolutionSegments : segments;
             return IfcGeometryScaling.ReopenRevolution(revolution).ToMesh(segments, radialSegments);
         }
-        return boolean?.ToMesh(name, null, null, consumeEvaluationMeshes: false, useWrittenOperands: true);
+        return boolean?.ToMesh(name, null, warn, consumeEvaluationMeshes: false, useWrittenOperands: true);
     }
 
     /// <summary>
@@ -531,9 +547,9 @@ public static class IfcPatch
                 new List<int>(source.Mesh.Indices)) : null),
             Solid = convertedBody is null ? source.Solid : null,
             RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null,
-            BooleanResult = convertedBody is null ? source.BooleanResult : null,
             BooleanMeshFallback = convertedBody is null ? source.BooleanMeshFallback : IfcBooleanMeshFallback.None,
         };
+        if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
         if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
             replacements.Add(clone);
@@ -584,11 +600,11 @@ public static class IfcPatch
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         double scale, IfcSchema schema)
     {
-        var (mesh, solid, revolution, boolean) = ScaleBody(source, newId, scale, schema);
+        var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema);
         var clone = CloneElement(source, newId, globalIds, replacements, mesh);
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
-        clone.BooleanResult = boolean;
+        clone.SetBooleanDisplay(boolean, mesh, current: true, warning);
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
         {
             double value = length.LengthValue * scale;
@@ -601,7 +617,8 @@ public static class IfcPatch
 
     // The body with its lengths multiplied by the scale: a mesh, and the Boolean operands or the sweep where it still
     // describes that mesh
-    private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean) ScaleBody(
+    private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution,
+        IfcBooleanResult? Boolean, string? Warning) ScaleBody(
         IfcElement source, int meshId, double scale, IfcSchema schema, bool keepCutResolution = false)
     {
         if (source.BooleanMeshFallback is IfcBooleanMeshFallback.Incomplete or IfcBooleanMeshFallback.PreviewOnly && source.BooleanResult is null)
@@ -627,19 +644,20 @@ public static class IfcPatch
             throw new InvalidDataException($"Scaling element '{source.Name}' flattens its faces or merges a void with its shell: " +
                 "its coordinates are too large for its details in the new length unit.");
         // A mirrored body cannot be kept as a sweep with positive dimensions.
-        if (!(scale > 0)) return (mesh, null, null, null);
+        if (!(scale > 0)) return (mesh, null, null, null, null);
         if (source.Solid is { } extrusion)
             return (mesh, IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
                 IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh, segments)
-                ? converted : null, null, null);
+                ? converted : null, null, null, null);
         return (mesh, null, writableRevolution is not null &&
             IfcGeometryScaling.Scale(writableRevolution, scale, mesh, segments, radialSegments) is { } convertedRevolution &&
-            IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null, null);
+            IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null, null, null);
     }
 
-    // The operands are saved, so the mesh only displays them. An operation the mesh cannot show is reported when the
-    // file is opened, as in the source model.
-    private static (IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean) ScaleBoolean(
+    // The operands are saved separately from the display. If evaluation fails, the preview must still use the
+    // converted operands (or a current mesh), never a display that predates an edit.
+    private static (IfcMesh Mesh, IfcExtrudedAreaSolid? Solid, IfcRevolvedAreaSolid? Revolution,
+        IfcBooleanResult Boolean, string? Warning) ScaleBoolean(
         IfcElement source, IfcBooleanResult boolean, int meshId, double scale, IfcSchema schema)
     {
         IfcBooleanResult scaled;
@@ -651,11 +669,20 @@ public static class IfcPatch
         {
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted: {reason.Message}", reason);
         }
-        bool evaluated = true;
-        var mesh = scaled.ToMesh(source.Name, null, _ => evaluated = false);
-        if (!evaluated && source.Mesh is { } display) mesh = ScaleMesh(display, meshId, scale, source.Name);
+        string? warning = null;
+        var mesh = scaled.ToMesh(source.Name, null, reason => warning ??= reason, useWrittenOperands: true);
+        if (warning is not null && source.Mesh is { } display && source.HasCurrentBooleanDisplay)
+        {
+            var converted = IfcTransform.Scale(scale).ApplyTo(display);
+            if (converted.Vertices.All(IsFinite) &&
+                IfcModel.CheckScaledShells(display, converted, scale) == IfcModel.BooleanSeparation.Preserved)
+            {
+                mesh = converted;
+                warning += " Kept the current source mesh instead of the rebuilt preview.";
+            }
+        }
         EnsureFiniteCoordinates(mesh.Vertices, source.Name);
-        return (IfcMesh.Create(meshId, mesh.Name, mesh.Vertices, mesh.Indices), null, null, scaled);
+        return (IfcMesh.Create(meshId, mesh.Name, mesh.Vertices, mesh.Indices), null, null, scaled, warning);
     }
 
     // Mirroring reverses orientation as well as position. Outer and void shells keep facing out of the material.
@@ -670,11 +697,12 @@ public static class IfcPatch
     {
         foreach (var v in vertices)
         {
-            if (!double.IsFinite(v.X) || !double.IsFinite(v.Y) || !double.IsFinite(v.Z))
+            if (!IsFinite(v))
                 throw new InvalidDataException($"Scaling element '{name}' produces non-finite coordinates.");
         }
     }
 
+    private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
 
     /// <summary>
     /// Migrates an IFC model to a target schema (e.g. upgrades IFC2X3 to IFC4),
@@ -722,12 +750,11 @@ public static class IfcPatch
         }
         var scaled = ElementsWithBodies(model)
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
-        foreach (var (element, (mesh, solid, revolution, boolean)) in scaled)
+        foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
-            element.Mesh = mesh;
+            element.SetBooleanDisplay(boolean, mesh, current: true, warning);
             element.Solid = solid;
             element.RevolvedSolid = revolution;
-            element.BooleanResult = boolean;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;

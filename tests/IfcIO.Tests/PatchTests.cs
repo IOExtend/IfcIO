@@ -642,6 +642,125 @@ public class PatchTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 9.995)]
+    [InlineData(IfcSchema.Ifc4, 9.995)]
+    [InlineData(IfcSchema.Ifc4, 9.6)]
+    public void ResetCoordinates_PreservesACurrentFineBooleanMesh(IfcSchema schema, double radius)
+    {
+        var datum = new IfcVector3(20_000, 0, 0);
+        var hole = new IfcVector3(radius * Math.Cos(Math.PI / 16), radius * Math.Sin(Math.PI / 16), -1);
+        var model = CreateCylinderCut(schema, hole + datum, 0.002);
+        var item = Assert.Single(model.AllElements);
+        var tree = item.BooleanResult!;
+        tree.FirstSolid!.Position = datum;
+        var fine = Assert.IsType<IfcMesh>(IfcMeshBoolean.Combine(tree.FirstSolid.ToMesh(1024),
+            tree.SecondSolid!.ToMesh(), tree.Operator));
+        item.Mesh = fine;
+
+        Assert.True(model.ResetCoordinates(out var offset));
+        Assert.Equal(-datum, offset);
+        var shown = Assert.IsType<IfcMesh>(item.GetEffectiveMesh());
+        Assert.Equal(fine.Indices, shown.Indices);
+        Assert.Equal(fine.Vertices.Select(v => v + offset), shown.Vertices);
+        // Each inward wall of the 2 mm through-hole has 0.004 m² of area.
+        foreach (var normal in new[] { IfcVector3.UnitX, -IfcVector3.UnitX, IfcVector3.UnitY, -IfcVector3.UnitY })
+        {
+            var wall = hole - normal * 0.001;
+            double area = 0;
+            for (int i = 0; i < shown.Indices.Count; i += 3)
+            {
+                var a = shown.Vertices[shown.Indices[i]];
+                var b = shown.Vertices[shown.Indices[i + 1]];
+                var c = shown.Vertices[shown.Indices[i + 2]];
+                if (OnWall(a) && OnWall(b) && OnWall(c))
+                    area += IfcVector3.Dot(IfcVector3.Cross(b - a, c - a), normal) / 2;
+            }
+            Assert.Equal(0.004, area, 9);
+
+            bool OnWall(IfcVector3 v) => Math.Abs(IfcVector3.Dot(v - wall, normal)) < 1e-10 &&
+                Math.Abs(v.X - hole.X) < 0.001000001 && Math.Abs(v.Y - hole.Y) < 0.001000001;
+        }
+        AssertOperands(tree.Translated(offset)!, Assert.Single(Reopen(model).AllElements).BooleanResult, 1);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true, 0.0005, true)]
+    [InlineData(IfcSchema.Ifc4, true, 0.0005, true)]
+    [InlineData(IfcSchema.Ifc2x3, false, 0.0005, true)]
+    [InlineData(IfcSchema.Ifc4, false, 0.0005, true)]
+    [InlineData(IfcSchema.Ifc4, true, 0.0005, false)]
+    [InlineData(IfcSchema.Ifc4, true, 1, true)]
+    [InlineData(IfcSchema.Ifc4, false, 1, true)]
+    public void ScaleBoolean_DoesNotReuseAnOldMeshAfterAnOperandEdit(IfcSchema schema, bool merge, double width, bool move)
+    {
+        var source = CreateBooleanBox(schema, throughSlot: true);
+        var tree = Assert.Single(source.AllElements).BooleanResult!;
+        tree.FirstSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(10_000, 2), 2);
+        tree.SecondSolid!.Profile = new IfcRectangleProfileDef(1, 4);
+        var datum = new IfcVector3(20_000, 0, 0);
+        tree.FirstSolid.Position = datum;
+        tree.SecondSolid.Position = datum - IfcVector3.UnitZ;
+        source = Reopen(source);
+        Assert.Empty(source.BooleanImportWarnings);
+        var edited = Assert.Single(source.AllElements);
+        Assert.Equal(15_000, edited.Mesh!.BoundingBox.Min.X);
+        tree = edited.BooleanResult!;
+        var shift = move ? datum : IfcVector3.Zero;
+        tree.FirstSolid!.Position += shift;
+        tree.SecondSolid!.Position += shift;
+        ((IfcRectangleProfileDef)tree.SecondSolid.Profile).XDim = width;
+
+        double factor = merge ? 1000 : 2;
+        IfcModel result;
+        if (merge) result = IfcPatch.Merge([IfcModel.Create("Millimetres", schema), source]);
+        else
+        {
+            IfcPatch.ScaleModel(source, factor);
+            result = source;
+        }
+        var patched = Assert.Single(result.AllElements);
+        var shown = Assert.IsType<IfcMesh>(patched.GetEffectiveMesh());
+        Assert.Equal((15_000 + shift.X) * factor, shown.BoundingBox.Min.X);
+        Assert.Equal((25_000 + shift.X) * factor, shown.BoundingBox.Max.X);
+        var saved = Reopen(result);
+        AssertOperands(tree, Assert.Single(saved.AllElements).BooleanResult, factor);
+        Assert.Equal(width < 1, saved.BooleanImportWarnings.Count > 0);
+        if (width == 1)
+        {
+            Assert.Null(patched.BooleanPreviewWarning);
+            Assert.Equal(10_000 * 4 - 4, SignedVolume(shown, (datum + shift) * factor) / Math.Pow(factor, 3), 6);
+        }
+        else
+        {
+            Assert.Contains("not evaluated", patched.BooleanPreviewWarning, StringComparison.Ordinal);
+            Assert.Equal(10_000 * 4, SignedVolume(shown, (datum + shift) * factor) / Math.Pow(factor, 3), 6);
+        }
+    }
+
+    [Fact]
+    public void ScaleBoolean_CanKeepACurrentThinSlotThatThePreviewCannotEvaluate()
+    {
+        var source = CreateBooleanBox(IfcSchema.Ifc4, throughSlot: true);
+        var item = Assert.Single(source.AllElements);
+        var tree = item.BooleanResult!;
+        const double centre = 40_000;
+        const double halfSlot = 0.00025;
+        tree.FirstSolid = new(new IfcRectangleProfileDef(10_000, 2), 2, new(centre, 0, 0));
+        tree.SecondSolid = new(new IfcRectangleProfileDef(2 * halfSlot, 4), 4, new(centre, 0, -1));
+        var left = Box(new(centre - 5000, -1, 0), new(centre - halfSlot, 1, 2));
+        var right = Box(new(centre + halfSlot, -1, 0), new(centre + 5000, 1, 2));
+        item.Mesh = IfcMesh.Create(item.Id, item.Name, [.. left.Vertices, .. right.Vertices],
+            [.. left.Indices, .. right.Indices.Select(i => i + left.Vertices.Count)]);
+
+        IfcPatch.ScaleModel(source, 2);
+        Assert.Contains("Kept the current source mesh", item.BooleanPreviewWarning, StringComparison.Ordinal);
+        var shown = Assert.IsType<IfcMesh>(item.GetEffectiveMesh());
+        Assert.Equal(2 * (centre - halfSlot), shown.Vertices.Where(v => v.X < centre * 2).Max(v => v.X));
+        Assert.Equal(2 * (centre + halfSlot), shown.Vertices.Where(v => v.X > centre * 2).Min(v => v.X));
+        AssertOperands(tree, Assert.Single(Reopen(source).AllElements).BooleanResult, 2);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ResetCoordinates_AppliesTheSamePhysicalThresholdInMetresAndMillimetres(IfcSchema schema)

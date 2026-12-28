@@ -747,6 +747,7 @@ public static class IfcPatch
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
+            RetainedMaterialList = source.RetainedMaterialList,
             MaterialLayerSet = source.MaterialLayerSet,
             OmittedMaterialLayerWarnings = source.OmittedMaterialLayerWarnings,
             SurfaceMaterial = source.SurfaceMaterial,

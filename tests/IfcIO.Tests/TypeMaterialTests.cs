@@ -127,12 +127,16 @@ public class TypeMaterialTests
     }
 
     // IFC2X3 has no material profile sets: the profile's material is associated instead, with the type and the beam
-    [Fact]
-    public void Save_Ifc2x3_WritesTheMaterialOfAProfileSet()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3_KeepsTheMaterialsOfAProfileSetOnBothSaves(bool multiple)
     {
         var model = IfcModel.Create("Typed profiles", IfcSchema.Ifc2x3);
         var steel = new IfcMaterial { Name = "Steel S355" };
         var section = new IfcMaterialProfileSet("HEA 200", [new IfcMaterialProfile(new IfcRectangleProfileDef(200, 190), steel, "HEA 200")]);
+        if (multiple)
+            section.AddProfile(new IfcRectangleProfileDef(90, 85), new IfcMaterial { Name = "Concrete" });
         var type = new IfcTypeProduct { Name = "HEA 200", IfcType = "IFCBEAMTYPE", MaterialProfileSet = section };
         model.TypeProducts.Add(type);
         model.MaterialProfileSets.Add(section);
@@ -140,17 +144,31 @@ public class TypeMaterialTests
         beam.TypeProduct = type;
         beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(section);
 
-        var step = StepReader.Read(new StringReader(model.ToStepString()));
-        Assert.Empty(step.OfType("IFCMATERIALPROFILESET"));
-        Assert.Empty(step.OfType("IFCMATERIALPROFILESETUSAGE"));
-        Assert.Empty(step.OfType("IFCMATERIALPROFILE"));
-        var material = Assert.Single(step.OfType("IFCMATERIAL"));
-        var relations = step.OfType("IFCRELASSOCIATESMATERIAL").ToList();
-        Assert.Equal(2, relations.Count);
-        Assert.All(relations, r => Assert.Equal(material.Id, r.GetRef(5)));
-
-        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
-        Assert.Equal("Steel S355", Assert.Single(reopened.TypeProducts).Material?.Name);
-        Assert.Equal("Steel S355", Assert.Single(reopened.AllElements).Material?.Name);
+        string first = model.ToStepString();
+        var reopened = IfcModel.Open(new StringReader(first));
+        foreach (string saved in new[] { first, reopened.ToStepString() })
+        {
+            var step = StepReader.Read(new StringReader(saved));
+            Assert.Empty(step.OfType("IFCMATERIALPROFILESET"));
+            Assert.Empty(step.OfType("IFCMATERIALPROFILESETUSAGE"));
+            Assert.Empty(step.OfType("IFCMATERIALPROFILE"));
+            int beamId = Assert.Single(step.OfType("IFCBEAM")).Id;
+            int typeId = Assert.Single(step.OfType("IFCBEAMTYPE")).Id;
+            int? MaterialTarget(int id) => Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"),
+                r => r.GetRefList(4).Contains(id)).GetRef(5);
+            var target = step.Find(MaterialTarget(typeId))!;
+            Assert.Equal(target.Id, MaterialTarget(beamId));
+            if (multiple)
+            {
+                Assert.Equal("IFCMATERIALLIST", target.Type);
+                Assert.Equal(["Steel S355", "Concrete"], target.GetRefList(0).Select(id => step.Find(id)!.GetString(0)));
+            }
+            else
+            {
+                Assert.Equal("IFCMATERIAL", target.Type);
+                Assert.Equal("Steel S355", target.GetString(0));
+            }
+        }
+        Assert.Empty(reopened.TypeProductWriteWarnings);
     }
 }

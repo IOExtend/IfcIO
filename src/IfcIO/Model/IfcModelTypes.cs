@@ -374,6 +374,7 @@ public sealed class IfcTypeProduct
     public IfcMaterialProfileSet? MaterialProfileSet { get; set; }
     /// <summary>The single material of the type, when it has neither a layer set nor a profile set.</summary>
     public IfcMaterial? Material { get; set; }
+    internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model
@@ -487,6 +488,7 @@ public class IfcElement
     /// <summary>Explicit visual appearance, separate from the assigned construction material.</summary>
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;
+    internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
     internal List<string>? OmittedMaterialLayerWarnings { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }

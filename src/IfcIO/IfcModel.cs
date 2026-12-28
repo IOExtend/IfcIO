@@ -1940,15 +1940,25 @@ public sealed partial class IfcModel
             return id;
         }
 
+        var materialListIds = new Dictionary<IReadOnlyList<IfcMaterial>, int>(ReferenceEqualityComparer.Instance);
+        int WriteMaterialList(IReadOnlyList<IfcMaterial> materials)
+        {
+            if (!materialListIds.TryGetValue(materials, out int id))
+                materialListIds[materials] = id = w.Add("IFCMATERIALLIST", StepWriter.List(materials.Select(WriteMaterial).Select(StepWriter.Ref)));
+            return id;
+        }
+
         foreach (var material in Materials) WriteMaterial(material);
         foreach (var (element, id) in elementEntityMap)
         {
             if (element.OmittedMaterialLayerWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
-            if (element.AssignedMaterial is not { } material || element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
+            if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
                 continue;
-            int matId = WriteMaterial(material);
-            w.Add("IFCRELASSOCIATESMATERIAL",
-                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
+            int? definition = element.RetainedMaterialList is { } list ? WriteMaterialList(list)
+                : element.AssignedMaterial is { } material ? WriteMaterial(material) : null;
+            if (definition is int matId)
+                w.Add("IFCRELASSOCIATESMATERIAL",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
         }
 
         var layerSetMap = new Dictionary<IfcMaterialLayerSet, int>();
@@ -2048,6 +2058,7 @@ public sealed partial class IfcModel
             int? definition = type.MaterialLayerSet is { } typeLayers ? LayerSetId(typeLayers)
                 : type.MaterialProfileSet is { } typeProfiles
                     ? Schema == IfcSchema.Ifc4 ? ProfileSetId(typeProfiles) : ProfileSetMaterialId(typeProfiles)
+                : type.RetainedMaterialList is { } list ? WriteMaterialList(list)
                 : type.Material is { } typeMaterial ? WriteMaterial(typeMaterial)
                 : null;
             if (definition is int definitionId)
@@ -3956,6 +3967,14 @@ public sealed partial class IfcModel
             materialMap.Add(matEnt.Id, material);
         }
 
+        var materialLists = new Dictionary<int, IReadOnlyList<IfcMaterial>>();
+        foreach (var list in step.IndexedOfType("IFCMATERIALLIST"))
+        {
+            var ids = list.GetTokenRefList(0, requireAll: true);
+            if (ids.Count != 0 && ids.All(materialMap.ContainsKey))
+                materialLists.Add(list.Id, ids.Select(id => materialMap[id]).ToArray());
+        }
+
         var layerMap = new Dictionary<int, IfcMaterialLayer>();
         foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER"))
         {
@@ -4069,6 +4088,8 @@ public sealed partial class IfcModel
                         materialType.MaterialProfileSet = typeProfileUsage.ForProfileSet;
                     else if (profileSetMap.TryGetValue(matRelId.Value, out var typeProfiles))
                         materialType.MaterialProfileSet = typeProfiles;
+                    else if (materialLists.TryGetValue(matRelId.Value, out var typeMaterials))
+                        materialType.RetainedMaterialList = typeMaterials;
                     else if (materialMap.TryGetValue(matRelId.Value, out var typeMaterial))
                         materialType.Material = typeMaterial;
                     else
@@ -4093,6 +4114,10 @@ public sealed partial class IfcModel
                     else if (profileSetMap.TryGetValue(matRelId.Value, out var pset))
                     {
                         elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset);
+                    }
+                    else if (materialLists.TryGetValue(matRelId.Value, out var materials))
+                    {
+                        elem.RetainedMaterialList = materials;
                     }
                     else if (materialMap.TryGetValue(matRelId.Value, out var directMat))
                     {

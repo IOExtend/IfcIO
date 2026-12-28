@@ -2143,6 +2143,9 @@ public sealed partial class IfcModel
         if (prop.ImportedSchema != Schema &&
             ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, prop.Value, Schema, Iso8859Revision.Current) is null)
             return null;
+        // The copied unit was checked against the source schema only, and the schemas differ in currencies, units with
+        // an offset and the meaning of a sound power.
+        if (prop.ImportedSchema is { } source && source != Schema && OtherMeasureUnitType(nominalType, source) is not null) return null;
 
         if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (prop.ImportedUnitFactor is not { } sourceFactor) return null;
@@ -2383,7 +2386,8 @@ public sealed partial class IfcModel
         return ($"{type}({value})", null, false);
     }
 
-    // The copied unit records without generated references, so that written definitions can be compared
+    // The copied unit records without generated references, so that written definitions can be compared. References are
+    // replaced by what they refer to, and the elements of a derived unit, which are a set, are sorted.
     private static string DescribeImportedPropertyUnit(ImportedPropertyUnit unit)
     {
         var records = new string[unit.Records.Count];
@@ -2393,13 +2397,13 @@ public sealed partial class IfcModel
             var arguments = record.Arguments.Select(argument => argument switch
             {
                 ImportedUnitToken token => token.Token,
-                ImportedUnitReference reference => "#" + reference.Index.ToString(CultureInfo.InvariantCulture),
-                ImportedUnitReferences references => "(" + string.Join(',', references.Indices.Select(index => "#" + index.ToString(CultureInfo.InvariantCulture))) + ")",
+                ImportedUnitReference reference => records[reference.Index],
+                ImportedUnitReferences references => "(" + string.Join(',', references.Indices.Select(index => records[index]).Order(StringComparer.Ordinal)) + ")",
                 _ => throw new InvalidOperationException("Unknown unit argument."),
             });
             records[i] = $"{record.Type}({string.Join(',', arguments)})";
         }
-        return string.Join(';', records);
+        return records[^1];
     }
 
     // The written property without generated references, including its effective unit

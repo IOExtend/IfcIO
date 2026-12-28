@@ -49,6 +49,14 @@ public class SpatialContainerTests
         return file.Find(rel.GetRef(5))!.Type;
     }
 
+    // The local placement that the named element's placement is relative to
+    private static int? PlacementParentOf(string step, string element)
+    {
+        var file = Read(step);
+        var product = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element);
+        return file.Find(product.GetRef(5)!)!.GetRef(0);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE")]
@@ -65,6 +73,11 @@ public class SpatialContainerTests
             string saved = model.ToStepString();
             Assert.Equal(container, ContainerOf(saved, "Terrain"));
             Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(saved, "Wall"));
+
+            // The element's placement is relative to the same site or building, and the wall's to its storey
+            var file = Read(saved);
+            Assert.Equal(Assert.Single(file.OfType(container)).GetRef(5), PlacementParentOf(saved, "Terrain"));
+            Assert.Equal(Assert.Single(file.OfType("IFCBUILDINGSTOREY")).GetRef(5), PlacementParentOf(saved, "Wall"));
             model = Open(saved);
         }
     }

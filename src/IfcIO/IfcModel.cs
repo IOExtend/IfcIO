@@ -948,9 +948,20 @@ public sealed partial class IfcModel
             {
                 var element = storey.Elements[eIdx];
 
+                // An element read from a site or building is contained there again, with a placement relative to the
+                // same spatial element, while it stays in the storey it was put in. Fillings keep the opening-relative
+                // placement and the storey that holds the opening.
+                bool restoreContainer = !fillingPlacements.ContainsKey(element)
+                    && element.ImportedContainer != ImportedSpatialContainer.None
+                    && ReferenceEquals(element.ImportedContainerStorey, storey);
+                bool containerIsSite = element.ImportedContainer == ImportedSpatialContainer.Site;
+                int placementParentId = restoreContainer
+                    ? (containerIsSite ? sitePlacementId : buildingPlacementId)
+                    : storeyPlacementId;
+
                 int prodPlacementId = fillingPlacements.TryGetValue(element, out var placement)
                     ? placement.Id
-                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                    : w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(placementParentId)},{StepWriter.Ref(worldPlacement3dId)}");
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -960,15 +971,9 @@ public sealed partial class IfcModel
                     : ClassifyElement(element.Name, element.Material?.Name);
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
-                // An element read from a site or building is contained there again while it stays in the storey it
-                // was put in; its fillings stay with the storey
-                var containerIds = !ReferenceEquals(element.ImportedContainerStorey, storey) ? storeyElementIds
-                    : element.ImportedContainer switch
-                    {
-                        ImportedSpatialContainer.Site => siteElementIds,
-                        ImportedSpatialContainer.Building => buildingElementIds,
-                        _ => storeyElementIds,
-                    };
+                var containerIds = restoreContainer
+                    ? (containerIsSite ? siteElementIds : buildingElementIds)
+                    : storeyElementIds;
                 containerIds.Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;

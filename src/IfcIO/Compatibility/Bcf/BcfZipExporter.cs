@@ -382,31 +382,33 @@ public static class BcfZipExporter
         // Leave Markup open for the caller to append the viewpoint references.
     }
 
-    // Exact member names first; a case-insensitive match is only used when it identifies one member.
-    private static BcfViewpoint? FindViewpointMember(Dictionary<string, BcfViewpoint> viewpointMembers, string name)
-    {
-        if (viewpointMembers.TryGetValue(name, out var exact)) return exact;
-        BcfViewpoint? match = null;
-        foreach (var (memberName, viewpoint) in viewpointMembers)
-        {
-            if (!string.Equals(memberName, name, StringComparison.OrdinalIgnoreCase)) continue;
-            if (match is not null) return null;
-            match = viewpoint;
-        }
-        return match;
-    }
-
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints,
         Dictionary<string, BcfViewpoint> viewpointMembers, HashSet<BcfViewpoint> withoutGuid)
     {
         var references = markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase));
         var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
+        // A second index, built once, so that a name without an exact match does not scan every member. Names that
+        // differ only by case map to null there: such a name identifies no single member.
+        var membersIgnoringCase = new Dictionary<string, BcfViewpoint?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (memberName, viewpoint) in viewpointMembers)
+        {
+            if (!membersIgnoringCase.TryAdd(memberName, viewpoint)) membersIgnoringCase[memberName] = null;
+        }
+
+        // Exact member names first, then the case-insensitive index
+        BcfViewpoint? Member(string file) =>
+            viewpointMembers.GetValueOrDefault($"{folder}/{file}") ?? membersIgnoringCase.GetValueOrDefault($"{folder}/{file}");
+
+        // A reference to a snapshot alone names no viewpoint file
+        BcfViewpoint? ReferencedMember(XElement reference) =>
+            reference.ChildValue("Viewpoint") is { Length: > 0 } file ? Member(file) : null;
+
         // BCF 2.0 declares no Guid on a viewpoint file, and some 2.1 files leave it out: the reference to the file gives it
         if (withoutGuid.Count > 0)
         {
             foreach (var reference in references)
             {
-                if (FindViewpointMember(viewpointMembers, $"{folder}/{reference.ChildValue("Viewpoint")}") is { } named &&
+                if (ReferencedMember(reference) is { } named &&
                     withoutGuid.Contains(named) &&
                     Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) &&
                     !parsed.Contains(guid))
@@ -417,9 +419,8 @@ public static class BcfZipExporter
                 }
             }
         }
-        var legacyViewpoint = FindViewpointMember(viewpointMembers, $"{folder}/viewpoint.bcfv")
-            ?? references.Select(reference => FindViewpointMember(viewpointMembers, $"{folder}/{reference.ChildValue("Viewpoint")}"))
-                .FirstOrDefault(viewpoint => viewpoint is not null)
+        var legacyViewpoint = Member("viewpoint.bcfv")
+            ?? references.Select(ReferencedMember).FirstOrDefault(viewpoint => viewpoint is not null)
             ?? (viewpoints.Count == 1 ? viewpoints[0] : null);
         bool legacyViewpointHasSnapshotReference = false;
         var snapshots = new Dictionary<Guid, ZipArchiveEntry>();

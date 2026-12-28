@@ -446,6 +446,44 @@ public class BcfSchemaValidationTests
         }
     }
 
+    // Neither file is named exactly, and ignoring case the name fits both of them: the references link neither
+    [Fact]
+    public void Open_IgnoresAViewpointReferenceThatTwoFilesMatchOnlyByCase()
+    {
+        var topic = Topic(true, false, false, true, true);
+        var second = topic.Viewpoints[1];
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        string folder = topic.TopicGuid.ToString("D");
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            string secondOld = $"{folder}/viewpoint_{second.ViewpointGuid:D}.bcfv";
+            XDocument secondXml;
+            using (var member = zip.GetEntry(secondOld)!.Open()) secondXml = XDocument.Load(member);
+            secondXml.Root!.SetAttributeValue("Guid", null);
+            zip.GetEntry(secondOld)!.Delete();
+            using (var renamed = zip.CreateEntry($"{folder}/Viewpoint.bcfv").Open()) secondXml.Save(renamed);
+            EditMember(zip, $"{folder}/viewpoint.bcfv", view => view.Root!.SetAttributeValue("Guid", null));
+            EditMember(zip, $"{folder}/markup.bcf", markup =>
+            {
+                foreach (var reference in markup.Root!.Elements("Viewpoints"))
+                    reference.Element("Viewpoint")!.Value = "VIEWPOINT.BCFV";
+            });
+        }
+        stream.Position = 0;
+
+        var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
+        // The two files keep GUIDs of their own, and each reference stays a view of its snapshot alone
+        Assert.Equal(4, loaded.Viewpoints.Count);
+        foreach (var expected in topic.Viewpoints)
+        {
+            var actual = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid);
+            Assert.Null(actual.CameraPosition);
+            Assert.Equal(expected.SnapshotData, actual.SnapshotData);
+        }
+    }
+
     // Random bytes do not compress, so half of the member still decodes to a nonempty prefix
     private static byte[] LargeImage()
     {

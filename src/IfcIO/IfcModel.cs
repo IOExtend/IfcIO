@@ -2843,42 +2843,21 @@ public sealed partial class IfcModel
         // 3. Parse Materials & Styles
         var (geomToMaterialMap, materialAppearances) = ReadSurfaceStyles(step);
 
-        // 4. Map Elements to Storeys
-        var elementToStoreyMap = new Dictionary<int, IfcBuildingStorey>();
+        // 4. Resolve direct containment before inheriting it through decomposition.
+        var elementToContainer = new Dictionary<int, int>();
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            int? structId = StepEntity.ParseRef(relSpatial.GetToken(5));
-            if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
-            {
-                var elemIds = relSpatial.GetTokenRefList(4);
-                foreach (int eId in elemIds)
-                {
-                    elementToStoreyMap[eId] = targetStorey;
-                }
-            }
+            int? containerId = StepEntity.ParseRef(relSpatial.GetToken(5));
+            if (step.Find(containerId) is not { } container) continue;
+            foreach (int id in relSpatial.GetTokenRefList(4))
+                elementToContainer.TryAdd(id, container.Id);
         }
-        InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
+        InheritAggregateContainers(step, storeyMap.Keys, elementToContainer);
 
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
         // remember their container so that saving can contain them there again. The model writes only the first site
         // and the first building of the file, so another site or building is only remembered as a remapping warning.
         var siteEntity = step.IndexedOfType("IFCSITE").FirstOrDefault();
-        var elementToContainer = new Dictionary<int, (ImportedSpatialContainer Container, bool IsWritten)>();
-        foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
-        {
-            var containerEntity = step.Find(StepEntity.ParseRef(relSpatial.GetToken(5)));
-            var container = containerEntity?.Type switch
-            {
-                "IFCSITE" => ImportedSpatialContainer.Site,
-                "IFCBUILDING" => ImportedSpatialContainer.Building,
-                _ => ImportedSpatialContainer.None,
-            };
-            if (container == ImportedSpatialContainer.None || containerEntity is null) continue;
-            int? writtenId = container == ImportedSpatialContainer.Site ? siteEntity?.Id : buildingEntity?.Id;
-            bool isWritten = containerEntity.Id == writtenId;
-            foreach (int eId in relSpatial.GetTokenRefList(4))
-                if (!elementToStoreyMap.ContainsKey(eId)) elementToContainer.TryAdd(eId, (container, isWritten));
-        }
 
         // 5. Parse Property Sets and Quantity Sets
         var projectUnitToken = projectEntity is null ? default : projectEntity.GetToken(8);
@@ -3089,7 +3068,8 @@ public sealed partial class IfcModel
             string? description = entity.GetTokenString(3);
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
-            var targetStorey = elementToStoreyMap.TryGetValue(entity.Id, out var s) ? s : defaultStorey;
+            int? containerId = elementToContainer.TryGetValue(entity.Id, out int id) ? id : null;
+            var targetStorey = containerId is int spatialId && storeyMap.TryGetValue(spatialId, out var s) ? s : defaultStorey;
 
             bool isSpace = entity.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase);
             bool isOpening = occurrence.IsOpening;
@@ -3229,10 +3209,16 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
-                if (elementToContainer.TryGetValue(entity.Id, out var imported))
+                var container = step.Find(containerId)?.Type switch
                 {
-                    element.ImportedContainer = imported.Container;
-                    element.ImportedContainerIsWritten = imported.IsWritten;
+                    "IFCSITE" => ImportedSpatialContainer.Site,
+                    "IFCBUILDING" => ImportedSpatialContainer.Building,
+                    _ => ImportedSpatialContainer.None,
+                };
+                if (container != ImportedSpatialContainer.None)
+                {
+                    element.ImportedContainer = container;
+                    element.ImportedContainerIsWritten = containerId == (container == ImportedSpatialContainer.Site ? siteEntity?.Id : buildingEntity?.Id);
                     element.ImportedContainerStorey = targetStorey;
                 }
             }
@@ -6137,29 +6123,28 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritAggregateStoreys(
-        StepFile step, Dictionary<int, IfcBuildingStorey> storeys, Dictionary<int, IfcBuildingStorey> assignments)
+    private static void InheritAggregateContainers(StepFile step, IEnumerable<int> storeyIds, Dictionary<int, int> assignments)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES"))
         {
-            if (rel.GetRef(4) is not int parent) continue;
+            if (StepEntity.ParseRef(rel.GetToken(4)) is not int parent) continue;
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
-            group.AddRange(rel.GetRefList(5));
+            group.AddRange(rel.GetTokenRefList(5));
         }
         if (children.Count == 0) return;
 
         var pending = new Queue<int>();
         foreach (int id in assignments.Keys)
             if (children.ContainsKey(id)) pending.Enqueue(id);
-        foreach (var (id, storey) in storeys)
-            if (children.ContainsKey(id) && assignments.TryAdd(id, storey)) pending.Enqueue(id);
+        foreach (int id in storeyIds)
+            if (children.ContainsKey(id) && assignments.TryAdd(id, id)) pending.Enqueue(id);
 
         while (pending.TryDequeue(out int parent))
         {
-            var storey = assignments[parent];
+            int container = assignments[parent];
             foreach (int child in children[parent])
-                if (assignments.TryAdd(child, storey) && children.ContainsKey(child)) pending.Enqueue(child);
+                if (assignments.TryAdd(child, container) && children.ContainsKey(child)) pending.Enqueue(child);
         }
     }
 

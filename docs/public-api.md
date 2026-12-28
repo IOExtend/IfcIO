@@ -23,7 +23,8 @@ Unknown, missing or multiple schema identifiers fail model import.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
-are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
+are not occurrences. On save, product aggregations are flattened: parts without direct containment inherit their
+parent's storey, site or building rather than being moved to the first storey.
 The original element classes and hosts of imported openings can still be read without a body. Additional
 classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
@@ -31,8 +32,8 @@ in that site or building again while it stays there, with its placement relative
 its opening for a filling. `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put it in the storey they are
 given, also when that is the first storey. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
-`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and contains there the
-elements that any input contained directly in the site or building it writes.
+`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
+or inherited containment of elements in an input's written site or building.
 
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.

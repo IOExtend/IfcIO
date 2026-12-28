@@ -256,6 +256,51 @@ public class SpatialContainerTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", null)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", null)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", null)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", null)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDINGSTOREY", "IFCBUILDING")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDINGSTOREY", "IFCBUILDING")]
+    public void Save_FlattenedPartsKeepTheNearestSpatialContainer(IfcSchema schema, string hostContainer, string? partContainer)
+    {
+        var source = IfcModel.Create("Assembly containment", schema);
+        source.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
+        source.AddExtrudedRectangle("Part", 2, 2, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddExtrudedRectangle("Nested part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        string step = source.ToStepString();
+        var file = Read(step);
+        int wall = Assert.Single(file.OfType("IFCWALL")).Id;
+        int part = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Part").Id;
+        int nested = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Nested part").Id;
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string history = relation.GetRaw(1) ?? "$";
+        string host = $"#{relation.Id}={relation.Type}({relation.GetRaw(0)},{history},$,$,(#{wall}),#{Assert.Single(file.OfType(hostContainer)).Id});";
+        string child = partContainer is null ? "" :
+            $"#9001={relation.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{part}),#{Assert.Single(file.OfType(partContainer)).Id});\n";
+        string aggregates =
+            $"#9002=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{part},(#{nested}));\n" +
+            $"#9003=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05z',{history},$,$,#{wall},(#{part}));";
+        step = step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", host + "\n" + child + aggregates,
+            StringComparison.Ordinal);
+
+        string saved = Open(step).ToStepString();
+        for (int round = 0; round < 2; round++)
+        {
+            Assert.Equal(hostContainer, ContainerOf(saved, "Wall"));
+            foreach (string name in new[] { "Part", "Nested part" })
+            {
+                string expected = partContainer ?? hostContainer;
+                Assert.Equal(expected, ContainerOf(saved, name));
+                Assert.Equal(Assert.Single(Read(saved).OfType(expected)).GetRef(5), PlacementParentOf(saved, name));
+            }
+            saved = Open(saved).ToStepString();
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ExtractAndMerge_KeepTheSiteContainer(IfcSchema schema)

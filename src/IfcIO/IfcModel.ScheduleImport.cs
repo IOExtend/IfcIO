@@ -441,8 +441,8 @@ public sealed partial class IfcModel
     /// <summary>Reads the values and quantities of an IFC2X3 cost item, or of one from an earlier IfcIO export, once
     /// every relation that gives them is known. A value with a unit basis is priced for the item's quantity;
     /// without a basis only the identified legacy IfcIO encoding represents a rate.
-    /// Quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without one none
-    /// is, with a warning.</summary>
+    /// Compatible quantities of one kind are summed; of several kinds, the kind of the rate's basis is used, and without
+    /// one none is, with a warning.</summary>
     private static void ReadCostItemValues(StepFile step, StepEntity? assignment, Model.Cost.IfcCostItem item, int itemId, List<StepEntity> values,
         List<StepEntity> quantities, HashSet<int> legacyRates, string currency, List<string> warnings, IfcSchema schema,
         List<(int ItemId, Model.Cost.IfcCostValue Value)>? bareAmounts = null)
@@ -498,7 +498,23 @@ public sealed partial class IfcModel
         if (kinds.Count > 1 && (used is null || read.Any(v => v.IsRate && GroupOf(v.Kind) is null)))
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"IFCCOSTITEM #{itemId}: quantities of {kinds.Count} kinds and no unit to choose between them; none is used where a rate does not name one."));
-        if (used is not null)
+        var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
+        CostQuantityUnits UnitsOf(IGrouping<string, StepEntity> group)
+        {
+            if (!units.TryGetValue(group.Key, out var result))
+                units.Add(group.Key, result = ReadCostQuantityUnits(step, assignment, group.Select(q => q.Id).ToList(), schema));
+            return result;
+        }
+
+        bool incompatible = schema == IfcSchema.Ifc2x3 && used is not null && used.Skip(1).Any() &&
+            UnitsOf(used) is { HasUnit: true, CommonUnit: null, CanonicalTotal: null, Source: null };
+        if (incompatible)
+        {
+            item.Ifc2x3IncompatibleQuantityUnits = true;
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"IFCCOSTITEM #{itemId}: incompatible quantity units cannot be combined or written back."));
+        }
+        else if (used is not null)
         {
             item.Quantity = used.Sum(q => q.GetReal(3)!.Value);
             string? description = used.Select(q => q.GetString(1)).FirstOrDefault(d => !string.IsNullOrEmpty(d));
@@ -510,7 +526,6 @@ public sealed partial class IfcModel
         // Preserve a distinct value when the item's single UnitRate cannot carry its attributes.
         bool singleRate = read.Count == 1;
         bool quantityUsedForUnitRate = false;
-        var units = new Dictionary<string, CostQuantityUnits>(StringComparer.Ordinal);
         foreach (var (value, amount, valueCurrency, isRate, basis, kind) in read)
         {
             bool nativeCostValue = value is { Type: "IFCCOSTVALUE", Arguments.Count: 8 };
@@ -529,8 +544,7 @@ public sealed partial class IfcModel
             if (basis is not null && group is not null)
             {
                 // A basis measure prices the quantity of its kind converted to the basis's unit, as in IFC4
-                if (!units.TryGetValue(group.Key, out var groupUnits))
-                    units.Add(group.Key, groupUnits = ReadCostQuantityUnits(step, assignment, group.Select(q => q.Id).ToList(), schema));
+                var groupUnits = UnitsOf(group);
                 if (!TryExtendCostRate(step, value, amount, groupUnits, out total, out double? perUnit, out string? problem))
                 {
                     NotImported(value, problem);
@@ -572,6 +586,11 @@ public sealed partial class IfcModel
             }
             else if (group is not null)
             {
+                if (incompatible && group == used)
+                {
+                    NotImported(value, "its quantity units cannot be combined");
+                    continue;
+                }
                 total = amount * group.Sum(q => q.GetReal(3)!.Value);
             }
             if (!double.IsFinite(total))
@@ -638,9 +657,9 @@ public sealed partial class IfcModel
         }
 
         // An unpriced physical quantity keeps its kind and magnitude regardless of its description.
-        if (used is not null && !quantityUsedForUnitRate && (!legacyQuantityLayout || item.UnitRate is null && item.UnitBasis is null))
+        if (used is not null && !incompatible && !quantityUsedForUnitRate && (!legacyQuantityLayout || item.UnitRate is null && item.UnitBasis is null))
         {
-            var usedUnits = units.TryGetValue(used.Key, out var known) ? known : ReadCostQuantityUnits(step, assignment, used.Select(q => q.Id).ToList(), schema);
+            var usedUnits = UnitsOf(used);
             if (usedUnits.CanonicalTotal is double canonical && usedUnits.CanonicalLabel is { } label)
                 (item.Quantity, item.UnitBasis) = (canonical, label);
             else if (schema == IfcSchema.Ifc2x3 && usedUnits.Source is { } original)

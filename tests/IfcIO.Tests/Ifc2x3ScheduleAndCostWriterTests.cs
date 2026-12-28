@@ -394,6 +394,37 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Theory]
+    [InlineData("bags", true)]
+    [InlineData("pallets", false)]
+    [InlineData(null, false)]
+    public void SaveAndOpen_DoNotSumIncompatibleCountUnits(string? secondUnit, bool compatible)
+    {
+        var model = Open(File(CostSchedule + $"""
+            #4=IFCCONTEXTDEPENDENTUNIT(#6,.USERDEFINED.,'bags');
+            #6=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #7=IFCCONTEXTDEPENDENTUNIT(#8,.USERDEFINED.,'{secondUnit ?? "unused"}');
+            #8=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #23=IFCQUANTITYCOUNT('First',$,#4,5.);
+            #24=IFCQUANTITYCOUNT('Second',$,{(secondUnit is null ? "$" : "#7")},2.);
+            #26=IFCELEMENTQUANTITY('0000000000000000000026',$,'Quantity',$,$,(#23,#24));
+            #27=IFCRELDEFINESBYPROPERTIES('0000000000000000000027',$,$,$,(#21),#26);
+            """));
+        var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
+        if (!compatible)
+        {
+            Assert.Null(item.Quantity);
+            Assert.Contains("incompatible quantity units", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
+            Assert.Contains("incompatible quantity units", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message,
+                StringComparison.Ordinal);
+            return;
+        }
+        Assert.Empty(model.CostImportWarnings);
+        Assert.Equal((7.0, "bags", 0.0), (item.Quantity, item.UnitBasis, item.TotalCost));
+        var reopened = Assert.Single(Assert.Single(Open(model.ToStepString()).CostSchedules).RootCostItems);
+        Assert.Equal((7.0, "bags", 0.0), (reopened.Quantity, reopened.UnitBasis, reopened.TotalCost));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SaveAndOpen_DistinguishALegacyCountUnitLabelFromNativeProse(bool legacy)

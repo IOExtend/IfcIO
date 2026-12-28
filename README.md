@@ -164,7 +164,8 @@ by the quantity and its rate, and rates whose extended amount is finite even if 
 For a generic numeric rate basis (including `IfcContextDependentMeasure`), the referenced unit determines which
 quantity kind it prices. A dimensionless named context-dependent unit prices counts only in the same unit.
 If the kind cannot be determined, the importer warns and omits the rate rather than billing it as a flat amount.
-Named count units are written even when a line has no rate.
+Named count units are written even when a line has no rate. When quantities of the same kind use incompatible units
+(such as bags and pallets), the importer warns and leaves the total quantity unset; saving refuses that item.
 IFC2x3 also keeps original typed quantities and their units when conversion would round away a tiny value.
 Saving refuses an informational catalogue rate alongside a quantity of the same kind: writing them together
 as a native cost value would turn the rate into a charge.

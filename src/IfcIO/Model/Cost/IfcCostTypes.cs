@@ -128,6 +128,7 @@ public sealed class IfcCostItem
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
     internal string? Ifc2x3QuantityDescription { get; set; }
     internal IfcModel.SourceCostQuantities? Ifc2x3SourceQuantities { get; set; }
+    internal bool Ifc2x3IncompatibleQuantityUnits { get; set; }
     internal string? Ifc2x3QuantityContextUnit { get; set; }
     internal Ifc2x3PhysicalContextUnit? Ifc2x3PhysicalQuantityUnit { get; set; }
     // The quantity and unit an imported IFC2X3 value was extended for; its original amount and basis are written back

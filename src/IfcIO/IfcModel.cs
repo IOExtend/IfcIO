@@ -1413,6 +1413,8 @@ public sealed partial class IfcModel
                     continue;
                 }
                 string ciGuid = item.GlobalId ?? IfcGuid.NewGuid();
+                if (item.Ifc2x3IncompatibleQuantityUnits)
+                    throw new InvalidOperationException($"Cost item '{item.Name}' has incompatible quantity units that cannot be written back.");
 
                 // Cost values are IFCCOSTVALUE: IFC4 lists them on the item, IFC2X3 associates them with it. IFC2X3 has
                 // eight attributes and requires CostType where IFC4 has Category. IFC4 multiplies

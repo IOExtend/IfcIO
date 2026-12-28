@@ -516,8 +516,15 @@ public static class IfcPatch
             ?? (source.BooleanResult is { } boolean ? GetBooleanMeshForConversion(source, boolean) : null)
             ?? source.Mesh ?? revolution?.ToMesh(segments, segments);
         if (body is null) return default;
-        var mesh = IfcMesh.Create(meshId, body.Name, body.Vertices.Select(v => v * scale).ToList(), new List<int>(body.Indices));
-        // A negative scale mirrors the body, which a sweep with positive dimensions cannot describe.
+        var indices = body.Indices.ToArray();
+        // Mirroring reverses orientation as well as position. Keep outer and void shells facing out of the material.
+        if (scale < 0)
+        {
+            for (int i = 0; i + 2 < indices.Length; i += 3)
+                (indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
+        }
+        var mesh = IfcMesh.Create(meshId, body.Name, body.Vertices.Select(v => v * scale).ToList(), indices);
+        // A mirrored body cannot be kept as a sweep with positive dimensions.
         if (!(scale > 0)) return (mesh, null, null);
         if (source.Solid is { } extrusion)
             return (mesh, IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
@@ -565,6 +572,7 @@ public static class IfcPatch
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: extrusions and
     /// revolutions stay parametric when their geometry can be preserved, and other bodies become triangulated meshes.
+    /// A negative factor mirrors the mesh without reversing the orientation of its shells relative to the material.
     /// </remarks>
     /// <exception cref="InvalidDataException">A Boolean body cannot be evaluated. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)

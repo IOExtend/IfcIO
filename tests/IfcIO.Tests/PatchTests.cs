@@ -573,6 +573,39 @@ public class PatchTests
         Assert.Equal(-2, box.Mesh!.BoundingBox.Min.Z);
     }
 
+    [Theory]
+    [InlineData(-2)]
+    [InlineData(2)]
+    public void ScaleModel_KeepsTheWindingOfAnOuterAndVoidShell(double factor)
+    {
+        var model = CreateBooleanBox(IfcSchema.Ifc2x3, throughSlot: false);
+        var box = Assert.Single(model.AllElements);
+        box.BooleanResult!.FirstSolid!.Profile = new IfcRectangleProfileDef(4, 4);
+        box.BooleanResult.SecondSolid!.Profile = new IfcRectangleProfileDef(1, 1);
+        box.BooleanResult.SecondSolid.Depth = 1;
+        IfcPatch.ScaleModel(model, factor);
+
+        var mesh = Assert.IsType<IfcMesh>(box.Mesh);
+        Assert.Equal(504, SignedVolume(mesh), 8);
+        var text = model.ToStepString();
+        var step = StepReader.Read(new StringReader(text));
+        var body = Assert.Single(step.OfType("IFCSHAPEREPRESENTATION"));
+        var item = step.Find(Assert.Single(body.GetRefList(3)))!;
+        Assert.Equal("IFCFACETEDBREPWITHVOIDS", item.Type);
+        int voidId = Assert.Single(item.GetRefList(1));
+        Assert.NotEqual(item.GetRef(0), voidId);
+        Assert.Equal("IFCCLOSEDSHELL", step.Find(voidId)?.Type);
+
+        var saved = Assert.Single(IfcModel.Open(new StringReader(text)).AllElements).GetEffectiveMesh()!;
+        Assert.Equal(new IfcVector3(-4, -4, factor < 0 ? -8 : 0), saved.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(4, 4, factor < 0 ? 0 : 8), saved.BoundingBox.Max);
+        var volumes = IfcMeshTopology.GetParts(saved.Vertices.Count, saved.Indices)
+            .Select(part => SignedVolume(IfcMesh.Create(0, "Shell", saved.Vertices, part.Indices))).Order().ToArray();
+        Assert.Equal(2, volumes.Length);
+        Assert.Equal(-8, volumes[0], 8);
+        Assert.Equal(512, volumes[1], 8);
+    }
+
     // A 4 x 0.2 x 3 m wall with a 1 x 2 m door opening, a space, a clipped box, a box with a slot and a ring
     private static IfcModel CreateBodies(IfcSchema schema)
     {

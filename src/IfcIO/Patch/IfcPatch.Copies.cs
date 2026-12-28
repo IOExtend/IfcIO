@@ -49,30 +49,36 @@ public static partial class IfcPatch
             ? CloneElement(element, output.NextId++, output.GlobalIds, output.Replacements)
             : ScaledClone(element, output.NextId++, output.GlobalIds, output.Replacements, scale, schema);
 
-        internal IEnumerable<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> CopyRepeatedOpeningGraphs()
+        internal bool HasRepeatedOpeningGraphs => _repeatedHosts.Count > 0;
+
+        internal IEnumerable<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> CopyRepeatedOpeningGraphs(
+            IfcModel target, Dictionary<IfcElement, IfcBuildingStorey> listedCopies)
         {
             // At this point Elements also tells us whether Extract kept a listed filling.
             foreach (var (element, copy) in _repeatedHosts)
             {
                 var graph = new Dictionary<IfcElement, IfcElement> { [element] = copy };
-                CopyOwnedOpenings(element, copy, graph);
+                CopyOwnedOpenings(element, copy, graph, target, listedCopies);
                 yield return (graph, scale);
             }
         }
 
-        private void CopyOwnedOpenings(IfcElement element, IfcElement copy, Dictionary<IfcElement, IfcElement> graph)
+        private void CopyOwnedOpenings(IfcElement element, IfcElement copy, Dictionary<IfcElement, IfcElement> graph,
+            IfcModel target, Dictionary<IfcElement, IfcBuildingStorey> listedCopies)
         {
             foreach (var opening in element.Openings)
                 copy.Openings.Add((IfcOpeningElement)CopyOwned(opening));
-            if (element is IfcOpeningElement { Filling: { } filling } && Elements.ContainsKey(filling))
-                ((IfcOpeningElement)copy).Filling = CopyOwned(filling);
+            if (element is IfcOpeningElement { Filling: { } filling } && Elements.TryGetValue(filling, out var firstFilling))
+                ((IfcOpeningElement)copy).Filling = CopyOwned(filling, listedCopies.GetValueOrDefault(firstFilling));
 
-            IfcElement CopyOwned(IfcElement owned)
+            IfcElement CopyOwned(IfcElement owned, IfcBuildingStorey? storey = null)
             {
                 if (graph.TryGetValue(owned, out var existing)) return existing;
                 var ownedCopy = CopyOccurrence(owned);
                 graph.Add(owned, ownedCopy);
-                CopyOwnedOpenings(owned, ownedCopy, graph);
+                // The element loop writes a listed filling's own openings. Keep it on its original target storey.
+                if (storey is not null) target.AddElement(ownedCopy, storey);
+                CopyOwnedOpenings(owned, ownedCopy, graph, target, listedCopies);
                 return ownedCopy;
             }
         }

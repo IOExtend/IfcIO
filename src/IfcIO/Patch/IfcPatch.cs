@@ -514,7 +514,16 @@ public static partial class IfcPatch
 
     private static void FinishCopies(List<ModelCopy> copies, List<IfcModel> sources, IfcModel target, CopyOutput output, bool keepEmptyGroups)
     {
-        var repeatedGraphs = copies.SelectMany(copy => copy.CopyRepeatedOpeningGraphs()).ToArray();
+        var repeatedGraphs = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
+        if (copies.Any(copy => copy.HasRepeatedOpeningGraphs))
+        {
+            var listedCopies = new Dictionary<IfcElement, IfcBuildingStorey>();
+            foreach (var storey in target.Storeys)
+                foreach (var element in storey.Elements)
+                    listedCopies.Add(element, storey);
+            foreach (var copy in copies)
+                repeatedGraphs.AddRange(copy.CopyRepeatedOpeningGraphs(target, listedCopies));
+        }
         AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
         CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.PortHosts),
             output.GlobalIds, ref output.NextId);

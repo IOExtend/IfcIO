@@ -78,6 +78,40 @@ public class MergeExtractRelationshipRoundTripTests
         Assert.Empty(step.OfType("IFCRELFILLSELEMENT"));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void RepeatedListedFillingsKeepTheirOwnOpeningsAndStorey(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var upper = source.AddStorey("Upper", 3000);
+        var panel = source.AddExtrudedRectangle("Panel", 80, 980, 2080, storey: upper, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddOpening(host, "Outer opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: panel);
+        source.AddOpening(panel, "Panel cut", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80, 100), 150));
+        var input = Open(source.ToStepString());
+        var hostStorey = Assert.Single(input.Storeys, s => s.Name != "Upper");
+        hostStorey.Elements.Add(Assert.Single(hostStorey.Elements));
+
+        foreach (var model in new[] { input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", schema)]) })
+        {
+            var current = model;
+            for (int round = 0; round < 2; round++)
+            {
+                var reopened = Open(current.ToStepString());
+                var panels = reopened.AllElements.Where(e => e.Name == "Panel").ToArray();
+                Assert.Equal(2, panels.Length);
+                Assert.All(panels, p => Assert.Equal("Panel cut", Assert.Single(p.Openings).Name));
+                Assert.Equal(panels.Select(p => p.GlobalId).Order(),
+                    Assert.Single(reopened.Storeys, s => s.Name == "Upper").Elements.Select(e => e.GlobalId).Order());
+                var fillings = reopened.AllOpenings.Where(o => o.Name == "Outer opening").Select(o => o.Filling).ToArray();
+                Assert.Equal(2, fillings.Length);
+                Assert.All(panels, p => Assert.Single(fillings, filling => ReferenceEquals(p, filling)));
+                current = reopened;
+            }
+        }
+    }
+
     [Fact]
     public void AdjacentSpacesKeepTheirSharedVirtualElementPerInput()
     {

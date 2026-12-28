@@ -10,6 +10,50 @@ namespace IfcIO.Tests;
 public class TypeAssociationMergeTests
 {
     [Fact]
+    public void Save_CoalescedTypesShareTheirUsageSetButNotIndependentOverrides()
+    {
+        var model = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        var set = new IfcMaterialProfileSet("Section", [new(new IfcRectangleProfileDef(200, 100), new IfcMaterial { Name = "Steel" })]);
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", GlobalId = IfcGuid.NewGuid(), MaterialProfileSet = set };
+        var original = model.AddExtrudedRectangle("First", 200, 100, 1000, ifcType: "IFCBEAM");
+        original.TypeProduct = type;
+        original.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, 1);
+        string input = model.ToStepString();
+        model = IfcModel.Open(new StringReader(input));
+        var first = Assert.Single(model.AllElements);
+        var fromOtherFile = Assert.Single(IfcModel.Open(new StringReader(input)).AllElements);
+        var second = model.AddExtrudedRectangle("Second", 200, 100, 1000, ifcType: "IFCBEAM");
+        second.TypeProduct = fromOtherFile.TypeProduct;
+        second.MaterialProfileSet = fromOtherFile.MaterialProfileSet;
+        Assert.NotSame(first.MaterialProfileSet!.ForProfileSet, second.MaterialProfileSet!.ForProfileSet);
+
+        var independent = Assert.Single(IfcModel.Open(new StringReader(input)).AllElements);
+        var third = model.AddExtrudedRectangle("Override", 200, 100, 1000, ifcType: "IFCBEAM");
+        third.TypeProduct = fromOtherFile.TypeProduct;
+        third.MaterialProfileSet = independent.MaterialProfileSet;
+
+        string saved = model.ToStepString();
+        foreach (string output in new[] { saved, IfcModel.Open(new StringReader(saved)).ToStepString() })
+        {
+            var step = StepReader.Read(new StringReader(output));
+            StepEntity Target(int id) => step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"),
+                r => r.GetRefList(4).Contains(id)).GetRef(5))!;
+            var writtenType = Assert.Single(step.OfType("IFCBEAMTYPE"));
+            Assert.Equal(writtenType.Id, Assert.Single(step.OfType("IFCRELDEFINESBYTYPE")).GetRef(5));
+            int writtenSet = Target(writtenType.Id).Id;
+            Assert.Equal(3, step.OfType("IFCBEAM").Count());
+            foreach (var beam in step.OfType("IFCBEAM"))
+            {
+                var usage = Target(beam.Id);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+                Assert.Equal(1, usage.GetInt(1));
+                if (beam.GetString(2) == "Override") Assert.NotEqual(writtenSet, usage.GetRef(0));
+                else Assert.Equal(writtenSet, usage.GetRef(0));
+            }
+        }
+    }
+
+    [Fact]
     public void Merge_WritesEditedMaterialInsteadOfRetainedListAndCoalescesWithSingleMaterial()
     {
         var source = IfcModel.Create("Materials", IfcSchema.Ifc2x3);

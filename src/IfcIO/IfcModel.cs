@@ -2044,14 +2044,18 @@ public sealed partial class IfcModel
             if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialProfileSet;
+                var profileSet = usage.ForProfileSet;
+                if (elem.TypeProduct is { } type && ReferenceEquals(type.MaterialProfileSet, profileSet)
+                    && writtenTypes[typeIdMap[type].Id].MaterialProfileSet is { } writtenSet)
+                    profileSet = writtenSet;
                 int? relatingId;
                 if (Schema == IfcSchema.Ifc4)
                 {
-                    int psId = ProfileSetId(usage.ForProfileSet);
+                    int psId = ProfileSetId(profileSet);
                     relatingId = w.Add("IFCMATERIALPROFILESETUSAGE",
                         $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
                 }
-                else relatingId = ProfileSetMaterialId(usage.ForProfileSet);
+                else relatingId = ProfileSetMaterialId(profileSet);
                 if (relatingId is int relating)
                     w.Add("IFCRELASSOCIATESMATERIAL",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(relating)}");

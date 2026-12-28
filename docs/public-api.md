@@ -61,12 +61,13 @@ across repeated saves of an unchanged model.
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
 `Merge` refuses to copy spaces, openings and their fillings, distribution ports, or material layer/profile usages
 from an input whose length unit differs from the first model's unit. Their dimensions are not converted by that operation.
-`Extract` and `Merge` keep IFC4 fixed ports in their ordered `IfcRelNests` and retain both endpoint roles of each
-port connection, including its realizing element when that element is also kept. Port placement retains the anchor
-and both axes; an omitted placement stays omitted until its position or direction is set. IFC2x3 writes port attachments
-as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
+`Extract` and `Merge` keep separate IFC4 fixed-port `IfcRelNests`, including their labels and member order, and
+retain both endpoint roles of each port connection, including its realizing element when that element is also kept.
+Port placement retains the anchor and both axes; an omitted placement stays omitted until its position or direction
+is set. IFC2x3 writes port attachments as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
 target an emitted `IfcDistributionElement`; a merge that would attach a legacy dynamic port to a wall or proxy is
-refused. An unsupported attachment, such as a port nested under another port, prevents copying or rewriting the model.
+refused. An unsupported attachment, such as a port nested under another port or sharing a nest with a non-port,
+prevents copying or rewriting the model.
 `ConnectPorts` adds a link without removing manually assigned peers and refuses additions that cannot fit the
 endpoint roles. IFC export orients authored links using the current `FlowDirection` values and refuses incompatible
 edits; connections read from STEP keep their original direction. The `ConnectedPort` convenience setter is for

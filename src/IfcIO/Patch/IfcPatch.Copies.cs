@@ -114,7 +114,8 @@ public static partial class IfcPatch
                     Direction = port.Direction,
                     PlacementReferenceDirection = port.PlacementReferenceDirection,
                     HasOmittedPlacement = port.HasOmittedPlacement,
-                    IsFixed = port.IsFixed,
+                    FixedNest = port.FixedNest,
+                    FixedNestOrder = port.FixedNestOrder,
                     HostElement = copy,
                 };
                 _ports[port] = portCopy;

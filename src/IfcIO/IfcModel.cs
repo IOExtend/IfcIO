@@ -1982,7 +1982,7 @@ public sealed partial class IfcModel
             if (elem.Ports.Count > 0
                 && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
-                List<string>? fixedPorts = null;
+                Dictionary<IfcFixedPortNest, List<(int Order, int Id)>>? fixedNests = null;
                 foreach (var port in elem.Ports)
                 {
                     string portPlacement = WritePortPlacement(w, port, hostPlacementId);
@@ -2014,15 +2014,17 @@ public sealed partial class IfcModel
                         $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{portPlacement},$,{flowDir}{typeArgs}");
                     portEntityMap[port] = portId;
 
-                    if (Schema == IfcSchema.Ifc4 && port.IsFixed)
-                        (fixedPorts ??= []).Add(StepWriter.Ref(portId));
+                    if (Schema == IfcSchema.Ifc4 && port.FixedNest is { } nest)
+                    {
+                        fixedNests ??= [];
+                        if (!fixedNests.TryGetValue(nest, out var members)) fixedNests[nest] = members = [];
+                        members.Add((port.FixedNestOrder, portId));
+                    }
                     else
                         w.Add("IFCRELCONNECTSPORTTOELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
                 }
-                if (fixedPorts is not null)
-                    w.Add("IFCRELNESTS",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(hostElemId)},{StepWriter.List(fixedPorts)}");
+                WriteFixedPortNests(w, hostElemId, ownerHistoryId, fixedNests);
             }
         }
 
@@ -3010,7 +3012,7 @@ public sealed partial class IfcModel
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);
         var voidHosts = FindVoidHosts(step, productTypes);
-        var portAttachments = ReadPortAttachments(step, schema);
+        var portAttachments = model.ReadPortAttachments(step, schema);
         var portHosts = portAttachments.Select(attachment => attachment.HostId).ToHashSet();
 
         foreach (var entity in step.EntityValues)

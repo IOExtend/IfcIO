@@ -364,6 +364,82 @@ public class MergeExtractPortTests
         Assert.Equal(edited.Position, Triplet(editedStep, axes.GetRef(0)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Copies_KeepSeparateFixedPortNestsWithTheirLabelsAndOrder(bool sameLabels)
+    {
+        var model = IfcModel.Create("Port nests", IfcSchema.Ifc4);
+        var pipe = model.AddExtrudedCircle("Host", 25, 1000, ifcType: "IFCPIPESEGMENT");
+        pipe.Solid = null;
+        foreach (string name in new[] { "Control1", "Control2", "Water1", "Water2" })
+            IfcModel.AddDistributionPort(pipe, name);
+        string input = model.ToStepString();
+        var step = Read(input);
+        var host = Assert.Single(step.OfType("IFCPIPESEGMENT"));
+        var attachments = step.OfType("IFCRELCONNECTSPORTTOELEMENT").ToArray();
+        string waterName = sameLabels ? "Control" : "Water";
+        string waterDescription = sameLabels ? "Control ports" : "Water ports";
+        input = Nest(input, attachments[0], attachments[1], "Control", "Control ports");
+        input = Nest(input, attachments[2], attachments[3], waterName, waterDescription);
+        var imported = Open(input);
+        Assert.Single(imported.AllElements).Ports.Reverse();
+
+        foreach (var (copy, expectedHosts) in new[]
+        {
+            (imported.Extract(_ => true), 1),
+            (IfcModel.Merge([IfcModel.Create("Other", IfcSchema.Ifc4), imported]), 1),
+            (IfcModel.Merge([imported, imported]), 2),
+        })
+        {
+            string saved = copy.ToStepString();
+            for (int i = 0; i < 2; i++, saved = Open(saved).ToStepString())
+            {
+                var written = Read(saved);
+                var hosts = written.OfType("IFCPIPESEGMENT").ToArray();
+                Assert.Equal(expectedHosts, hosts.Length);
+                var nests = written.OfType("IFCRELNESTS").ToArray();
+                Assert.Equal(expectedHosts * 2, nests.Length);
+                Assert.Equal(nests.Length, nests.Select(nest => nest.GetString(0)).Distinct().Count());
+                foreach (var writtenHost in hosts)
+                {
+                    var groups = nests.Where(nest => nest.GetRef(4) == writtenHost.Id).Select(nest =>
+                        (nest.GetString(2), nest.GetString(3), Members: nest.GetRefList(5)
+                            .Select(id => written.Find(id)!.GetString(2)).ToArray())).ToArray();
+                    Assert.Equal(2, groups.Length);
+                    Assert.Contains(groups, group => group.Item1 == "Control" && group.Item2 == "Control ports"
+                        && group.Members.SequenceEqual(new[] { "Control2", "Control1" }));
+                    Assert.Contains(groups, group => group.Item1 == waterName && group.Item2 == waterDescription
+                        && group.Members.SequenceEqual(new[] { "Water2", "Water1" }));
+                }
+            }
+        }
+
+        string Nest(string text, StepEntity first, StepEntity second, string name, string description) =>
+            Replace(text, first, "IFCRELNESTS", $"{first.Arguments[0]},{first.Arguments[1]},\\N\\'{name}','{description}',#{host.Id},(#{second.GetRef(4)},#{first.GetRef(4)})")
+                .Replace(Record(second), "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Copies_RefuseAPortNestThatAlsoContainsANonPort()
+    {
+        var model = IfcModel.Create("Mixed nest", IfcSchema.Ifc4);
+        var pipe = model.AddExtrudedCircle("Pipe", 25, 1000, ifcType: "IFCPIPESEGMENT");
+        model.AddExtrudedRectangle("Component", 25, 25, 10, ifcType: "IFCBUILDINGELEMENTPROXY");
+        IfcModel.AddDistributionPort(pipe, "Port");
+        string input = model.ToStepString();
+        var step = Read(input);
+        var attachment = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        int componentId = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+        input = Replace(input, attachment, "IFCRELNESTS",
+            $"{string.Join(',', attachment.Arguments.Take(4))},#{attachment.GetRef(5)},(#{attachment.GetRef(4)},#{componentId})");
+        var imported = Open(input);
+        Assert.Single(imported.AllPorts);
+        var error = Assert.Throws<NotSupportedException>(() => imported.Extract(_ => true));
+        Assert.Contains("non-port", error.Message, StringComparison.Ordinal);
+        Assert.Throws<NotSupportedException>(() => imported.ToStepString());
+    }
+
     private static IfcVector3 Triplet(StepFile step, int? id)
     {
         var items = StepEntity.ParseArguments(step.Find(id)!.GetRaw(0)!.Trim('(', ')'))

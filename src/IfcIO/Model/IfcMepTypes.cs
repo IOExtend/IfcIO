@@ -55,7 +55,9 @@ public sealed class IfcDistributionPort
     internal bool HasOmittedPlacement { get; set; }
 
     // IFC4 fixed ports use IfcRelNests. Keep that distinction rather than converting them to dynamic ports.
-    internal bool IsFixed { get; set; }
+    internal bool IsFixed => FixedNest is not null;
+    internal IfcFixedPortNest? FixedNest { get; set; }
+    internal int FixedNestOrder { get; set; }
 
     /// <summary>Host element to which this port belongs, by nesting or by a port-to-element connection.</summary>
     public IfcElement? HostElement { get; set; }
@@ -164,4 +166,11 @@ public sealed class IfcDistributionPort
 internal readonly record struct IfcAuthoredPortConnection(IfcDistributionPort First, IfcDistributionPort Second)
 {
     internal IfcDistributionPort Other(IfcDistributionPort port) => ReferenceEquals(First, port) ? Second : First;
+}
+
+// Reference identity distinguishes separate source relationships even when their labels match.
+internal sealed class IfcFixedPortNest(string? name, string? description)
+{
+    internal string? Name { get; } = name;
+    internal string? Description { get; } = description;
 }

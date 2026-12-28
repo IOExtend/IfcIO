@@ -13,24 +13,35 @@ public sealed partial class IfcModel
         if (_unretainedPortRelationship is { } reason) throw new NotSupportedException(reason);
     }
 
-    private readonly record struct PortAttachment(int RelationId, int PortId, int HostId, bool IsFixed);
+    private readonly record struct PortAttachment(int RelationId, int PortId, int HostId, IfcFixedPortNest? Nest = null, int Order = 0);
 
-    private static List<PortAttachment> ReadPortAttachments(StepFile step, IfcSchema schema)
+    private List<PortAttachment> ReadPortAttachments(StepFile step, IfcSchema schema)
     {
         var attachments = new List<PortAttachment>();
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
         {
             if (StepEntity.ParseRef(relation.GetToken(4)) is int portId)
-                attachments.Add(new(relation.Id, portId, StepEntity.ParseRef(relation.GetToken(5)) ?? 0, false));
+                attachments.Add(new(relation.Id, portId, StepEntity.ParseRef(relation.GetToken(5)) ?? 0));
         }
         if (schema != IfcSchema.Ifc2x3 && step.IndexedOfType("IFCDISTRIBUTIONPORT").Any())
         {
             foreach (var relation in step.IndexedOfType("IFCRELNESTS"))
             {
                 int hostId = StepEntity.ParseRef(relation.GetToken(4)) ?? 0;
-                foreach (int childId in relation.GetTokenRefList(5))
+                var children = relation.GetTokenRefList(5);
+                IfcFixedPortNest? nest = null;
+                int start = attachments.Count;
+                for (int i = 0; i < children.Count; i++)
+                {
+                    int childId = children[i];
                     if (step.Find(childId)?.Type == "IFCDISTRIBUTIONPORT")
-                        attachments.Add(new(relation.Id, childId, hostId, true));
+                    {
+                        nest ??= new IfcFixedPortNest(relation.GetTokenString(2), relation.GetTokenString(3));
+                        attachments.Add(new(relation.Id, childId, hostId, nest, i));
+                    }
+                }
+                if (nest is not null && attachments.Count - start != children.Count)
+                    _unretainedPortRelationship ??= $"Cannot retain port nest #{relation.Id}: it also has non-port members.";
             }
         }
         return attachments;
@@ -49,8 +60,21 @@ public sealed partial class IfcModel
                 continue;
             }
             port.HostElement = host;
-            port.IsFixed = attachment.IsFixed;
+            port.FixedNest = attachment.Nest;
+            port.FixedNestOrder = attachment.Order;
             host.Ports.Add(port);
+        }
+    }
+
+    private static void WriteFixedPortNests(StepWriter writer, int hostId, int ownerHistoryId,
+        Dictionary<IfcFixedPortNest, List<(int Order, int Id)>>? nests)
+    {
+        if (nests is null) return;
+        foreach (var (nest, members) in nests)
+        {
+            var refs = members.OrderBy(member => member.Order).Select(member => StepWriter.Ref(member.Id));
+            writer.Add("IFCRELNESTS",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(nest.Name)},{StepWriter.Str(nest.Description)},{StepWriter.Ref(hostId)},{StepWriter.List(refs)}");
         }
     }
 

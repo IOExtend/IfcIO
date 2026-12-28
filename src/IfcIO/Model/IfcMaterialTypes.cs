@@ -22,7 +22,18 @@ public sealed class IfcMaterialLayer
     // The public layer API expects a material even for a gap imported without one.
     internal bool HasMaterialPlaceholder { get; set; }
     public double LayerThickness { get; set; }
-    public bool IsVentilated { get; set; }
+    private bool _isVentilated;
+    public bool IsVentilated
+    {
+        get => _isVentilated;
+        set
+        {
+            _isVentilated = value;
+            RetainedVentilationToken = null;
+        }
+    }
+    // UNKNOWN and omission both project to false, but neither means FALSE in STEP.
+    internal string? RetainedVentilationToken { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
     public string? Category { get; set; }

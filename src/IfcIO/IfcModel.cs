@@ -3662,8 +3662,8 @@ public sealed partial class IfcModel
             int? matId = StepEntity.ParseRef(layEnt.GetToken(0));
             var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
             double thick = layEnt.GetTokenReal(1) ?? 0.0;
-            string? isVentStr = layEnt.GetRaw(2);
-            bool isVent = isVentStr?.Contains(".T.", StringComparison.OrdinalIgnoreCase) == true;
+            var ventilation = layEnt.GetToken(2);
+            bool isVent = ventilation.Equals(".T.", StringComparison.OrdinalIgnoreCase);
             string? lName = layEnt.GetTokenString(3);
             string? lDesc = layEnt.GetTokenString(4);
             layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, isVent, lName)
@@ -3671,6 +3671,8 @@ public sealed partial class IfcModel
                 Description = lDesc,
                 Category = layEnt.GetTokenString(5),
                 HasMaterialPlaceholder = material is null,
+                RetainedVentilationToken = ventilation.Equals(".U.", StringComparison.OrdinalIgnoreCase) ? ".U." :
+                    ventilation is "$" or "" ? "$" : null,
             };
         }
 
@@ -6400,7 +6402,8 @@ public sealed partial class IfcModel
     // category and priority.
     private string MaterialLayerArgs(int? materialId, IfcMaterialLayer layer)
     {
-        string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
+        string ventilation = layer.RetainedVentilationToken ?? (layer.IsVentilated ? ".T." : ".F.");
+        string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{ventilation}";
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},{StepWriter.Str(layer.Category)},$" : common;
     }
 

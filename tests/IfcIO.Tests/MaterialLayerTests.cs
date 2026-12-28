@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -8,6 +9,93 @@ namespace IfcIO.Tests;
 
 public sealed class MaterialLayerTests
 {
+    [Fact]
+    public void Merge_RejectsMixedUnitsForAProjectedLayerUsageWithABody()
+    {
+        var source = IfcModel.Create("Slab in metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var slab = source.AddExtrudedRectangle("Layered slab", 2, 3, 0.1, ifcType: "IFCSLAB");
+        slab.MaterialLayerSet = new(new IfcMaterialLayerSet("Slab layers", [new(new IfcMaterial { Name = "Concrete" }, 0.1)]),
+            layerSetDirection: ".AXIS3.");
+        var opened = IfcModel.Open(new StringReader(source.ToStepString()));
+        var sameUnitTarget = IfcModel.Create("Target", IfcSchema.Ifc4);
+        sameUnitTarget.LengthUnit = IfcLengthUnit.Metre;
+        var saved = IfcPatch.Merge([sameUnitTarget, opened]).ToStepString();
+        var control = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(0.1, Assert.IsType<IfcExtrudedAreaSolid>(control.Solid).Depth);
+        Assert.Equal(0.1, Assert.Single(control.MaterialLayerSet!.ForLayerSet.Layers).LayerThickness);
+
+        var differentUnitTarget = IfcModel.Create("Target", IfcSchema.Ifc4);
+        differentUnitTarget.LengthUnit = IfcLengthUnit.Millimetre;
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([differentUnitTarget, opened]));
+        Assert.Contains("Layered slab", error.Message);
+    }
+
+    [Theory]
+    [InlineData(1e308, -0.012, "thickness")]
+    [InlineData(0.1, -1e308, "offset")]
+    public void Merge_RejectsUnrepresentableLayerLengths(double thickness, double offset, string field)
+    {
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var wall = source.AddStorey("Level", 0).AddWall("Wall");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Layers", [new(new IfcMaterial { Name = "Concrete" }, thickness)]), offset);
+        var opened = IfcModel.Open(new StringReader(source.ToStepString()));
+        var usage = Assert.Single(opened.AllElements).MaterialLayerSet!;
+        Assert.Equal(thickness, Assert.Single(usage.ForLayerSet.Layers).LayerThickness);
+        Assert.Equal(offset, usage.OffsetFromReferenceLine);
+
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, opened]));
+        Assert.Contains(field, error.Message);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ".U.")]
+    [InlineData(IfcSchema.Ifc2x3, ".F.")]
+    [InlineData(IfcSchema.Ifc2x3, "$")]
+    [InlineData(IfcSchema.Ifc4, ".U.")]
+    [InlineData(IfcSchema.Ifc4, ".F.")]
+    [InlineData(IfcSchema.Ifc4, "$")]
+    public void SaveAndMerge_PreserveImportedLayerVentilationUntilEdited(IfcSchema schema, string token)
+    {
+        var source = IfcModel.Create("Metres", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var wall = source.AddStorey("Level", 0).AddWall("Wall");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Layers", [new(new IfcMaterial { Name = "Solid" }, 0.1)]));
+        string originalText = source.ToStepString();
+        var step = StepReader.Read(new StringReader(originalText));
+        var layer = Assert.Single(step.OfType("IFCMATERIALLAYER"));
+        var sourceText = originalText.Replace(
+            $"#{layer.Id}=IFCMATERIALLAYER({layer.GetRaw(0)},{layer.GetRaw(1)},.F.",
+            $"#{layer.Id}=IFCMATERIALLAYER($,{layer.GetRaw(1)},\\N\\{token}\\F\\", StringComparison.Ordinal);
+        AssertLayer(sourceText, token);
+
+        var opened = IfcModel.Open(new StringReader(sourceText));
+        AssertLayer(opened.ToStepString(), token);
+        var target = IfcModel.Create("Millimetres", schema);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var merged = IfcPatch.Merge([target, opened]);
+        AssertLayer(merged.ToStepString(), token);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        var reopenedLayer = Assert.Single(Assert.Single(reopened.AllElements).MaterialLayerSet!.ForLayerSet.Layers);
+        Assert.Equal(100, reopenedLayer.LayerThickness);
+        Assert.False(reopenedLayer.IsVentilated);
+        AssertLayer(reopened.ToStepString(), token);
+        reopenedLayer.IsVentilated = false;
+        AssertLayer(reopened.ToStepString(), ".F.");
+        reopenedLayer.IsVentilated = true;
+        AssertLayer(reopened.ToStepString(), ".T.");
+
+        static void AssertLayer(string text, string expected)
+        {
+            var written = Assert.Single(StepReader.Read(new StringReader(text)).OfType("IFCMATERIALLAYER"));
+            Assert.Equal("$", written.GetToken(0).ToString());
+            Assert.Equal(expected, written.GetToken(2).ToString());
+        }
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc4, IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 0.1, -0.012, 100, -12)]
     [InlineData(IfcSchema.Ifc2x3, IfcLengthUnit.Metre, IfcLengthUnit.Millimetre, 0.1, -0.012, 100, -12)]

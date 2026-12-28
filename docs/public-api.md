@@ -312,13 +312,20 @@ of circular hollow profiles as unsupported.
 
 `IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
 or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
-a set or list assigned to its type and saves the resulting assignment on the occurrence.
+the material assignment (single material, layer set, profile set, constituent set or list) on its type
+and saves the resulting assignment on the occurrence; an explicit occurrence assignment takes precedence.
+A bare layer or profile set stays bare until alignment is explicitly assigned.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+IFC2x3 export rejects a material profile assignment before writing because the schema has no material
+profile entities.
 
 `IfcPatch.Merge` converts material layer thicknesses and usage offsets to the first model's length unit.
-It converts no other lengths: geometry, storey elevations and profile sets keep their source numbers.
+It rejects a conversion if those values cannot be represented or if an element with a layer assignment
+has geometry that would also need conversion. It converts no other lengths: geometry, storey elevations
+and profile sets keep their source numbers. An imported layer's unknown or omitted ventilation stays
+distinct from explicit false on export until `IsVentilated` is edited.
 Elements that share a layer set still share it after conversion. In IFC4, layer and profile categories are
 retained. An omitted layer set name stays omitted on export, even though `LayerSetName` supplies a display label.
 

@@ -242,6 +242,7 @@ public static class IfcPatch
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
+    /// <exception cref="InvalidDataException">A layer assignment cannot be converted to the target length unit.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -367,8 +368,13 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
+                    var usage = lengthScale != 1 ? elem.MaterialLayerSet : null;
+                    if (usage is not null && (elem.Mesh is not null || elem.Solid is not null || elem.RevolvedSolid is not null ||
+                        elem.BooleanResult is not null || elem.HasUnwritableBooleanBody))
+                        throw new InvalidDataException($"Cannot merge layered element '{elem.Name}' in different length units without converting its geometry and layer assignment together.");
+
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
-                    if (lengthScale != 1 && elem.MaterialLayerSet is { } usage)
+                    if (usage is not null)
                     {
                         var key = (usage.ForLayerSet, model.LengthUnit);
                         if (!scaledLayerSets.TryGetValue(key, out var set))
@@ -377,7 +383,8 @@ public static class IfcPatch
                             scaledLayerSets.Add(key, set);
                         }
                         clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(set,
-                            usage.OffsetFromReferenceLine * lengthScale, usage.LayerSetDirection, usage.DirectionSense);
+                            ScaleLayerLength(usage.OffsetFromReferenceLine, lengthScale, "offset"),
+                            usage.LayerSetDirection, usage.DirectionSense) { IsBareSet = usage.IsBareSet };
                     }
                     merged.AddElement(clone, targetStorey);
                 }
@@ -392,12 +399,21 @@ public static class IfcPatch
 
     private static IfcMaterialLayerSet ScaleMaterialLayerSet(IfcMaterialLayerSet source, double scale) =>
         new(source.LayerSetName, source.Layers.Select(layer =>
-            new IfcMaterialLayer(layer.Material, layer.LayerThickness * scale, layer.IsVentilated, layer.Name)
+            new IfcMaterialLayer(layer.Material, ScaleLayerLength(layer.LayerThickness, scale, "thickness"), layer.IsVentilated, layer.Name)
             {
                 Description = layer.Description,
                 Category = layer.Category,
                 HasMaterialPlaceholder = layer.HasMaterialPlaceholder,
+                RetainedVentilationToken = layer.RetainedVentilationToken,
             })) { Description = source.Description, LayerSetNameOmitted = source.LayerSetNameOmitted };
+
+    private static double ScaleLayerLength(double length, double scale, string field)
+    {
+        double scaled = length * scale;
+        if (!double.IsFinite(scaled) || (scaled == 0 && length != 0))
+            throw new InvalidDataException($"Material layer {field} cannot be represented in the merged project's length unit.");
+        return scaled;
+    }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
     {

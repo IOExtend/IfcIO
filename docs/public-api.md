@@ -327,7 +327,8 @@ Complex property traversal skips edges back to an ancestor. IFC4 shared property
 write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
 copies to respect its one-parent limit. Setting `Value` on a shared property object changes it for every element that
 holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
-complex properties on a path and refuse deeper trees rather than truncating them. Type comparison ignores the order of each complex property's children, not the order
+complex properties on a path and refuse deeper trees rather than truncating them. Saving refuses distinct children with
+the same name in one complex property, as required by IFC2X3 and IFC4. Type comparison ignores the order of each complex property's children, not the order
 of list or table values.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.

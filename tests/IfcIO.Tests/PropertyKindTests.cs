@@ -773,18 +773,29 @@ public class PropertyKindTests
         Assert.Empty(convertedFirst.GetRefList(3).Intersect(convertedSecond.GetRefList(3)));
     }
 
-    [Fact]
-    public void Save_KeepsComplexChildrenOfTheSameName()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesDistinctComplexChildrenWithTheSameName(IfcSchema schema)
     {
-        var model = IfcModel.Create("Glazing", IfcSchema.Ifc4);
+        var model = IfcModel.Create("Glazing", schema);
         var complex = new IfcComplexProperty
         {
             Name = "Glazing", UsageName = "Glazing",
             Properties = { IfcPropertySingleValue.FromText("Gas", "Argon"), IfcPropertySingleValue.FromText("Gas", "Air") },
         };
         NewSet(model).Properties.Add(complex);
+        using var target = new StringWriter();
+        target.Write("unchanged");
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(target));
+        Assert.Contains("Glazing", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Gas", error.Message, StringComparison.Ordinal);
+        Assert.Equal("unchanged", target.ToString());
+
+        complex.Properties[1].Name = "OtherGas";
+        complex.Properties.Add(complex.Properties[0]); // Repeated references denote one member of the SET.
         var saved = Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(Reopened(model))));
-        Assert.Equal(["Gas", "Gas"], saved.Properties.Select(p => p.Name));
+        Assert.Equal(["Gas", "OtherGas"], saved.Properties.Select(p => p.Name));
         Assert.Equal(["Argon", "Air"], saved.Properties.Cast<IfcPropertySingleValue>().Select(p => p.Value));
     }
 

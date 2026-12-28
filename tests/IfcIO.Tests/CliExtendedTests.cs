@@ -220,6 +220,32 @@ public class CliExtendedTests
     }
 
     [Fact]
+    public void Cli_Patch_PrintsElementTypeWriteWarningsToStandardErrorUpToALimit()
+    {
+        string source = Path.Join(Path.GetTempPath(), $"types_{Guid.NewGuid():N}.ifc");
+        string target = Path.ChangeExtension(source, ".out.ifc");
+        var original = Console.Error;
+        using var error = new StringWriter();
+        try
+        {
+            var model = IfcModel.Create("Types", IfcSchema.Ifc2x3);
+            for (int i = 1; i <= 102; i++) model.GetOrCreateType($"Door {i}", "IFCDOORSTYLE");
+            File.WriteAllText(source, model.ToStepString().Replace(".NOTDEFINED.,.F.,.F.", ".WOOD.,.F.,.F."));
+            Console.SetError(error);
+            Assert.Equal(0, Program.Main(["patch", source, "--migrate", "ifc4", "-o", target]));
+        }
+        finally
+        {
+            Console.SetError(original);
+            File.Delete(source);
+            File.Delete(target);
+        }
+        var lines = error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(100, lines.Count(line => line.Contains("omitted ConstructionType", StringComparison.Ordinal)));
+        Assert.Contains("Warning: 2 more element type warnings are not listed.", lines);
+    }
+
+    [Fact]
     public void Cli_Cost_PrintsWhatTheReaderReportsToStandardError()
     {
         string ifcPath = Path.Join(Path.GetTempPath(), $"cost_{Guid.NewGuid():N}.ifc");

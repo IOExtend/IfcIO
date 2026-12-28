@@ -15,7 +15,7 @@ public class TypeProductRoundTripTests
     [InlineData(IfcSchema.Ifc4, "IFCWALLTYPE", "IFCWALLTYPE", 10)]
     [InlineData(IfcSchema.Ifc2x3, "IFCDOORTYPE", "IFCDOORSTYLE", 12)]
     [InlineData(IfcSchema.Ifc4, "IFCDOORTYPE", "IFCDOORTYPE", 13)]
-    [InlineData(IfcSchema.Ifc4, "IFCDOORSTYLE", "IFCDOORSTYLE", 12)]
+    [InlineData(IfcSchema.Ifc4, "IFCDOORSTYLE", "IFCDOORTYPE", 13)]
     [InlineData(IfcSchema.Ifc2x3, "IFCFOOTINGTYPE", "IFCBUILDINGELEMENTPROXYTYPE", 10)]
     [InlineData(IfcSchema.Ifc4, "IFCFOOTINGTYPE", "IFCFOOTINGTYPE", 10)]
     [InlineData(IfcSchema.Ifc4, "IFCFURNITURETYPE", "IFCFURNITURETYPE", 11)]
@@ -100,7 +100,8 @@ public class TypeProductRoundTripTests
         Assert.Equal(".NOTDEFINED.", converted.Arguments[9]);
     }
 
-    // IFC4 also lets a property set be related to a type
+    // IFC4 forbids relating a property set to a type (NoRelatedTypeObject). The reader accepts it, and the set is saved
+    // where it belongs, among the type's own ones
     [Fact]
     public void Open_ReadsAPropertySetRelatedToAType()
     {
@@ -108,6 +109,11 @@ public class TypeProductRoundTripTests
             "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,$,$,$,$,.SOLIDWALL.);",
             "#40=IFCRELDEFINESBYPROPERTIES('3O2Fr$t4X7Zf8NOew3FLOH',$,$,$,(#20),#22);")));
         Assert.Equal("EI60", Assert.Single(Assert.Single(model.TypeProducts).PropertySets).GetValue("FireRating"));
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var set = Assert.Single(Assert.Single(step.OfType("IFCWALLTYPE")).GetRefList(5));
+        Assert.Equal("Pset_WallCommon", step.Find(set)!.GetString(2));
+        Assert.DoesNotContain(step.OfType("IFCRELDEFINESBYPROPERTIES"), rel => rel.GetRef(5) == set);
     }
 
     [Fact]
@@ -317,21 +323,149 @@ public class TypeProductRoundTripTests
         Assert.All(reopened.AllElements, wall => Assert.Same(shared, wall.TypeProduct));
     }
 
+    // Occurrences keep their own definition: the first type keeps the GlobalId, each other definition gets a new one
     [Fact]
-    public void Save_RefusesConflictingDefinitionsForTheSameTypeGlobalIdBeforeReplacingTheFile()
+    public void Save_WritesDifferentDefinitionsOfOneTypeGlobalIdAsSeparateTypes()
     {
-        var merged = IfcPatch.Merge([SharedWallTypeModel("Wall A", "EI60"), SharedWallTypeModel("Wall B", "EI90")]);
-        string path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "existing file");
-            var error = Assert.Throws<InvalidOperationException>(() => merged.Save(path));
-            Assert.Contains("2O2Fr$t4X7Zf8NOew3FLOH", error.Message, StringComparison.Ordinal);
-            Assert.Equal("existing file", File.ReadAllText(path));
-        }
-        finally { File.Delete(path); }
+        var merged = IfcPatch.Merge([SharedWallTypeModel("Wall A", "EI60"), SharedWallTypeModel("Wall B", "EI90"), SharedWallTypeModel("Wall C", "EI90")]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        Assert.Equal(2, reopened.TypeProducts.Count);
+        string Rating(string wall) => Assert.Single(reopened.AllElements, e => e.Name == wall).TypeProduct!
+            .PropertySets.Single(pset => pset.Name == "Pset_WallCommon").GetValue("FireRating")!;
+        Assert.Equal(("EI60", "EI90", "EI90"), (Rating("Wall A"), Rating("Wall B"), Rating("Wall C")));
+        Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(reopened.AllElements, e => e.Name == "Wall A").TypeProduct!.GlobalId);
+        Assert.NotEqual(reopened.TypeProducts[0].GlobalId, reopened.TypeProducts[1].GlobalId);
+        Assert.Contains("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(merged.TypeProductWriteWarnings), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Save_MergedTypesWithDataThatIsNotWrittenShareOneType()
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22),(#50),$,$,.SOLIDWALL.);",
+            "#50=IFCREPRESENTATIONMAP(#5,#51); #51=IFCSHAPEREPRESENTATION(#4,'Body','Brep',());");
+        var merged = IfcPatch.Merge([IfcModel.Open(new StringReader(source)),
+            IfcModel.Open(new StringReader(source.Replace("7YvctVUKr0kugbFTf53O9L", "7YvctVUKr0kugbFTf53O9M")))]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        var type = Assert.Single(reopened.TypeProducts);
+        Assert.Equal(2, reopened.AllElements.Count(e => e.TypeProduct == type));
+        Assert.Contains("representation maps", Assert.Single(merged.TypeProductWriteWarnings), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCFLOWSEGMENT", "IFCCABLECARRIERSEGMENTTYPE")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMEMBER", "IFCMEMBERTYPE")]
+    [InlineData(IfcSchema.Ifc4, "IFCFLOWSEGMENT", "IFCPIPESEGMENTTYPE")]
+    public void Save_KeepsATypeTheSchemaAllowsOnTheWrittenOccurrence(IfcSchema schema, string occurrence, string typeClass)
+    {
+        var model = IfcModel.Create("Types", schema);
+        model.AddExtrudedRectangle("Part", 100, 100, 3000, ifcType: occurrence).TypeProduct = model.GetOrCreateType("Part type", typeClass);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal(("Part type", typeClass), (Assert.Single(reopened.AllElements).TypeProduct?.Name, reopened.TypeProducts[0].IfcType));
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
+    // IFC4 keeps the IFC2X3 door and window styles, but a door or window may only have a door or window type
+    [Theory]
+    [InlineData("Door 900", "IFCDOOR", "IFCDOORTYPE")]
+    [InlineData("Window 900", "IFCWINDOW", "IFCWINDOWTYPE")]
+    public void Save_WritesAStyleOfAnIfc4DoorOrWindowAsItsType(string name, string occurrence, string typeClass)
+    {
+        var model = IfcModel.Create("Types", IfcSchema.Ifc4);
+        model.AddExtrudedRectangle(name, 900, 100, 2100, ifcType: occurrence).TypeProduct = model.GetOrCreateType(name);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal((name, typeClass), (Assert.Single(reopened.AllElements).TypeProduct?.Name, Assert.Single(reopened.TypeProducts).IfcType));
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
+    [Theory]
+    [InlineData("IFCDOOR", "IFCDOORSTYLE", ".SINGLE_SWING_LEFT.,.WOOD.,.T.,.T.", "IFCDOORTYPE", ".SINGLE_SWING_LEFT.")]
+    [InlineData("IFCWINDOW", "IFCWINDOWSTYLE", ".WOOD.,.DOUBLE_PANEL_VERTICAL.,.T.,.T.", "IFCWINDOWTYPE", ".DOUBLE_PANEL_VERTICAL.")]
+    public void MigrateSchema_KeepsTheOperationOfAnIfc2x3Style(string occurrence, string style, string attributes, string typeClass, string operation)
+    {
+        var authored = IfcModel.Create("Types", IfcSchema.Ifc2x3);
+        authored.AddExtrudedRectangle("Unit", 900, 100, 2100, ifcType: occurrence).TypeProduct = authored.GetOrCreateType("Unit type", style);
+        string ifc2x3 = authored.ToStepString().Replace(".NOTDEFINED.,.NOTDEFINED.,.F.,.F.", attributes);
+        Assert.Contains(attributes, ifc2x3, StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc2x3));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+
+        string saved = model.ToStepString();
+        var type = Assert.Single(StepReader.Read(new StringReader(saved)).OfType(typeClass));
+        Assert.Equal(["$", ".NOTDEFINED.", operation, ".T.", "$"], type.Arguments.Skip(8));
+        Assert.Equal("Unit type", Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).TypeProduct?.Name);
+        Assert.Collection(model.TypeProductWriteWarnings,
+            warning => Assert.Contains("ConstructionType", warning, StringComparison.Ordinal),
+            warning => Assert.Contains("Sizeable", warning, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Save_KeepsAnUnassignedIfc4DoorStyle()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCDOORSTYLE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue door',$,$,$,$,$,.REVOLVING.,.WOOD.,.F.,.T.);", relatedObjects: null)));
+        var style = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCDOORSTYLE"));
+        Assert.Equal([".REVOLVING.", ".WOOD.", ".F.", ".T."], style.Arguments.Skip(8));
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
+    [Fact]
+    public void Save_WritesNoGlobalIdTwiceForATypeAndAnotherObject()
+    {
+        var model = IfcModel.Create("Types", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL");
+        var slab = model.AddExtrudedRectangle("Slab", 1000, 1000, 200, ifcType: "IFCSLAB");
+        wall.GlobalId = "2O2Fr$t4X7Zf8NOew3FLOH";
+        wall.TypeProduct = model.GetOrCreateType("Same as the wall", "IFCWALLTYPE");
+        wall.TypeProduct.GlobalId = wall.GlobalId;
+        // Only the slab refers to this type, whose GlobalId is the one the slab would get
+        slab.TypeProduct = new IfcTypeProduct { Name = "Loose", IfcType = "IFCSLABTYPE", GlobalId = IfcGuid.FromElementId(slab.Id, "IfcIO") };
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        string? Written(string entity) => Assert.Single(step.OfType(entity)).GetString(0);
+        Assert.Equal((wall.GlobalId, slab.TypeProduct.GlobalId), (Written("IFCWALL"), Written("IFCSLABTYPE")));
+        Assert.NotEqual(wall.GlobalId, Written("IFCWALLTYPE"));
+        Assert.NotEqual(slab.TypeProduct.GlobalId, Written("IFCSLAB"));
+        Assert.Contains("Same as the wall", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_EncodesAnImportedTypesStringsAgain()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            """#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,$,$,$,'M\X2\00FC\X0\ller #1',.SOLIDWALL.);""")));
+        var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCWALLTYPE"));
+        Assert.Equal((StepWriter.Str("Müller #1"), "Müller #1"), (type.GetRaw(8), type.GetString(8)));
+    }
+
+    [Fact]
+    public void Save_ReportsImportedTypePropertiesWrittenAsText()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#30),$,$,$,.SOLIDWALL.);",
+            """
+            #30=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Mixed',$,(#21,#31,#32));
+            #31=IFCPROPERTYSINGLEVALUE('Empty',$,$,$);
+            #32=IFCPROPERTYSINGLEVALUE('Area',$,IFCAREAMEASURE(2.),$);
+            """)));
+        model.ToStepString();
+        Assert.Collection(model.TypeProductWriteWarnings,
+            warning => Assert.Contains("'Empty'", warning, StringComparison.Ordinal),
+            warning => Assert.Contains("'Area'", warning, StringComparison.Ordinal));
+    }
+
+    // In IFC4 the type's predefined type is the occurrence's too, so the occurrence states none of its own
+    [Theory]
+    [InlineData(".BASESLAB.", "$")]
+    [InlineData(".NOTDEFINED.", ".FLOOR.")]
+    public void Save_LeavesTheSlabsPredefinedTypeToItsType(string typePredefined, string slabPredefined)
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            $"#20=IFCSLABTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Slab type',$,$,$,$,$,$,{typePredefined});")
+            .Replace("=IFCWALL(", "=IFCSLAB(").Replace("$,$,.SOLIDWALL.", "$,$,$")));
+        var slab = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCSLAB"));
+        Assert.Equal(slabPredefined, slab.Arguments[8]);
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
     private static IfcModel SharedWallTypeModel(string wallName, string fireRating)
     {
         var model = IfcModel.Create("Shared type", IfcSchema.Ifc2x3);

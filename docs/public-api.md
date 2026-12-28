@@ -31,12 +31,16 @@ In IFC2x3 and IFC4, `IfcModel.TypeProducts` includes concrete product types even
 occurrences. Project declarations for IFC4 types, `IfcTypeProduct.ApplicableOccurrence`, and omitted
 imported tags survive an IFC4 round trip. A compatible written occurrence, including an `IfcSpace`, keeps
 its type assignment. After serialization, `IfcModel.TypeProductWriteWarnings` lists incompatible links and
-unsupported type data left out of the file. Type property sets keep supported single values; no empty
-property set is written. IFC4 type dimensions use the written project units when conversion is supported.
+type data left out of the file or changed in it; the CLI prints these warnings (the first 100) to standard error
+after it saves IFC. Type property sets keep supported single values; no empty property set is written. IFC4 type
+dimensions use the written project units when conversion is supported.
 
-When merging models, types with the same explicit `GlobalId` are written once if their retained definitions
-agree. IFC serialization refuses conflicting definitions or ones it cannot compare reliably instead of silently
-choosing a definition or writing duplicate `GlobalId`s.
+IFC4 does not let a door or window use an `IfcDoorStyle` or `IfcWindowStyle`, so an IFC4 file gets an `IfcDoorType` or
+`IfcWindowType` instead, with the style's operation. Only a style read from an IFC4 file that no element uses stays a style.
+
+Types with the same explicit `GlobalId`, as in merged models, are written once if what is written of them agrees.
+If it differs, each later definition is written with a new `GlobalId` and keeps its elements, and a warning names it.
+So does a type whose `GlobalId` another object of the model has.
 
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.

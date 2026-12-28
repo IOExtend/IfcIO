@@ -76,7 +76,7 @@ public sealed partial class IfcModel
     public List<IfcMaterialLayerSet> MaterialLayerSets { get; } = [];
     public List<IfcMaterialProfileSet> MaterialProfileSets { get; } = [];
     public List<IfcTypeProduct> TypeProducts { get; } = [];
-    /// <summary>Product type data or assignments omitted by the last successful IFC serialization.</summary>
+    /// <summary>Product type data or assignments that the last successful IFC serialization omitted or changed.</summary>
     public IReadOnlyList<string> TypeProductWriteWarnings { get; private set; } = [];
     public List<IfcGroup> Groups { get; } = [];
     public List<IfcSystem> Systems { get; } = [];
@@ -852,33 +852,45 @@ public sealed partial class IfcModel
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
 
-        // 5. Type products: write catalogue entries even when no occurrence uses them.
+        // 5. Type products: catalogue entries that no occurrence uses, then types that only an element refers to. The
+        // GlobalIds of the other objects are reserved first, so that no type repeats one
+        var productGuids = new HashSet<string>(StringComparer.Ordinal);
+        var duplicatedProductIds = ReserveProductIdentities(productGuids);
         var typeWriteWarnings = new List<string>();
-        var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity)>();
-        var typesByGuid = new Dictionary<string, (IfcTypeProduct Type, int Id, string Entity, string Tail, bool Incomplete)>(StringComparer.Ordinal);
-        (int Id, string Entity) GetOrWriteType(IfcTypeProduct type)
+        var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity, string Tail)>();
+        var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, List<string> Warnings)>>(StringComparer.Ordinal);
+        void WriteType(IfcTypeProduct type, bool assigned)
         {
-            if (typeIdMap.TryGetValue(type, out var written)) return written;
-            int previousWarnings = typeWriteWarnings.Count;
-            var (entity, tail) = GetTypeProductAttributes(type, typeWriteWarnings);
-            bool incomplete = typeWriteWarnings.Count != previousWarnings ||
-                type.OmittedDefinitionData is { Count: > 0 } ||
-                (type.ImportedSchema is { } sourceSchema && sourceSchema != Schema &&
-                    type.ImportedTail is { Length: > 0 } sourceTail && tail != "," + string.Join(",", sourceTail)) ||
-                type.PropertySets.Any(pset => pset.OmittedProperties is { Count: > 0 });
-            if (type.GlobalId is { } guid && typesByGuid.TryGetValue(guid, out var previous))
+            if (typeIdMap.ContainsKey(type)) return;
+            var warnings = new List<string>();
+            var (entity, tail) = GetTypeProductAttributes(type, assigned, warnings);
+            AddTypeDefinitionWarnings(type, warnings);
+            string guid = type.GlobalId ?? IfcGuid.NewGuid();
+            if (type.GlobalId is not null)
             {
-                if (incomplete || previous.Incomplete || entity != previous.Entity || tail != previous.Tail ||
-                    !TypeDefinitionsAgree(previous.Type, type))
-                    throw new InvalidOperationException($"Product types with GlobalId '{guid}' have conflicting or incomplete definitions; cannot serialize them as one type.");
-                return typeIdMap[type] = (previous.Id, entity);
+                if (!typesByGuid.TryGetValue(guid, out var sameGuid)) typesByGuid.Add(guid, sameGuid = []);
+                foreach (var (previous, reported) in sameGuid)
+                {
+                    var written = typeIdMap[previous];
+                    if (entity != written.Entity || tail != written.Tail || !TypeDefinitionsAgree(previous, type)) continue;
+                    typeWriteWarnings.AddRange(warnings.Except(reported));
+                    typeIdMap[type] = written;
+                    return;
+                }
+                if (!productGuids.Add(guid))
+                {
+                    warnings.Add($"Type '{type.Name}' ({entity}): written with a new GlobalId, because {(sameGuid.Count > 0 ? "a type with a different definition" : "another object")} has '{guid}'.");
+                    guid = IfcGuid.NewGuid();
+                }
+                sameGuid.Add((type, warnings));
             }
-            int id = WriteTypeProduct(w, type, entity, tail, ownerHistoryId, typeWriteWarnings);
-            if (type.GlobalId is { } globalId) typesByGuid.Add(globalId, (type, id, entity, tail, incomplete));
-            return typeIdMap[type] = (id, entity);
+            typeWriteWarnings.AddRange(warnings);
+            typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId), entity, tail);
         }
-        foreach (var type in TypeProducts) GetOrWriteType(type);
-
+        var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
+                e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
+            .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
+        foreach (var type in TypeProducts.Concat(assignedTypes)) WriteType(type, assignedTypes.Contains(type));
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<int, List<int>>();
@@ -889,7 +901,7 @@ public sealed partial class IfcModel
         {
             if (element.TypeProduct is not { } type) return;
             string occurrenceClass = w.EntityAt(w.EntityCount - 1).Type;
-            var (typeId, typeClass) = GetOrWriteType(type);
+            var (typeId, typeClass, _) = typeIdMap[type];
             if (!CanAssignProductType(Schema, occurrenceClass, typeClass))
             {
                 typeWriteWarnings.Add($"Omitted type assignment for '{element.Name}': written {occurrenceClass} cannot use {typeClass} '{type.Name}'.");
@@ -899,8 +911,8 @@ public sealed partial class IfcModel
                 typeToElementsMap[typeId] = related = [];
             related.Add(occurrenceId);
         }
-        var productGuids = new HashSet<string>(StringComparer.Ordinal);
-        var duplicatedProductIds = ReserveProductIdentities(productGuids);
+        (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
+            element.TypeProduct is { } type ? typeIdMap[type] : null;
         int nextCollision = 2;
 
         string ProductGuid(IfcElement element, string domain)
@@ -942,7 +954,7 @@ public sealed partial class IfcModel
                     ? element.IfcType
                     : ClassifyElement(element.Name, element.Material?.Name);
 
-                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
+                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture), WrittenType(element));
                 TrackTypeAssignment(element, elemId);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
@@ -977,7 +989,7 @@ public sealed partial class IfcModel
                                 ? filling.IfcType
                                 : ClassifyElement(filling.Name, filling.Material?.Name);
 
-                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
+                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture), WrittenType(filling));
                             TrackTypeAssignment(filling, fillElemId);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
@@ -1906,26 +1918,30 @@ public sealed partial class IfcModel
             string raw = type.GetToken(i).ToString();
             // A string may hold a #; any other value with one refers to an entity
             if (!raw.StartsWith('\'') && raw.Contains('#')) return null;
-            tail[i - 8] = raw;
+            tail[i - 8] = raw.StartsWith('\'') ? StepWriter.Str(type.GetString(i)) : raw;
         }
         return tail;
     }
 
     // For the occurrence classes this writer emits, IFC4's CorrectTypeAssigned (or CorrectStyleAssigned for
-    // doors and windows) requires the matching type. IFC2X3 has styles and permits a generic IfcTypeProduct.
-    private static bool CanAssignProductType(IfcSchema schema, string occurrence, string type) => (schema, occurrence) switch
+    // doors and windows) requires the matching type. IFC2X3 has no such rule.
+    private static bool CanAssignProductType(IfcSchema schema, string occurrence, string type) => occurrence switch
     {
-        (IfcSchema.Ifc2x3, "IFCDOOR") => type is "IFCDOORSTYLE" or "IFCTYPEPRODUCT",
-        (IfcSchema.Ifc2x3, "IFCWINDOW") => type is "IFCWINDOWSTYLE" or "IFCTYPEPRODUCT",
-        (IfcSchema.Ifc2x3, "IFCFLOWSEGMENT") => type is "IFCDUCTSEGMENTTYPE" or "IFCPIPESEGMENTTYPE" or "IFCTYPEPRODUCT",
-        (_, "IFCOPENINGELEMENT") => type == "IFCTYPEPRODUCT",
-        _ => type == occurrence + "TYPE" || (schema == IfcSchema.Ifc2x3 && type == "IFCTYPEPRODUCT"),
+        _ when schema == IfcSchema.Ifc2x3 => true,
+        "IFCFLOWSEGMENT" => type is "IFCCABLECARRIERSEGMENTTYPE" or "IFCCABLESEGMENTTYPE" or "IFCDUCTSEGMENTTYPE" or "IFCPIPESEGMENTTYPE",
+        "IFCOPENINGELEMENT" => type == "IFCTYPEPRODUCT",
+        _ => type == occurrence + "TYPE",
     };
 
-    // A type the target schema lacks is written as its IFC2X3 style or as a building element proxy type.
-    private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, List<string> warnings)
+    // A type the target schema lacks is written as its IFC2X3 style or as a building element proxy type, and a style
+    // that IFC4 lets no occurrence use as its door or window type.
+    private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, bool assigned, List<string> warnings)
     {
         string entity = type.IfcType.ToUpperInvariant();
+        // IFC4 still declares the styles, but no occurrence may have one: only an unused style of an IFC4 file stays one
+        if (Schema == IfcSchema.Ifc4 && entity is "IFCDOORSTYLE" or "IFCWINDOWSTYLE" &&
+            (assigned || type.ImportedSchema != IfcSchema.Ifc4))
+            return GetTypeOfStyle(type, entity, warnings);
         if (!IfcTypeAttributes.TryGetTail(Schema, entity, out string tail))
         {
             entity = (Schema, entity) switch
@@ -1946,13 +1962,29 @@ public sealed partial class IfcModel
         return (entity, tail);
     }
 
+    private static (string Entity, string Tail) GetTypeOfStyle(IfcTypeProduct type, string style, List<string> warnings)
+    {
+        string entity = style == "IFCDOORSTYLE" ? "IFCDOORTYPE" : "IFCWINDOWTYPE";
+        if (type.ImportedTail is not { } imported || type.ImportedEntity != style)
+        {
+            IfcTypeAttributes.TryGetTail(IfcSchema.Ifc4, entity, out string tail);
+            return (entity, tail);
+        }
+        // A door style has its operation before its construction, a window style after it
+        var (operation, construction) = style == "IFCDOORSTYLE" ? (imported[0], imported[1]) : (imported[1], imported[0]);
+        if (construction is not (StepWriter.Null or ".NOTDEFINED."))
+            warnings.Add($"Type '{type.Name}' ({style}): omitted ConstructionType when writing {entity} in IFC4.");
+        if (imported[3] is not (StepWriter.Null or ".F."))
+            warnings.Add($"Type '{type.Name}' ({style}): omitted Sizeable when writing {entity} in IFC4.");
+        return (entity, $",$,.NOTDEFINED.,{(operation == StepWriter.Null ? ".NOTDEFINED." : operation)},{imported[2]},$");
+    }
+
     private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
 
     private bool TypeDefinitionsAgree(IfcTypeProduct first, IfcTypeProduct second)
     {
-        if (!first.IfcType.Equals(second.IfcType, StringComparison.OrdinalIgnoreCase) || first.Name != second.Name ||
-            first.Description != second.Description || first.ApplicableOccurrence != second.ApplicableOccurrence ||
-            WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
+        if (first.Name != second.Name || first.Description != second.Description ||
+            first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
 
         // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
         IEnumerable<string> PropertySets(IfcTypeProduct type) => type.PropertySets.Where(pset => pset.Properties.Count > 0)
@@ -1961,23 +1993,32 @@ public sealed partial class IfcModel
         return PropertySets(first).SequenceEqual(PropertySets(second), StringComparer.Ordinal);
     }
 
-    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string entity, string tail, int ownerHistoryId, List<string> warnings)
+    private void AddTypeDefinitionWarnings(IfcTypeProduct type, List<string> warnings)
     {
-        if (type.OmittedDefinitionData is { } omittedDefinitions)
-            foreach (string definition in omittedDefinitions)
-                warnings.Add($"Type '{type.Name}': omitted {definition}.");
-        var psetIds = new List<int>();
+        foreach (string definition in type.OmittedDefinitionData ?? [])
+            warnings.Add($"Type '{type.Name}': omitted {definition}.");
         foreach (var pset in type.PropertySets)
         {
-            if (pset.OmittedProperties is { } omitted)
-                foreach (string property in omitted)
-                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
+            foreach (string property in pset.OmittedProperties ?? [])
+                warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
+            // A value that is not edited and was no string loses its measure or number when it is written as text
+            foreach (var property in pset.Properties)
+                if (property is { Type: "IfcText", ImportedNominalType: not ("IFCTEXT" or "IFCLABEL" or "IFCIDENTIFIER"), ImportedValue: { } read } &&
+                    property.Value == read && WriteImportedPropertyValue(property) is null)
+                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as text, because it has {(
+                        property.ImportedNominalType is { } nominal ? $"an {nominal} that cannot be converted" : "no typed value")}.");
+        }
+    }
+
+    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string guid, string entity, string tail, int ownerHistoryId)
+    {
+        var psetIds = new List<int>();
+        foreach (var pset in type.PropertySets)
             if (WritePropertySet(w, pset, ownerHistoryId) is int psetId)
                 psetIds.Add(psetId);
-        }
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
         return w.Add(entity,
-            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(WrittenTypeTag(type))}{tail}");
+            $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(WrittenTypeTag(type))}{tail}");
     }
 
     private string WritePropertyArguments(IfcPropertySingleValue property)
@@ -2071,7 +2112,6 @@ public sealed partial class IfcModel
             else if (!generatedIds.Add((element.Id, domain))) duplicates.Add((element.Id, domain));
         }
 
-        foreach (var type in TypeProducts) Reserve(type.GlobalId);
         foreach (var group in Groups) Reserve(group.GlobalId);
         foreach (var system in Systems) Reserve(system.GlobalId);
         foreach (var zone in Zones) Reserve(zone.GlobalId);
@@ -5619,7 +5659,8 @@ public sealed partial class IfcModel
         string name,
         int placementId,
         int shapeId,
-        string tag)
+        string tag,
+        (int Id, string Entity, string Tail)? type = null)
     {
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
@@ -5627,19 +5668,22 @@ public sealed partial class IfcModel
         // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
         // has no IFCFLOWSEGMENT subtypes in IFC2X3.
         bool ifc4 = Schema == IfcSchema.Ifc4;
+        // In IFC4 a type that sets the predefined type, the last attribute of the types below, sets it for its occurrences
+        string Predefined(string value) => ifc4 && type is { } written && written.Entity == ifcType + "TYPE" &&
+            !written.Tail.EndsWith(",.NOTDEFINED.", StringComparison.Ordinal) ? StepWriter.Null : value;
         return ifcType switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
-            "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},.FLOOR."),
+            "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},{Predefined(".FLOOR.")}"),
             "IFCCOLUMN" => w.Add("IFCCOLUMN", ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCBEAM" => w.Add("IFCBEAM", ifc4 ? $"{commonArgs},$" : commonArgs),
             "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", ifc4 ? $"{commonArgs},$,$,$,$,$,$" : $"{commonArgs},$,$,$,$,.NOTDEFINED.,$"),
             "IFCWINDOW" => w.Add("IFCWINDOW", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
             "IFCDOOR" => w.Add("IFCDOOR", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
-            "IFCFOOTING" => w.Add("IFCFOOTING", $"{commonArgs},.FOOTING_BEAM."),
-            "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
-            "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
-            "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
+            "IFCFOOTING" => w.Add("IFCFOOTING", $"{commonArgs},{Predefined(".FOOTING_BEAM.")}"),
+            "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},{Predefined(".GUARDRAIL.")}"),
+            "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},{Predefined(".STRAIGHT_RUN_STAIR.")}"),
+            "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},{Predefined(".FLAT_ROOF.")}"),
             "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
             // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as

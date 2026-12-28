@@ -2002,7 +2002,10 @@ public sealed partial class IfcModel
                     // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
                     // host type. Fixed ports and ports on elements written as another class, such as a fitting or a tank that
                     // falls back to a proxy, are nested.
-                    bool connect = Schema != IfcSchema.Ifc4 || (port.Attachment == IfcPortAttachment.Connected && writesDistributionHost);
+                    bool dynamicAttachment = port.Attachment == IfcPortAttachment.Connected;
+                    if (Schema == IfcSchema.Ifc4 && dynamicAttachment && !writesDistributionHost)
+                        saveWarnings.Add($"Dynamic attachment of IFC port '{port.Name}' on '{elem.Name}' ({elem.IfcType}) is written as fixed nesting because the host is written as {writtenHostType}, not a distribution element.");
+                    bool connect = Schema != IfcSchema.Ifc4 || (dynamicAttachment && writesDistributionHost);
                     string? objectType = port.SystemType;
                     string typeArgs = "";
                     if (Schema == IfcSchema.Ifc4)

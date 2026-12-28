@@ -948,6 +948,32 @@ public sealed class MepPortTests
 
     // IFC4 connects a port only to a distribution element, so a connected port on any other element is nested
     [Fact]
+    public void Save_ReportsDynamicAttachmentLostWhenAnImportedTankBecomesAProxy()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Tank host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "Tank inlet", IfcFlowDirection.Sink).Attachment = IfcPortAttachment.Connected;
+        string source = model.ToStepString();
+        Assert.Empty(model.SaveWarnings);
+        using var reader = new StringReader(source.Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal));
+        var imported = IfcModel.Open(reader);
+        var tank = Assert.Single(imported.AllElements);
+        Assert.Equal("IFCTANK", tank.IfcType);
+        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(tank.Ports).Attachment);
+
+        using var saved = new StringReader(imported.ToStepString());
+        var step = StepReader.Read(saved);
+        var fallback = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        Assert.Equal(fallback.Id, Assert.Single(step.OfType("IFCRELNESTS")).GetRef(4));
+        Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        var warning = Assert.Single(imported.SaveWarnings);
+        Assert.Contains("Tank host", warning);
+        Assert.Contains("Tank inlet", warning);
+        Assert.Contains("IFCTANK", warning);
+        Assert.Contains("IFCBUILDINGELEMENTPROXY", warning);
+    }
+
+    [Fact]
     public void SaveAndOpen_NestsAConnectedPortOnANonDistributionElementInIfc4()
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);

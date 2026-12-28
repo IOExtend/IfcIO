@@ -134,6 +134,7 @@ public static class IfcPatch
     /// <summary>
     /// Detects large absolute coordinate offsets (e.g. Revit/Civil UTM coordinates exceeding <paramref name="thresholdDistance"/> meters)
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
+    /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector that was applied.</param>
@@ -148,7 +149,7 @@ public static class IfcPatch
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         int vertexCount = 0;
 
-        foreach (var element in model.AllElements)
+        foreach (var element in ElementsWithBodies(model))
         {
             var mesh = element.GetEffectiveMesh();
             if (mesh is null) continue;

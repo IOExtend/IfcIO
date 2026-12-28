@@ -439,6 +439,26 @@ public class PatchTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void ResetCoordinates_RecentersASpaceOnlyModel(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Rooms", schema);
+        source.AddSpace("Room").Solid = new IfcExtrudedAreaSolid(
+            new IfcRectangleProfileDef(4, 6), 3, new IfcVector3(500_000, 0, 10));
+        var model = Reopen(source);
+        Assert.Empty(model.AllElements);
+
+        Assert.True(model.ResetCoordinates(out var offset));
+        Assert.Equal(new IfcVector3(-500_000, 0, 0), offset);
+        var saved = Reopen(model);
+        var room = Assert.Single(saved.AllSpaces).GetEffectiveMesh()!;
+        Assert.Equal(new IfcVector3(-2, -3, 10), room.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(2, 3, 13), room.BoundingBox.Max);
+        Assert.False(saved.ResetCoordinates(out _));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void ResetCoordinates_MovesTheSavedSweepsOfAMergedModel(IfcSchema schema)
     {
         var first = IfcModel.Create("Metres", schema);

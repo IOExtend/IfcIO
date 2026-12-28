@@ -746,14 +746,17 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
-    [InlineData("0.", 0)]
-    [InlineData("500.", 1)]
-    public void Save_LayerUsageOfWallWithAxisRepresentation_KeepsReferenceLine(string axisY, int lost)
+    [InlineData("0.", "0.", "20000.", 0)]
+    [InlineData("500.", "0.", "20000.", 1)]
+    // How far along the wall the axis lies says nothing about how far it is off the written plane.
+    [InlineData("0.", "600000000.", "600020000.", 0)]
+    [InlineData("500.", "600000000.", "600020000.", 1)]
+    public void Save_LayerUsageOfWallWithAxisRepresentation_KeepsReferenceLine(string axisY, string startX, string endX, int lost)
     {
         string ifc = BuildIfc("IFC4", $$"""
             #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
-            #21=IFCCARTESIANPOINT((0.,{{axisY}}));
-            #22=IFCCARTESIANPOINT((20000.,{{axisY}}));
+            #21=IFCCARTESIANPOINT(({{startX}},{{axisY}}));
+            #22=IFCCARTESIANPOINT(({{endX}},{{axisY}}));
             #23=IFCPOLYLINE((#21,#22));
             #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#23));
             #24=IFCMATERIAL('Concrete',$,$);

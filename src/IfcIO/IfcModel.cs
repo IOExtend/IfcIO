@@ -5351,9 +5351,9 @@ public sealed partial class IfcModel
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
         var axisPoints = ReadAxisCurvePoints(ctx, element?.GetRef(6), out bool hasAxis);
         if (!hasAxis) return true;
-        if (axisPoints is not { Count: >= 2 }) return false;
-        double tolerance = 1e-6 * Math.Max(1.0, axisPoints.Max(point => point.Length));
-        return axisPoints.All(point => Math.Abs(IfcVector3.Dot(point, axis)) <= tolerance);
+        // Along the exact unit vector this is the point's local coordinate across the layers, so the tolerance does not
+        // grow with the distance along the wall.
+        return axisPoints is { Count: >= 2 } && axisPoints.All(point => Math.Abs(IfcVector3.Dot(point, world)) <= 1e-6);
     }
 
     private static List<IfcVector3>? ReadAxisCurvePoints(GeometryReadContext ctx, int? shapeId, out bool hasAxis)

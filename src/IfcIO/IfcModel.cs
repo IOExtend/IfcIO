@@ -2055,7 +2055,11 @@ public sealed partial class IfcModel
                         _ => ".NOTDEFINED.",
                     };
 
-                    string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
+                    string? portGuid = port.GlobalId;
+                    if (portGuid is null)
+                    {
+                        do { portGuid = IfcGuid.NewGuid(); } while (!productGuids.Add(portGuid));
+                    }
                     // IFC2x3 attaches every port with IfcRelConnectsPortToElement. IFC4 connects a port only when it is dynamically
                     // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
                     // host type. Fixed ports and ports on elements written as another class, such as a fitting or a tank that
@@ -2927,6 +2931,11 @@ public sealed partial class IfcModel
             if (element.GlobalId is { } guid) Reserve(guid);
             else if (!generatedIds.Add((element.Id, domain))) duplicates.Add((element.Id, domain));
         }
+        // Reserve port identities on every host the writer emits before it chooses any nest ID.
+        void Ports(IfcElement host)
+        {
+            foreach (var port in host.Ports) Reserve(port.GlobalId);
+        }
 
         foreach (var group in Groups) Reserve(group.GlobalId);
         foreach (var system in Systems) Reserve(system.GlobalId);
@@ -2947,14 +2956,23 @@ public sealed partial class IfcModel
             foreach (var element in storey.Elements)
             {
                 Product(element, "IfcIO");
-                foreach (var port in element.Ports) Reserve(port.GlobalId);
+                Ports(element);
                 foreach (var opening in element.Openings)
                 {
                     Product(opening, "IfcIO-Opening");
-                    if (opening.Filling is { } filling) Product(filling, "IfcIO-Filling");
+                    Ports(opening);
+                    if (opening.Filling is { } filling)
+                    {
+                        Product(filling, "IfcIO-Filling");
+                        Ports(filling);
+                    }
                 }
             }
-            foreach (var space in storey.Spaces) Product(space, "IfcIO-Space");
+            foreach (var space in storey.Spaces)
+            {
+                Product(space, "IfcIO-Space");
+                if (Schema == IfcSchema.Ifc4) Ports(space);
+            }
         }
         return duplicates;
     }

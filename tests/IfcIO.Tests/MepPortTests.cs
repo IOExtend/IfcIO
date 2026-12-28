@@ -383,6 +383,65 @@ public sealed class MepPortTests
     }
 
     [Theory]
+    [InlineData("IFCDUCTSEGMENT")]
+    [InlineData("IFCSPACE")]
+    [InlineData("IFCOPENINGELEMENT")]
+    [InlineData("IFCBUILDINGELEMENTPROXY")]
+    public void Save_ReservesPortGlobalIdsBeforeWritingImportedNests(string hostType)
+    {
+        var destination = IfcModel.Create("Destination", IfcSchema.Ifc4);
+        var duct = destination.AddExtrudedRectangle("Original duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "Existing port");
+        string source = destination.ToStepString();
+        using var sourceReader = new StringReader(source);
+        string conflictingId = Assert.Single(StepReader.Read(sourceReader).OfType("IFCRELNESTS")).GetString(0)!;
+        using var importedReader = new StringReader(source);
+        var imported = IfcModel.Open(importedReader);
+
+        var donor = IfcModel.Create("Donor", IfcSchema.Ifc4);
+        var donorDuct = donor.AddExtrudedRectangle("Donor duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(donorDuct, "Moved port").GlobalId = conflictingId;
+        using var donorReader = new StringReader(donor.ToStepString());
+        var moved = Assert.Single(IfcModel.Open(donorReader).AllPorts);
+        Assert.True(moved.HostElement!.Ports.Remove(moved));
+        var target = AddTarget();
+        target.Ports.Add(moved);
+        moved.HostElement = target;
+
+        string? replacementId = null;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = imported.ToStepString();
+            Assert.Empty(imported.SaveWarnings);
+            using var reader = new StringReader(saved);
+            var written = StepReader.Read(reader);
+            var original = Assert.Single(written.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Original duct");
+            var writtenTarget = Assert.Single(written.OfType(hostType), e => e.GetString(2) == "New host");
+            var nests = written.OfType("IFCRELNESTS").ToArray();
+            var originalNest = Assert.Single(nests, n => n.GetRef(4) == original.Id);
+            Assert.NotEqual(conflictingId, originalNest.GetString(0));
+            if (pass == 0) replacementId = originalNest.GetString(0);
+            else Assert.Equal(replacementId, originalNest.GetString(0));
+            var targetNest = Assert.Single(nests, n => n.GetRef(4) == writtenTarget.Id);
+            var port = written.Find(Assert.Single(targetNest.GetRefList(5)))!;
+            Assert.Equal("IFCDISTRIBUTIONPORT", port.Type);
+            Assert.Equal(conflictingId, port.GetString(0));
+            Assert.DoesNotContain(nests, n => n.GetString(0) == conflictingId);
+            using var reopen = new StringReader(saved);
+            imported = IfcModel.Open(reopen);
+        }
+
+        IfcElement AddTarget() => hostType switch
+        {
+            "IFCSPACE" => imported.AddSpace("New host"),
+            "IFCOPENINGELEMENT" => imported.AddOpening(Assert.Single(imported.AllElements), "New host"),
+            "IFCBUILDINGELEMENTPROXY" => imported.AddOpening(Assert.Single(imported.AllElements), "Opening",
+                filling: new IfcElement { Id = 0, IfcType = hostType, Name = "New host" }).Filling!,
+            _ => imported.AddExtrudedRectangle("New host", 250, 150, 2000, ifcType: hostType),
+        };
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ConnectedPort_AssigningExistingPeerKeepsDirectedLink(IfcSchema schema)

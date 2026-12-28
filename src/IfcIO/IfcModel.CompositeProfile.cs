@@ -33,9 +33,10 @@ public sealed partial class IfcModel
             return null;
 
         bool hasComposedMirroredSection = refs.Any(id => ctx.Step.Find(id) is { } child && UsesComposedMirroredSectionFrame(ctx.Step, child));
+        int? positionId = StepEntity.ParseRef(extrusion.GetToken(1));
         var sweepPlacement = hasComposedMirroredSection
-            ? ReadComposedMirroredSectionSweepPlacement(ctx.Step, extrusion.GetRef(1))
-            : ParseAxis2Placement(ctx.Step, extrusion.GetRef(1));
+            ? ReadComposedMirroredSectionSweepPlacement(ctx.Step, positionId)
+            : ParseAxis2Placement(ctx.Step, positionId);
         if (sweepPlacement is not { } position) return null;
         var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
         var transform = hasComposedMirroredSection
@@ -631,11 +632,13 @@ public sealed partial class IfcModel
     // when its projection is tiny. Use cross products instead of subtracting along Z.
     private static IfcTransform? ReadComposedMirroredSectionSweepPlacement(StepFile step, int? id)
     {
-        if (step.Find(id) is not { } placement || placement.IsNullParameter(2))
+        if (step.Find(id) is not { } placement || placement.GetToken(2).SequenceEqual("$"))
             return ParseAxis2Placement(step, id);
 
-        var axis = ReadProfileVector(step.Find(placement.GetRef(1)), "IFCDIRECTION", 3) ?? IfcVector3.UnitZ;
-        var reference = ReadProfileVector(step.Find(placement.GetRef(2)), "IFCDIRECTION", 3)!.Value;
+        var axis = ReadPlacementVector(1, "IFCDIRECTION") ?? IfcVector3.UnitZ;
+        if (ReadPlacementVector(2, "IFCDIRECTION") is not { } reference ||
+            ReadPlacementVector(0, "IFCCARTESIANPOINT") is not { } location)
+            return null;
         var a = ScaleRatios(axis);
         var b = ScaleRatios(reference);
         var cross = new IfcVector3(DifferenceOfProducts(a.Y, b.Z, a.Z, b.Y),
@@ -643,7 +646,10 @@ public sealed partial class IfcModel
         if (NormalizeDirection(cross) is not { } y) return null; // Explicitly parallel: invalid IFC placement.
         var z = a.Normalized();
         var x = IfcVector3.Cross(y, z).Normalized();
-        return new IfcTransform(x, IfcVector3.Cross(z, x), z, ParseCoordinates(step.Find(placement.GetRef(0))));
+        return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
+
+        IfcVector3? ReadPlacementVector(int index, string type) =>
+            ReadProfileVector(step.Find(StepEntity.ParseRef(placement.GetToken(index))), type, dimensions: 3);
 
         static IfcVector3 ScaleRatios(IfcVector3 v)
         {

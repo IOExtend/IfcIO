@@ -5361,7 +5361,7 @@ public sealed partial class IfcModel
         if (profile is null) return null;
 
         var sweepPlacement = composedMirroredSection
-            ? ReadComposedMirroredSectionSweepPlacement(step, ent.GetRef(1))
+            ? ReadComposedMirroredSectionSweepPlacement(step, StepEntity.ParseRef(ent.GetToken(1)))
             : ParseAxis2Placement(step, ent.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;

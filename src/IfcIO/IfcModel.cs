@@ -3542,7 +3542,7 @@ public sealed partial class IfcModel
         if (composed) placementPath.MarkInstanceDependent();
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
             placementPath.ProductPlacement, !composed && placementPath.Enclosing is not null ? placementPath : null,
-            composed ? placementPath.ComposedFrame : null);
+            composed ? placementPath.ComposedFrame : null, refineCircularExtrusions: true);
         if (swept is not null)
         {
             inWorldFrame = composed || placementPath.ProductPlacement is not null;
@@ -3728,7 +3728,7 @@ public sealed partial class IfcModel
         out IfcRevolvedAreaSolid? revolved,
         IfcTransform? product = null,
         GeometryPlacementPath? uncomposedPlacement = null,
-        GeometryFrame? composedFrame = null, Action? reportPrecisionLoss = null)
+        GeometryFrame? composedFrame = null, Action? reportPrecisionLoss = null, bool refineCircularExtrusions = false)
     {
         extruded = null;
         revolved = null;
@@ -3775,6 +3775,10 @@ public sealed partial class IfcModel
         var productFrame = product ?? IfcTransform.Identity;
         if (isExtruded)
         {
+            // Ordinary cylinders use the same resolution as converted mesh bodies. Boolean
+            // operands keep their existing resolution so this does not change the evaluated cut.
+            int segments = refineCircularExtrusions && profile is IfcCircleProfileDef
+                ? IfcGeometryScaling.ConvertedSweepSegments : 16;
             double depth = ent.GetReal(3) ?? 0.0;
             var direction = ParseOptionalDirection(step, ent.GetRef(2)) ?? IfcVector3.UnitZ;
             if (direction == IfcVector3.UnitZ && profileRotation.IsIdentity)
@@ -3783,7 +3787,7 @@ public sealed partial class IfcModel
                 var frame = solid.GetProfileFrame();
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
-                    var mesh = CheckWrappedExtrusion(solid.ToMesh(16, meshName, productFrame, reportPrecisionLoss));
+                    var mesh = CheckWrappedExtrusion(solid.ToMesh(segments, meshName, productFrame, reportPrecisionLoss));
                     if (mesh is not null) extruded = solid;
                     return mesh;
                 }
@@ -3794,7 +3798,7 @@ public sealed partial class IfcModel
             var precisionFrame = composedFrame ?? (reportPrecisionLoss is not null ? new GeometryFrame(productFrame) : null);
             var composedPlacement = precisionFrame?.Append(position).Append(shear).Append(profileRotation);
             var meshFrame = composedPlacement?.Transform ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
-            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(16, meshName, meshFrame, reportPrecisionLoss);
+            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(segments, meshName, meshFrame, reportPrecisionLoss);
             if (reportPrecisionLoss is not null && composedPlacement is { } exact &&
                 !IfcExtrudedAreaSolid.PreservesTranslationOffset(extrusion,
                     IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, meshFrame.Origin)))

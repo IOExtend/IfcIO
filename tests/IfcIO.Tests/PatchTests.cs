@@ -490,7 +490,7 @@ public class PatchTests
         var reopened = Assert.Single(Reopen(merged).AllElements);
         Assert.Equal(depth, reopened.Solid!.Depth);
         Assert.Equal(depth, reopened.Mesh!.BoundingBox.Max.Z - reopened.Mesh.BoundingBox.Min.Z, 6);
-        Assert.InRange(Math.Abs(SignedVolume(reopened.Solid.ToMesh(64))) / exact, 0.998, 1.0);
+        Assert.InRange(Math.Abs(SignedVolume(reopened.GetEffectiveMesh()!)) / exact, 0.998, 1.0);
     }
 
     // Extrusions and revolutions are converted as parametric bodies and stay so when the merged model is saved

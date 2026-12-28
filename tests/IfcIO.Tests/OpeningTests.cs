@@ -117,7 +117,10 @@ public class OpeningTests
         doorQuantities.AddArea("GrossArea", 1.95);
         model.AddOpening(wall, "DoorOpening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
 
-        string saved = model.ToStepString();
+        // Descriptions come only from a read file: add them to the saved text to check that later saves keep them
+        string saved = model.ToStepString()
+            .Replace("'Pset_DoorCommon',$,", "'Pset_DoorCommon','Door requirements',")
+            .Replace("'FireRating',$,", "'FireRating','Rated for 30 minutes',");
         for (int round = 0; round < 3; round++)
         {
             using var reader = new StringReader(saved);
@@ -142,8 +145,10 @@ public class OpeningTests
             var fills = Assert.Single(file.OfType("IFCRELFILLSELEMENT"));
             Assert.Equal(written.Id, fills.GetRef(5));
             Assert.Equal("IFCOPENINGELEMENT", file.Find(fills.GetRef(4))!.Type);
-            var writtenPsets = file.OfType("IFCPROPERTYSET");
-            Assert.Equal("Pset_DoorCommon", Assert.Single(writtenPsets).GetString(2));
+            var writtenPset = Assert.Single(file.OfType("IFCPROPERTYSET"));
+            Assert.Equal("Pset_DoorCommon", writtenPset.GetString(2));
+            Assert.Equal("Door requirements", writtenPset.GetString(3));
+            Assert.Equal("Rated for 30 minutes", file.Find(Assert.Single(writtenPset.GetRefList(4)))!.GetString(1));
             Assert.Equal("Qto_DoorBaseQuantities", Assert.Single(file.OfType("IFCELEMENTQUANTITY")).GetString(2));
         }
     }

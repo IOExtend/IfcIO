@@ -68,13 +68,14 @@ public class IdsPropertyKindTests
         Validate(model, baseName, value, dataType, cardinality).Failures.Count == 0;
 
     private static IfcIdsValidationReport Validate(IfcModel model, string baseName, string? value, string? dataType = null,
-        string cardinality = "required", string? restriction = null, bool inApplicability = false)
+        string cardinality = "required", string? restriction = null, bool inApplicability = false, string restrictionField = "value")
     {
         string attributes = $"cardinality=\"{cardinality}\"" + (dataType is null ? "" : $" dataType=\"{dataType}\"");
-        string? constraint = restriction ?? (value is null ? null : $"<simpleValue>{value}</simpleValue>");
+        string? constraint = restrictionField == "value" && restriction is not null
+            ? restriction : value is null ? null : $"<simpleValue>{value}</simpleValue>";
         string facet = $"""
-            <property {attributes}><propertySet><simpleValue>Pset_Test</simpleValue></propertySet>
-              <baseName><simpleValue>{baseName}</simpleValue></baseName>{(constraint is null ? "" : $"<value>{constraint}</value>")}</property>
+            <property {attributes}><propertySet>{(restrictionField == "propertySet" ? restriction : "<simpleValue>Pset_Test</simpleValue>")}</propertySet>
+              <baseName>{(restrictionField == "baseName" ? restriction : $"<simpleValue>{baseName}</simpleValue>")}</baseName>{(constraint is null ? "" : $"<value>{constraint}</value>")}</property>
             """;
         string ids = $"""
             <?xml version="1.0" encoding="utf-8"?>
@@ -349,6 +350,21 @@ public class IdsPropertyKindTests
         Assert.True(Passes(model, "Value", null, "IFCREAL"));
         var failure = Assert.Single(Validate(model, "Value", null, "IFCREAL", cardinality, bounds, inApplicability).Failures);
         Assert.Contains("restriction", failure.Message);
+    }
+
+    [Theory]
+    [InlineData("baseName", "Val.*", "wrong", false)]
+    [InlineData("propertySet", "Other.*", "right", false)]
+    [InlineData("baseName", "Val.*", "right", true)]
+    [InlineData("propertySet", "Other.*", "right", true)]
+    public void PropertyNameRestriction_IsReportedBeforeMatching(string field, string pattern, string actual, bool inApplicability)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('{actual}'),$);\n", 9101);
+        string restriction = $"<xs:restriction base=\"xs:string\"><xs:pattern value=\"{pattern}\"/></xs:restriction>";
+        var report = Validate(model, "Value", "right", "IFCLABEL", restriction: restriction,
+            inApplicability: inApplicability, restrictionField: field);
+        Assert.Equal(0, report.TotalApplicableElements);
+        Assert.Contains("restriction", Assert.Single(report.Failures).Message);
     }
 
     [Theory]

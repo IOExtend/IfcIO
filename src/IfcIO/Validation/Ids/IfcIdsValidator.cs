@@ -71,17 +71,16 @@ public static class IfcIdsValidator
             var requirementsElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("requirements", StringComparison.OrdinalIgnoreCase));
             var occurrence = ReadSpecificationCardinality(specElem, applicabilityElem);
 
-            // A restriction is not a simple value. Do not silently widen applicability or turn a constrained
-            // requirement (including a prohibition) into an existence check.
-            if (HasPropertyValueRestriction(applicabilityElem)
-                || (occurrence != IdsCardinality.Prohibited && HasPropertyValueRestriction(requirementsElem)))
+            // Reject unsupported constraints rather than silently dropping them before matching.
+            if (HasPropertyRestriction(applicabilityElem)
+                || (occurrence != IdsCardinality.Prohibited && HasPropertyRestriction(requirementsElem)))
             {
                 report.Failures.Add(new IfcIdsFailure
                 {
                     SpecificationName = specName,
                     ElementType = "Specification",
                     FacetType = "Property",
-                    Message = "IDS property value restrictions are not supported; use a simple value or omit the value constraint.",
+                    Message = "IDS restrictions on propertySet, baseName or value are not supported; use simple values instead.",
                 });
                 report.FailedSpecifications++;
                 continue;
@@ -366,9 +365,11 @@ public static class IfcIdsValidator
 
     private static string? DataType(XElement facet) => facet.Attribute("dataType")?.Value.Trim() is { Length: > 0 } type ? type : null;
 
-    private static bool HasPropertyValueRestriction(XElement? facets) => facets is not null && facets.Elements()
+    private static bool HasPropertyRestriction(XElement? facets) => facets is not null && facets.Elements()
         .Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
-        .SelectMany(e => e.Elements().Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)))
+        .SelectMany(e => e.Elements().Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)
+            || v.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)
+            || v.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)))
         .Any(v => v.Elements().Any(r => r.Name.LocalName.Equals("restriction", StringComparison.OrdinalIgnoreCase)));
 
     private static string PropertyLabel(string? pset, string? baseName) =>

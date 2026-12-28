@@ -1999,7 +1999,7 @@ public sealed partial class IfcModel
                 }
 
                 int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
-                    $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
+                    $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},$");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
@@ -3738,8 +3738,11 @@ public sealed partial class IfcModel
             int? psId = StepEntity.ParseRef(usageEnt.GetToken(0));
             if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
             {
-                int card = int.TryParse(usageEnt.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : 5;
-                profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, card);
+                bool hasCardinalPoint = int.TryParse(usageEnt.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value);
+                profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
+                {
+                    CardinalPointOmitted = !hasCardinalPoint,
+                };
             }
         }
 

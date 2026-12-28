@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -341,6 +342,53 @@ public class MaterialConstituentTests
             }
             Assert.Equal(["Aluminium", "Glass"], elements["Window B"].MaterialConstituentSet!.Constituents.Select(c => c.Material.Name));
         }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(5)]
+    [InlineData(8)]
+    public void SaveAndOpen_KeepsOptionalProfileCardinalPoint(int? cardinalPoint)
+    {
+        var model = IfcModel.Create("Profile alignment", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
+            [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]), 8);
+        string source = model.ToStepString();
+        using var reader = new StringReader(source);
+        var usage = Assert.Single(StepReader.Read(reader).OfType("IFCMATERIALPROFILESETUSAGE"));
+        source = source.Replace(EntityLine(usage),
+            $"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({usage.GetRaw(0)},/*alignment*/{cardinalPoint?.ToString(CultureInfo.InvariantCulture) ?? "$"},$);",
+            StringComparison.Ordinal);
+        var opened = Open(source);
+        foreach (var candidate in new[] { opened, IfcPatch.Merge([opened]), IfcPatch.Extract(opened, _ => true) })
+        {
+            var saved = candidate.ToStepString();
+            AssertAlignment(saved, cardinalPoint);
+            AssertAlignment(Open(saved).ToStepString(), cardinalPoint);
+        }
+
+        var edited = Assert.Single(opened.AllElements).MaterialProfileSet!;
+        Assert.Equal(cardinalPoint ?? 5, edited.CardinalPoint);
+        edited.CardinalPoint = 5;
+        AssertAlignment(opened.ToStepString(), 5);
+
+        static void AssertAlignment(string text, int? expected)
+        {
+            using var input = new StringReader(text);
+            var step = StepReader.Read(input);
+            var beam = Assert.Single(step.OfType("IFCBEAM"));
+            var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(beam.Id));
+            var usage = Assert.Single(step.OfType("IFCMATERIALPROFILESETUSAGE"));
+            Assert.Equal(usage.Id, association.GetRef(5));
+            Assert.Equal(expected?.ToString(CultureInfo.InvariantCulture), usage.GetRaw(1));
+        }
+    }
+
+    private static IfcModel Open(string text)
+    {
+        using var reader = new StringReader(text);
+        return IfcModel.Open(reader);
     }
 
     [Theory]

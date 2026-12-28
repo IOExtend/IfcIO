@@ -196,6 +196,8 @@ public sealed class IfcMaterialProfileSetUsage
 {
     public required IfcMaterialProfileSet ForProfileSet { get; set; }
     internal bool IsBareSet { get; set; }
+    // The public default is not an explicit alignment in an imported usage.
+    internal bool CardinalPointOmitted { get; set; }
     private int _cardinalPoint = 5;
 
     /// <summary>
@@ -204,7 +206,7 @@ public sealed class IfcMaterialProfileSetUsage
     public int CardinalPoint
     {
         get => _cardinalPoint;
-        set { _cardinalPoint = value; IsBareSet = false; }
+        set { _cardinalPoint = value; CardinalPointOmitted = false; IsBareSet = false; }
     }
 
     public IfcMaterialProfileSetUsage() { }

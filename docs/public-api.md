@@ -315,6 +315,8 @@ or a legacy `IfcMaterialList`. When an element has no material association of it
 the material assignment (single material, layer set, profile set, constituent set or list) on its type
 and saves the resulting assignment on the occurrence; an explicit occurrence assignment takes precedence.
 A bare layer or profile set stays bare until alignment is explicitly assigned.
+An imported profile usage with no cardinal point writes it as omitted until `CardinalPoint` is set,
+even though the getter returns the default `5`.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.

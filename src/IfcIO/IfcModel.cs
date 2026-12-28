@@ -41,6 +41,8 @@ public sealed partial class IfcModel
     /// </summary>
     public IReadOnlyList<string> GeometryImportWarnings { get; internal set; } = [];
 
+    internal IReadOnlyList<string> QuantityImportWarnings { get; private set; } = [];
+
     /// <summary>
     /// Cost values whose amount could not be read, quantities of different kinds that were summed, and cost items
     /// left out of the breakdown because nesting them would give an item two parents or make it contain itself.
@@ -331,6 +333,7 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Computes buildingSMART standard Base Quantities (QTO) for all elements in the model based on their 3D geometry.
+    /// Lengths are in the model's <see cref="LengthUnit"/>, areas in square metres and volumes in cubic metres.
     /// </summary>
     /// <param name="overwriteExisting">Whether to replace existing Qto_* sets if already present.</param>
     public void CalculateAllBaseQuantities(bool overwriteExisting = false)
@@ -343,6 +346,16 @@ public sealed partial class IfcModel
             }
 
             var baseQto = IfcQuantityCalculator.CalculateBaseQuantities(element);
+            // The standalone calculator works in powers of the model's length unit.
+            double metres = LengthUnit.MetresPerUnit();
+            if (metres != 1)
+            {
+                foreach (var quantity in baseQto.Quantities)
+                {
+                    if (quantity is IfcQuantityArea area) area.AreaValue *= metres * metres;
+                    else if (quantity is IfcQuantityVolume volume) volume.VolumeValue *= metres * metres * metres;
+                }
+            }
             if (overwriteExisting)
             {
                 element.QuantitySets.RemoveAll(q => q.Name.Equals(baseQto.Name, StringComparison.OrdinalIgnoreCase));
@@ -1895,9 +1908,9 @@ public sealed partial class IfcModel
                          IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
                              $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
-                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.Real(qa.AreaValue)}{formula}"),
+                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.RealQuantity(qa.AreaValue)}{formula}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",
-                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.Real(qv.VolumeValue)}{formula}"),
+                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.RealQuantity(qv.VolumeValue)}{formula}"),
                         IfcQuantityCount qc => w.Add("IFCQUANTITYCOUNT",
                             $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}{formula}"),
                         IfcQuantityWeight qw => w.Add("IFCQUANTITYWEIGHT",
@@ -2094,7 +2107,8 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // 5. Parse Property Sets and Quantity Sets
-        var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
+        var projectUnitToken = projectEntity is null ? default : projectEntity.GetToken(8);
+        var propertyAssignment = step.Find(StepEntity.ParseRef(projectUnitToken));
         var projectPropertyUnits = PropertyUnitTypes
             .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
         // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
@@ -2102,7 +2116,6 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
-        projectPropertyUnits[".PLANEANGLEUNIT."] = ReadAsDegree(projectPropertyUnits[".PLANEANGLEUNIT."]);
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -2131,8 +2144,8 @@ public sealed partial class IfcModel
                     {
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
-                            : projectPropertyUnits[unitType];
-                        if (hasExplicitUnit && unitType == ".PLANEANGLEUNIT." && angleUnit is not null && unitId == angleUnit.Id)
+                            : projectPropertyUnits[unitType].Factor;
+                        if (unitType == ".PLANEANGLEUNIT." && (!hasExplicitUnit || (angleUnit is not null && unitId == angleUnit.Id)))
                             unitFactor = ReadAsDegree(unitFactor);
                         canKeepUnit = unitFactor.HasValue;
                     }
@@ -2153,6 +2166,11 @@ public sealed partial class IfcModel
         }
 
         var qsetMap = new Dictionary<int, IfcQuantitySet>();
+        var quantityWarnings = new List<string>();
+        var siUnit = new PropertyDecimal(1, 0);
+        bool noProjectAssignment = projectEntity is null || projectUnitToken.SequenceEqual("$");
+        var projectAreaFactor = QuantityDefaultFactor(".AREAUNIT.");
+        var projectVolumeFactor = QuantityDefaultFactor(".VOLUMEUNIT.");
         foreach (var qsetEnt in step.IndexedOfType("IFCELEMENTQUANTITY"))
         {
             string qsetName = qsetEnt.GetString(2) ?? "BaseQuantities";
@@ -2168,6 +2186,28 @@ public sealed partial class IfcModel
 
                 string qName = qEnt.GetString(0) ?? "Quantity";
                 string? qDesc = qEnt.GetString(1);
+                if (qEnt.Type is "IFCQUANTITYAREA" or "IFCQUANTITYVOLUME")
+                {
+                    bool isArea = qEnt.Type == "IFCQUANTITYAREA";
+                    string unitType = isArea ? ".AREAUNIT." : ".VOLUMEUNIT.";
+                    var unitToken = qEnt.GetToken(2);
+                    bool usesDefault = unitToken.SequenceEqual("$");
+                    int? explicitUnitId = StepEntity.ParseRef(unitToken);
+                    var factor = usesDefault ? (isArea ? projectAreaFactor : projectVolumeFactor)
+                        : ReadPropertyUnitFactor(step, step.Find(explicitUnitId), unitType, schema);
+                    if (ReadSiQuantity(qEnt, factor) is double siValue)
+                    {
+                        if (isArea) qset.AddArea(qName, siValue, qDesc);
+                        else qset.AddVolume(qName, siValue, qDesc);
+                    }
+                    else
+                    {
+                        string unitSource = usesDefault ? $"project {unitType}"
+                            : explicitUnitId is int id ? $"unit #{id}" : "invalid explicit unit";
+                        quantityWarnings.Add($"Omitted {qEnt.Type} #{qId}: cannot express its value in SI using {unitSource}.");
+                    }
+                    continue;
+                }
                 double val = qEnt.GetReal(3) ?? 0.0;
 
                 if (qEnt.Type.Equals("IFCQUANTITYLENGTH", StringComparison.OrdinalIgnoreCase))
@@ -2179,14 +2219,6 @@ public sealed partial class IfcModel
                         val *= metres / model.LengthUnit.MetresPerUnit();
                     qset.AddLength(qName, val, qDesc);
                 }
-                else if (qEnt.Type.Equals("IFCQUANTITYAREA", StringComparison.OrdinalIgnoreCase))
-                {
-                    qset.AddArea(qName, val, qDesc);
-                }
-                else if (qEnt.Type.Equals("IFCQUANTITYVOLUME", StringComparison.OrdinalIgnoreCase))
-                {
-                    qset.AddVolume(qName, val, qDesc);
-                }
                 else if (qEnt.Type.Equals("IFCQUANTITYCOUNT", StringComparison.OrdinalIgnoreCase))
                 {
                     qset.AddCount(qName, val, qDesc);
@@ -2196,7 +2228,24 @@ public sealed partial class IfcModel
                     qset.AddWeight(qName, val, qDesc);
                 }
             }
-            qsetMap[qsetEnt.Id] = qset;
+            if (qset.Quantities.Count > 0) qsetMap[qsetEnt.Id] = qset;
+        }
+        model.QuantityImportWarnings = quantityWarnings.AsReadOnly();
+
+        PropertyDecimal? QuantityDefaultFactor(string unitType)
+        {
+            var (factor, isAbsent) = projectPropertyUnits[unitType];
+            return noProjectAssignment || isAbsent ? siUnit : factor;
+        }
+
+        double? ReadSiQuantity(StepEntity quantity, PropertyDecimal? factor)
+        {
+            if (factor is not { } scale) return null;
+            var token = quantity.GetToken(3);
+            // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
+            if (!IsPropertyReal(token, out _) && !IsPropertyInteger(token))
+                return null;
+            return PropertyDecimal.Parse(token)?.Multiply(scale).DivideAndRound(siUnit);
         }
 
         var elementPropertySets = new Dictionary<int, List<IfcPropertySet>>();

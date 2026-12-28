@@ -935,10 +935,12 @@ public sealed partial class IfcModel
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
         // Call immediately after writing the occurrence: AddIfcProduct may have chosen a different STEP class.
-        void TrackTypeAssignment(IfcElement element, int occurrenceId)
+        void TrackProduct(IfcElement element, int occurrenceId)
         {
-            if (element.TypeProduct is not { } type) return;
+            if (element.TypeProduct is null && element.Ports.Count == 0) return;
             string occurrenceClass = w.EntityAt(w.EntityCount - 1).Type;
+            if (element.Ports.Count > 0) CheckWrittenPortHost(element, Schema, occurrenceClass);
+            if (element.TypeProduct is not { } type) return;
             var (typeId, typeClass, _) = typeIdMap[type];
             if (!CanAssignProductType(Schema, occurrenceClass, typeClass))
             {
@@ -1003,12 +1005,10 @@ public sealed partial class IfcModel
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
-                string ifcType = !string.IsNullOrEmpty(element.IfcType)
-                    ? element.IfcType
-                    : ClassifyElement(element.Name, element.Material?.Name);
+                string ifcType = ProductTypeName(element);
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, WrittenType(element));
-                TrackTypeAssignment(element, elemId);
+                TrackProduct(element, elemId);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;
@@ -1025,7 +1025,7 @@ public sealed partial class IfcModel
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening,
                             openPlacementId, openShapeId);
-                        TrackTypeAssignment(opening, openElemId);
+                        TrackProduct(opening, openElemId);
                         elementEntityMap[opening] = openElemId;
                         elementPlacementMap[opening] = openPlacementId;
 
@@ -1053,12 +1053,10 @@ public sealed partial class IfcModel
                                 int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
 
                                 string fillGuid = ProductGuid(filling, "IfcIO-Filling");
-                                string fillType = !string.IsNullOrEmpty(filling.IfcType)
-                                    ? filling.IfcType
-                                    : ClassifyElement(filling.Name, filling.Material?.Name);
+                                string fillType = ProductTypeName(filling);
 
                                 fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling, fillPlacementId, fillShapeId, WrittenType(filling));
-                                TrackTypeAssignment(filling, fillElemId);
+                                TrackProduct(filling, fillElemId);
                                 storeyElementIds.Add(fillElemId);
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
@@ -1104,7 +1102,7 @@ public sealed partial class IfcModel
 
                 int spaceId = w.Add("IFCSPACE",
                     $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.Description)},{StepWriter.Str(space.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
-                TrackTypeAssignment(space, spaceId);
+                TrackProduct(space, spaceId);
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -1970,9 +1968,10 @@ public sealed partial class IfcModel
         // The emitted products include fillings that are not listed in a storey.
         foreach (var (elem, hostElemId) in elementEntityMap)
         {
-            if (elem is not IfcSpace && elem.Ports.Count > 0
+            if (elem.Ports.Count > 0
                 && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
+                List<string>? fixedPorts = null;
                 foreach (var port in elem.Ports)
                 {
                     var direction = port.Direction;
@@ -2023,9 +2022,15 @@ public sealed partial class IfcModel
                         $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}{typeArgs}");
                     portEntityMap[port] = portId;
 
-                    w.Add("IFCRELCONNECTSPORTTOELEMENT",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
+                    if (Schema == IfcSchema.Ifc4 && port.IsFixed)
+                        (fixedPorts ??= []).Add(StepWriter.Ref(portId));
+                    else
+                        w.Add("IFCRELCONNECTSPORTTOELEMENT",
+                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
                 }
+                if (fixedPorts is not null)
+                    w.Add("IFCRELNESTS",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(hostElemId)},{StepWriter.List(fixedPorts)}");
             }
         }
 
@@ -2054,6 +2059,7 @@ public sealed partial class IfcModel
             throw new NotSupportedException("IFC4X3 is supported for subset import only. Rewriting it as IFC is not supported.");
         if (Schema is not (IfcSchema.Ifc2x3 or IfcSchema.Ifc4))
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
+        EnsureImportedPortAttachmentsRetained();
     }
 
     // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
@@ -3025,12 +3031,14 @@ public sealed partial class IfcModel
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);
         var voidHosts = FindVoidHosts(step, productTypes);
+        var portAttachments = ReadPortAttachments(step, schema);
+        var portHosts = portAttachments.Select(attachment => attachment.HostId).ToHashSet();
 
         foreach (var entity in step.EntityValues)
         {
             if (!productTypes.TryGetValue(entity.Type, out var occurrence)) continue;
             int? shapeDefId = entity.GetRef(6);
-            if (occurrence.NeedsBody && !voidHosts.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
+            if (occurrence.NeedsBody && !voidHosts.Contains(entity.Id) && !portHosts.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
 
             string globalId = entity.GetString(0) ?? IfcGuid.NewGuid();
             string name = entity.GetString(2) ?? entity.Type;
@@ -3780,21 +3788,7 @@ public sealed partial class IfcModel
             portMap[portEnt.Id] = port;
         }
 
-        foreach (var relPortElem in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
-        {
-            int? portId = relPortElem.GetRef(4);
-            int? elemId = relPortElem.GetRef(5);
-            if (portId.HasValue && elemId.HasValue &&
-                portMap.TryGetValue(portId.Value, out var port) &&
-                allElementsMap.TryGetValue(elemId.Value, out var hostElem))
-            {
-                port.HostElement = hostElem;
-                if (!hostElem.Ports.Contains(port))
-                {
-                    hostElem.Ports.Add(port);
-                }
-            }
-        }
+        model.AttachImportedPorts(step, portAttachments, portMap, allElementsMap);
 
         foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {
@@ -6271,6 +6265,8 @@ public sealed partial class IfcModel
             written.Entity == (writtenOccurrence ?? ifcType) + "TYPE" &&
             !written.Tail.EndsWith(",.NOTDEFINED.", StringComparison.OrdinalIgnoreCase) &&
             !written.Tail.EndsWith(",$", StringComparison.Ordinal) ? StepWriter.Null : value;
+        if (IsWrittenDistributionElement(ifcType))
+            return ifc4 && ifcType != "IFCFLOWSEGMENT" ? w.Add(ifcType, $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs);
         return ifcType switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
@@ -6284,10 +6280,6 @@ public sealed partial class IfcModel
             "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},{Predefined(".GUARDRAIL.")}"),
             "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},{Predefined(".STRAIGHT_RUN_STAIR.")}"),
             "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},{Predefined(".FLAT_ROOF.")}"),
-            "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
-            // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
-            "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},{Predefined(".NOTDEFINED.", "IFCBUILDINGELEMENTPROXY")}"

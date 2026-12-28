@@ -11,6 +11,7 @@ public static partial class IfcPatch
     {
         internal int NextId = 1;
         internal IfcLengthUnit LengthUnit => target.LengthUnit;
+        internal IfcSchema Schema => target.Schema;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
         internal readonly List<IfcDistributionPort> PortReplacements = [];
@@ -75,6 +76,7 @@ public static partial class IfcPatch
                     throw new NotSupportedException(
                         $"Cannot merge {retainedData} for '{source.Name}' from length unit {sourceModel.LengthUnit} into {output.LengthUnit}.");
             }
+            IfcModel.CheckCopiedPortHost(source, output.Schema);
             var copy = CloneElement(source, output.NextId++, output.GlobalIds, output.Replacements);
             output.RegisterMaterials(copy);
             return copy;
@@ -110,6 +112,7 @@ public static partial class IfcPatch
                     PredefinedType = port.PredefinedType,
                     Position = port.Position,
                     Direction = port.Direction,
+                    IsFixed = port.IsFixed,
                     HostElement = copy,
                 };
                 _ports[port] = portCopy;

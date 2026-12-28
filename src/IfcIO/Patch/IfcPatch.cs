@@ -183,6 +183,7 @@ public static partial class IfcPatch
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(predicate);
+        source.EnsureImportedPortAttachmentsRetained();
 
         var target = new IfcModel
         {
@@ -246,7 +247,7 @@ public static partial class IfcPatch
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
     /// <exception cref="NotSupportedException">A retained space, opening (and its filling), port or material layer/profile usage
-    /// uses a different length unit from the first model.</exception>
+    /// uses a different length unit from the first model, or a port attachment cannot be retained in the output schema.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -264,6 +265,7 @@ public static partial class IfcPatch
 
         if (modelList.Any(model => model.IsIfc4x3Subset))
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
+        foreach (var model in modelList) model.EnsureImportedPortAttachmentsRetained();
 
         var baseModel = modelList[0];
         var merged = new IfcModel

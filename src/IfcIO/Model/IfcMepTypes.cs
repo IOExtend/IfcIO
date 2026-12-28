@@ -35,7 +35,10 @@ public sealed class IfcDistributionPort
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
     public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
 
-    /// <summary>Host MEP element to which this port belongs (IFCRELCONNECTSPORTTOELEMENT).</summary>
+    // IFC4 fixed ports use IfcRelNests. Keep that distinction rather than converting them to dynamic ports.
+    internal bool IsFixed { get; set; }
+
+    /// <summary>Host element to which this port belongs, by nesting or by a port-to-element connection.</summary>
     public IfcElement? HostElement { get; set; }
 
     /// <summary>Opposing connected port linking another MEP element (IFCRELCONNECTSPORTS).</summary>

@@ -1103,6 +1103,8 @@ public sealed partial class IfcModel
                             TrackTypeAssignment(filling, fillElemId);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
+                            // A filling that only its opening holds has its property and quantity sets written here
+                            WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
 
                             WriteFillingRelation(openElemId, fillElemId);
                         }

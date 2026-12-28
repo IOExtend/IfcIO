@@ -1379,14 +1379,18 @@ public sealed class MepPortTests
         Assert.All(IfcModel.Open(reader).AllElements, wall => Assert.NotNull(wall.GetEffectiveMesh()));
     }
 
-    // A filling that was not added to a storey is written with its opening, and its ports and their links with it
-    [Fact]
-    public void SaveAndOpen_WritesThePortsOfAFillingOutsideTheStoreys()
+    // A filling that was not added to a storey is written with its opening, and its ports, properties and quantities with it
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_WritesThePortsAndSetsOfAFillingOutsideTheStoreys(IfcSchema schema)
     {
-        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var model = IfcModel.Create("Ports", schema);
         var wall = model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
         var damper = new IfcElement { Id = 100, Name = "Damper", IfcType = "IFCDAMPER", Solid = duct.Solid };
+        damper.GetOrCreatePropertySet("Pset_DamperCommon").Add("Status", "New");
+        damper.GetOrCreateQuantitySet("Qto_DamperBaseQuantities").AddArea("GrossArea", 1.95);
         model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: damper);
         IfcModel.ConnectPorts(IfcModel.AddDistributionPort(damper, "In", IfcFlowDirection.Sink),
             IfcModel.AddDistributionPort(duct, "Out", IfcFlowDirection.Source));
@@ -1395,9 +1399,16 @@ public sealed class MepPortTests
         using var reader = new StringReader(model.ToStepString());
         var loaded = IfcModel.Open(reader);
         Assert.Equal(2, loaded.AllPorts.Count()); // The filling is also in a storey now.
-        var port = Assert.Single(Assert.Single(loaded.AllElements, e => e.Name == "Damper").Ports);
+        var loadedDamper = Assert.Single(loaded.AllElements, e => e.Name == "Damper");
+        var port = Assert.Single(loadedDamper.Ports);
         Assert.Equal("In", port.Name);
         Assert.Equal("Out", port.ConnectedPort?.Name);
+        var propertySet = Assert.Single(loadedDamper.PropertySets);
+        Assert.Equal("Pset_DamperCommon", propertySet.Name);
+        Assert.Equal("New", propertySet.GetValue("Status"));
+        var quantitySet = Assert.Single(loadedDamper.QuantitySets);
+        Assert.Equal("Qto_DamperBaseQuantities", quantitySet.Name);
+        Assert.Equal(1.95, Assert.IsType<IfcQuantityArea>(Assert.Single(quantitySet.Quantities)).AreaValue);
     }
 
     [Theory]

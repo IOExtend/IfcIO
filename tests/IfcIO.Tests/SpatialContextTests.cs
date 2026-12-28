@@ -1133,6 +1133,46 @@ public class SpatialContextTests
         Assert.Contains(model.SaveWarnings, w => w.Contains("IfcSite latitude", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_UsesTranslatedWorldFrameWithDecoratedContextDimension(IfcSchema schema, bool decorated)
+    {
+        var source = Described(schema, metres: true);
+        string step = source.ToStepString();
+        var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        var args = context.Arguments.ToArray();
+        if (decorated) args[2] += " \\N\\";
+        args[4] = "#900018";
+        step = ReplaceEntity(step, context, string.Join(',', args));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
+            #900018=IFCAXIS2PLACEMENT3D(#900019,$,$);
+            #900019=IFCCARTESIANPOINT((1000.,0.,0.));
+
+            """);
+        if (schema == IfcSchema.Ifc4)
+            step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #900020=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);
+                #900021=IFCMAPCONVERSION(#{context.Id},#900020,500000.,0.,117.,0.,1.,1.);
+
+                """);
+        var model = Open(step);
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var mesh = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
+        Assert.Equal(999.5, mesh.Vertices.Min(v => v.X));
+        Assert.Equal(1000.5, mesh.Vertices.Max(v => v.X));
+        if (schema == IfcSchema.Ifc4)
+        {
+            Assert.Contains(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
+            Assert.Null(site.GetRaw(9));
+        }
+        else Assert.NotNull(site.GetRaw(9));
+    }
+
     private static string WithTrueNorth(string step, string reference)
     {
         var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));

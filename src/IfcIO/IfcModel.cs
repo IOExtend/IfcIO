@@ -5786,7 +5786,8 @@ public sealed partial class IfcModel
         StepEntity? first3d = null;
         foreach (var context in contexts)
         {
-            if (context.GetInt(2) != 3) continue;
+            if (!int.TryParse(context.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimension) || dimension != 3)
+                continue;
             if (string.Equals(context.GetString(1), "Model", StringComparison.OrdinalIgnoreCase)) return context;
             first3d ??= context;
         }

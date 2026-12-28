@@ -408,20 +408,20 @@ public class MaterialConstituentTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(5)]
-    [InlineData(8)]
-    public void SaveAndOpen_KeepsOptionalProfileCardinalPoint(int? cardinalPoint)
+    [InlineData(null, null)]
+    [InlineData(5, 1500.125)]
+    [InlineData(8, null)]
+    public void SaveAndOpen_KeepsOptionalProfileUsageFields(int? cardinalPoint, double? referenceExtent)
     {
         var model = IfcModel.Create("Profile alignment", IfcSchema.Ifc4);
-        var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
+        var beam = model.AddExtrudedRectangle("Beam", 200, 300, referenceExtent ?? 1500, ifcType: "IFCBEAM");
         beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Profiles",
             [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]), 8);
         string source = model.ToStepString();
         using var reader = new StringReader(source);
         var usage = Assert.Single(StepReader.Read(reader).OfType("IFCMATERIALPROFILESETUSAGE"));
         source = source.Replace(EntityLine(usage),
-            $"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({usage.GetRaw(0)},/*alignment*/{cardinalPoint?.ToString(CultureInfo.InvariantCulture) ?? "$"},$);",
+            $"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({usage.GetRaw(0)},/*alignment*/{cardinalPoint?.ToString(CultureInfo.InvariantCulture) ?? "$"},/*extent*/{referenceExtent?.ToString(CultureInfo.InvariantCulture) ?? "$"});",
             StringComparison.Ordinal);
         var opened = Open(source);
         foreach (var candidate in new[] { opened, IfcPatch.Merge([opened]), IfcPatch.Extract(opened, _ => true) })
@@ -436,7 +436,7 @@ public class MaterialConstituentTests
         edited.CardinalPoint = 5;
         AssertAlignment(opened.ToStepString(), 5);
 
-        static void AssertAlignment(string text, int? expected)
+        void AssertAlignment(string text, int? expected)
         {
             using var input = new StringReader(text);
             var step = StepReader.Read(input);
@@ -445,6 +445,7 @@ public class MaterialConstituentTests
             var usage = Assert.Single(step.OfType("IFCMATERIALPROFILESETUSAGE"));
             Assert.Equal(usage.Id, association.GetRef(5));
             Assert.Equal(expected?.ToString(CultureInfo.InvariantCulture), usage.GetRaw(1));
+            Assert.Equal(referenceExtent, usage.GetReal(2));
         }
     }
 

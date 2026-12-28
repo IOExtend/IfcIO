@@ -2007,8 +2007,15 @@ public sealed partial class IfcModel
             {
                 var usage = elem.MaterialProfileSet;
                 int psId = WriteMaterialProfileSet(usage.ForProfileSet);
+                string extent = "$";
+                if (!usage.IsBareSet && usage.ReferenceExtent is double value)
+                {
+                    if (!double.IsFinite(value) || value <= 0)
+                        throw new InvalidDataException("A material profile usage's reference extent must be positive and finite.");
+                    extent = StepWriter.RealRoundTrip(value);
+                }
                 int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
-                    $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},$");
+                    $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},{extent}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
@@ -3793,6 +3800,7 @@ public sealed partial class IfcModel
                 profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
                 {
                     CardinalPointOmitted = !hasCardinalPoint,
+                    ReferenceExtent = usageEnt.GetTokenReal(2),
                 };
             }
         }

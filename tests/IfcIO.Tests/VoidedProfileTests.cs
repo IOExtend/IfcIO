@@ -100,6 +100,21 @@ public class VoidedProfileTests
             AssertIndexedVoid(IfcModel.Open(new StringReader(model.ToStepString())));
     }
 
+    // A ring whose last point does not repeat its first is closed by it, as IfcOpenShell reads it
+    [Theory]
+    [InlineData(true, "((0.,0.),(10.,0.),(10.,8.),(0.,8.),(0.,0.))", "((0.,0.),(10.,0.),(10.,8.),(0.,8.))")]
+    [InlineData(false, "IFCPOLYLINE((#26,#22,#23,#24,#26))", "IFCPOLYLINE((#26,#22,#23,#24))")]
+    [InlineData(true, "((1.,1.),(1.,4.),(3.,4.),(3.,1.),(1.,1.))", "((1.,1.),(1.,4.),(3.,4.),(3.,1.))")]
+    [InlineData(true, ",IFCLINEINDEX((3,2))),", "),")]
+    public void Open_VoidedProfileWithAnOpenRing_ClosesIt(bool indexedOuter, string closed, string open)
+    {
+        string step = IndexedVoidFixture(indexedOuter);
+        Assert.Contains(closed, step);
+        var model = IfcModel.Open(new StringReader(step.Replace(closed, open, StringComparison.Ordinal)));
+        AssertIndexedVoid(model);
+        AssertIndexedVoid(IfcModel.Open(new StringReader(model.ToStepString())));
+    }
+
     [Fact]
     public void Open_VoidedProfileWithIndexedArc_DoesNotFillOrDropTheHole()
     {

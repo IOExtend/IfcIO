@@ -34,7 +34,7 @@ public sealed partial class IfcModel
 
         if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
             ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
-            ReadIndexedLinearCurve(curve, points, requireClosed: true) is not { Count: >= 4 } ring ||
+            ReadIndexedLinearCurve(curve, points, closeRing: true) is not { Count: >= 4 } ring ||
             ring.Count - 1 > remaining)
             return null;
 
@@ -47,7 +47,7 @@ public sealed partial class IfcModel
     {
         var curve = step.Find(id);
         if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
-            ReadCompleteRefs(curve, 0) is not { Count: >= 4 } ids || ids.Count - 1 > remaining)
+            ReadCompleteRefs(curve, 0) is not { Count: >= 3 } ids || ids.Count - 1 > remaining)
             return null;
 
         var points = new List<IfcVector3>(ids.Count);
@@ -57,8 +57,9 @@ public sealed partial class IfcModel
                 return null;
             points.Add(point);
         }
-        if (points[0] != points[^1]) return null;
-        points.RemoveAt(points.Count - 1);
+        // An open polyline is closed by its first point, as IfcOpenShell reads it
+        if (points[0] == points[^1]) points.RemoveAt(points.Count - 1);
+        if (points.Count < 3 || points.Count > remaining) return null;
         remaining -= points.Count;
         return points;
     }

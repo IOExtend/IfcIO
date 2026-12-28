@@ -29,6 +29,7 @@ public sealed class StepWriter
 {
     private int _nextId = 1;
     private readonly List<(int Id, string Type, string Args)> _entities = new(4096);
+    internal bool HasFullSchemaClassification { get; set; }
 
     public int NextId() => _nextId++;
 
@@ -120,6 +121,10 @@ public sealed class StepWriter
     public static string RealExact(double v) => FormatStepReal(v.ToString("G15", CultureInfo.InvariantCulture));
 
     internal static string RealRoundTrip(double v) => FormatStepReal(v.ToString("R", CultureInfo.InvariantCulture));
+
+    // A shortest round-trip spelling can change the decimal magnitude of a subnormal (e.g. epsilon becomes 5.E-324).
+    internal static string RealQuantity(double v) => double.IsSubnormal(v)
+        ? FormatStepReal(v.ToString("G17", CultureInfo.InvariantCulture)) : RealRoundTrip(v);
 
     private static string FormatStepReal(string text)
     {

@@ -1200,7 +1200,7 @@ public sealed partial class IfcModel
                 dates.ScheduleRef(value, ws.Ifc2x3Dates, index, fallback);
             int wsId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},{StepWriter.Str(ws.Ifc4ObjectType)},$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},{ws.Ifc4PredefinedType ?? "$"}")
-                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate, 6)},$,{StepWriter.Str(ws.Ifc2x3Purpose)},{Measure(ws.Ifc2x3DurationSeconds)},{Seconds(ws.TotalFloat)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
+                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate, 6)},$,{StepWriter.Str(ws.Ifc2x3Purpose)},{Measure(ws.Ifc2x3DurationSeconds)},{Measure(ws.Ifc2x3TotalFloatSeconds ?? ws.TotalFloat?.TotalSeconds)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
 
             foreach (var task in ws.AllTasks)
             {
@@ -1226,7 +1226,7 @@ public sealed partial class IfcModel
                 string? explicitDuration = task.Time?.ScheduleDuration;
                 if (Schema == IfcSchema.Ifc4 && explicitDuration is not null && !Model.Sequence.IfcLagTime.IsValidDuration(explicitDuration))
                     throw new InvalidOperationException($"Task '{task.Name}' has an invalid ScheduleDuration. Expected an IFC duration, such as PT2H or P1M.");
-                bool keepIfc2x3Timing = Schema == IfcSchema.Ifc2x3 && task.Ifc2x3ImportedTiming == task.CurrentTiming;
+                bool keepIfc2x3Timing = Schema == IfcSchema.Ifc2x3 && task.Time?.Ifc2x3DurationEdited != true && task.Ifc2x3ImportedTiming == task.CurrentTiming;
                 // Do not turn inferred dates into a stored duration that could override an imported IFC4 flag on reopen
                 bool keepIfc4Flag = Schema == IfcSchema.Ifc4 && task.ImportedIsMilestone is not null;
                 TimeSpan? fixedDuration = explicitDuration is not null ? Model.Sequence.IfcLagTime.ReadFixedDuration(explicitDuration)
@@ -1426,7 +1426,7 @@ public sealed partial class IfcModel
                 for (int suffix = 1; !costScheduleIdentifiers.Add(csIdentifier); suffix++)
                     csIdentifier = string.Create(CultureInfo.InvariantCulture, $"{csGuid}-{suffix}");
             string ifc2x3Update = Schema != IfcSchema.Ifc2x3 ? "$" :
-                cs.Ifc2x3UndatedUpdate is { } update && cs.UpdateDate == update.Placeholder ? dates.SelectRef(update.Source) : dates.Ref(cs.UpdateDate);
+                cs.Ifc2x3Update.Retained ? dates.SelectRef(cs.Ifc2x3Update.Source) : dates.Ref(cs.UpdateDate);
             int csId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,{Ifc4CostScheduleType(cs.ScheduleType)},{StepWriter.Str(cs.Status)},$,{StepWriter.Str(Ifc4DateTime(cs.UpdateDate))}")
                 : w.Add("IFCCOSTSCHEDULE", $"{StepWriter.Str(csGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(cs.Name)},{StepWriter.Str(cs.Description)},{Ifc4CostScheduleObjectType(cs)},$,$,$,{StepWriter.Str(cs.Status)},$,{ifc2x3Update},{StepWriter.Str(csIdentifier)},{Ifc4CostScheduleType(cs.ScheduleType)}");
@@ -2848,9 +2848,11 @@ public sealed partial class IfcModel
                 Status = csEnt.GetString(thirteen ? 8 : 7),
             };
             if (ReadScheduleDate(step, csEnt, thirteen ? 10 : 9) is { } updateDate) cs.UpdateDate = updateDate;
-            else if (model.Schema == IfcSchema.Ifc2x3 && thirteen &&
-                (csEnt.GetRaw(10) is null || step.Find(csEnt.GetRef(10)) is { Type: "IFCLOCALTIME" }))
-                cs.Ifc2x3UndatedUpdate = (cs.UpdateDate, ReadIfc2x3DateSelect(step, csEnt.GetRef(10)));
+            if (model.Schema == IfcSchema.Ifc2x3 && thirteen)
+            {
+                var original = ReadIfc2x3DateSelect(step, csEnt.GetRef(10));
+                if (original is not null || csEnt.GetRaw(10) is null) cs.Ifc2x3Update = (original, true);
+            }
 
             string? typeRaw = csEnt.GetRaw(thirteen ? 12 : 6);
             if (!string.IsNullOrWhiteSpace(typeRaw))

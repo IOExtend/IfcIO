@@ -301,7 +301,7 @@ public sealed class IfcCostItem
 public sealed class IfcCostSchedule
 {
     internal string? Ifc2x3Identification { get; set; }
-    internal (DateTime Placeholder, Ifc2x3DateSelect? Source)? Ifc2x3UndatedUpdate { get; set; }
+    internal (Ifc2x3DateSelect? Source, bool Retained) Ifc2x3Update { get; set; }
     public string GlobalId { get; set; } = Core.IfcGuid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
@@ -310,7 +310,16 @@ public sealed class IfcCostSchedule
     public string? ObjectType { get; set; }
     public string? Status { get; set; }
     public string Currency { get; set; } = "USD";
-    public DateTime UpdateDate { get; set; } = DateTime.UtcNow;
+    private DateTime _updateDate = DateTime.UtcNow;
+    public DateTime UpdateDate
+    {
+        get => _updateDate;
+        set
+        {
+            _updateDate = value;
+            Ifc2x3Update = default;
+        }
+    }
 
     /// <summary>Top-level root cost items in the Cost Breakdown Structure (CBS).</summary>
     public List<IfcCostItem> RootCostItems { get; } = [];

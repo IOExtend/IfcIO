@@ -8,7 +8,6 @@ namespace IfcIO;
 
 // An IFC2X3 date select, including its original precision and time-zone attributes.
 internal sealed record Ifc2x3DateSelect(string Type, string[] Arguments, Ifc2x3DateSelect? Date = null, Ifc2x3DateSelect? TimeOrZone = null);
-internal sealed record Ifc2x3ScheduleDate(Ifc2x3DateSelect Source, DateTime? Value);
 internal sealed record Ifc2x3TaskStatus(double? ActualDuration, double? RemainingTime, double? FreeFloat, double? TotalFloat,
     bool? IsCritical, Ifc2x3DateSelect? StatusTime, double? StartFloat, double? FinishFloat);
 
@@ -38,12 +37,6 @@ public sealed partial class IfcModel
             return null;
         }
 
-        TimeSpan? Ifc2x3Time(StepEntity owner, double? value)
-        {
-            if (Ifc2x3Seconds(owner, value) is not double seconds) return null;
-            return ProjectIfc2x3Time(owner, seconds);
-        }
-
         TimeSpan? ProjectIfc2x3Time(StepEntity owner, double seconds)
         {
             // To the tick, up to the longest time span, which its seconds written back give
@@ -67,12 +60,17 @@ public sealed partial class IfcModel
                 GlobalId = entity.GetString(0) ?? IfcGuid.NewGuid(),
                 StartTime = ReadScheduleDate(step, entity, startIndex),
                 FinishTime = ReadScheduleDate(step, entity, startIndex + 1),
-                TotalFloat = entity.Arguments.Count == 12 ? null
-                    : entity.GetRaw(10) is { } rawFloat && rawFloat.TrimStart().StartsWith('\'')
-                        ? entity.GetString(10) is { } totalFloat ? IfcLagTime.ReadFixedDuration(totalFloat) : null
-                        // IFC2X3 gives the total float as a time measure
-                        : Ifc2x3Time(entity, entity.GetReal(10)),
             };
+            if (entity.Arguments.Count != 12 && entity.GetRaw(10) is { } rawFloat)
+            {
+                if (rawFloat.TrimStart().StartsWith('\''))
+                    schedule.TotalFloat = entity.GetString(10) is { } totalFloat ? IfcLagTime.ReadFixedDuration(totalFloat) : null;
+                else if (Ifc2x3Seconds(entity, entity.GetReal(10)) is double seconds)
+                {
+                    schedule.TotalFloat = ProjectIfc2x3Time(entity, seconds);
+                    if (schedule.TotalFloat.HasValue) schedule.Ifc2x3TotalFloatSeconds = seconds;
+                }
+            }
             if (Schema == IfcSchema.Ifc2x3 && entity.Arguments.Count == 15)
             {
                 schedule.Ifc2x3Identifier = entity.GetString(5);
@@ -93,8 +91,7 @@ public sealed partial class IfcModel
             if (ReadScheduleDate(step, entity, 6) is { } created) schedule.CreationDate = created;
             if (Schema == IfcSchema.Ifc2x3)
             {
-                schedule.Ifc2x3Dates = ReadIfc2x3ScheduleDates(step, entity, [(6, 6, schedule.CreationDate),
-                    (startIndex, 11, schedule.StartTime), (startIndex + 1, 12, schedule.FinishTime)]);
+                schedule.Ifc2x3Dates = ReadIfc2x3ScheduleDates(step, entity, [(6, 6), (startIndex, 11), (startIndex + 1, 12)]);
             }
             schedules.Add(entity.Id, schedule);
             WorkSchedules.Add(schedule);
@@ -378,20 +375,19 @@ public sealed partial class IfcModel
             EarlyFinishDate = ReadScheduleDate(step, entity, 10),
             LateFinishDate = ReadScheduleDate(step, entity, 11),
         };
-        result.Ifc2x3Dates = ReadIfc2x3ScheduleDates(step, entity, [(5, 5, result.ActualStartDate), (6, 6, result.EarlyStartDate),
-            (7, 7, result.LateStartDate), (8, 8, result.PlannedStartDate), (9, 9, result.ActualFinishDate),
-            (10, 10, result.EarlyFinishDate), (11, 11, result.LateFinishDate), (12, 12, result.PlannedFinishDate)]);
+        result.Ifc2x3Dates = ReadIfc2x3ScheduleDates(step, entity, [(5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10), (11, 11), (12, 12)]);
         // Infer from planned dates only if ScheduleDuration is absent, not if it cannot be converted.
         if (entity.GetReal(13) is double duration)
         {
             if (seconds(duration) is double converted && project(converted) is { } projected)
             {
                 result.Duration = projected;
-                result.Ifc2x3Duration = (projected, converted);
+                result.UneditedIfc2x3DurationSeconds = converted;
             }
             else result.Duration = null;
             result.Ifc2x3DurationNotImported = result.Duration is null;
         }
+        result.Ifc2x3DurationEdited = false;
         if (entity.Arguments.Skip(14).Take(8).Any(arg => arg != "$"))
         {
             var statusTime = ReadIfc2x3DateSelect(step, entity.GetRef(19));
@@ -762,20 +758,22 @@ public sealed partial class IfcModel
         return (new(name, kind, unitType, string.Join(',', exponents), token[..open].Trim().ToUpperInvariant()), denominator);
     }
 
-    private static Dictionary<int, Ifc2x3ScheduleDate>? ReadIfc2x3ScheduleDates(StepFile step, StepEntity owner,
-        ReadOnlySpan<(int Source, int Target, DateTime? Value)> indices)
+    private static Dictionary<int, Ifc2x3DateSelect>? ReadIfc2x3ScheduleDates(StepFile step, StepEntity owner,
+        ReadOnlySpan<(int Source, int Target)> indices)
     {
-        Dictionary<int, Ifc2x3ScheduleDate>? dates = null;
-        foreach (var (source, target, value) in indices)
-            if (ReadIfc2x3DateSelect(step, owner.GetRef(source)) is { } date && (value.HasValue || date.Type == "IFCLOCALTIME"))
-                (dates ??= []).Add(target, new(date, value));
+        Dictionary<int, Ifc2x3DateSelect>? dates = null;
+        foreach (var (source, target) in indices)
+            if (ReadIfc2x3DateSelect(step, owner.GetRef(source)) is { } date)
+                (dates ??= []).Add(target, date);
         return dates;
     }
 
     private static Ifc2x3DateSelect? ReadIfc2x3DateSelect(StepFile step, int? id)
     {
         static Ifc2x3DateSelect? Calendar(StepEntity? date) =>
-            date is { Type: "IFCCALENDARDATE", Arguments.Count: 3 } && Enumerable.Range(0, 3).All(i => date.GetInt(i).HasValue)
+            date is { Type: "IFCCALENDARDATE", Arguments.Count: 3 } && date.GetInt(0) is > 0 and var day &&
+            date.GetInt(1) is >= 1 and <= 12 and var month && date.GetInt(2) is int year &&
+            day <= DateTime.DaysInMonth(2000 + year % 400, month) // The Gregorian leap-year cycle repeats every 400 years.
                 ? new(date.Type, date.Arguments.ToArray()) : null;
 
         Ifc2x3DateSelect? LocalTime(StepEntity? time)
@@ -926,9 +924,6 @@ public sealed partial class IfcModel
         return result != 0 || IfcLagTime.IsZeroDuration(text) ? result : null;
     }
 
-    // An IFC2X3 time measure, in seconds
-    private static string Seconds(TimeSpan? span) => span.HasValue ? StepWriter.RealRoundTrip(span.Value.TotalSeconds) : "$";
-
     // IFC2X3 dates as IFCDATEANDTIME entities, in UTC or without a zone when unspecified, one per distinct date
     private sealed class Ifc2x3Dates(StepWriter writer)
     {
@@ -938,9 +933,8 @@ public sealed partial class IfcModel
 
         public string Ref(DateTime? date) => date.HasValue ? StepWriter.Ref(Add(date.Value)) : "$";
 
-        public string ScheduleRef(DateTime? value, Dictionary<int, Ifc2x3ScheduleDate>? sourceDates, int index, DateTime? fallback = null) =>
-            sourceDates?.TryGetValue(index, out var original) == true && value == original.Value && value?.Kind == original.Value?.Kind
-                ? SelectRef(original.Source) : Ref(value ?? fallback);
+        public string ScheduleRef(DateTime? value, Dictionary<int, Ifc2x3DateSelect>? sourceDates, int index, DateTime? fallback = null) =>
+            sourceDates?.TryGetValue(index, out var original) == true ? SelectRef(original) : Ref(value ?? fallback);
 
         public string SelectRef(Ifc2x3DateSelect? date)
         {

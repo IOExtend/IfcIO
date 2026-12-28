@@ -37,8 +37,10 @@ public class Ifc2x3ScheduleAndCostWriterTests
         return model;
     }
 
-    [Fact]
-    public void SaveAndOpen_KeepsSubTickTaskDurationAndElapsedLag()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void SaveAndOpen_KeepsSubTickTaskDurationAndElapsedLag(int editedSeconds)
     {
         var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
         var schedule = model.AddWorkSchedule("Works");
@@ -62,11 +64,82 @@ public class Ifc2x3ScheduleAndCostWriterTests
         }
 
         task = model.WorkSchedules[0].RootTasks[0];
-        task.Time!.Duration = TimeSpan.FromSeconds(1);
+        task.Time!.Duration = TimeSpan.FromSeconds(editedSeconds);
+        Assert.Equal(editedSeconds == 0, task.Time.IsMilestone);
         Assert.Single(task.Successors).TimeLag = TimeSpan.FromSeconds(2);
         var edited = Step(model.ToStepString());
-        Assert.Equal(1d, edited.Entities.Values.First(e => e.Type == "IFCSCHEDULETIMECONTROL").GetReal(13));
+        Assert.Equal((double)editedSeconds, edited.Entities.Values.First(e => e.Type == "IFCSCHEDULETIMECONTROL").GetReal(13));
+        Assert.Equal(editedSeconds == 0, Assert.Single(edited.Entities.Values, e => e.Type == "IFCTASK" && e.GetString(2) == "Build").GetBool(8));
         Assert.Equal(2d, Assert.Single(edited.Entities.Values, e => e.Type == "IFCRELSEQUENCE").GetReal(6));
+    }
+
+    [Theory]
+    [InlineData("1.E-09", 1e-9)]
+    [InlineData("1.", 1d)]
+    public void SaveAndOpen_KeepWorkScheduleFloatUntilEdited(string literal, double seconds)
+    {
+        var model = Open(File($"""
+            #7=IFCCALENDARDATE(31,12,9999);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Work',$,$,'W',#7,$,$,$,{literal},#7,$,.PLANNED.,$);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = model.ToStepString();
+            Assert.Equal(seconds, Assert.Single(Step(saved).Entities.Values, e => e.Type == "IFCWORKSCHEDULE").GetReal(10));
+            model = Open(saved);
+            Assert.Empty(model.ScheduleImportWarnings);
+        }
+        var schedule = Assert.Single(model.WorkSchedules);
+        schedule.TotalFloat = TimeSpan.Zero;
+        Assert.Equal(0d, Assert.Single(Step(model.ToStepString()).Entities.Values, e => e.Type == "IFCWORKSCHEDULE").GetReal(10));
+    }
+
+    [Theory]
+    [InlineData(21, true)]
+    [InlineData(23, false)]
+    public void SaveAndOpen_KeepDateSelectsBeyondTheDateTimeRange(int hour, bool projects)
+    {
+        var model = Open(File($"""
+            #6=IFCCOORDINATEDUNIVERSALTIMEOFFSET(2,$,.BEHIND.);
+            #7=IFCCALENDARDATE(31,12,9999);
+            #8=IFCLOCALTIME({hour},0,0.123456789,#6,1);
+            #9=IFCDATEANDTIME(#7,#8);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Work',$,$,'W',#7,$,$,$,$,#9,$,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'B',$,$,.F.,$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,#9,$,$,$,$,$,$,$,$,$,$,$,$,$,$);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'Cost',$,$,$,$,$,$,$,#9,'C',.ESTIMATE.);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            var schedule = Assert.Single(model.WorkSchedules);
+            Assert.Equal(projects, schedule.StartTime.HasValue);
+            Assert.Equal(projects, Assert.Single(schedule.RootTasks).Time!.PlannedStartDate.HasValue);
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            foreach (var (type, slot) in new[] { ("IFCWORKSCHEDULE", 11), ("IFCSCHEDULETIMECONTROL", 8), ("IFCCOSTSCHEDULE", 10) })
+            {
+                var owner = Assert.Single(step.Entities.Values, e => e.Type == type);
+                var date = Assert.IsType<StepEntity>(step.Find(owner.GetRef(slot)));
+                Assert.Equal("IFCDATEANDTIME", date.Type);
+                Assert.Equal(["31", "12", "9999"], step.Find(date.GetRef(0))!.Arguments);
+                var clock = Assert.IsType<StepEntity>(step.Find(date.GetRef(1)));
+                Assert.Equal(hour, clock.GetInt(0));
+                Assert.Equal("0.123456789", clock.GetRaw(2));
+                Assert.Equal(1, clock.GetInt(4));
+                Assert.Equal(["2", "$", ".BEHIND."], step.Find(clock.GetRef(3))!.Arguments);
+            }
+            model = Open(saved);
+        }
+        var edited = Assert.Single(model.WorkSchedules);
+        edited.StartTime = null;
+        Assert.Single(edited.RootTasks).Time!.PlannedStartDate = null;
+        var updated = Assert.Single(model.CostSchedules);
+        updated.UpdateDate = BuildStart;
+        var written = Step(model.ToStepString());
+        Assert.Null(Assert.Single(written.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL").GetRef(8));
+        Assert.Equal(new DateTime(9999, 12, 31), Assert.Single(Open(model.ToStepString()).WorkSchedules).StartTime);
+        Assert.Equal(BuildStart, Assert.Single(Open(model.ToStepString()).CostSchedules).UpdateDate);
     }
 
     [Fact]
@@ -2108,6 +2181,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
             Assert.Equal("IFCLOCALTIME", time.Type);
             Assert.Equal(["9", "30", "0.", "$", "$"], time.Arguments);
             Assert.Null(schedules["Absent"].GetRaw(10));
+            Assert.Equal("IFCCALENDARDATE", step.Find(schedules["Dated"].GetRef(10))!.Type);
             model = Open(saved);
             Assert.Equal(new DateTime(2050, 4, 2), Assert.Single(model.CostSchedules, s => s.Name == "Dated").UpdateDate);
         }

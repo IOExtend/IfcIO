@@ -80,6 +80,7 @@ public static partial class IfcPatch
         // Links the copies once every element of the input is copied. Links to what was not copied are left out.
         internal void Link(IfcModel target, bool keepEmptyGroups)
         {
+            var virtualTargets = new Dictionary<IfcVirtualBoundaryTarget, IfcVirtualBoundaryTarget>(ReferenceEqualityComparer.Instance);
             foreach (var (element, copy) in Elements)
             {
                 if (element is IfcOpeningElement { Filling: { } filling })
@@ -89,6 +90,15 @@ public static partial class IfcPatch
                 {
                     IfcElement? related = null;
                     if (boundary.RelatedBuildingElement is { } bounding && !Elements.TryGetValue(bounding, out related)) continue;
+                    IfcVirtualBoundaryTarget? virtualTarget = null;
+                    if (boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual &&
+                        boundary.ImportedVirtualTarget is { } imported && !virtualTargets.TryGetValue(imported, out virtualTarget))
+                    {
+                        string id = imported.GlobalId;
+                        while (!output.GlobalIds.Add(id)) id = IfcGuid.NewGuid();
+                        virtualTarget = imported with { GlobalId = id };
+                        virtualTargets.Add(imported, virtualTarget);
+                    }
                     ((IfcSpace)copy).Boundaries.Add(new IfcSpaceBoundary
                     {
                         Name = boundary.Name,
@@ -96,6 +106,7 @@ public static partial class IfcPatch
                         PhysicalOrVirtual = boundary.PhysicalOrVirtual,
                         InternalOrExternal = boundary.InternalOrExternal,
                         RelatedBuildingElement = related,
+                        ImportedVirtualTarget = virtualTarget,
                         ConnectionGeometry = scale != 1 && boundary.ConnectionGeometry is { } mesh
                             ? ScaleMesh(mesh, mesh.Id, scale, space.Name) : boundary.ConnectionGeometry,
                     });

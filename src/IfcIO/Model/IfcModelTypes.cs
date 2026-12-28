@@ -604,7 +604,12 @@ public sealed class IfcSpaceBoundary
     public IfcInternalOrExternal InternalOrExternal { get; set; } = IfcInternalOrExternal.Internal;
     public IfcElement? RelatedBuildingElement { get; set; }
     public IfcMesh? ConnectionGeometry { get; set; }
+
+    // A delimiter that was not imported as a storey element. Several boundaries can share the same instance.
+    internal IfcVirtualBoundaryTarget? ImportedVirtualTarget { get; set; }
 }
+
+internal sealed record IfcVirtualBoundaryTarget(string GlobalId, string? Name, string? Description, string? ObjectType, string? Tag);
 
 /// <summary>
 /// Represents an enclosed space, room, or zone within a building,

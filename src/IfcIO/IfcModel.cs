@@ -915,6 +915,15 @@ public sealed partial class IfcModel
         // GlobalIds of the other objects are reserved first, so that no type repeats one
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
+        var virtualTargetGuids = new Dictionary<IfcVirtualBoundaryTarget, string>(ReferenceEqualityComparer.Instance);
+        foreach (var boundary in AllSpaces.SelectMany(space => space.Boundaries))
+        {
+            if (boundary.PhysicalOrVirtual != IfcPhysicalOrVirtual.Virtual || boundary.RelatedBuildingElement is not null ||
+                boundary.ImportedVirtualTarget is not { } target || virtualTargetGuids.ContainsKey(target)) continue;
+            string guid = target.GlobalId;
+            while (!productGuids.Add(guid)) guid = IfcGuid.NewGuid();
+            virtualTargetGuids.Add(target, guid);
+        }
         var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
                 e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
             .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
@@ -1181,6 +1190,7 @@ public sealed partial class IfcModel
             WriteFillingRelation(openingId, elementEntityMap[filling]);
 
         // Space boundaries: the bounding element may be on a later storey than the space
+        var writtenVirtualTargets = new Dictionary<IfcVirtualBoundaryTarget, int>(ReferenceEqualityComparer.Instance);
         foreach (var space in AllSpaces)
         {
             if (elementEntityMap.TryGetValue(space, out int spaceId))
@@ -1192,6 +1202,18 @@ public sealed partial class IfcModel
                     if (boundary.RelatedBuildingElement is not null && elementEntityMap.TryGetValue(boundary.RelatedBuildingElement, out int rId))
                     {
                         relatedElemId = rId;
+                    }
+                    if (relatedElemId is null && boundary.ImportedVirtualTarget is { } target &&
+                        virtualTargetGuids.TryGetValue(target, out string? targetGuid) &&
+                        boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual)
+                    {
+                        if (!writtenVirtualTargets.TryGetValue(target, out int virtualId))
+                        {
+                            virtualId = w.Add("IFCVIRTUALELEMENT",
+                                $"{StepWriter.Str(targetGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(target.Name)},{StepWriter.Str(target.Description)},{StepWriter.Str(target.ObjectType)},$,$,{StepWriter.Str(target.Tag)}");
+                            writtenVirtualTargets.Add(target, virtualId);
+                        }
+                        relatedElemId = virtualId;
                     }
                     if (relatedElemId is null && Schema == IfcSchema.Ifc4)
                     {
@@ -3606,10 +3628,11 @@ public sealed partial class IfcModel
         }
 
         // 8. Parse Space Boundaries (IFCRELSPACEBOUNDARY)
+        var virtualTargets = new Dictionary<int, IfcVirtualBoundaryTarget>();
         foreach (var relBound in step.IndexedOfType("IFCRELSPACEBOUNDARY"))
         {
-            int? spaceId = relBound.GetRef(4);
-            int? relElemId = relBound.GetRef(5);
+            int? spaceId = relBound.GetTokenRef(4);
+            int? relElemId = relBound.GetTokenRef(5);
             if (spaceId.HasValue && allElementsMap.TryGetValue(spaceId.Value, out var spaceElem) && spaceElem is IfcSpace targetSpace)
             {
                 IfcElement? relElem = null;
@@ -3631,6 +3654,18 @@ public sealed partial class IfcModel
                     InternalOrExternal = intExtStr?.Contains("EXTERNAL", StringComparison.OrdinalIgnoreCase) == true ? IfcInternalOrExternal.External : IfcInternalOrExternal.Internal,
                     RelatedBuildingElement = relElem,
                 };
+                if (relElem is null && bound.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual &&
+                    step.Find(relElemId) is { Type: "IFCVIRTUALELEMENT" } virtualElement)
+                {
+                    if (!virtualTargets.TryGetValue(virtualElement.Id, out var target))
+                    {
+                        target = new IfcVirtualBoundaryTarget(virtualElement.GetTokenString(0) ?? IfcGuid.NewGuid(),
+                            virtualElement.GetTokenString(2), virtualElement.GetTokenString(3), virtualElement.GetTokenString(4),
+                            virtualElement.GetTokenString(7));
+                        virtualTargets.Add(virtualElement.Id, target);
+                    }
+                    bound.ImportedVirtualTarget = target;
+                }
                 targetSpace.Boundaries.Add(bound);
             }
         }

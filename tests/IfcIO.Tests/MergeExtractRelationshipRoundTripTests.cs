@@ -314,6 +314,83 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyPreservesDoorDimensionsAndRecessType(bool turnedDoor)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var host = source.AddExtrudedRectangle("Host", 4, 0.3, 2.7, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var door = source.AddExtrudedRectangle("Door", 0.98, 0.08, 2.075, ifcType: "IFCDOOR");
+        source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 0.3), 2.1), filling: door);
+        source.AddOpening(host, "Recess", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.2, 0.1), 0.3)
+        {
+            Position = new IfcVector3(1.5, 0.1, 1),
+        });
+
+        string text = source.ToStepString();
+        var step = Read(text);
+        var writtenDoor = Assert.Single(step.OfType("IFCDOOR"));
+        var recess = Assert.Single(step.OfType("IFCOPENINGELEMENT"), e => e.GetString(2) == "Recess");
+        string[] doorArgs = [.. writtenDoor.Arguments.Take(8), "2.075", "0.98", ".DOOR.", ".SINGLE_SWING_LEFT.", "$"];
+        if (turnedDoor)
+        {
+            var placement = step.Find(writtenDoor.GetRef(5))!;
+            doorArgs[5] = "#5000";
+            text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #5000=IFCLOCALPLACEMENT(#{placement.GetRef(0)},#5001);
+                #5001=IFCAXIS2PLACEMENT3D(#5002,#5003,#5004);
+                #5002=IFCCARTESIANPOINT((0.,0.,0.));
+                #5003=IFCDIRECTION((0.,0.,1.));
+                #5004=IFCDIRECTION((0.,1.,0.));
+
+                """);
+            text = text.Replace($"#{placement.Id}=IFCLOCALPLACEMENT({placement.RawArgs});", "", StringComparison.Ordinal);
+        }
+        text = text.Replace($"#{writtenDoor.Id}=IFCDOOR({writtenDoor.RawArgs});",
+            $"#{writtenDoor.Id}=IFCDOOR({string.Join(',', doorArgs)});", StringComparison.Ordinal);
+        text = text.Replace($"#{recess.Id}=IFCOPENINGELEMENT({recess.RawArgs});",
+            $"#{recess.Id}=IFCOPENINGELEMENT({string.Join(',', recess.Arguments.Take(8))},.RECESS.);", StringComparison.Ordinal);
+        var input = Open(text);
+        var metres = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
+
+        foreach (var (model, scaled) in new[] { (input, false), (input.Extract(_ => true), false),
+            (IfcModel.Merge([metres, input]), false), (IfcModel.Merge([millimetres, input]), true) })
+        {
+            var current = model;
+            for (int round = 0; round < 2; round++)
+            {
+                string saved = current.ToStepString();
+                step = Read(saved);
+                var project = Assert.Single(step.OfType("IFCPROJECT"));
+                var units = step.Find(project.GetRef(8))!;
+                var length = Assert.Single(units.GetRefList(0).Select(id => step.Find(id)!), u => u.GetRaw(1) == ".LENGTHUNIT.");
+                Assert.Equal(scaled ? ".MILLI." : null, length.GetRaw(2));
+                var fill = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+                var voids = step.OfType("IFCRELVOIDSELEMENT").ToArray();
+                Assert.Equal(2, voids.Length);
+                var openingVoid = Assert.Single(voids, v => v.GetRef(5) == fill.GetRef(4));
+                var recessVoid = Assert.Single(voids, v => v.Id != openingVoid.Id);
+                Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id, openingVoid.GetRef(4));
+                Assert.Equal(openingVoid.GetRef(4), recessVoid.GetRef(4));
+                Assert.Equal(".OPENING.", step.Find(fill.GetRef(4))!.GetRaw(8));
+                Assert.Equal(".RECESS.", step.Find(recessVoid.GetRef(5))!.GetRaw(8));
+                var filling = step.Find(fill.GetRef(5))!;
+                Assert.Equal("IFCDOOR", filling.Type);
+                Assert.Equal(scaled ? 2075 : 2.075, filling.GetReal(8));
+                Assert.Equal(scaled ? 980 : 0.98, filling.GetReal(9));
+                Assert.Equal(".DOOR.", filling.GetRaw(10));
+                Assert.Equal(turnedDoor ? null : ".SINGLE_SWING_LEFT.", filling.GetRaw(11));
+                Assert.Equal(turnedDoor && round == 0, current.SaveWarnings.Any(w => w.Contains("local axes", StringComparison.Ordinal)));
+                current = Open(saved);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, true)]
     [InlineData(IfcSchema.Ifc2x3, false)]

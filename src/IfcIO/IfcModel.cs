@@ -7285,7 +7285,7 @@ public sealed partial class IfcModel
             : $"{commonArgs},.ELEMENT.");
     }
 
-    private static double? ReadSiQuantity(ReadOnlySpan<char> token, PropertyDecimal? factor)
+    internal static double? ReadSiQuantity(ReadOnlySpan<char> token, PropertyDecimal? factor)
     {
         // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
         if (factor is not { } scale || !IsPropertyReal(token, out _) && !IsPropertyInteger(token)) return null;

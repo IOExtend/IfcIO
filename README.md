@@ -254,6 +254,8 @@ A port link keeps its realizing element when that occurrence is written; otherwi
 Extract and Merge copy storey elements and spaces, their openings with the fillings, space boundaries, and the groups,
 systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
 If the same host is listed twice, each copy gets its own openings and retained fillings.
+Copies keep imported occurrence attributes for same-schema export, including opening types and filling dimensions.
+Mixed-unit Merge converts retained lengths along with the bodies and refuses a conversion that cannot preserve a length.
 If the same space is listed twice in one input, it is copied once, with its boundaries and ports.
 Virtual boundaries that share an imported delimiter keep sharing it after saving, separately for each merge input.
 Imported virtual delimiters with a surface mesh are still written as `IfcVirtualElement`. A virtual boundary can

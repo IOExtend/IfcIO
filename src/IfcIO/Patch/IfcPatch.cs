@@ -735,6 +735,11 @@ public static partial class IfcPatch
         clone.Description = source.Description;
         clone.ObjectType = source.ObjectType;
         clone.IfcType = source.IfcType;
+        clone.ImportedEntity = source.ImportedEntity;
+        clone.ImportedSchema = source.ImportedSchema;
+        clone.ImportedTail = source.ImportedTail;
+        clone.ImportedLocalAxesChanged = source.ImportedLocalAxesChanged;
+        clone.LocalAxesMirrored = source.LocalAxesMirrored;
         clone.GlobalId = source.GlobalId;
         clone.Tag = source.Tag;
         clone.GridLocation = source.GridLocation;
@@ -789,6 +794,7 @@ public static partial class IfcPatch
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
         clone.SetBooleanDisplay(boolean, mesh, current: true, warning);
+        ScaleImportedOccurrenceLengths(clone, scale);
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
         {
             double value = length.LengthValue * scale;
@@ -797,6 +803,26 @@ public static partial class IfcPatch
             length.LengthValue = value;
         }
         return clone;
+    }
+
+    private static void ScaleImportedOccurrenceLengths(IfcElement element, double scale)
+    {
+        if (element.ImportedTail is not { } tail || element.ImportedSchema is not { } schema ||
+            element.ImportedEntity is not { } entity || IfcOccurrenceAttributes.Marks(schema, entity) is not { } marks ||
+            marks.AsSpan().IndexOfAny('L', 'l') < 0)
+            return;
+
+        var attributes = StepEntity.ParseArguments(tail[1..]);
+        var factor = PropertyDecimal.Parse(StepWriter.RealRoundTrip(scale));
+        // Imported areas already use square metres, independent of the project length unit.
+        for (int i = 0; i < marks.Length; i++)
+        {
+            if (marks[i] is not ('L' or 'l') || attributes[i] == StepWriter.Null) continue;
+            if (IfcModel.ReadSiQuantity(attributes[i], factor) is not (> 0 and double length))
+                throw new InvalidDataException($"Converting element '{element.Name}' cannot preserve retained occurrence length {attributes[i]}.");
+            attributes[i] = StepWriter.RealQuantity(length);
+        }
+        element.ImportedTail = "," + string.Join(',', attributes);
     }
 
     // The body with its lengths multiplied by the scale: a mesh, and the Boolean operands or the sweep where it still

@@ -117,7 +117,7 @@ public static class IfcApi
             ArgumentNullException.ThrowIfNull(elements);
             foreach (var el in elements)
             {
-                if (el.ImportedContainer != ImportedSpatialContainer.None || !storey.Elements.Contains(el))
+                if (storey.ReplacesImportedContainer(el) || !storey.Elements.Contains(el))
                 {
                     storey.AddExistingElement(el);
                 }

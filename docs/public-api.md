@@ -23,14 +23,16 @@ Unknown, missing or multiple schema identifiers fail model import.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
-are not occurrences. On save, product aggregations are flattened: parts without direct containment inherit their
-parent's storey, site or building rather than being moved to the first storey.
+are not occurrences. On save, product aggregations and nests are flattened: parts without direct containment inherit
+their parent's storey, site or building rather than being moved to the first storey.
 The original element classes and hosts of imported openings can still be read without a body. Additional
 classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
-its opening for a filling. `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put it in the storey they are
-given, also when that is the first storey. The model writes one site and one building;
+its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep
+the link between a filling and its opening, so they place the filling relative to the spatial element.
+`IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
+is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
 `IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
 or inherited containment of elements in an input's written site or building.

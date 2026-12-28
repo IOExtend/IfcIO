@@ -224,6 +224,50 @@ public class SpatialContainerTests
         Assert.Single(relation.GetRefList(4), id => id == written.Id);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_AnElementAlsoAddedToAnotherModelStaysInItsOwnSite(IfcSchema schema, bool useApi)
+    {
+        var source = Open(Source(schema, "IFCSITE"));
+        var terrain = source.Storeys[0].Elements.Single(e => e.Name == "Terrain");
+        var destination = IfcModel.Create("Destination", schema);
+        if (useApi)
+        {
+            IfcApi.Spatial.AssignContainer(destination.Storeys[0], terrain);
+            IfcApi.Spatial.AssignContainer(destination.Storeys[0], terrain);
+        }
+        else destination.AddElement(terrain, destination.Storeys[0]);
+
+        Assert.Single(destination.Storeys[0].Elements);
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(destination.ToStepString(), "Terrain"));
+        Assert.Empty(destination.SaveWarnings);
+        Assert.Equal("IFCSITE", ContainerOf(source.ToStepString(), "Terrain"));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_ANestedElementKeepsItsHostsContainerUnlessItHasItsOwn(IfcSchema schema, bool ownStorey)
+    {
+        string step = Source(schema, "IFCSITE");
+        var file = Read(step);
+        int host = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+        int nested = Assert.Single(file.OfType("IFCWALL")).Id;
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(nested));
+        string contained = $"#{rel.Id}={rel.Type}({rel.RawArgs});";
+        string nests = $"#9002=IFCRELNESTS('3vB2YO$MX4xv5uCqZZG05y',{rel.GetRaw(1) ?? "$"},$,$,#{host},(#{nested}));";
+        var model = Open(step.Replace(contained, ownStorey ? contained + "\n" + nests : nests, StringComparison.Ordinal));
+
+        string saved = model.ToStepString();
+        Assert.Equal("IFCSITE", ContainerOf(saved, "Terrain"));
+        Assert.Equal(ownStorey ? "IFCBUILDINGSTOREY" : "IFCSITE", ContainerOf(saved, "Wall"));
+    }
+
     // A door in a wall opening returns to the site or building like its host, and stays placed on the opening
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true, true)]
@@ -243,9 +287,10 @@ public class SpatialContainerTests
         var moved = file.Entities.Values.Where(e => (wallMoves && e.Type == "IFCWALL") || (doorMoves && e.Type == "IFCDOOR"))
             .Select(e => e.Id).ToList();
         string List(IEnumerable<int> ids) => $"({string.Join(',', ids.Select(id => $"#{id}"))})";
+        string history = rel.GetRaw(1) ?? "$";
         step = step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});",
-            $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},$,$,$,{List(rel.GetRefList(4).Except(moved))},#{rel.GetRef(5)});\n" +
-            $"#9001={rel.Type}('3vB2YO$MX4xv5uCqZZG05x',$,$,$,{List(moved)},#{Assert.Single(file.OfType(container)).Id});", StringComparison.Ordinal);
+            $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},{history},$,$,{List(rel.GetRefList(4).Except(moved))},#{rel.GetRef(5)});\n" +
+            $"#9001={rel.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,{List(moved)},#{Assert.Single(file.OfType(container)).Id});", StringComparison.Ordinal);
 
         var model = Open(step);
         string saved = model.ToStepString();

@@ -2905,7 +2905,7 @@ public sealed partial class IfcModel
             foreach (int id in relSpatial.GetTokenRefList(4))
                 elementToContainer.TryAdd(id, container.Id);
         }
-        InheritAggregateContainers(step, storeyMap.Keys, elementToContainer);
+        InheritContainers(step, storeyMap.Keys, elementToContainer);
 
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
         // remember their container so that saving can contain them there again. The model writes only the first site
@@ -6292,10 +6292,11 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritAggregateContainers(StepFile step, IEnumerable<int> storeyIds, Dictionary<int, int> assignments)
+    private static void InheritContainers(StepFile step, IEnumerable<int> storeyIds, Dictionary<int, int> assignments)
     {
+        // Both kinds of decomposition name the parent and its children in the same attributes.
         var children = new Dictionary<int, List<int>>();
-        foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES"))
+        foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES").Concat(step.IndexedOfType("IFCRELNESTS")))
         {
             if (StepEntity.ParseRef(rel.GetToken(4)) is not int parent) continue;
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];

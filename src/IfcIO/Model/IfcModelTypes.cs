@@ -287,10 +287,15 @@ public sealed class IfcBuildingStorey
         if (ReferenceEquals(Model, model)) RecordSnapshot(model);
     }
 
+    // Whether an assignment to this storey replaces the site or building that this model read the element from.
+    // Another model that also lists the element keeps its own containment.
+    internal bool ReplacesImportedContainer(IfcElement element) =>
+        element.ImportedContainerStorey is { } fallback && (Model is null || ReferenceEquals(fallback.Model, Model));
+
     internal void AddExistingElement(IfcElement element)
     {
         bool alreadyHere = false;
-        if (element.ImportedContainer != ImportedSpatialContainer.None)
+        if (ReplacesImportedContainer(element))
         {
             // Reuse or remove the list entry that stood in for the site's or building's containment.
             if (element.ImportedContainerStorey is { } fallback && !ReferenceEquals(fallback, this))

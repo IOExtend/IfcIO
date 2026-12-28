@@ -673,6 +673,41 @@ public class TypeProductRoundTripTests
         Assert.Equal(("Rated for 60 minutes", "IFCLABEL('EI60')"), (property.GetString(1), property.GetRaw(2)));
     }
 
+    [Theory]
+    [InlineData(true, false, "")]
+    [InlineData(true, true, " \\N\\ ")]
+    [InlineData(false, true, "")]
+    public void Save_ReportsOmittedTypeMaterialButKeepsOccurrenceMaterial(bool typeMaterial, bool occurrenceMaterial, string separator)
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Masonry type',$,$,$,$,$,$,.SOLIDWALL.);",
+            $"""
+            #30=IFCMATERIAL('Brick',$,$);
+            #32=IFCMATERIAL('Stone',$,$);
+            {(typeMaterial ? $"#31=IFCRELASSOCIATESMATERIAL('1O2Fr$t4X7Zf8NOew3FLOH',$,$,$,(#20{separator}){separator},#30{separator});" : "")}
+            {(occurrenceMaterial ? "#33=IFCRELASSOCIATESMATERIAL('1O2Fr$t4X7Zf8NOew3FLOI',$,$,$,(#14),#32);" : "")}
+            """);
+        var model = IfcModel.Open(new StringReader(source));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var wall = Assert.Single(step.OfType("IFCWALL"));
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        Assert.Equal(type.Id, Assert.Single(step.OfType("IFCRELDEFINESBYTYPE")).GetRef(5));
+        if (typeMaterial)
+        {
+            var warning = Assert.Single(model.TypeProductWriteWarnings);
+            Assert.Contains("Masonry type", warning, StringComparison.Ordinal);
+            Assert.Contains("material association", warning, StringComparison.Ordinal);
+        }
+        else Assert.Empty(model.TypeProductWriteWarnings);
+
+        if (occurrenceMaterial)
+        {
+            var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
+            Assert.Equal(wall.Id, Assert.Single(relation.GetRefList(4)));
+            Assert.Equal("Stone", step.Find(relation.GetRef(5))!.GetString(0));
+        }
+        else Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+    }
+
     [Fact]
     public void Save_ReportsImportedTypePropertiesWrittenAsText()
     {

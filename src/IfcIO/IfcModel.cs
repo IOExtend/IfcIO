@@ -3211,12 +3211,14 @@ public sealed partial class IfcModel
         // 12. Parse Material Associations (IFCRELASSOCIATESMATERIAL)
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
         {
-            var elemIds = relMat.GetRefList(4);
-            int? matRelId = relMat.GetRef(5);
+            var elemIds = relMat.GetTokenRefList(4);
+            int? matRelId = StepEntity.ParseRef(relMat.GetToken(5));
             if (!matRelId.HasValue) continue;
 
             foreach (int eId in elemIds)
             {
+                if (typeMap.TryGetValue(eId, out var type))
+                    (type.OmittedDefinitionData ??= []).Add($"type material association #{relMat.Id}");
                 if (allElementsMap.TryGetValue(eId, out var elem))
                 {
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))

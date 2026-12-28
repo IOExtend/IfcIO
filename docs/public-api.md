@@ -36,6 +36,8 @@ after it saves IFC. Type property sets keep supported single values and their de
 written. IFC4 requires unique names among a type's property sets: same-named sets with matching descriptions and
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
+Material associations on a type are not exported, and their omission is reported; supported occurrence material
+associations are written separately.
 
 IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
 even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and

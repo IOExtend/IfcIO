@@ -218,10 +218,10 @@ public sealed partial class IfcModel
     // Imported values keep their type when all of them have compatible literals and share one unit, which an attribute
     // without a Unit of its own cannot carry. Otherwise use authored types, falling back to text for mixed slots.
     private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values, bool hasUnitAttribute,
-        HashSet<string> projectOtherUnitTypes, bool allowEdit = true)
+        HashSet<string> projectOtherUnitTypes, bool allowEdit = true, ImportedPropertyUnit? emptyUnit = null)
     {
         var literals = new List<string>(values.Count);
-        ImportedPropertyUnit? unit = null;
+        ImportedPropertyUnit? unit = values.Count == 0 ? emptyUnit : null;
         foreach (var value in values)
         {
             string? kept = WriteImportedValue(value, projectOtherUnitTypes, allowEdit);
@@ -354,7 +354,8 @@ public sealed partial class IfcModel
                 if (ifc2x3 && bounded.UpperBound is null && bounded.LowerBound is null) return null;
                 IfcValue?[] slots = ifc2x3 ? [bounded.UpperBound, bounded.LowerBound] : [bounded.UpperBound, bounded.LowerBound, bounded.SetPoint];
                 var present = slots.OfType<IfcValue>().ToList();
-                var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true, projectOtherUnitTypes);
+                var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true, projectOtherUnitTypes,
+                    emptyUnit: bounded.DeclaredUnit);
                 if (bounded.UpperBound is { } upper && bounded.LowerBound is { } lower
                     && WrittenPropertyUnitFactor(PropertyUnitType(LiteralType(literals[0]))) is { } targetFactor
                     && (upper.ImportedUnitFactor != targetFactor || lower.ImportedUnitFactor != targetFactor)
@@ -374,12 +375,14 @@ public sealed partial class IfcModel
                 // Pairs up to the shorter list; a pair whose defining value repeats an earlier one is left out, as the
                 // defining values are unique
                 int count = Math.Min(table.DefiningValues.Count, table.DefinedValues.Count);
+                if (count == 0 && ifc2x3) return null;
                 var definingValues = table.DefiningValues.Take(count).ToList();
-                var (defining, definingUnit) = WriteValueSlot(w, definingValues, hasUnitAttribute: true, projectOtherUnitTypes);
-                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true, projectOtherUnitTypes);
+                var (defining, definingUnit) = WriteValueSlot(w, definingValues, hasUnitAttribute: true, projectOtherUnitTypes,
+                    emptyUnit: table.DeclaredDefiningUnit);
+                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true, projectOtherUnitTypes,
+                    emptyUnit: table.DeclaredDefinedUnit);
                 var firstIndices = UniqueWrittenValues(definingValues, defining, $"defining column of table property '{property.Name}'");
                 var pairs = Enumerable.Range(0, count).Where(i => firstIndices[i] == i).ToList();
-                if (pairs.Count == 0 && ifc2x3) return null;
                 string definingList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defining[i]));
                 string definedList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defined[i]));
                 string interpolation = ifc2x3 ? ""

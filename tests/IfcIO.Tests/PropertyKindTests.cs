@@ -673,6 +673,35 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void EmptyIfc4RangeAndTable_KeepTheirDeclaredUnitsAcrossCopiesAndSaves()
+    {
+        var source = Opened(IfcSchema.Ifc4,
+            "#9101=IFCPROPERTYBOUNDEDVALUE('Empty range',$,$,$,#9001\\N\\,$);\n" +
+            "#9102=IFCPROPERTYTABLEVALUE('Empty table',$,$,$,$,#9002,#9003\\F\\,$);\n", 9101, 9102);
+        var extracted = IfcPatch.Extract(source, _ => true);
+        var merged = IfcPatch.Merge([source, IfcModel.Create("Empty", IfcSchema.Ifc4)]);
+        foreach (var model in new[] { source, extracted, merged })
+        {
+            var current = model;
+            for (int i = 0; i < 2; i++)
+            {
+                var file = Read(current.ToStepString());
+                var range = Assert.Single(file.OfType("IFCPROPERTYBOUNDEDVALUE"));
+                Assert.True(range.GetToken(2).SequenceEqual("$"));
+                Assert.True(range.GetToken(3).SequenceEqual("$"));
+                Assert.True(range.GetToken(5).SequenceEqual("$"));
+                Assert.Equal("IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)", Describe(file, range.GetRef(4)));
+                var table = Assert.Single(file.OfType("IFCPROPERTYTABLEVALUE"));
+                Assert.True(table.GetToken(2).SequenceEqual("$"));
+                Assert.True(table.GetToken(3).SequenceEqual("$"));
+                Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, table.GetRef(5)));
+                Assert.Equal("IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.)", Describe(file, table.GetRef(6)));
+                current = Reopened(current);
+            }
+        }
+    }
+
+    [Fact]
     public void ComplexProperties_KeepSharedChildrenByReferenceAcrossSaves()
     {
         var model = Opened(IfcSchema.Ifc4,

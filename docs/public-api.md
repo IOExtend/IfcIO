@@ -303,6 +303,7 @@ that cannot be matched or, without an enumeration reference, preserved in the wr
 a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
 bounds would become equal when converted to the written project unit. A table is written up to its shorter column
 and keeps the first pair for each genuinely equal defining value.
+IFC4 ranges and tables keep their declared units even when their values are omitted.
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
 write; saving as IFC2X3 writes separate copies to respect its one-parent limit. Opening and saving support up to 32

@@ -3021,6 +3021,7 @@ public sealed partial class IfcModel
                         UpperBound = ReadBound(2),
                         LowerBound = ReadBound(3),
                         SetPoint = schema != IfcSchema.Ifc2x3 ? ReadBound(5) : null,
+                        DeclaredUnit = ReadDeclaredUnit(4),
                     };
                 }
                 case "IFCPROPERTYTABLEVALUE":
@@ -3031,6 +3032,8 @@ public sealed partial class IfcModel
                         Description = description,
                         Expression = entity.GetTokenString(4),
                         CurveInterpolation = schema == IfcSchema.Ifc2x3 ? null : ReadEnumerationName(entity.GetToken(7)),
+                        DeclaredDefiningUnit = ReadDeclaredUnit(5),
+                        DeclaredDefinedUnit = ReadDeclaredUnit(6),
                     };
                     ReadPropertyValues(table.DefiningValues, entity, 2, entity.GetToken(5));
                     ReadPropertyValues(table.DefinedValues, entity, 3, entity.GetToken(6));
@@ -3053,6 +3056,9 @@ public sealed partial class IfcModel
                 default:
                     return null;
             }
+
+            ImportedPropertyUnit? ReadDeclaredUnit(int index) => schema == IfcSchema.Ifc4
+                && ParseCopiedUnitRef(entity.GetToken(index)) is int id ? CopyOtherUnit(id, null) : null;
         }
 
         var psetMap = new Dictionary<int, IfcPropertySet>();

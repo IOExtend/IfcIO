@@ -149,6 +149,9 @@ public sealed class IfcPropertyBoundedValue : IfcProperty
     public IfcValue? LowerBound { get; set; }
     public IfcValue? SetPoint { get; set; }
 
+    // The declared IFC4 unit can exist independently of the bounds and set point.
+    internal ImportedPropertyUnit? DeclaredUnit { get; set; }
+
     /// <summary>The range as text: "lower..upper", with "; set point" after it when there is one.</summary>
     public override string ToString()
     {
@@ -163,6 +166,7 @@ public sealed class IfcPropertyBoundedValue : IfcProperty
         UpperBound = UpperBound?.Clone(),
         LowerBound = LowerBound?.Clone(),
         SetPoint = SetPoint?.Clone(),
+        DeclaredUnit = DeclaredUnit,
     };
 }
 
@@ -174,6 +178,9 @@ public sealed class IfcPropertyTableValue : IfcProperty
 {
     public List<IfcValue> DefiningValues { get; } = [];
     public List<IfcValue> DefinedValues { get; } = [];
+
+    internal ImportedPropertyUnit? DeclaredDefiningUnit { get; set; }
+    internal ImportedPropertyUnit? DeclaredDefinedUnit { get; set; }
 
     /// <summary>The expression that the table follows, as text.</summary>
     public string? Expression { get; set; }
@@ -194,6 +201,8 @@ public sealed class IfcPropertyTableValue : IfcProperty
             Description = Description,
             Expression = Expression,
             CurveInterpolation = CurveInterpolation,
+            DeclaredDefiningUnit = DeclaredDefiningUnit,
+            DeclaredDefinedUnit = DeclaredDefinedUnit,
         };
         copy.DefiningValues.AddRange(DefiningValues.Select(v => v.Clone()));
         copy.DefinedValues.AddRange(DefinedValues.Select(v => v.Clone()));

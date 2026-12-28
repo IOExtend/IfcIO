@@ -317,20 +317,23 @@ and saves the resulting assignment on the occurrence; an explicit occurrence ass
 A bare layer or profile set stays bare until alignment is explicitly assigned.
 An imported profile usage with no cardinal point writes it as omitted until `CardinalPoint` is set,
 even though the getter returns the default `5`.
-IFC4 saves retain the reference extent of an imported profile usage, including omission.
+IFC4 saves retain the reference extent of an imported profile usage, including omission. An extent that is
+not positive is omitted with a warning in `IfcModel.SaveWarnings`.
 The 2D placement of a supported material profile is preserved on save.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
-IFC2x3 export rejects a material profile assignment before writing because the schema has no material
-profile entities.
-Saving also refuses an incomplete material profile set, for example when an imported arbitrary
-closed profile has a curved boundary that cannot be written. Extract and Merge carry that refusal
-with the retained assignment instead of writing a partial set or an empty boundary. IDS still checks
-the imported material, profile member name and category when the profile geometry cannot be saved.
+A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
+the set. In IFC4 this applies to a set with a missing or unsupported member, such as an arbitrary closed
+profile with a curved boundary or an `IfcMaterialProfileWithOffsets`: its elements get a constituent set with the
+members' materials, names and categories. IFC2x3 has no material profile entities, so there every profile
+set becomes an `IfcMaterialList`. Members without a material are left out, and a set without any material
+leaves no association. IDS checks the imported material, member name and category before and after an IFC4 save.
+An authored profile set without profiles is still refused in IFC4.
 
 IFC4 saves retain imported layer edge offsets and usage reference extents. IFC2x3 cannot represent
-these fields and export refuses them. Saving also refuses a material layer set with missing or unsupported members.
+these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
+Saving refuses a material layer set with missing or unsupported members.
 `IfcPatch.Merge` converts material layer thicknesses, edge offsets, usage offsets and reference extents
 to the first model's length unit.
 It rejects a conversion if those values cannot be represented or if an element with a layer assignment

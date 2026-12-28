@@ -44,7 +44,15 @@ public sealed class MaterialLayerTests
         var reopened = IfcModel.Open(savedReader);
         AssertAssignment(reopened.ToStepString(), targetUnit, scale);
         reopened.Schema = IfcSchema.Ifc2x3;
-        Assert.Throws<InvalidDataException>(() => reopened.ToStepString());
+        using var legacyInput = new StringReader(reopened.ToStepString());
+        var legacy = StepReader.Read(legacyInput);
+        Assert.Empty(legacy.OfType("IFCMATERIALLAYERWITHOFFSETS"));
+        Assert.Equal(mixed ? new[] { 0.125 * scale, 0.25 * scale } : [0.125 * scale],
+            legacy.OfType("IFCMATERIALLAYER").Select(layer => layer.GetReal(1)!.Value));
+        Assert.Equal(4, Assert.Single(legacy.OfType("IFCMATERIALLAYERSETUSAGE")).Arguments.Count);
+        Assert.Equal(2, reopened.SaveWarnings.Count);
+        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("edge offsets", StringComparison.Ordinal));
+        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("reference extent", StringComparison.Ordinal));
 
         void AssertAssignment(string text, IfcLengthUnit unit, int factor)
         {

@@ -798,9 +798,6 @@ public sealed partial class IfcModel
     private StepWriter BuildStep()
     {
         EnsureWritableSchema();
-        if (Schema == IfcSchema.Ifc2x3 &&
-            (MaterialProfileSets.Count > 0 || AllElements.Any(element => element.MaterialProfileSet is not null)))
-            throw new InvalidDataException("IFC2X3 has no material profile set entities; remove the profile assignment or save the model as IFC4.");
         var w = new StepWriter();
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;
@@ -1883,12 +1880,41 @@ public sealed partial class IfcModel
         }
 
         foreach (var material in Materials) WriteMaterial(material);
+        // A profile set that cannot be written whole keeps its materials as a constituent set, or a list in IFC2X3.
+        var reducedProfileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialConstituentSet>();
+        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 && profiles.UnsupportedMemberId is null;
+        IfcMaterialConstituentSet ReduceProfileSet(IfcMaterialProfileSet profiles)
+        {
+            if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
+            reduced = new IfcMaterialConstituentSet { Name = profiles.Name, Description = profiles.Description };
+            foreach (var (material, name, category) in profiles.MaterialProfiles
+                .Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials))
+            {
+                if (material is not null)
+                    reduced.Constituents.Add(new IfcMaterialConstituent { Name = name, Material = material, Category = category });
+            }
+            string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
+                : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";
+            saveWarnings.Add($"Material profile set '{profiles.Name}' is not written because {reason}; its elements keep only the materials.");
+            reducedProfileSets.Add(profiles, reduced);
+            return reduced;
+        }
+        foreach (var profiles in MaterialProfileSets)
+            if (!CanWriteProfiles(profiles)) ReduceProfileSet(profiles);
+
         var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         foreach (var (element, id) in elementEntityMap)
         {
-            if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
+            IfcMaterialConstituentSet? set;
+            if (element.MaterialProfileSet is { } profileUsage && !CanWriteProfiles(profileUsage.ForProfileSet))
+            {
+                set = ReduceProfileSet(profileUsage.ForProfileSet);
+                if (set.Constituents.Count == 0) continue;
+            }
+            else if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
+            else set = element.GetActiveMaterialConstituentSet(Schema);
             int matId;
-            if (element.GetActiveMaterialConstituentSet(Schema) is { } set)
+            if (set is not null)
             {
                 if (!constituentSetMap.TryGetValue(set, out matId))
                 {
@@ -1943,28 +1969,29 @@ public sealed partial class IfcModel
             {
                 int? matId = layer.HasMaterialPlaceholder ? null : WriteMaterial(layer.Material);
                 string args = MaterialLayerArgs(matId, layer);
-                if (layer.EdgeOffsets is { } offsets)
+                if (layer.EdgeOffsets is { } offsets && Schema == IfcSchema.Ifc4)
                 {
-                    if (Schema != IfcSchema.Ifc4)
-                        throw new InvalidDataException("IFC2X3 cannot represent material layers with edge offsets.");
                     string values = StepWriter.List(StepWriter.RealRoundTrip(offsets.Start), StepWriter.RealRoundTrip(offsets.End));
                     layerIds.Add(w.Add("IFCMATERIALLAYERWITHOFFSETS", $"{args},{offsets.Direction},{values}"));
                 }
                 else layerIds.Add(w.Add("IFCMATERIALLAYER", args));
             }
+            if (Schema != IfcSchema.Ifc4 && layerSet.Layers.Any(layer => layer.EdgeOffsets is not null))
+                saveWarnings.Add($"The edge offsets of material layer set '{layerSet.LayerSetName}' are omitted because IFC2X3 has none.");
             int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, layerSet));
             layerSetMap[layerSet] = lsId;
             return lsId;
         }
 
+        var omittedExtents = new HashSet<IfcMaterialLayerSet>();
         foreach (var elem in AllElements)
         {
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
                 int lsId = WriteLayerSet(usage.ForLayerSet);
-                if (Schema == IfcSchema.Ifc2x3 && usage.ReferenceExtent.HasValue && !usage.IsBareSet)
-                    throw new InvalidDataException("IFC2X3 cannot represent a material layer usage's reference extent.");
+                if (Schema == IfcSchema.Ifc2x3 && usage.ReferenceExtent.HasValue && !usage.IsBareSet && omittedExtents.Add(usage.ForLayerSet))
+                    saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because IFC2X3 has none.");
                 string extent = usage.ReferenceExtent is double value ? StepWriter.RealRoundTrip(value) : "$";
                 int assignmentId = usage.IsBareSet ? lsId : w.Add("IFCMATERIALLAYERSETUSAGE",
                     $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}");
@@ -1974,13 +2001,12 @@ public sealed partial class IfcModel
         }
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
-        foreach (var ps in MaterialProfileSets) WriteMaterialProfileSet(ps);
+        foreach (var ps in MaterialProfileSets)
+            if (CanWriteProfiles(ps)) WriteMaterialProfileSet(ps);
 
         int WriteMaterialProfileSet(IfcMaterialProfileSet ps)
         {
             if (profileSetMap.TryGetValue(ps, out int existing)) return existing;
-            if (ps.UnsupportedMemberId is int memberId)
-                throw new InvalidDataException($"Material profile set '{ps.Name}' cannot be saved: member #{memberId} has an unsupported profile or is missing.");
             if (ps.MaterialProfiles.Count == 0)
                 throw new InvalidDataException($"Material profile set '{ps.Name}' cannot be saved without profiles.");
             var mpIds = new List<int>();
@@ -2003,16 +2029,14 @@ public sealed partial class IfcModel
 
         foreach (var elem in AllElements)
         {
-            if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.MaterialProfileSet is { } usage && CanWriteProfiles(usage.ForProfileSet) && elementEntityMap.TryGetValue(elem, out int elemId))
             {
-                var usage = elem.MaterialProfileSet;
                 int psId = WriteMaterialProfileSet(usage.ForProfileSet);
                 string extent = "$";
                 if (!usage.IsBareSet && usage.ReferenceExtent is double value)
                 {
-                    if (!double.IsFinite(value) || value <= 0)
-                        throw new InvalidDataException("A material profile usage's reference extent must be positive and finite.");
-                    extent = StepWriter.RealRoundTrip(value);
+                    if (double.IsFinite(value) && value > 0) extent = StepWriter.RealRoundTrip(value);
+                    else saveWarnings.Add($"The material profile reference extent of '{elem.Name}' is omitted because it is not a positive number.");
                 }
                 int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
                     $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},{extent}");
@@ -3746,7 +3770,7 @@ public sealed partial class IfcModel
         // 11. Parse Material Profile Sets (IFCMATERIALPROFILE, IFCMATERIALPROFILESET, IFCMATERIALPROFILESETUSAGE)
         var materialProfileMap = new Dictionary<int, IfcMaterialProfile>();
         var unsupportedProfileMaterials = new Dictionary<int, (IfcMaterial? Material, string? Name, string? Category)>();
-        foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
+        foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE").Concat(step.IndexedOfType("IFCMATERIALPROFILEWITHOFFSETS")))
         {
             string? mpName = mpEnt.GetTokenString(0);
             string? category = mpEnt.GetTokenString(5);
@@ -3754,7 +3778,9 @@ public sealed partial class IfcModel
             int? profId = StepEntity.ParseRef(mpEnt.GetToken(3));
             IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
             var prof = ParseProfile(geometry, profId, out var rotation);
-            if (prof is IfcRectangleProfileDef or IfcCircleProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef)
+            if (mpEnt.Type == "IFCMATERIALPROFILEWITHOFFSETS")
+                prof = null; // The offsets cannot be kept, so the set must not be written as ordinary profiles.
+            else if (prof is IfcRectangleProfileDef or IfcCircleProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef)
             {
                 var definition = step.Find(profId)!;
                 if (!HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))

@@ -450,10 +450,12 @@ public class MaterialConstituentTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void Save_RejectsAnIncompleteInheritedProfileSet(bool unsupportedBoundary, bool mixed)
+    [InlineData("", false)]
+    [InlineData("boundary", false)]
+    [InlineData("boundary", true)]
+    [InlineData("offsets", false)]
+    [InlineData("offsets", true)]
+    public void Save_KeepsTheMaterialsOfAnIncompleteInheritedProfileSet(string unsupported, bool mixed)
     {
         var model = IfcModel.Create("Beam profiles", IfcSchema.Ifc4);
         var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
@@ -479,7 +481,12 @@ public class MaterialConstituentTests
             #{id + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',{owner},$,$,(#{occurrence.Id}),#{id});
 
             """);
-        if (unsupportedBoundary)
+        if (unsupported == "offsets")
+        {
+            source = source.Replace(EntityLine(member),
+                $"#{member.Id}=IFCMATERIALPROFILEWITHOFFSETS({member.RawArgs},(10.,-20.));", StringComparison.Ordinal);
+        }
+        else if (unsupported == "boundary")
         {
             source = source.Replace(EntityLine(member),
                 $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,'Structural');", StringComparison.Ordinal);
@@ -495,33 +502,38 @@ public class MaterialConstituentTests
         var opened = Open(source);
         foreach (var candidate in new[] { opened, IfcPatch.Merge([opened]), IfcPatch.Extract(opened, _ => true) })
         {
-            if (unsupportedBoundary)
+            string saved = candidate.ToStepString();
+            var reopened = Open(saved);
+            var written = Assert.Single(reopened.AllElements);
+            if (unsupported.Length > 0)
             {
-                byte[] sentinel = [1, 2, 3];
-                using var destination = new MemoryStream();
-                destination.Write(sentinel);
-                destination.Position = 0;
-                var error = Assert.Throws<InvalidDataException>(() => candidate.Save(destination));
-                Assert.Contains($"#{member.Id}", error.Message, StringComparison.Ordinal);
-                Assert.Equal(sentinel, destination.ToArray());
+                Assert.Contains($"#{member.Id}", Assert.Single(candidate.SaveWarnings), StringComparison.Ordinal);
+                Assert.DoesNotContain("IFCMATERIALPROFILE", saved, StringComparison.Ordinal);
+                Assert.Equal(mixed ? "Aluminium, Steel" : "Steel", string.Join(", ",
+                    written.MaterialConstituentSet!.Constituents.Select(part => part.Material.Name).Order(StringComparer.Ordinal)));
             }
             else
             {
-                var usage = Assert.Single(Open(candidate.ToStepString()).AllElements).MaterialProfileSet!;
-                Assert.Equal("Steel", Assert.Single(usage.ForProfileSet.MaterialProfiles).Material?.Name);
+                Assert.Empty(candidate.SaveWarnings);
+                Assert.Equal("Steel", Assert.Single(written.MaterialProfileSet!.ForProfileSet.MaterialProfiles).Material?.Name);
             }
+            foreach (var checkedModel in new[] { candidate, reopened })
             foreach (string label in new[] { "Steel", "Replace boundary", "Structural" })
             {
                 string value = $"<value><simpleValue>{label}</simpleValue></value>";
-                var required = candidate.ValidateIds(MaterialIds("", $"<material>{value}</material>", "IFCBEAM"));
+                var required = checkedModel.ValidateIds(MaterialIds("", $"<material>{value}</material>", "IFCBEAM"));
                 Assert.Equal(1, required.TotalApplicableElements);
                 Assert.Empty(required.Failures);
-                var prohibited = candidate.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{value}</material>", "IFCBEAM"));
+                var prohibited = checkedModel.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{value}</material>", "IFCBEAM"));
                 Assert.Equal("Beam", Assert.Single(prohibited.Failures).ElementName);
             }
+
+            candidate.Schema = IfcSchema.Ifc2x3;
+            var legacy = Assert.Single(Open(candidate.ToStepString()).AllElements);
+            Assert.Contains(legacy.MaterialConstituentSet!.Constituents, part => part.Material.Name == "Steel");
+            candidate.Schema = IfcSchema.Ifc4;
         }
     }
-
     private static IfcModel Open(string text)
     {
         using var reader = new StringReader(text);

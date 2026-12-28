@@ -31,7 +31,12 @@ body. Additional classes retain their IFC type in memory; IFC export can fall ba
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
-length unit as geometry; area and volume quantity handling is unchanged.
+length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both
+in the model and on export. Import uses the quantity's explicit unit before the project's corresponding default
+and assumes square or cubic metres only if neither is declared. An unsupported or invalid unit is not treated as
+absent. Quantities with unusable units or values are omitted and reported by `Validate()` (`IFC_QUANTITY_IMPORT`).
+`IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
+of the geometry's length unit.
 
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use
@@ -268,6 +273,26 @@ of circular hollow profiles as unsupported.
 
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
+
+BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
+BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy
+`snapshot.png` can be retained even when another viewpoint links to a different image. The exact name
+takes precedence over case variants; without an exact match, only a unique case variant is accepted.
+The fallback uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
+camera when markup does not identify one. If no linked image can be read, the fallback still applies
+even when the legacy camera declares its own image; it also replaces that camera's own image when the archive
+has the image but it is damaged. An unreadable or truncated snapshot is skipped without discarding
+the topic, cameras or other images. On save, the first nonempty image in each topic is named
+`snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
+
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
+inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
+before the destination file is created or truncated or any bytes are written to the destination stream.
+Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit
+must be `0` to `3`); only the component selection link is omitted. A vertical report camera uses
+the Y axis as its up vector to keep the camera basis usable. If a clash or diff report cannot frame
+a usable camera, the topic and its valid component selections are still written without it.
 
 The viewer and coordination APIs are maintained for compatibility; see [scope and frozen features](https://github.com/IOExtend/IfcIO#scope-and-frozen-features).
 

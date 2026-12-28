@@ -1590,7 +1590,8 @@ public sealed partial class IfcModel
             foreach (var reference in element.Classifications)
             {
                 if (!related.TryGetValue(reference, out var ids)) related[reference] = ids = [];
-                if (!ids.Contains(entityId)) ids.Add(entityId);
+                // Each emitted product is visited once, so a duplicate can only be the last ID.
+                if (ids.Count == 0 || ids[^1] != entityId) ids.Add(entityId);
             }
         }
 

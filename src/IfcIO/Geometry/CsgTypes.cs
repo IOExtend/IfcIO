@@ -162,7 +162,8 @@ public sealed class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated)
+    /// <param name="allowEmptyBoundedClip">True when import can write the evaluated mesh rather than the bounded Boolean tree.</param>
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated, bool allowEmptyBoundedClip = false)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
@@ -171,7 +172,7 @@ public sealed class IfcBooleanResult
         if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
         var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
-            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, allowEmptyBoundedClip);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
@@ -189,9 +190,11 @@ public sealed class IfcBooleanResult
                 return baseMesh;
             }
 
-            // A verified empty child has no volume to clip. Do not confuse
-            // that result with an absent operand or report a failed bounded cut.
-            if (baseMesh.TriangleCount == 0 && FirstBoolean?.HasRequiredOperands() == true)
+            // Only the evaluated-mesh export path can preserve a result with a bounded cutter.
+            // Validate the cutter itself even when there is no volume left to cut.
+            if (allowEmptyBoundedClip && baseMesh.TriangleCount == 0 &&
+                FirstBoolean?.HasRequiredOperands() == true &&
+                SecondBoundedHalfSpace is { } bounded && IfcHalfSpaceBody.IsValidBoundedCutter(bounded))
                 return baseMesh;
 
             var body = baseMesh.Vertices.Count == 0
@@ -212,7 +215,7 @@ public sealed class IfcBooleanResult
         }
 
         var second = secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
-            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, allowEmptyBoundedClip);
         if (second is null)
         {
             // A missing second operand is reported when it is read.

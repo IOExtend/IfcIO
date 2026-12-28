@@ -75,31 +75,14 @@ internal static class IfcHalfSpaceBody
             if (ring.Count < 3) return null;
         }
 
-        double axisLength = frame.Z.Length;
-        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return null;
-        var axis = frame.Z * (1 / axisLength);
-        double slope = IfcVector3.Dot(normal, axis);
-        // IFC requires the plane normal not to be perpendicular to the extrusion axis.
-        if (Math.Abs(slope) < 1e-9) return null;
+        if (!TryPrepareRing(planePoint, normal, frame, ring, out var axis, out var onPlane, out var triangles))
+            return null;
 
-        if (SignedArea(ring) < 0) ring.Reverse();
-        var triangles = TriangulateRing(ring);
-        if (triangles is null) return null;
-
-        // Lift every boundary point along the axis onto the plane, then extrude into the material far enough to pass
-        // through the whole region.
-        int n = ring.Count;
-        var onPlane = new IfcVector3[n];
+        int n = onPlane.Length;
         // Every point of the region lies within size / 2 of its centre.
         double reach = 0;
-        for (int i = 0; i < n; i++)
-        {
-            var point = frame.Origin + frame.X * ring[i].X + frame.Y * ring[i].Y;
-            double lift = -IfcVector3.Dot(normal, point - planePoint) / slope;
-            onPlane[i] = point + axis * lift;
-            if (!IsFinite(onPlane[i])) return null;
-            reach = Math.Max(reach, (centre - onPlane[i]).Length + size * Margin);
-        }
+        foreach (var point in onPlane)
+            reach = Math.Max(reach, (centre - point).Length + size * Margin);
         double direction = IfcVector3.Dot(material, axis) > 0 ? 1 : -1;
         var depth = axis * (direction * reach);
 
@@ -126,6 +109,48 @@ internal static class IfcHalfSpaceBody
             indices.AddRange([i, n + j, n + i]);
         }
         return IfcMesh.Create(0, "HalfSpace", vertices, indices);
+    }
+
+    /// <summary>Validates the bounded cutter without using the first operand's dimensions.</summary>
+    internal static bool IsValidBoundedCutter(IfcPolygonalBoundedHalfSpace bounds)
+    {
+        var plane = bounds.HalfSpace.BaseSurface;
+        var normal = plane.Normal.Normalized();
+        if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;
+        return TryPrepareRing(plane.Location, normal, bounds.Position, Simplify(bounds.Boundary),
+            out _, out _, out _);
+    }
+
+    private static bool TryPrepareRing(IfcVector3 planePoint, IfcVector3 normal, IfcTransform frame,
+        List<(double X, double Y)> ring, out IfcVector3 axis, out IfcVector3[] onPlane, out List<int> triangles)
+    {
+        axis = default;
+        onPlane = [];
+        triangles = [];
+        if (ring.Count < 3) return false;
+        double axisLength = frame.Z.Length;
+        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return false;
+        axis = frame.Z * (1 / axisLength);
+        double slope = IfcVector3.Dot(normal, axis);
+        // IFC requires the plane normal not to be perpendicular to the extrusion axis.
+        if (!double.IsFinite(slope) || Math.Abs(slope) < 1e-9) return false;
+
+        double area = SignedArea(ring);
+        if (!double.IsFinite(area) || area == 0) return false;
+        if (area < 0) ring.Reverse();
+        if (TriangulateRing(ring) is not { } indices) return false;
+        triangles = indices;
+
+        // Lift the boundary onto the cutting plane; no arbitrary prism depth is needed for validation.
+        onPlane = new IfcVector3[ring.Count];
+        for (int i = 0; i < ring.Count; i++)
+        {
+            var point = frame.Origin + frame.X * ring[i].X + frame.Y * ring[i].Y;
+            double lift = -IfcVector3.Dot(normal, point - planePoint) / slope;
+            onPlane[i] = point + axis * lift;
+            if (!IsFinite(onPlane[i])) return false;
+        }
+        return true;
     }
 
     private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);

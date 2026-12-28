@@ -33,6 +33,8 @@ public class ClassificationTests
 
         string saved = model.ToStepString();
         var step = StepReader.Read(new StringReader(saved));
+        if (schema == IfcSchema.Ifc2x3)
+            Assert.Equal("ViewDefinition [CoordinationView_V2.0]", Assert.Single(step.Descriptions));
         Assert.All(step.OfType("IFCCLASSIFICATIONREFERENCE"), r => Assert.Equal(referenceAttributes, r.Arguments.Count));
         Assert.Equal(systemAttributes, Assert.Single(step.OfType("IFCCLASSIFICATION")).Arguments.Count);
         Assert.Equal(3, step.OfType("IFCRELASSOCIATESCLASSIFICATION").Count());
@@ -159,6 +161,7 @@ public class ClassificationTests
         }
         else
         {
+            Assert.DoesNotContain(saved.Descriptions, d => d.Contains("ViewDefinition", StringComparison.OrdinalIgnoreCase));
             var date = Assert.Single(saved.OfType("IFCCALENDARDATE"));
             Assert.Equal(date.Id, system.GetRef(2));
             Assert.Equal((2, 4, 2025), (date.GetInt(0), date.GetInt(1), date.GetInt(2)));
@@ -249,6 +252,7 @@ public class ClassificationTests
             """, 9002, 9002)));
         var saved = ReadStep(model.ToStepString());
         var notation = Target(saved, "First");
+        Assert.DoesNotContain(saved.Descriptions, d => d.Contains("ViewDefinition", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("IFCCLASSIFICATIONNOTATION", notation.Type);
         Assert.Equal(notation.Id, Target(saved, "Second").Id);
         Assert.Equal(["A_1", "B_2"], notation.GetRefList(0).Select(id => saved.Find(id)!.GetString(0)));

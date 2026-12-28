@@ -786,12 +786,11 @@ public sealed partial class IfcModel
     private void WriteStep(StepWriter step, TextWriter writer, string fileName)
     {
         string schemaStr = Schema == IfcSchema.Ifc4 ? "IFC4" : "IFC2X3";
-        string viewDef = Schema == IfcSchema.Ifc4
-            ? "ViewDefinition [DesignTransferView_V1.0]"
-            : WorkSchedules.Count > 0 || CostSchedules.Count > 0
-                ? "IFC2X3 schedule or cost data"
-                : "ViewDefinition [CoordinationView_V2.0]";
-        step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
+        string description = Schema == IfcSchema.Ifc4 ? "ViewDefinition [DesignTransferView_V1.0]"
+            : WorkSchedules.Count > 0 || CostSchedules.Count > 0 ? "IFC2X3 schedule or cost data"
+            : step.HasFullSchemaClassification ? "IFC2X3 classification data"
+            : "ViewDefinition [CoordinationView_V2.0]";
+        step.WriteTo(writer, fileName, schemaStr, description, Application, Organization);
     }
 
     private StepWriter BuildStep()
@@ -2135,6 +2134,7 @@ public sealed partial class IfcModel
             {
                 if (ifc4) throw new InvalidOperationException("IFC4 cannot represent an IFC2x3 classification notation.");
                 if (facets.Count == 0) throw new InvalidOperationException("A classification notation requires at least one facet.");
+                w.HasFullSchemaClassification = true;
                 return w.Add("IFCCLASSIFICATIONNOTATION", StepWriter.List(facets.Select(facet =>
                     StepWriter.Ref(w.Add("IFCCLASSIFICATIONNOTATIONFACET", StepWriter.Str(facet))))));
             }
@@ -2309,6 +2309,7 @@ public sealed partial class IfcModel
             || !int.TryParse(text[^2..], NumberStyles.None, CultureInfo.InvariantCulture, out int day)
             || !IsClassificationCalendarDate(year, month, day))
             throw new InvalidOperationException("The classification edition date cannot be written as an IFC2x3 calendar date.");
+        w.HasFullSchemaClassification = true;
         return StepWriter.Ref(w.Add("IFCCALENDARDATE", FormattableString.Invariant($"{day},{month},{year}")));
     }
 

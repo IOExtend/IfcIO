@@ -63,6 +63,7 @@ description, URI and ordered reference tokens, and the item's description and so
 `IfcClassificationNotation` associations as `NotationFacets`, distinct from external item references.
 Saving refuses a notation whose source facets are linked to in-model `IfcClassificationItem` records:
 IfcIO exposes the labels on import but does not preserve the connected item hierarchy.
+An IFC2x3 export containing a notation or a classification edition date does not claim Coordination View V2.0.
 
 Cyclic classification sources are rejected, and ordinary item references must have an identification, location
 or name before saving. When changing schema, the writer refuses to flatten IFC4 parent chains, replace direct

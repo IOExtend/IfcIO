@@ -637,6 +637,50 @@ public class TypeProductRoundTripTests
     }
 
     [Fact]
+    public void Save_ComparingSharedTypePropertyGraphsDoesNotExpandTheirPaths()
+    {
+        const int depth = 14;
+        var merged = IfcPatch.Merge([Model("A", false), Model("B", true)]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string text = merged.ToStepString();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 8_000_000, $"Saving two equivalent shared graphs allocated {allocated:N0} bytes.");
+
+        using var reader = new StringReader(text);
+        var step = StepReader.Read(reader);
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(type.Id, assignment.GetRef(5));
+        Assert.Equal(2, assignment.GetRefList(4).Count);
+        Assert.Equal(2 * depth, step.OfType("IFCCOMPLEXPROPERTY").Count());
+
+        static IfcModel Model(string wallName, bool reverse)
+        {
+            var model = IfcModel.Create("Nested type", IfcSchema.Ifc4);
+            var wall = model.AddExtrudedRectangle(wallName, 1000, 200, 3000, ifcType: "IFCWALL");
+            wall.GlobalId = IfcGuid.FromKey(wallName);
+            var type = model.GetOrCreateType("Shared type", "IFCWALLTYPE");
+            type.GlobalId = IfcGuid.FromKey("Shared graph test");
+            wall.TypeProduct = type;
+            IfcProperty first = IfcPropertySingleValue.FromText("A", "'(#)'");
+            IfcProperty second = IfcPropertySingleValue.FromInt("B", 9);
+            for (int i = 0; i < depth; i++)
+            {
+                var a = new IfcComplexProperty { Name = "A", UsageName = "Nested", Properties = { first, second } };
+                var b = new IfcComplexProperty { Name = "B", UsageName = "Nested", Properties = { first, second } };
+                if (reverse)
+                {
+                    a.Properties.Reverse();
+                    b.Properties.Reverse();
+                }
+                (first, second) = (a, b);
+            }
+            type.GetOrCreatePropertySet("Pset_Nested").Properties.AddRange(reverse ? [second, first] : [first, second]);
+            return model;
+        }
+    }
+
+    [Fact]
     public void Save_MergedTypesWithDataThatIsNotWrittenShareOneType()
     {
         string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22),(#50),$,$,.SOLIDWALL.);",

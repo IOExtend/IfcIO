@@ -2343,8 +2343,7 @@ public sealed partial class IfcModel
         _ => "IFCTEXT",
     };
 
-    // The property as the writer would write it, with references to the records it writes replaced by those
-    // records, so that written definitions can be compared without their generated references
+    // The property as the writer would write it, with canonical identities in place of generated references.
     private string PropertyDefinition(IfcProperty property, HashSet<string> projectOtherUnitTypes)
     {
         var scratch = new StepWriter();
@@ -2360,8 +2359,44 @@ public sealed partial class IfcModel
             var (entityId, type, args) = scratch.EntityAt(i);
             entities[entityId] = (type, args);
         }
-        // Replace references by their definitions. Sort only the SET attributes, never list or table values.
-        string Describe(int entityId)
+        // Compute heights of the reachable records once. Then give each distinct definition at a height a
+        // canonical ID in sorted order, using only IDs from lower heights. This compares the values even when
+        // the inputs share different records, without copying a child's entire definition into every parent.
+        var heights = new Dictionary<int, int>();
+        var levels = new SortedDictionary<int, List<int>>();
+        Visit(id);
+        var ids = new Dictionary<int, int>();
+        var definition = new System.Text.StringBuilder();
+        int next = 0;
+        foreach (var level in levels.Values)
+        {
+            string? previous = null;
+            foreach (var (entityId, record) in level.Select(entityId => (entityId, Normalize(entityId, child => ids[child])))
+                .OrderBy(entry => entry.Item2, StringComparer.Ordinal))
+            {
+                if (record != previous)
+                {
+                    previous = record;
+                    next++;
+                    definition.Append(record.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(record);
+                }
+                ids.Add(entityId, next);
+            }
+        }
+        return definition.ToString(); // The root is the only record at the greatest height.
+
+        int Visit(int entityId)
+        {
+            if (heights.TryGetValue(entityId, out int height)) return height;
+            Normalize(entityId, child => { height = Math.Max(height, Visit(child) + 1); return 0; });
+            heights.Add(entityId, height);
+            if (!levels.TryGetValue(height, out var level)) levels.Add(height, level = []);
+            level.Add(entityId);
+            return height;
+        }
+
+        // Sort only the SET attributes, never list or table values.
+        string Normalize(int entityId, Func<int, int> reference)
         {
             var (type, args) = entities[entityId];
             var text = new System.Text.StringBuilder(type).Append('(');
@@ -2380,23 +2415,23 @@ public sealed partial class IfcModel
                 else if (c == '(' && (type == "IFCCOMPLEXPROPERTY" || (type == "IFCDERIVEDUNIT" && i == 0)))
                 {
                     int close = args.IndexOf(')', i + 1);
-                    var members = args[(i + 1)..close].Split(',').Select(member => Describe(
-                        int.Parse(member.AsSpan(1), CultureInfo.InvariantCulture))).Order(StringComparer.Ordinal);
-                    text.Append('(').AppendJoin(',', members).Append(')');
+                    var members = args[(i + 1)..close].Split(',').Select(member => reference(
+                        int.Parse(member.AsSpan(1), CultureInfo.InvariantCulture))).Order();
+                    text.Append('(').AppendJoin(',', members.Select(member => $"#{member.ToString(CultureInfo.InvariantCulture)}")).Append(')');
                     i = close;
                 }
                 else if (c == '#')
                 {
                     int end = i + 1;
                     while (end < args.Length && char.IsAsciiDigit(args[end])) end++;
-                    text.Append(Describe(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture)));
+                    int child = reference(int.Parse(args.AsSpan(i + 1, end - i - 1), CultureInfo.InvariantCulture));
+                    text.Append('#').Append(child.ToString(CultureInfo.InvariantCulture));
                     i = end - 1;
                 }
                 else text.Append(c);
             }
             return text.Append(')').ToString();
         }
-        return Describe(id);
     }
 
     private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)

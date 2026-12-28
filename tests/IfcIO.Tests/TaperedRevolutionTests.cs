@@ -1448,6 +1448,52 @@ public sealed class TaperedRevolutionTests
         AssertBox(reopenedMesh, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(bool perpendicular)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int plane = body.Add($"IFCPLANE(#{body.Axis(IfcVector3.Zero, IfcVector3.UnitY)})");
+        int position = body.Axis(IfcVector3.Zero, perpendicular ? IfcVector3.UnitZ : IfcVector3.UnitY);
+        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20);
+        int p3 = perpendicular ? body.Point(20, 20) : body.Point(40, -20);
+        int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1, SignedVolume(mesh), 9);
+        AssertBox(mesh, new(19.5, -0.5, 0), new(20.5, 0.5, 1));
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(1, SignedVolume(reopened), 9);
+    }
+
+    [Fact]
+    public void Open_OrdinaryRepeatedBoundedClipRetainsUnsupportedDiagnostic()
+    {
+        var body = new StepBody();
+        int box = Cube(body, 0, 0, 0, 1);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{box},#{first})");
+        int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void BoundedClipOfMissingNestedOperandStillReportsUnevaluated()
     {
@@ -1461,7 +1507,7 @@ public sealed class TaperedRevolutionTests
         };
         var warnings = new List<string>();
         Assert.False(incomplete.HasRequiredOperands());
-        Assert.Empty(clip.ToMesh("Incomplete", null, warnings.Add).Indices);
+        Assert.Empty(clip.ToMesh("Incomplete", null, warnings.Add, allowEmptyBoundedClip: true).Indices);
         Assert.Contains("polygonal bounded half-space", Assert.Single(warnings), StringComparison.Ordinal);
     }
 

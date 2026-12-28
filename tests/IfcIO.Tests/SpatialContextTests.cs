@@ -490,6 +490,45 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0, 0, 1)]
+    [InlineData(IfcSchema.Ifc4, 0, 0, 1)]
+    [InlineData(IfcSchema.Ifc2x3, 17, -12, 0)]
+    [InlineData(IfcSchema.Ifc4, 17, -12, 0)]
+    public void Save_KeepsSpatialReferencesWhenTheWorldAxesAreUnchanged(IfcSchema schema, int x, int y, int refZ)
+    {
+        string step = WithTrueNorth(TranslatedSite(schema), "#900006")
+            .Replace("((0.,0.,2.))", "((0.,0.,-6.))", StringComparison.Ordinal);
+        var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        step = ReplaceEntity(step, context, string.Join(',', context.Arguments.Take(4).Concat(["#900010", "#900006"])));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), FormattableString.Invariant($"""
+            #900010=IFCAXIS2PLACEMENT3D(#900011,#900007,#900012);
+            #900011=IFCCARTESIANPOINT(({x}.,{y}.,0.));
+            #900012=IFCDIRECTION((1.,0.,{refZ}.));
+
+            """));
+
+        var model = Open(step);
+        var vertices = Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+        Assert.Equal((31.5 + x, 47d + y, 0d), (vertices.Min(v => v.X), vertices.Min(v => v.Y), vertices.Min(v => v.Z)));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var building = Assert.Single(file.OfType("IFCBUILDING"));
+            var writtenContext = Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+            Assert.Equal((32d + x, 48d + y, 6d), PlacementOrigin(file, site.GetRef(5)));
+            Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
+            Assert.Equal("(1.,0.)", file.Find(writtenContext.GetRef(5))?.GetRaw(0));
+            Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, building.GetRef(5)));
+            Assert.Equal("119.", building.GetRaw(9));
+            Assert.Empty(model.SaveWarnings);
+            model = Open(saved);
+            Assert.Equal(vertices, Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_OmitsReferenceHeightWhenBuildingDatumMoves(IfcSchema schema)

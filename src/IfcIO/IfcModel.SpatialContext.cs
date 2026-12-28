@@ -109,7 +109,7 @@ public sealed partial class IfcModel
         }
 
         var context = FindModelGeometricContext(step);
-        bool worldAligned = context is null || ReadAlignedTranslation(step, ReadPlacementRef(context, 4)) == IfcVector3.Zero;
+        var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, ReadPlacementRef(context, 4));
         model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")
             .Any(conversion => ReadPlacementRef(conversion, 0) == context.Id);
         // With a coordinate operation, TrueNorth is informational. Grid north alone cannot establish
@@ -120,17 +120,16 @@ public sealed partial class IfcModel
             int? northId = ReadPlacementRef(context, 5);
             var north = ReadSpatialRatios(step, northId, "IFCDIRECTION", 2) ??
                 (ReadSpatialRatios(step, northId, "IFCDIRECTION", 3) is [_, _, 0.0] flat ? flat : null);
-            if (worldAligned && north is not null && (north[0] != 0 || north[1] != 0))
+            if (worldOrigin.HasValue && north is not null && (north[0] != 0 || north[1] != 0))
                 model.ModelTrueNorth = new IfcVector3(north[0], north[1], 0);
             else
                 model.ModelTrueNorthUnavailable = true;
         }
         var building = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
         var site = FindSpatialSite(step, building);
-        var sourceSiteOrigin = worldAligned && site is not null ? ReadSiteOrigin(step, site) : null;
         if (site is not null)
         {
-            var scaled = sourceSiteOrigin * geometryScale;
+            var scaled = worldOrigin * geometryScale + ReadSiteOrigin(step, site) * geometryScale;
             model.SiteOrigin = scaled is { } origin && double.IsFinite(origin.X) && double.IsFinite(origin.Y) &&
                 double.IsFinite(origin.Z) ? origin : null;
             model.SiteGlobalId = Text(site, 0);
@@ -145,7 +144,7 @@ public sealed partial class IfcModel
 
         if (building is not null)
         {
-            model.BuildingDatumAtZero = worldAligned && HasDatumAtZero(step, building);
+            model.BuildingDatumAtZero = worldOrigin is { Z: 0 } && HasDatumAtZero(step, building);
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -207,12 +206,13 @@ public sealed partial class IfcModel
 
     private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId, bool turnedAboutZ = false)
     {
-        if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis || !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) ||
-            (!turnedAboutZ && !HasDefaultDirection(axis, 2, IfcVector3.UnitX))) return null;
+        if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis) return null;
+        if (!axis.GetToken(1).SequenceEqual("$") &&
+            ReadTriple(ReadPlacementRef(axis, 1), "IFCDIRECTION") is not { X: 0, Y: 0, Z: > 0 }) return null;
+        // With +Z established, IfcFirstProjAxis discards the reference direction's Z component.
+        if (!turnedAboutZ && !axis.GetToken(2).SequenceEqual("$") &&
+            ReadTriple(ReadPlacementRef(axis, 2), "IFCDIRECTION") is not { X: > 0, Y: 0 }) return null;
         return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
-
-        bool HasDefaultDirection(StepEntity axis, int slot, IfcVector3 expected) => axis.GetToken(slot).SequenceEqual("$") ||
-            (ReadTriple(ReadPlacementRef(axis, slot), "IFCDIRECTION") is { } direction && NormalizeDirection(direction) == expected);
 
         IfcVector3? ReadTriple(int? id, string type) => ReadSpatialRatios(step, id, type, 3) is { } ratios
             ? new IfcVector3(ratios[0], ratios[1], ratios[2]) : null;

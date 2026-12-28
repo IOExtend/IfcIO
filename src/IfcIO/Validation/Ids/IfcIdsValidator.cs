@@ -480,7 +480,7 @@ public static class IfcIdsValidator
             ? double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out double expectedReal)
                 && double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out double actualReal)
                 && NumbersEqual(expectedReal, actualReal)
-            : string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+            : string.Equals(actual, expected, StringComparison.Ordinal);
     }
 
     /// <summary>

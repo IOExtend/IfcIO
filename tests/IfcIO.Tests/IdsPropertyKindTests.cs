@@ -94,6 +94,8 @@ public class IdsPropertyKindTests
 
     [Theory]
     [InlineData("Gloss", null, true)]
+    [InlineData("gloss", "ifclabel", false)]
+    [InlineData("Gloss", "ifclabel", true)]
     [InlineData("Matte", null, false)]
     [InlineData(null, "IFCLABEL", true)]
     [InlineData("Gloss", "IFCTEXT", false)]

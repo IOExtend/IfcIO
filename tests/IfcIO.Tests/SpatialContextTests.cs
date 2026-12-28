@@ -353,10 +353,10 @@ public class SpatialContextTests
             ? ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(4).Append($"#{project}").Append(relation.Arguments[5])))
             : step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", "", StringComparison.Ordinal);
         var source = Open(step);
+        var copies = new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) };
 
-        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        foreach (string saved in copies.Select(copy => copy.ToStepString()))
         {
-            string saved = copy.ToStepString();
             foreach (var written in new[] { Read(saved), Read(Open(saved).ToStepString()) })
             {
                 Assert.Equal("IFCPROJECT", WholeOf(written, SiteGuid).Type);

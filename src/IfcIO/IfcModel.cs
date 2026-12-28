@@ -2998,7 +2998,7 @@ public sealed partial class IfcModel
         }
         if (profile is IfcTShapeProfileDef tee)
         {
-            if (!tee.HasValidDimensions || !tee.HasValidPlacement || !tee.HasValidFillet || ifc2x3 && !tee.HasValidCentre)
+            if (!CanWriteSweptProfile(tee, Schema))
                 throw new InvalidDataException("T-profile dimensions, placement and root fillet must be valid.");
 
             string centre = ifc2x3
@@ -3012,7 +3012,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcAsymmetricIShapeProfileDef asymmetric)
         {
-            if (!asymmetric.IsValidFor(ifc2x3) || !asymmetric.HasSupportedModifiers(ifc2x3))
+            if (!CanWriteSweptProfile(asymmetric, Schema))
                 throw new InvalidDataException("Asymmetric I-profile dimensions, placement and flange modifiers must be valid for the target schema.");
 
             string position = Placement(asymmetric.Position, asymmetric.RotationRadians, exactOffset: true);
@@ -3084,8 +3084,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcCShapeProfileDef channel)
         {
-            if (!channel.HasValidDimensions || !channel.HasValidPlacement || !channel.HasValidFillet ||
-                ifc2x3 && (!channel.HasValidCentre || channel.InternalFilletRadius == 0))
+            if (!CanWriteSweptProfile(channel, Schema))
                 throw new InvalidDataException("C-channel dimensions, lips, fillet and placement must be valid for the selected schema.");
 
             string centre = ifc2x3
@@ -3206,6 +3205,21 @@ public sealed partial class IfcModel
 
     internal static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
+
+    // These profiles have schema-specific restrictions beyond matching the local mesh.
+    internal static bool CanWriteSweptProfile(IfcProfileDef profile, IfcSchema schema)
+    {
+        bool ifc2x3 = schema == IfcSchema.Ifc2x3;
+        return profile switch
+        {
+            IfcAsymmetricIShapeProfileDef section => section.IsValidFor(ifc2x3) && section.HasSupportedModifiers(ifc2x3),
+            IfcCShapeProfileDef channel => channel.HasValidDimensions && channel.HasValidPlacement && channel.HasValidFillet &&
+                (!ifc2x3 || channel.HasValidCentre && channel.InternalFilletRadius != 0),
+            IfcTShapeProfileDef tee => tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidFillet &&
+                (!ifc2x3 || tee.HasValidCentre),
+            _ => true,
+        };
+    }
 
     private static bool CanWriteClipping(IfcBooleanResult result) =>
         result.Operator == IfcBooleanOperator.Difference && result.SecondHalfSpace is not null

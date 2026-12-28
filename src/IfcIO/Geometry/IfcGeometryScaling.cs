@@ -18,18 +18,31 @@ internal static class IfcGeometryScaling
     // scaling the original vertices. In particular, a short sweep can lose both caps' separation.
     internal static bool PreservesExtrusionMesh(IfcExtrudedAreaSolid converted, IfcMesh scaledMesh)
     {
-        var rebuilt = converted.ToMesh(ConvertedSweepSegments);
-        return rebuilt.Indices.Count > 0 && rebuilt.Vertices.Count == scaledMesh.Vertices.Count &&
-            IfcExtrudedAreaSolid.TranslationPreservesEdges(rebuilt.Vertices, scaledMesh.Indices, i => scaledMesh.Vertices[i]);
+        var reopened = new IfcExtrudedAreaSolid(ReopenSectionAnchor(converted.Profile), converted.Depth,
+            converted.Position, converted.Direction);
+        return PreservesMesh(reopened.ToMesh(ConvertedSweepSegments), scaledMesh);
     }
 
+    private static bool PreservesMesh(IfcMesh rebuilt, IfcMesh scaledMesh) =>
+        rebuilt.Indices.Count > 0 && rebuilt.Vertices.Count == scaledMesh.Vertices.Count &&
+        rebuilt.Indices.SequenceEqual(scaledMesh.Indices) &&
+        // A common rounding error can move every vertex without changing any edge vector.
+        IfcExtrudedAreaSolid.TranslationPreservesEdges(rebuilt.Vertices, scaledMesh.Indices,
+            i => scaledMesh.Vertices[i], origin: IfcVector3.Zero);
+
     /// <summary>The scaled revolution, or null if its profile or geometry around the axis cannot be preserved.</summary>
-    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor)
+    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor, IfcMesh? scaledMesh = null)
     {
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
-        return solid.PreservesRevolutionPlacement(converted, ReopenSectionAnchor(profile), factor) ? converted : null;
+        var reopened = new IfcRevolvedAreaSolid(ReopenSectionAnchor(profile), converted.Angle, converted.Position,
+            new IfcAxis1Placement((converted.Axis.Location - converted.Position) + converted.Position,
+                converted.Axis.Axis, converted.Axis.DirectionRatios));
+        if (!solid.PreservesRevolutionPlacement(converted, reopened, factor)) return null;
+        if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(ConvertedSweepSegments, ConvertedSweepSegments), scaledMesh))
+            return null;
+        return converted;
     }
 
     // These sections write bounding-box centres, not the anchors used to construct their vertices.

@@ -240,8 +240,8 @@ public static class IfcPatch
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
-    /// parametric, with their profiles, depths and positions scaled, when their geometry can be preserved. A Boolean
-    /// result, or a sweep whose geometry cannot be preserved in the converted parameters, is converted as its triangulated mesh.
+    /// parametric when their geometry can be preserved and their profiles can be written in the merged schema. A Boolean
+    /// result or a sweep that cannot be kept parametric is converted as its triangulated mesh.
     /// Curved extrusions and revolutions are tessellated with 64 segments for mesh consumers.
     /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
@@ -369,7 +369,8 @@ public static class IfcPatch
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++, globalIds, replacements, scale);
+                    var clone = scale == 1 ? CloneElement(elem, nextId++, globalIds, replacements)
+                        : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
                 }
             }
@@ -394,11 +395,8 @@ public static class IfcPatch
         }
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        double scale = 1)
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
     {
-        if (scale != 1) return ScaledClone(source, newId, globalIds, replacements, scale);
-
         var clone = new IfcElement
         {
             Id = newId,
@@ -465,7 +463,8 @@ public static class IfcPatch
 
     // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
     // square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
+    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
+        double scale, IfcSchema schema)
     {
         if (source.HasUnwritableBooleanBody && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
@@ -481,10 +480,12 @@ public static class IfcPatch
         var clone = CloneElement(source, newId, globalIds, replacements);
         clone.Mesh = body is null ? null : ScaledMesh(body, newId, scale);
         clone.Solid = source.Solid is { } extrusion && clone.Mesh is { } mesh &&
-            IfcGeometryScaling.Scale(extrusion, scale) is { } converted && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
+            IfcGeometryScaling.Scale(extrusion, scale) is { } converted &&
+            IfcModel.CanWriteSweptProfile(converted.Profile, schema) && IfcGeometryScaling.PreservesExtrusionMesh(converted, mesh)
             ? converted : null;
-        clone.RevolvedSolid = source.Solid is null && writableRevolution is not null
-            ? IfcGeometryScaling.Scale(writableRevolution, scale) : null;
+        clone.RevolvedSolid = source.Solid is null && writableRevolution is not null && clone.Mesh is { } revolvedMesh &&
+            IfcGeometryScaling.Scale(writableRevolution, scale, revolvedMesh) is { } convertedRevolution &&
+            IfcModel.CanWriteSweptProfile(convertedRevolution.Profile, schema) ? convertedRevolution : null;
         clone.BooleanResult = null;
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
             length.LengthValue *= scale;

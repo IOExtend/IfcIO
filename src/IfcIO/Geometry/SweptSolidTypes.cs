@@ -840,22 +840,20 @@ public sealed class IfcRevolvedAreaSolid
     private static bool IsStationary(IfcVector3 ratios, IfcVector3 offset) =>
         IfcVector3.Cross(ratios, offset) == IfcVector3.Zero;
 
-    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcProfileDef reopened, double factor)
+    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcRevolvedAreaSolid reopened, double factor)
     {
         // Use the profile resolution used when STEP sweeps are reopened. Winding and closure
         // duplicates do not affect the classification of individual vertices.
         var points = Profile.GetLocalBoundaryPoints(16);
         var scaledPoints = converted.Profile.GetLocalBoundaryPoints(16);
-        var reopenedPoints = ReferenceEquals(reopened, converted.Profile) ? scaledPoints : reopened.GetLocalBoundaryPoints(16);
+        var reopenedPoints = ReferenceEquals(reopened.Profile, converted.Profile) ? scaledPoints : reopened.Profile.GetLocalBoundaryPoints(16);
         if (points.Count < 3 || points.Count != scaledPoints.Count || points.Count != reopenedPoints.Count) return false;
 
         var placement = ProfilePlacement;
         var convertedPlacement = converted.ProfilePlacement;
-        var reopenedPlacement = IfcTransform.Translation(converted.Position).Multiply(reopened.GetPlacementTransform());
+        var reopenedPlacement = reopened.ProfilePlacement;
         var ratios = StationaryTestDirection(Axis.Axis.Normalized());
         var convertedRatios = converted.StationaryTestDirection(converted.Axis.Axis.Normalized());
-        // STEP writes the axis location relative to the sweep, then adds the sweep origin back on read.
-        var reopenedAxis = (converted.Axis.Location - converted.Position) + converted.Position;
         for (int i = 0; i < points.Count; i++)
         {
             var p = Place(placement, points[i]);
@@ -863,7 +861,7 @@ public sealed class IfcRevolvedAreaSolid
             var r = Place(reopenedPlacement, reopenedPoints[i]);
             var radial = IfcVector3.Cross(ratios, p - Axis.Location);
             var convertedRadial = IfcVector3.Cross(convertedRatios, q - converted.Axis.Location);
-            var reopenedRadial = IfcVector3.Cross(convertedRatios, r - reopenedAxis);
+            var reopenedRadial = IfcVector3.Cross(convertedRatios, r - reopened.Axis.Location);
             // The radial vector checks both axis contact (zero must stay zero) and a moved
             // axis on an off-axis sweep. A large sweep origin must not set the tolerance.
             if (!Matches(radial * factor, convertedRadial) || !Matches(radial * factor, reopenedRadial)) return false;

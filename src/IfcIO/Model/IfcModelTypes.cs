@@ -306,6 +306,7 @@ public sealed class IfcBuildingStorey
             element.ImportedContainer = ImportedSpatialContainer.None;
             element.ImportedContainerStorey = null;
             element.ImportedContainerIsWritten = false;
+            element.CopiedFillingContainer = null;
         }
         if (Model is { } model)
         {
@@ -436,6 +437,9 @@ public class IfcElement
     internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
     // The importer (or copy) listed the element in a storey without an explicit spatial assignment.
     internal bool CanInheritFillingContainer { get; set; }
+    // The container snapshot retained by Extract or Merge, with a live fallback when the host was copied too.
+    internal readonly record struct FillingContainerFallback(IfcElement? Host);
+    internal FillingContainerFallback? CopiedFillingContainer { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     private IfcMesh? _mesh;
@@ -606,11 +610,25 @@ public class IfcElement
 /// </summary>
 public sealed class IfcOpeningElement : IfcElement
 {
+    private IfcElement? _filling;
+
     /// <summary>
     /// An optional filling element (e.g. Window or Door) installed inside this opening.
-    /// Maps to buildingSMART IFCRELFILLSELEMENT.
+    /// Maps to buildingSMART IFCRELFILLSELEMENT. Assigning a filling replaces any containment
+    /// fallback retained when copying that filling without its original opening.
     /// </summary>
-    public IfcElement? Filling { get; set; }
+    public IfcElement? Filling
+    {
+        get => _filling;
+        set
+        {
+            _filling = value;
+            if (value is not { CopiedFillingContainer: not null }) return;
+            value.CopiedFillingContainer = null;
+            value.ImportedContainer = ImportedSpatialContainer.None;
+            value.ImportedContainerIsWritten = false;
+        }
+    }
 
     public IfcOpeningElement()
     {

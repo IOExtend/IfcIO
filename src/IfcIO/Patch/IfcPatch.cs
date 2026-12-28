@@ -554,6 +554,8 @@ public static class IfcPatch
     private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
     {
         clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
+        if (source.CanInheritFillingContainer && source.Element.CopiedFillingContainer is not null)
+            clone.CopiedFillingContainer = new(null); // CopyTo resolves the host separately if it was retained.
         if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
         clone.ImportedContainer = source.Container;
         clone.ImportedContainerIsWritten = source.IsWritten;

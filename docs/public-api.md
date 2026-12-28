@@ -34,7 +34,8 @@ The original element classes, hosts of imported openings and elements with ports
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An imported occurrence without direct containment uses the container of the element whose opening it fills,
 including when it is attached for the first time after import. Explicit containment takes precedence.
-An imported filling taken out of its opening is saved where the model lists it.
+An imported filling taken out of its opening is saved where the model lists it. Extract and Merge retain a copied
+filling's inherited container only until the filling is attached to a new opening.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
 its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep

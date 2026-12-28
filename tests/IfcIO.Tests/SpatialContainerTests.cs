@@ -706,6 +706,14 @@ public class SpatialContainerTests
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "extract")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "merge")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "extract the door alone, then add walls")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "attach, then detach", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "extract")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "attach, then detach", "merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "merge")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "attach, then detach", "extract the door alone, then add walls")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "extract the door alone, then add walls")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "detach before saving", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "extract the door twice")]
     public void Save_AFillingFollowsTheOpeningItIsInNow(IfcSchema schema, string container, string change, string? patch = null)
     {
         var source = IfcModel.Create("Refilled", schema);
@@ -723,9 +731,10 @@ public class SpatialContainerTests
             StringComparison.Ordinal));
         if (patch == "extract") model = IfcPatch.Extract(model, _ => true);
         if (patch == "merge") model = IfcPatch.Merge([model, IfcModel.Create("Other", schema)]);
-        if (patch == "extract the door alone, then add walls")
+        if (patch is "extract the door alone, then add walls" or "extract the door twice")
         {
             model = IfcPatch.Extract(model, e => e.Name == "Door");
+            if (patch == "extract the door twice") model = IfcPatch.Extract(model, _ => true);
             model.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
             model.AddExtrudedRectangle("Other wall", 8, 4, 3, storey: model.AddStorey("Upper", 3000), ifcType: "IFCWALL");
         }
@@ -735,7 +744,7 @@ public class SpatialContainerTests
         var filling = model.AllElements.Single(e => e.Name == "Door");
         // Extract and Merge copy no openings, so there the door follows the copy of its wall until it is put in one
         if (patch is null) Assert.Same(filling, Assert.Single(host.Openings).Filling);
-        if (patch is "extract" or "merge") Assert.Equal(container, ContainerOf(model.ToStepString(), "Door"));
+        if (patch is not null) Assert.Equal(container, ContainerOf(model.ToStepString(), "Door"));
 
         if (change == "assign, then attach") IfcApi.Spatial.AssignContainer(model.Storeys[0], filling);
         if (change == "move the opening")
@@ -748,23 +757,37 @@ public class SpatialContainerTests
         {
             foreach (var opening in host.Openings) opening.Filling = null;
             if (change != "detach")
-                model.AddOpening(otherHost, "New opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: filling);
+            {
+                var opening = model.AddOpening(otherHost, "New opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2),
+                    filling: change == "detach before saving" ? null : filling);
+                if (change == "detach before saving") opening.Filling = filling;
+                if (change == "attach, then detach") Check(model.ToStepString(), "Upper", attached: true);
+                if (change is "attach, then detach" or "detach before saving") opening.Filling = null;
+            }
         }
 
         string expected = change is "attach" or "move the opening" ? "Upper" : model.Storeys[0].Name;
         string saved = model.ToStepString();
-        Check(saved);
-        Check(Open(saved).ToStepString());
+        bool attached = change is "attach" or "move the opening" or "assign, then attach";
+        Check(saved, expected, attached);
+        Check(Open(saved).ToStepString(), expected, attached);
 
-        void Check(string written)
+        void Check(string written, string expectedStorey, bool attached)
         {
             Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(written, "Door"));
-            Assert.Equal(expected, ContainerNameOf(written, "Door"));
+            Assert.Equal(expectedStorey, ContainerNameOf(written, "Door"));
             var result = Read(written);
-            var parent = change == "detach"
-                ? Assert.Single(result.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == expected)
+            var parent = !attached
+                ? Assert.Single(result.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == expectedStorey)
                 : Assert.Single(result.OfType("IFCOPENINGELEMENT"), e => e.GetString(2) != "Opening" || change == "move the opening");
             Assert.Equal(parent.GetRef(5), PlacementParentOf(written, "Door"));
+            if (attached)
+            {
+                var fill = Assert.Single(result.OfType("IFCRELFILLSELEMENT"));
+                Assert.Equal(parent.Id, fill.GetRef(4));
+                Assert.Equal(Assert.Single(result.OfType("IFCDOOR"), e => e.GetString(0) == filling.GlobalId).Id, fill.GetRef(5));
+            }
+            else Assert.Empty(result.OfType("IFCRELFILLSELEMENT"));
         }
     }
 

@@ -107,8 +107,11 @@ public sealed partial class IfcModel
     private readonly HashSet<int> _reservedElementIds = [];
     private int _nextElementId = 1;
 
-    // The elements that take another one's containment: parts, and fillings whose opening is not in the model.
+    // Imported parts and fillings whose original openings could not be read.
     private readonly List<(IfcElement Child, IfcElement Parent)> _inheritedContainers = [];
+    // Copies that initially had a retained host. The link is stored on the filling so attachment can clear it.
+    private readonly List<IfcElement> _copiedFillings = [];
+
     internal readonly record struct SpatialElement(IfcElement Element, ImportedSpatialContainer Container, bool IsWritten,
         bool CanInheritFillingContainer);
 
@@ -135,10 +138,15 @@ public sealed partial class IfcModel
         // The followers saved in another storey than lists them, listed in storeys before and after that one
         private readonly Dictionary<IfcBuildingStorey, (List<SpatialElement> Earlier, List<SpatialElement> Later)> _arrivals = [];
         // The links in use, each after those of its parent
-        private readonly List<(IfcElement Child, IfcElement Parent)> _links = [];
+        private readonly List<(IfcElement Child, IfcElement Parent, bool IsFilling)> _links = [];
+
         internal static InheritedContainment? Resolve(IfcModel model)
         {
             Dictionary<IfcElement, IfcElement>? hosts = null;
+            foreach (var filling in model._copiedFillings)
+                if (filling.CopiedFillingContainer?.Host is { } host)
+                    (hosts ??= [])[filling] = host;
+            // A current opening takes precedence over any copied fallback.
             foreach (var storey in model.Storeys)
                 foreach (var element in storey.Elements)
                     foreach (var opening in element.Openings)
@@ -172,7 +180,7 @@ public sealed partial class IfcModel
                 if (Unmoved(child) && listed.ContainsKey(parent)) parents[child] = parent;
             if (hosts is not null)
                 foreach (var (filling, host) in hosts)
-                    if (Unmoved(filling)) parents[filling] = host;
+                    if (Unmoved(filling) && listed.ContainsKey(host)) parents[filling] = host;
 
             var inherited = new InheritedContainment();
             var path = new Stack<IfcElement>();
@@ -190,7 +198,8 @@ public sealed partial class IfcModel
                 while (path.TryPop(out var child))
                 {
                     inherited._locations[child] = location;
-                    inherited._links.Add((child, parents[child]));
+                    var parent = parents[child];
+                    inherited._links.Add((child, parent, ReferenceEquals(hosts?.GetValueOrDefault(child), parent)));
                 }
             }
 
@@ -231,11 +240,20 @@ public sealed partial class IfcModel
             IReadOnlyDictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)> copies)
         {
             var hosts = new Dictionary<IfcElement, IfcElement>();
-            foreach (var (child, parent) in _links)
+            foreach (var (child, parent, isFilling) in _links)
             {
-                if ((copies.ContainsKey(parent) ? parent : hosts.GetValueOrDefault(parent)) is not { } host) continue;
-                hosts[child] = host;
+                var host = copies.ContainsKey(parent) ? parent : hosts.GetValueOrDefault(parent);
+                if (host is not null) hosts[child] = host;
                 if (!copies.TryGetValue(child, out var copy)) continue;
+                // Copies omit openings. Preserve the inherited container even without the old host,
+                // but only until the clone is put into an opening of its own.
+                if (isFilling)
+                {
+                    copy.Clone.CopiedFillingContainer = new(host is null ? null : copies[host].Clone);
+                    if (host is not null) target._copiedFillings.Add(copy.Clone);
+                    continue;
+                }
+                if (host is null) continue;
                 copy.Clone.ImportedContainerStorey = copy.Storey;
                 target._inheritedContainers.Add((copy.Clone, copies[host].Clone));
             }

@@ -44,13 +44,15 @@ public class IdsPropertyKindTests
         "#9045=IFCCONVERSIONBASEDUNIT(#9041,.LENGTHUNIT.,'larger length',#9044);\n";
 
     // A wall in a model in metres whose property set Pset_Test holds the given property records, by id
-    private static IfcModel Wall(string records, params int[] ids)
+    private static IfcModel Wall(string records, params int[] ids) => Wall("IFC4", records, ids);
+
+    private static IfcModel Wall(string schema, string records, params int[] ids)
     {
         var model = IfcModel.Create("Ids", IfcSchema.Ifc4);
         model.LengthUnit = IfcLengthUnit.Metre;
         var element = model.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
         element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
-        string step = model.ToStepString();
+        string step = model.ToStepString().Replace("FILE_SCHEMA(('IFC4'));", $"FILE_SCHEMA(('{schema}'));", StringComparison.Ordinal);
         using (var reader = new StringReader(step))
         {
             var placeholder = Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE"));
@@ -65,20 +67,23 @@ public class IdsPropertyKindTests
     private static bool Passes(IfcModel model, string baseName, string? value, string? dataType = null, string cardinality = "required") =>
         Validate(model, baseName, value, dataType, cardinality).Failures.Count == 0;
 
-    private static IfcIdsValidationReport Validate(IfcModel model, string baseName, string? value, string? dataType = null, string cardinality = "required")
+    private static IfcIdsValidationReport Validate(IfcModel model, string baseName, string? value, string? dataType = null,
+        string cardinality = "required", string? restriction = null, bool inApplicability = false)
     {
         string attributes = $"cardinality=\"{cardinality}\"" + (dataType is null ? "" : $" dataType=\"{dataType}\"");
+        string? constraint = restriction ?? (value is null ? null : $"<simpleValue>{value}</simpleValue>");
+        string facet = $"""
+            <property {attributes}><propertySet><simpleValue>Pset_Test</simpleValue></propertySet>
+              <baseName><simpleValue>{baseName}</simpleValue></baseName>{(constraint is null ? "" : $"<value>{constraint}</value>")}</property>
+            """;
         string ids = $"""
             <?xml version="1.0" encoding="utf-8"?>
-            <ids xmlns="http://standards.buildingsmart.org/IDS">
+            <ids xmlns="http://standards.buildingsmart.org/IDS" xmlns:xs="http://www.w3.org/2001/XMLSchema">
               <info><title>Kinds</title></info>
               <specifications>
-                <specification name="Walls" ifcVersion="IFC4">
-                  <applicability minOccurs="1" maxOccurs="unbounded"><entity><name><simpleValue>IFCWALL</simpleValue></name></entity></applicability>
-                  <requirements>
-                    <property {attributes}><propertySet><simpleValue>Pset_Test</simpleValue></propertySet>
-                      <baseName><simpleValue>{baseName}</simpleValue></baseName>{(value is null ? "" : $"<value><simpleValue>{value}</simpleValue></value>")}</property>
-                  </requirements>
+                <specification name="Walls" ifcVersion="IFC4 IFC4X3_ADD2">
+                  <applicability minOccurs="1" maxOccurs="unbounded"><entity><name><simpleValue>IFCWALL</simpleValue></name></entity>{(inApplicability ? facet : "")}</applicability>
+                  <requirements>{(inApplicability ? "" : facet)}</requirements>
                 </specification>
               </specifications>
             </ids>
@@ -210,8 +215,11 @@ public class IdsPropertyKindTests
     [Theory]
     [InlineData("IFCLABEL('')", "IFCLABEL", false)]
     [InlineData("IFCLABEL('   ')", null, false)]
+    [InlineData("IFCLABEL('.U.')", "IFCLABEL", true)]
     [InlineData("$", null, false)]
     [InlineData("IFCBOOLEAN(.F.)", "IFCBOOLEAN", true)]
+    [InlineData("IFCLOGICAL(.F.)", "IFCLOGICAL", true)]
+    [InlineData("IFCLOGICAL(.U.)", "IFCLOGICAL", false)]
     [InlineData("IFCINTEGER(0)", "IFCINTEGER", true)]
     public void ValueLessFacet_RequiresAPopulatedValue(string nominal, string? dataType, bool passes)
     {
@@ -287,6 +295,29 @@ public class IdsPropertyKindTests
             Assert.False(Passes(candidate, "Value", "2.5", dataType));
             Assert.False(Passes(candidate, "Value", null, "IFCLENGTHMEASURE"));
         }
+    }
+
+    [Theory]
+    [InlineData(false, "required")]
+    [InlineData(false, "prohibited")]
+    [InlineData(true, "required")]
+    public void PropertyRestriction_IsReportedRatherThanTreatedAsAnOmittedValue(bool inApplicability, string cardinality)
+    {
+        var model = Wall("#9101=IFCPROPERTYLISTVALUE('Value',$,(IFCREAL(5.),IFCREAL(6.)),$);\n", 9101);
+        const string bounds = "<xs:restriction base=\"xs:double\"><xs:minInclusive value=\"2\"/><xs:maxInclusive value=\"4\"/></xs:restriction>";
+        Assert.True(Passes(model, "Value", null, "IFCREAL"));
+        var failure = Assert.Single(Validate(model, "Value", null, "IFCREAL", cardinality, bounds, inApplicability).Failures);
+        Assert.Contains("restriction", failure.Message);
+    }
+
+    [Theory]
+    [InlineData("IFCLOGICAL(.U.)", false)]
+    [InlineData("IFCLOGICAL(.U.),IFCLOGICAL(.F.)", true)]
+    public void LogicalList_RequiresAKnownValue(string values, bool passes)
+    {
+        var model = Wall($"#9101=IFCPROPERTYLISTVALUE('Value',$,({values}),$);\n", 9101);
+        Assert.Equal(passes, Passes(model, "Value", null, "IFCLOGICAL"));
+        Assert.False(Passes(model, "Value", ".U.", "IFCLOGICAL"));
     }
 
     private static IfcModel Reopen(IfcModel model)

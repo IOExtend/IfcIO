@@ -71,6 +71,22 @@ public static class IfcIdsValidator
             var requirementsElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("requirements", StringComparison.OrdinalIgnoreCase));
             var occurrence = ReadSpecificationCardinality(specElem, applicabilityElem);
 
+            // A restriction is not a simple value. Do not silently widen applicability or turn a constrained
+            // requirement (including a prohibition) into an existence check.
+            if (HasPropertyValueRestriction(applicabilityElem)
+                || (occurrence != IdsCardinality.Prohibited && HasPropertyValueRestriction(requirementsElem)))
+            {
+                report.Failures.Add(new IfcIdsFailure
+                {
+                    SpecificationName = specName,
+                    ElementType = "Specification",
+                    FacetType = "Property",
+                    Message = "IDS property value restrictions are not supported; use a simple value or omit the value constraint.",
+                });
+                report.FailedSpecifications++;
+                continue;
+            }
+
             // 1. Identify applicable elements
             var applicableElements = FindApplicableElements(allElements, applicabilityElem);
             report.TotalApplicableElements += applicableElements.Count;
@@ -342,6 +358,11 @@ public static class IfcIdsValidator
 
     private static string? DataType(XElement facet) => facet.Attribute("dataType")?.Value.Trim() is { Length: > 0 } type ? type : null;
 
+    private static bool HasPropertyValueRestriction(XElement? facets) => facets is not null && facets.Elements()
+        .Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
+        .SelectMany(e => e.Elements().Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)))
+        .Any(v => v.Elements().Any(r => r.Name.LocalName.Equals("restriction", StringComparison.OrdinalIgnoreCase)));
+
     private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType) =>
         HasProperty(elem, pset, baseName, expectedVal, dataType, out _, out _);
 
@@ -366,7 +387,8 @@ public static class IfcIdsValidator
             // them equals it in SI units
             foreach (var value in FacetValues(found, dataType))
             {
-                if (string.IsNullOrWhiteSpace(value.Value)) continue;
+                if (string.IsNullOrWhiteSpace(value.Value) || (ValueType(value).Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
+                    && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
                 if (string.IsNullOrEmpty(expectedVal)) return true;
                 if (IdsSiValues.Text(value, out bool converted) is not { } actual)
                 {

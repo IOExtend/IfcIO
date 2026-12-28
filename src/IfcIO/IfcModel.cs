@@ -1952,7 +1952,7 @@ public sealed partial class IfcModel
                 if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
                     usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
                 {
-                    if (ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
+                    if ((ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || elem.LocalAxesMirrored) && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
                     materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
                         $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 }
@@ -6726,7 +6726,7 @@ public sealed partial class IfcModel
         if (typed is var (attribute, value, label))
         {
             bool supplied = WrittenTypeSupplies(entityName, type, attribute);
-            bool misaligned = !supplied && element.ImportedLocalAxesChanged && DependsOnLocalAxes(fields[value]);
+            bool misaligned = !supplied && (element.ImportedLocalAxesChanged || element.LocalAxesMirrored) && DependsOnLocalAxes(fields[value]);
             if (misaligned)
                 saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} {fields[value]} because the saved placement does not keep the local axes it is read along.");
             if (supplied || misaligned)

@@ -659,6 +659,32 @@ public class ProductOccurrenceTests
         Assert.Contains(model.SaveWarnings, warning => warning.Contains("'Wall' keeps its values", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Save_MirroredDoorAfterASecondMirror_KeepsItsOperation()
+    {
+        string ifc = BuildIfc("IFC4",
+            "#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);");
+        var model = IfcModel.Open(new StringReader(ifc));
+        var door = Assert.Single(model.AllElements);
+        var bounds = door.Mesh!.BoundingBox;
+        Assert.Equal("2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(model, "IFCDOOR"));
+        Assert.Empty(model.SaveWarnings);
+
+        IfcIO.Patch.IfcPatch.ScaleModel(model, -1);
+        Assert.Equal("$,$,.DOOR.,$,$", SavedAttributes(model, "IFCDOOR"));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("SINGLE_SWING_LEFT", StringComparison.Ordinal));
+
+        IfcIO.Patch.IfcPatch.ScaleModel(model, -1);
+        Assert.Equal("$,$,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(model, "IFCDOOR"));
+        Assert.Empty(model.SaveWarnings);
+        Assert.Equal(bounds, door.Mesh!.BoundingBox);
+
+        var reopenedModel = IfcModel.Open(new StringReader(model.ToStepString()));
+        var reopened = Assert.Single(reopenedModel.AllElements);
+        Assert.Equal("$,$,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(reopenedModel, "IFCDOOR"));
+        Assert.Equal(bounds, reopened.Mesh!.BoundingBox);
+    }
+
     // The attributes after Tag of the only entity of the type in the saved file
     private static string SavedAttributes(IfcModel model, string type) =>
         string.Join(",", Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(type)).Arguments.Skip(8));

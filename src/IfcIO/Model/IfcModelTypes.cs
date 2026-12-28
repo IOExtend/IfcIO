@@ -481,6 +481,8 @@ public class IfcElement
     internal string? ImportedTail { get; set; }
     // A door's or window's operation would read along different axes after the writer flattens the placement.
     internal bool ImportedLocalAxesChanged { get; set; }
+    // A negative scale mirrors the body, but not the world axes the writer places it on.
+    internal bool LocalAxesMirrored { get; set; }
     // The imported usage whose offset is measured from a placement that the writer does not keep.
     internal IfcMaterialLayerSetUsage? LayerUsageWithLostPlanes { get; set; }
 

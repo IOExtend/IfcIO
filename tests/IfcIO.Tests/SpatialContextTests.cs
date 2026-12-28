@@ -944,6 +944,48 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 20000d, 0.00004, true)]
+    [InlineData(IfcSchema.Ifc2x3, 2e12, 0.00004, false)]
+    [InlineData(IfcSchema.Ifc4, 20000d, 0.00004, true)]
+    [InlineData(IfcSchema.Ifc4, 2e12, 0.00004, false)]
+    [InlineData(IfcSchema.Ifc4, 2e12, 0.0003, false)]
+    [InlineData(IfcSchema.Ifc4, 2e12, 0.125, true)]
+    public void ResetCoordinates_PreservesPortSeparationFromTheSite(IfcSchema schema, double bodyX, double separation, bool canReset)
+    {
+        var authored = IfcModel.Create("Port datum", schema);
+        authored.LengthUnit = IfcLengthUnit.Metre;
+        authored.SiteRefLatitude = [44, 48, 20];
+        var duct = authored.AddExtrudedRectangle("Duct", 1, 2, 3, position: new(bodyX, 0, 0),
+            ifcType: schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT");
+        IfcModel.AddDistributionPort(duct, "Inlet", IfcFlowDirection.Sink, new(separation, 0, 1));
+
+        var model = Open(authored.ToStepString());
+        var element = Assert.Single(model.AllElements);
+        var before = element.GetEffectiveMesh()!.Vertices.ToArray();
+        Assert.Equal(IfcVector3.Zero, model.SiteOrigin);
+        Assert.Equal(separation, Assert.Single(model.AllPorts).Position.X);
+        Assert.Equal(canReset, model.ResetCoordinates(out var offset));
+        Assert.Equal(canReset ? new IfcVector3(-bodyX, 0, 0) : IfcVector3.Zero, offset);
+        Assert.Equal(before.Select(v => v + offset), element.GetEffectiveMesh()!.Vertices);
+        Assert.Equal(new IfcVector3(separation, 0, 1) + offset, Assert.Single(model.AllPorts).Position);
+        Assert.Equal(offset, model.SiteOrigin);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var port = Assert.Single(file.OfType("IFCDISTRIBUTIONPORT"));
+            Assert.Equal("(44,48,20)", site.GetRaw(9));
+            var siteOrigin = PlacementOrigin(file, site.GetRef(5));
+            var portOrigin = PlacementOrigin(file, port.GetRef(5));
+            Assert.Equal(offset.X, siteOrigin.X);
+            Assert.InRange(portOrigin.X - siteOrigin.X, separation - 1e-11, separation + 1e-11);
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

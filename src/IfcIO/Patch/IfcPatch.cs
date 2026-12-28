@@ -215,7 +215,8 @@ public static class IfcPatch
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
-    /// Leaves the model unchanged if any translated port position is not finite.
+    /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a port's
+    /// position relative to the retained site would materially change.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -262,24 +263,36 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         var shift = new IfcVector3(-center.X, -center.Y, 0.0);
+        var siteOrigin = model.SiteOrigin;
+        var movedSite = siteOrigin + shift;
+        if (movedSite is { } moved && !IsFinite(moved)) return false;
         var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct().ToArray();
         foreach (var port in placedPorts)
-            if (!IsFinite(port.Position + shift)) return false;
+        {
+            var position = port.Position;
+            var movedPort = position + shift;
+            if (!IsFinite(movedPort)) return false;
+            if (siteOrigin is { } site && movedSite is { } anchor &&
+                (shift.X != 0 && !KeepsSeparation(position.X - site.X, movedPort.X - anchor.X) ||
+                 shift.Y != 0 && !KeepsSeparation(position.Y - site.Y, movedPort.Y - anchor.Y)))
+                return false;
+        }
 
         if (MoveBodies(model, shift, remeshRetainedBodies: true))
         {
             foreach (var port in placedPorts)
                 port.Position += shift;
 
-            if (model.SiteOrigin is { } siteOrigin)
-            {
-                // This is a change of local coordinates, not a change to the real-world location.
-                var moved = siteOrigin + shift;
-                model.SiteOrigin = IsFinite(moved) ? moved : null;
-            }
+            // This is a change of local coordinates, not a change to the real-world location.
+            model.SiteOrigin = movedSite;
         }
         offset = shift;
         return true;
+
+        // Allow ordinary roundoff, but cap it at a thousandth of each horizontal separation.
+        // An unchanged vertical or other horizontal component cannot mask a lost separation.
+        static bool KeepsSeparation(double before, double after) =>
+            double.IsFinite(before) && Math.Abs(after - before) <= Math.Abs(before) * 1e-3;
     }
 
     private static IfcMesh? MeshForReset(IfcElement element) =>

@@ -299,7 +299,7 @@ public sealed partial class IfcModel
             if (step.Find(StepEntity.ParseRef(placementToken)) is not { Type: "IFCLOCALPLACEMENT" } placement ||
                 !visited.Add(placement.Id) || ReadPlacementRef(placement, 1) is not int axisId ||
                 ReadAlignedTranslation(step, axisId, turnedAboutZ: true) is null) return null;
-            chain.Add(ParseAxis2Placement(step, axisId));
+            chain.Add(ParseAxis2Placement(step, axisId, preserveExplicitReference: true));
             placementToken = placement.GetToken(0);
         }
         for (int i = chain.Count - 1; i >= 0; i--)

@@ -1184,9 +1184,11 @@ public class SpatialContextTests
     [InlineData(IfcSchema.Ifc4)]
     public void SaveAndExtract_ComposeTheRetainedSitesParentPlacement(IfcSchema schema)
     {
-        foreach (bool yaw in new[] { false, true })
+        foreach (string parentReference in new[] { "(1.,0.,0.)", "(0.,1.,0.)", "(0.,1.E-13,1.)" })
         {
-            var source = Open(ParentedSite(schema, yaw));
+            bool yaw = parentReference != "(1.,0.,0.)";
+            var source = Open(ParentedSite(schema, yaw).Replace(
+                "#900023=IFCDIRECTION((0.,1.,0.));", $"#900023=IFCDIRECTION({parentReference});", StringComparison.Ordinal));
             var expected = Corners(source);
             foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true) })
             {
@@ -1194,9 +1196,13 @@ public class SpatialContextTests
                 var written = Read(saved);
                 var site = Assert.Single(written.OfType("IFCSITE"));
                 Assert.Equal(SiteGuid, site.GetString(0));
-                Assert.Equal(yaw ? (-38d, 52d, 9d) : (42d, 68d, 9d), PlacementOrigin(written, site.GetRef(5)));
+                var origin = PlacementOrigin(written, site.GetRef(5));
+                Assert.Equal(yaw ? (-38d, 52d, 9d) : (42d, 68d, 9d), origin);
                 Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
-                Assert.Equal(expected, Corners(Open(saved)));
+                var reopened = Corners(Open(saved));
+                Assert.Equal(expected, reopened);
+                Assert.Equal((yaw ? -1d : -0.5, yaw ? -0.5 : -1d, 2d),
+                    (reopened.Min(v => v.X) - origin.X, reopened.Min(v => v.Y) - origin.Y, reopened.Min(v => v.Z) - origin.Z));
             }
         }
 

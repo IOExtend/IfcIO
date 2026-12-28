@@ -68,6 +68,8 @@ public sealed class IfcMaterialLayerSetUsage
     public string LayerSetDirection { get; set; } = ".AXIS2.";
     public string DirectionSense { get; set; } = ".POSITIVE.";
     public double OffsetFromReferenceLine { get; set; }
+    // A bare IfcMaterialLayerSet uses the same public inventory object without implying placement.
+    internal bool IsInventoryOnly { get; init; }
 
     public IfcMaterialLayerSetUsage() { }
 

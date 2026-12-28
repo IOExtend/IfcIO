@@ -1058,6 +1058,38 @@ public class SpatialContextTests
         Assert.DoesNotContain(unrelated.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_UsesTheProjectContextInsteadOfAnEarlierUnusedModelContext(bool unusedContext)
+    {
+        string step = TranslatedSite(IfcSchema.Ifc4);
+        var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900020=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);
+            #900021=IFCMAPCONVERSION(#{context.Id},#900020,500000.,0.,117.,0.,1.,1.);
+
+            """);
+        if (unusedContext)
+            step = step.Insert(step.IndexOf($"#{context.Id}=", StringComparison.Ordinal), """
+                #900017=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#900018,$);
+                #900018=IFCAXIS2PLACEMENT3D(#900019,$,$);
+                #900019=IFCCARTESIANPOINT((1000.,0.,0.));
+
+                """);
+
+        var model = Open(step);
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var mesh = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
+        Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+        Assert.Equal(31.5, mesh.Vertices.Min(v => v.X));
+        Assert.Equal(["$", "$", "$"], Args(site, 9, 10, 11));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("IfcSite latitude", StringComparison.Ordinal));
+    }
+
     private static string WithTrueNorth(string step, string reference)
     {
         var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));

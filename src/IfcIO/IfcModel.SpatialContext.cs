@@ -202,7 +202,8 @@ public sealed partial class IfcModel
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
-    private static (int? Site, int? Building) ReadSpatialContext(IfcModel model, StepFile step, StepEntity? project, double geometryScale)
+    private static (int? Site, int? Building) ReadSpatialContext(
+        IfcModel model, StepFile step, StepEntity? project, StepEntity? context, double geometryScale)
     {
         static string? Text(StepEntity entity, int slot)
         {
@@ -223,7 +224,6 @@ public sealed partial class IfcModel
             model.ProjectPhase = Text(project, 6);
         }
 
-        var context = FindModelGeometricContext(step);
         int? worldAxis = context is null ? null : ReadPlacementRef(context, 4);
         var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, worldAxis);
         model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")

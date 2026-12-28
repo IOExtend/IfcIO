@@ -3139,7 +3139,8 @@ public sealed partial class IfcModel
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
-        var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, geometryScale);
+        var modelContext = FindModelGeometricContext(step, projectEntity);
+        var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, modelContext, geometryScale);
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -3393,7 +3394,8 @@ public sealed partial class IfcModel
         var geometry = new GeometryReadContext(
             step,
             geomToMaterialMap,
-            IfcTransform.Scale(geometryScale).Multiply(ParseWorldCoordinateSystem(step)),
+            IfcTransform.Scale(geometryScale).Multiply(
+                ParseAxis2Placement(step, modelContext?.GetTokenRef(4), preserveExplicitReference: true)),
             radiansPerAngleUnit,
             schema,
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
@@ -5769,15 +5771,23 @@ public sealed partial class IfcModel
         return world;
     }
 
-    /// <summary>WorldCoordinateSystem of the 3D 'Model' context: absolute placements are relative to it.</summary>
-    private static IfcTransform ParseWorldCoordinateSystem(StepFile step)
-        => ParseAxis2Placement(step, FindModelGeometricContext(step)?.GetTokenRef(4), preserveExplicitReference: true);
-
-    private static StepEntity? FindModelGeometricContext(StepFile step)
+    // The project's 3D context supplies the WCS for absolute placements and the spatial metadata.
+    private static StepEntity? FindModelGeometricContext(StepFile step, StepEntity? project)
     {
-        var contexts = step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
-        return contexts.FirstOrDefault(c => string.Equals(c.GetString(1), "Model", StringComparison.OrdinalIgnoreCase))
-            ?? contexts.FirstOrDefault(c => c.GetInt(2) == 3);
+        var ids = project?.GetTokenRefList(7);
+        // Keep the legacy fallback for files without a project context list.
+        var contexts = ids is { Count: > 0 }
+            ? ids.Select(id => step.Find(id)).OfType<StepEntity>()
+                .Where(c => c.Type == "IFCGEOMETRICREPRESENTATIONCONTEXT")
+            : step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
+        StepEntity? first3d = null;
+        foreach (var context in contexts)
+        {
+            if (context.GetInt(2) != 3) continue;
+            if (string.Equals(context.GetString(1), "Model", StringComparison.OrdinalIgnoreCase)) return context;
+            first3d ??= context;
+        }
+        return first3d;
     }
 
     /// <summary>IfcAxis2Placement3D / IfcAxis2Placement2D as a rigid transform (identity when absent).</summary>

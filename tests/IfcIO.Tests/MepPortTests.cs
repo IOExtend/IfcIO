@@ -1068,7 +1068,7 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
         Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
 
-        AssertPortsNestedInTheProxy(imported.ToStepString(), "Dynamic", "Fixed");
+        AssertPortsNestedInTheProxy(imported.ToStepString(), ["Fixed"], ["Dynamic"]);
     }
 
     // IFC2X3 connects every port, also to fittings, which the writer emits as proxies
@@ -1085,7 +1085,7 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Nested, Assert.Single(host.Ports).Attachment);
 
         IfcPatch.MigrateSchema(imported, IfcSchema.Ifc4);
-        AssertPortsNestedInTheProxy(imported.ToStepString(), "End");
+        AssertPortsNestedInTheProxy(imported.ToStepString(), ["End"]);
     }
 
     [Theory]
@@ -1130,18 +1130,23 @@ public sealed class MepPortTests
         }
     }
 
-    private static void AssertPortsNestedInTheProxy(string saved, params string[] ports)
+    private static void AssertPortsNestedInTheProxy(string saved, params string[][] groups)
     {
         using var stepReader = new StringReader(saved);
         var step = StepReader.Read(stepReader);
         Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
-        var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
-        Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id, nesting.GetRef(4));
-        Assert.Equal(ports, nesting.GetRefList(5).Select(id => step.Find(id)!.GetString(2)));
+        int hostId = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+        var nests = step.OfType("IFCRELNESTS").ToArray();
+        Assert.Equal(groups.Length, nests.Length);
+        for (int i = 0; i < groups.Length; i++)
+        {
+            Assert.Equal(hostId, nests[i].GetRef(4));
+            Assert.Equal(groups[i], nests[i].GetRefList(5).Select(id => step.Find(id)!.GetString(2)));
+        }
 
         using var reader = new StringReader(saved);
         var host = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Host");
-        Assert.Equal(ports, host.Ports.Select(p => p.Name));
+        Assert.Equal(groups.SelectMany(group => group), host.Ports.Select(p => p.Name));
         Assert.All(host.Ports, p => Assert.Equal(IfcPortAttachment.Nested, p.Attachment));
     }
 
@@ -1515,7 +1520,7 @@ public sealed class MepPortTests
         var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
         Assert.Null(host.GetEffectiveMesh());
         Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
-        AssertPortsNestedInTheProxy(imported.ToStepString(), "Dynamic");
+        AssertPortsNestedInTheProxy(imported.ToStepString(), ["Dynamic"]);
     }
 
     [Theory]
@@ -2000,6 +2005,50 @@ public sealed class MepPortTests
             Assert.Equal(0, imported.UnsupportedPlacementCount);
             Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(imported.AllPorts).Position);
             Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(IfcModel.Open(savedReader).AllPorts).Position);
+        }
+    }
+
+    [Fact]
+    public void SaveAndOpen_PreservesDistinctOrderedPortNestsAndTheirLabels()
+    {
+        var model = IfcModel.Create("Port nests", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        foreach (string name in new[] { "First", "Second", "Third" }) IfcModel.AddDistributionPort(duct, name);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var relation = Assert.Single(step.OfType("IFCRELNESTS"));
+        var members = relation.GetRefList(5);
+        string externalId = relation.GetString(0)!;
+        string internalId = IfcGuid.NewGuid();
+        source = ReplaceEntity(source, relation, relation.Type,
+            [relation.Arguments[0], "$", "'External'", "'Ordered interfaces'", relation.Arguments[4], $"(#{members[2]},#{members[0]})"]);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#{step.Entities.Keys.Max() + 1}=IFCRELNESTS('{internalId}',$,'Internal','Service interface',#{relation.GetRef(4)},(#{members[1]}));\n");
+
+        for (int save = 0; save < 2; save++)
+        {
+            using var reader = new StringReader(source);
+            var imported = IfcModel.Open(reader);
+            var host = Assert.Single(imported.AllElements);
+            if (save == 0) IfcModel.AddDistributionPort(host, "Authored");
+            source = imported.ToStepString();
+            using var saved = new StringReader(source);
+            var written = StepReader.Read(saved);
+            int writtenHost = Assert.Single(written.OfType("IFCDUCTSEGMENT")).Id;
+            var nests = written.OfType("IFCRELNESTS").Where(r => r.GetRef(4) == writtenHost).ToArray();
+            Assert.Equal(3, nests.Length);
+            CheckNest("External", externalId, "Ordered interfaces", ["Third", "First"]);
+            CheckNest("Internal", internalId, "Service interface", ["Second"]);
+            CheckNest(null, null, null, ["Authored"]);
+
+            void CheckNest(string? name, string? guid, string? description, string[] expected)
+            {
+                var nest = Assert.Single(nests, r => r.GetString(2) == name);
+                if (guid is not null) Assert.Equal(guid, nest.GetString(0));
+                Assert.Equal(description, nest.GetString(3));
+                Assert.Equal(expected, nest.GetRefList(5).Select(id => written.Find(id)!.GetString(2)));
+            }
         }
     }
 

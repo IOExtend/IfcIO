@@ -207,7 +207,8 @@ IFC2x3 exports that include work or cost schedules declare the full schema witho
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
-IFC4 import retains nested ports in their saved order, including on hosts without a Body such as `IfcProxy`.
+IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
+including on hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
 STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
 Port placements retain their resolved reference direction as well as their position and connector axis on export,

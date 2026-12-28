@@ -2020,6 +2020,7 @@ public sealed partial class IfcModel
         // 10. MEP Distribution Ports & Network Connectivity
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         var nestedPortIds = new List<int>();
+        var importedNests = new Dictionary<IfcDistributionPort.Nest, List<int>>();
         foreach (var (elem, (hostElemId, writtenHostType)) in writtenPortHosts)
         {
             if (elem.Ports.Count > 0)
@@ -2073,14 +2074,31 @@ public sealed partial class IfcModel
                     if (connect)
                         w.Add("IFCRELCONNECTSPORTTOELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portId)},{StepWriter.Ref(hostElemId)}");
+                    else if (!dynamicAttachment && port.ImportedNest is { } nest)
+                    {
+                        if (!importedNests.TryGetValue(nest, out var ids)) importedNests.Add(nest, ids = []);
+                        ids.Add(portId);
+                    }
                     else
                         nestedPortIds.Add(portId);
                 }
-                if (nestedPortIds.Count > 0)
-                    w.Add("IFCRELNESTS",
-                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(hostElemId)},{StepWriter.List(nestedPortIds.Select(StepWriter.Ref))}");
+                foreach (var (nest, ids) in importedNests) WritePortNest(hostElemId, ids, nest);
+                importedNests.Clear();
+                if (nestedPortIds.Count > 0) WritePortNest(hostElemId, nestedPortIds);
                 nestedPortIds.Clear();
             }
+        }
+
+        void WritePortNest(int hostId, List<int> ids, IfcDistributionPort.Nest? nest = null)
+        {
+            string? guid = nest?.GlobalId;
+            if (string.IsNullOrEmpty(guid) || !productGuids.Add(guid))
+            {
+                do { guid = IfcGuid.NewGuid(); } while (!productGuids.Add(guid));
+            }
+            string ownerRef = nest is { HasOwnerHistory: false } ? "$" : StepWriter.Ref(ownerHistoryId);
+            w.Add("IFCRELNESTS",
+                $"{StepWriter.Str(guid)},{ownerRef},{StepWriter.Str(nest?.Name)},{StepWriter.Str(nest?.Description)},{StepWriter.Ref(hostId)},{StepWriter.List(ids.Select(StepWriter.Ref))}");
         }
 
         var relatingPorts = new HashSet<int>();
@@ -3985,11 +4003,14 @@ public sealed partial class IfcModel
         {
             if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem))
                 continue;
+            IfcDistributionPort.Nest? nest = null;
             foreach (int portId in nesting.GetTokenRefList(5))
             {
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
                 port.HostElement = hostElem;
                 port.Attachment = IfcPortAttachment.Nested;
+                port.ImportedNest = nest ??= new(nesting.GetTokenString(0), nesting.GetTokenString(2), nesting.GetTokenString(3),
+                    nesting.GetTokenRef(1).HasValue);
                 hostElem.Ports.Add(port);
             }
         }

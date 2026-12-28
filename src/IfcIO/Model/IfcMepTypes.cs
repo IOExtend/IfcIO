@@ -33,6 +33,17 @@ public enum IfcPortAttachment
 /// </summary>
 public sealed class IfcDistributionPort
 {
+    // Reference identity distinguishes two imported nests even if their labels are identical.
+    internal sealed class Nest(string? globalId, string? name, string? description, bool hasOwnerHistory)
+    {
+        public string? GlobalId { get; } = globalId;
+        public string? Name { get; } = name;
+        public string? Description { get; } = description;
+        public bool HasOwnerHistory { get; } = hasOwnerHistory;
+    }
+
+    internal Nest? ImportedNest { get; set; }
+
     internal readonly record struct Connection(IfcDistributionPort Relating, IfcDistributionPort Related, bool Imported,
         IfcElement? RealizingElement, int? RealizingElementSourceId);
 

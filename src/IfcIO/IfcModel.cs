@@ -2325,6 +2325,9 @@ public sealed partial class IfcModel
         {
             foreach (var pset in element.PropertySets)
             {
+                // IfcPropertySet.HasProperties is SET [1:?] in both IFC2x3 and IFC4
+                if (pset.Properties.Count == 0) continue;
+
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {

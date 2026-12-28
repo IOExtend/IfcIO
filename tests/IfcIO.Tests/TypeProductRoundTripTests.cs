@@ -20,7 +20,8 @@ public class TypeProductRoundTripTests
     [InlineData(IfcSchema.Ifc4, "IFCFOOTINGTYPE", "IFCFOOTINGTYPE", 10)]
     [InlineData(IfcSchema.Ifc4, "IFCFURNITURETYPE", "IFCFURNITURETYPE", 11)]
     [InlineData(IfcSchema.Ifc4, "IFCNOSUCHTYPE", "IFCBUILDINGELEMENTPROXYTYPE", 10)]
-    [InlineData(IfcSchema.Ifc4, "IFCTYPEPRODUCT", "IFCTYPEPRODUCT", 8)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCTYPEPRODUCT", "IFCTYPEPRODUCT", 8)]
+    [InlineData(IfcSchema.Ifc4, "IFCTYPEPRODUCT", "IFCBUILDINGELEMENTPROXYTYPE", 10)]
     public void Save_WritesATypeWithItsSchemaAttributesAndPropertySets(IfcSchema schema, string ifcType, string written, int attributes)
     {
         var model = IfcModel.Create("Types", schema);
@@ -584,6 +585,38 @@ public class TypeProductRoundTripTests
         Assert.Contains(model.TypeProductWriteWarnings, warning => warning.Contains("PredefinedType", StringComparison.Ordinal));
         Assert.Equal(fields.Contains("SWING_FIXED", StringComparison.Ordinal),
             model.TypeProductWriteWarnings.Any(warning => warning.Contains("OperationType", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("IFC2X3", "IFCWALL", false)]
+    [InlineData("IFC2X3", "IFCBUILDINGELEMENTPROXY", true)]
+    [InlineData("IFC4", "IFCWALL", false)]
+    public void Save_WritesLegacyBareProductTypeAsProxyAndKeepsOnlyCompatibleAssignments(string schema, string occurrence, bool retainsLink)
+    {
+        string source = Fixture("#20=IFCTYPEPRODUCT('2O2Fr$t4X7Zf8NOew3FLOH',$,'Generic catalogue type',$,$,(#22),$,'T-1');")
+            .Replace("=IFCWALL(", $"={occurrence}(", StringComparison.Ordinal);
+        if (schema == "IFC2X3")
+            source = source.Replace("'IFC4'", "'IFC2X3'").Replace(",#7,$,$,.SOLIDWALL.);",
+                occurrence == "IFCWALL" ? ",#7,$,$);" : ",#7,$,$,.ELEMENT.);");
+        var model = IfcModel.Open(new StringReader(source));
+        Assert.Equal("IFCTYPEPRODUCT", Assert.Single(model.TypeProducts).IfcType);
+        Assert.Same(Assert.Single(model.TypeProducts), Assert.Single(model.AllElements).TypeProduct);
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Empty(step.OfType("IFCTYPEPRODUCT"));
+        var type = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXYTYPE"));
+        Assert.Equal(("2O2Fr$t4X7Zf8NOew3FLOH", "Generic catalogue type", "T-1"), (type.GetString(0), type.GetString(2), type.GetString(7)));
+        Assert.Equal("Pset_WallCommon", step.Find(Assert.Single(type.GetRefList(5)))!.GetString(2));
+        Assert.Contains(model.TypeProductWriteWarnings, warning => warning.Contains("IFCTYPEPRODUCT", StringComparison.Ordinal) &&
+            warning.Contains("written as IFCBUILDINGELEMENTPROXYTYPE", StringComparison.Ordinal));
+        Assert.Equal(!retainsLink, model.TypeProductWriteWarnings.Any(warning => warning.Contains("Omitted type assignment", StringComparison.Ordinal)));
+        if (retainsLink)
+        {
+            var rel = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(type.Id, rel.GetRef(5));
+            Assert.Equal(Assert.Single(step.OfType(occurrence)).Id, Assert.Single(rel.GetRefList(4)));
+        }
+        else Assert.Empty(step.OfType("IFCRELDEFINESBYTYPE"));
     }
 
     [Fact]

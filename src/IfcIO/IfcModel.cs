@@ -1935,7 +1935,7 @@ public sealed partial class IfcModel
     {
         _ when schema == IfcSchema.Ifc2x3 => true,
         "IFCFLOWSEGMENT" => type is "IFCCABLECARRIERSEGMENTTYPE" or "IFCCABLESEGMENTTYPE" or "IFCDUCTSEGMENTTYPE" or "IFCPIPESEGMENTTYPE",
-        "IFCOPENINGELEMENT" => type == "IFCTYPEPRODUCT",
+        "IFCOPENINGELEMENT" => false, // No writable IFC4 opening type.
         _ => type == occurrence + "TYPE",
     };
 
@@ -1951,9 +1951,12 @@ public sealed partial class IfcModel
             (IfcSchema.Ifc4, "IFCWINDOWSTYLE") => "IFCWINDOWTYPE",
             _ => entity,
         };
-        if (!IfcTypeAttributes.TryGetLayout(Schema, entity, out var target))
+        // IfcTypeProduct is concrete in the EXPRESS table, but IFC4 forbids instantiating it directly.
+        bool bareIfc4Type = Schema == IfcSchema.Ifc4 && entity == "IFCTYPEPRODUCT";
+        if (!IfcTypeAttributes.TryGetLayout(Schema, entity, out var target) || bareIfc4Type)
         {
-            warnings.Add($"Type '{type.Name}' ({entity}): written as IFCBUILDINGELEMENTPROXYTYPE because {Schema} has no such type.");
+            string reason = bareIfc4Type ? "IFC4 forbids instantiating bare IfcTypeProduct" : $"{Schema} has no such type";
+            warnings.Add($"Type '{type.Name}' ({entity}): written as IFCBUILDINGELEMENTPROXYTYPE because {reason}.");
             entity = "IFCBUILDINGELEMENTPROXYTYPE";
             IfcTypeAttributes.TryGetLayout(Schema, entity, out target);
         }

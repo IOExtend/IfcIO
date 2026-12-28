@@ -39,7 +39,10 @@ warning. IFC4 type dimensions use the written project units when conversion is s
 
 IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
 even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and
-`ParameterTakesPrecedence`. Other product types keep attributes and enumeration values supported by the target schema.
+`ParameterTakesPrecedence`. IFC4 also writes a legacy bare `IfcTypeProduct` as an `IfcBuildingElementProxyType`,
+retaining the assignment only for compatible occurrences. Other product types keep attributes and enumeration values
+supported by the target schema. When mapping `USERDEFINED` to IFC4 requires a missing `ElementType`, export writes
+`NOTDEFINED` and reports the omitted classification.
 Unsupported populated attributes (for example, `SOLIDWALL` on a wall type saved to IFC2x3) and fallback type classes
 are reported in `TypeProductWriteWarnings`.
 

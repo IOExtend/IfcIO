@@ -1896,12 +1896,19 @@ public sealed partial class IfcModel
 
     private string? WriteImportedPropertyValue(IfcPropertySingleValue prop)
     {
-        if (prop.ImportedStepValue is not { } literal || prop.ImportedSchema != Schema
+        if (prop.ImportedStepValue is not { } literal || prop.ImportedNominalType is not { } nominalType
             || !string.Equals(prop.Value, prop.ImportedValue, StringComparison.Ordinal)) return null;
 
-        if (WrittenPropertyUnitFactor(PropertyUnitType(prop.ImportedNominalType)) is not { } targetFactor) return literal;
+        int literalStart = literal.IndexOf('(') + 1;
+        // The source read has already checked the literal and canonicalized it. A different schema may
+        // disallow the wrapper or its value (for example, IFC4 bounds the length of an IfcLabel).
+        if (prop.ImportedSchema != Schema &&
+            ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, prop.Value, Schema, Iso8859Revision.Current) is null)
+            return null;
+
+        if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (prop.ImportedUnitFactor is not { } sourceFactor) return null;
-        var token = literal.AsSpan((literal.IndexOf('(') + 1)..^1);
+        var token = literal.AsSpan(literalStart..^1);
         if (sourceFactor == targetFactor) return TryReadPropertyReal(token, out _) ? literal : null;
 
         // The property is written without a unit override. Convert its magnitude to the written project unit.
@@ -1909,7 +1916,7 @@ public sealed partial class IfcModel
             return null;
         // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
         string converted = double.IsSubnormal(value) ? StepReal(value.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(value);
-        return $"{prop.ImportedNominalType}({converted})";
+        return $"{nominalType}({converted})";
     }
 
     // The attributes after a type's eighth when the schema declares that many and none refers to another entity.
@@ -2028,12 +2035,13 @@ public sealed partial class IfcModel
         {
             foreach (string property in pset.OmittedProperties ?? [])
                 warnings.Add($"Type '{type.Name}', property set '{pset.Name}': omitted {property}.");
-            // A value that is not edited and was no string loses its measure or number when it is written as text
             foreach (var property in pset.Properties)
-                if (property is { Type: "IfcText", ImportedNominalType: not ("IFCTEXT" or "IFCLABEL" or "IFCIDENTIFIER"), ImportedValue: { } read } &&
-                    property.Value == read && WriteImportedPropertyValue(property) is null)
-                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as text, because it has {(
-                        property.ImportedNominalType is { } nominal ? $"an {nominal} that cannot be converted" : "no typed value")}.");
+            {
+                string? original = property.ImportedNominalType;
+                string fallback = PropertyFallbackType(property);
+                if (property.ImportedValue is not null && original != fallback && WriteImportedPropertyValue(property) is null)
+                    warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as {fallback} instead of {original ?? "an omitted nominal value"}.");
+            }
         }
     }
 
@@ -2105,15 +2113,28 @@ public sealed partial class IfcModel
             $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(WrittenTypeTag(type))}{tail}");
     }
 
+    private static string PropertyFallbackType(IfcPropertySingleValue property) => property.Type switch
+    {
+        "IfcInteger" => "IFCINTEGER",
+        "IfcReal" => "IFCREAL",
+        "IfcBoolean" => "IFCBOOLEAN",
+        _ => "IFCTEXT",
+    };
+
     private string WritePropertyArguments(IfcPropertySingleValue property)
     {
-        string typeWrapper = WriteImportedPropertyValue(property) ?? property.Type switch
+        string? typeWrapper = WriteImportedPropertyValue(property);
+        if (typeWrapper is null)
         {
-            "IfcInteger" => $"IFCINTEGER({property.Value})",
-            "IfcReal" => $"IFCREAL({StepReal(property.Value)})",
-            "IfcBoolean" => $"IFCBOOLEAN({property.Value})",
-            _ => $"IFCTEXT({StepWriter.Str(property.Value)})",
-        };
+            string type = PropertyFallbackType(property);
+            string value = type switch
+            {
+                "IFCREAL" => StepReal(property.Value),
+                "IFCTEXT" => StepWriter.Str(property.Value),
+                _ => property.Value,
+            };
+            typeWrapper = $"{type}({value})";
+        }
         return $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)},{typeWrapper},$";
     }
 

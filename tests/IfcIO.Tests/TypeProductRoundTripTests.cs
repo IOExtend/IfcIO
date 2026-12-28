@@ -42,6 +42,44 @@ public class TypeProductRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3)]
+    public void MigrateSchema_KeepsCompatibleTypePropertyDatatypesAndUnits(IfcSchema from, IfcSchema to)
+    {
+        var authored = IfcModel.Create("Types", from);
+        authored.GetOrCreateType("Wall type", "IFCWALLTYPE").GetOrCreatePropertySet("Pset_Example").Add("Rating", "EI60");
+        string source = authored.ToStepString().Replace("IFCTEXT('EI60')", "IFCLABEL('EI60')");
+        var input = StepReader.Read(new StringReader(source));
+        string pset = Assert.Single(input.OfType("IFCPROPERTYSET")).GetRaw(4)!;
+        source = source.Replace($",{pset});", $",{pset[..^1]},#1001,#1002,#1003,#1004));", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #1000=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+            #1001=IFCPROPERTYSINGLEVALUE('Code',$,IFCIDENTIFIER('W-01'),$);
+            #1002=IFCPROPERTYSINGLEVALUE('Count',$,IFCINTEGER(2),$);
+            #1003=IFCPROPERTYSINGLEVALUE('Length',$,IFCLENGTHMEASURE(2.5),#1000);
+            #1004=IFCPROPERTYSINGLEVALUE('Other',$,{(from == IfcSchema.Ifc4 ? "IFCDATE('2026-01-01')" : $"IFCLABEL('{new string('x', 256)}')")},$);
+
+            """);
+
+        var model = IfcModel.Open(new StringReader(source));
+        IfcPatch.MigrateSchema(model, to);
+        string saved = model.ToStepString();
+        var properties = Assert.Single(Assert.Single(IfcModel.Open(new StringReader(saved)).TypeProducts).PropertySets)
+            .Properties.ToDictionary(property => property.Name);
+        Assert.Equal(("IFCLABEL", "EI60"), (properties["Rating"].ImportedNominalType, properties["Rating"].Value));
+        Assert.Equal(("IFCIDENTIFIER", "W-01"), (properties["Code"].ImportedNominalType, properties["Code"].Value));
+        Assert.Equal(("IFCINTEGER", "2"), (properties["Count"].ImportedNominalType, properties["Count"].Value));
+        Assert.Equal(("IFCLENGTHMEASURE", "2500."), (properties["Length"].ImportedNominalType, properties["Length"].Value));
+        Assert.Equal("IFCTEXT", properties["Other"].ImportedNominalType);
+        Assert.Contains("'Other'", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+        var output = StepReader.Read(new StringReader(saved));
+        var units = output.Find(Assert.Single(output.OfType("IFCPROJECT")).GetRef(8))!;
+        Assert.Contains(units.GetRefList(0).Select(id => output.Find(id)!),
+            unit => unit.GetRaw(1) == ".LENGTHUNIT." && unit.GetRaw(2) == ".MILLI." && unit.GetRaw(3) == ".METRE.");
+        Assert.True(Assert.Single(output.OfType("IFCPROPERTYSINGLEVALUE"), value => value.GetString(0) == "Length").IsNullParameter(3));
+    }
+
     // Each type entity has the attributes its schema declares (IFC2X3 TC1 and IFC4 ADD2 TC1, as IfcOpenShell lists
     // them), and a type the schema lacks is written as its IFC2X3 style or as a building element proxy type
     [Theory]

@@ -787,6 +787,44 @@ public sealed class MepPortTests
         return ReplaceEntity(source, relation, relation.Type, args);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void SaveAndOpen_KeepsPortLinkWithPrintSeparators(int slot)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var supply = model.AddExtrudedRectangle("Supply", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var returnDuct = model.AddExtrudedRectangle("Return", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var outlet = IfcModel.AddDistributionPort(supply, "Out", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(returnDuct, "In", IfcFlowDirection.Sink);
+        outlet.ConnectedPort = inlet;
+        inlet.ConnectedPort = outlet;
+        string source = model.ToStepString();
+        if (slot >= 0)
+        {
+            using var stepReader = new StringReader(source);
+            var link = Assert.Single(StepReader.Read(stepReader).OfType("IFCRELCONNECTSPORTS"));
+            var args = link.Arguments.ToArray();
+            args[slot] = $@"\N\{args[slot]}";
+            source = ReplaceEntity(source, link, link.Type, args);
+        }
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        AssertLink(imported);
+        using var resaved = new StringReader(imported.ToStepString());
+        AssertLink(IfcModel.Open(resaved));
+
+        static void AssertLink(IfcModel model)
+        {
+            var outlet = Assert.Single(model.AllElements.Single(e => e.Name == "Supply").Ports);
+            var inlet = Assert.Single(model.AllElements.Single(e => e.Name == "Return").Ports);
+            Assert.Same(inlet, outlet.ConnectedPort);
+            Assert.Same(outlet, inlet.ConnectedPort);
+        }
+    }
+
     private static string ReplaceEntity(string source, StepEntity entity, string type, string[] args) =>
         source.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={type}({string.Join(',', args)});", StringComparison.Ordinal);
 

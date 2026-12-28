@@ -2707,8 +2707,8 @@ public sealed partial class IfcModel
 
         foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {
-            int? portId1 = relPorts.GetRef(4);
-            int? portId2 = relPorts.GetRef(5);
+            int? portId1 = StepEntity.ParseRef(relPorts.GetToken(4));
+            int? portId2 = StepEntity.ParseRef(relPorts.GetToken(5));
             if (portId1.HasValue && portId2.HasValue &&
                 portMap.TryGetValue(portId1.Value, out var portA) &&
                 portMap.TryGetValue(portId2.Value, out var portB))

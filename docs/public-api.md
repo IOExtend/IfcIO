@@ -41,7 +41,10 @@ No empty property set is written. IFC4 requires unique names among a type's prop
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
 A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
-or material profile set; unsupported type material associations are reported. IFC2x3 profile sets with multiple
+or material profile set; unsupported type material associations are reported. An imported profile set with an
+unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`) is omitted in full, including any
+usage of that set, and reported in `TypeProductWriteWarnings` (types) or `SaveWarnings` (occurrences).
+IFC2x3 profile sets with multiple
 materials are exported as an ordered `IfcMaterialList`; existing material lists are retained on types and occurrences.
 Layer thickness and usage offsets follow the output length unit. A source layer set with unsupported or missing
 members is omitted as a whole;

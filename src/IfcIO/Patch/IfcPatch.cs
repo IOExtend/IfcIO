@@ -749,7 +749,7 @@ public static class IfcPatch
             Material = source.AssignedMaterial,
             RetainedMaterialList = source.RetainedMaterialList,
             MaterialLayerSet = source.MaterialLayerSet,
-            OmittedMaterialLayerWarnings = source.OmittedMaterialLayerWarnings,
+            OmittedMaterialWarnings = source.OmittedMaterialWarnings,
             SurfaceMaterial = source.SurfaceMaterial,
             Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
                 newId,

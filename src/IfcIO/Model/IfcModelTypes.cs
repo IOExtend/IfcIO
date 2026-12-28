@@ -490,7 +490,7 @@ public class IfcElement
     internal IfcMaterial? AssignedMaterial => _material;
     internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
-    internal List<string>? OmittedMaterialLayerWarnings { get; set; }
+    internal List<string>? OmittedMaterialWarnings { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];

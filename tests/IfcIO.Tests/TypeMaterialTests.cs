@@ -81,6 +81,34 @@ public class TypeMaterialTests
         Assert.Equal("Steel S355", Assert.Single(readSection!.MaterialProfiles).Material?.Name);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_OmitsTheEntireProfileSetWhenAMemberHasUnsupportedOffsets(bool hasOrdinarySibling)
+    {
+        var model = IfcModel.Create("Typed profiles", IfcSchema.Ifc4);
+        var steel = new IfcMaterial { Name = "Steel" };
+        var section = new IfcMaterialProfileSet("Section", [new IfcMaterialProfile(new IfcRectangleProfileDef(200, 190), steel)]);
+        if (hasOrdinarySibling)
+            section.AddProfile(new IfcRectangleProfileDef(90, 85), steel);
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", MaterialProfileSet = section };
+        var beam = model.AddExtrudedRectangle("Beam", 200, 190, 6000, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(section);
+
+        string input = model.ToStepString();
+        int start = input.IndexOf("=IFCMATERIALPROFILE(", StringComparison.Ordinal);
+        int end = input.IndexOf(");", start, StringComparison.Ordinal);
+        string decorated = input[..start] + input[start..end].Replace("=IFCMATERIALPROFILE(", "=IFCMATERIALPROFILEWITHOFFSETS(",
+            StringComparison.Ordinal) + ",(-0.01,0.01)" + input[end..];
+        var reopened = IfcModel.Open(new StringReader(decorated));
+        var output = StepReader.Read(new StringReader(reopened.ToStepString()));
+        Assert.Empty(output.OfType("IFCMATERIALPROFILESET"));
+        Assert.Empty(output.OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Contains(reopened.TypeProductWriteWarnings, warning => warning.Contains("Beam type") && warning.Contains("profile set"));
+        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("Element 'Beam'") && warning.Contains("profile set"));
+    }
+
     // As Revit exports IFC4: the wall type has the layer set, the wall a usage of it
     [Fact]
     public void Open_ReadsTheLayerSetOfAWallTypeAndTheUsageOfItsWall()

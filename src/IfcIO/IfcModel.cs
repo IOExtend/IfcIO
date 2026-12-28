@@ -1955,7 +1955,7 @@ public sealed partial class IfcModel
         foreach (var material in Materials) WriteMaterial(material);
         foreach (var (element, id) in elementEntityMap)
         {
-            if (element.OmittedMaterialLayerWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
+            if (element.OmittedMaterialWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
             if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
                 continue;
             int? definition = element.RetainedMaterialList is { } list ? WriteMaterialList(list)
@@ -4048,23 +4048,31 @@ public sealed partial class IfcModel
         foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
         {
             string? mpName = mpEnt.GetString(0);
-            int? matId = mpEnt.GetRef(2);
-            int? profId = mpEnt.GetRef(3);
+            int? matId = mpEnt.GetTokenRef(2);
+            IfcMaterial? mat = null;
+            if (!mpEnt.GetToken(2).SequenceEqual("$") &&
+                (matId is not int id || !materialMap.TryGetValue(id, out mat))) continue;
+            int? profId = mpEnt.GetTokenRef(3);
             var prof = ParseProfile(geometry, profId, out _);
             if (prof is not null)
             {
-                IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
                 materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName);
             }
         }
 
         var profileSetMap = new Dictionary<int, IfcMaterialProfileSet>();
+        var omittedProfileSets = new Dictionary<int, int>();
         foreach (var psEnt in step.IndexedOfType("IFCMATERIALPROFILESET"))
         {
             string psName = psEnt.GetString(0) ?? "Material Profile Set";
             string? psDesc = psEnt.GetString(1);
-            var mpIds = psEnt.GetRefList(2);
-            var profiles = mpIds.Where(id => materialProfileMap.ContainsKey(id)).Select(id => materialProfileMap[id]);
+            var mpIds = psEnt.GetTokenRefList(2, requireAll: true);
+            if (mpIds.Count == 0 || mpIds.Any(id => !materialProfileMap.ContainsKey(id)))
+            {
+                omittedProfileSets.Add(psEnt.Id, psEnt.Id);
+                continue;
+            }
+            var profiles = mpIds.Select(id => materialProfileMap[id]);
             var ps = new IfcMaterialProfileSet(psName, profiles) { Description = psDesc };
             profileSetMap[psEnt.Id] = ps;
             model.MaterialProfileSets.Add(ps);
@@ -4073,13 +4081,22 @@ public sealed partial class IfcModel
         var profileSetUsageMap = new Dictionary<int, IfcMaterialProfileSetUsage>();
         foreach (var usageEnt in step.IndexedOfType("IFCMATERIALPROFILESETUSAGE"))
         {
-            int? psId = usageEnt.GetRef(0);
+            int? psId = usageEnt.GetTokenRef(0);
             if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
             {
                 int card = usageEnt.GetInt(1) ?? 5;
                 profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, card);
             }
+            else
+                omittedProfileSets.Add(usageEnt.Id, psId ?? usageEnt.Id);
         }
+
+        string? MaterialOmission(int associationId, int materialId) =>
+            omittedLayerSets.TryGetValue(materialId, out int layerSetId)
+                ? $"material association #{associationId} with unsupported or incomplete layer set or usage (set #{layerSetId})"
+                : omittedProfileSets.TryGetValue(materialId, out int profileSetId)
+                    ? $"material association #{associationId} with unsupported or incomplete profile set or usage (set #{profileSetId})"
+                    : null;
 
         // 12. Parse Material Associations (IFCRELASSOCIATESMATERIAL)
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
@@ -4106,9 +4123,8 @@ public sealed partial class IfcModel
                     else if (materialMap.TryGetValue(matRelId.Value, out var typeMaterial))
                         materialType.Material = typeMaterial;
                     else
-                        (materialType.OmittedDefinitionData ??= []).Add(omittedLayerSets.TryGetValue(matRelId.Value, out int setId)
-                            ? $"type material association #{relMat.Id} with unsupported or incomplete layer set or usage (set #{setId})"
-                            : $"type material association #{relMat.Id}");
+                        (materialType.OmittedDefinitionData ??= []).Add(
+                            "type " + (MaterialOmission(relMat.Id, matRelId.Value) ?? $"material association #{relMat.Id}"));
                 }
                 else if (allElementsMap.TryGetValue(eId, out var elem))
                 {
@@ -4136,10 +4152,9 @@ public sealed partial class IfcModel
                     {
                         elem.Material = directMat;
                     }
-                    else if (omittedLayerSets.TryGetValue(matRelId.Value, out int setId))
+                    else if (MaterialOmission(relMat.Id, matRelId.Value) is { } omission)
                     {
-                        (elem.OmittedMaterialLayerWarnings ??= []).Add(
-                            $"Element '{elem.Name}': omitted material association #{relMat.Id} with unsupported or incomplete layer set or usage (set #{setId}).");
+                        (elem.OmittedMaterialWarnings ??= []).Add($"Element '{elem.Name}': omitted {omission}.");
                     }
                 }
             }

@@ -207,7 +207,7 @@ public sealed partial class IfcModel
             storey.ImportedMapPlacement = Placement(step.Find(id));
     }
 
-    private (IfcTransform Site, IfcTransform Building, IfcTransform UnshiftedBuilding) MapSpatialRootPlacements(
+    private (IfcTransform Site, IfcTransform Building, IfcTransform UnshiftedBuilding, IfcVector3 Shift) MapSpatialRootPlacements(
         IfcTransform context, IfcVector3 spatialOffset)
     {
         var site = MapSpatialPlacement(_mapSitePlacement, IfcTransform.Identity, context);
@@ -215,7 +215,7 @@ public sealed partial class IfcModel
         var shiftInContext = MapPlacementRelativeTo(context with { Origin = IfcVector3.Zero },
             IfcTransform.Translation(spatialOffset)).Origin;
         // Shift the root datum once; each child follows through its local placement.
-        return (site with { Origin = site.Origin + shiftInContext }, MapPlacementRelativeTo(site, building), building);
+        return (site with { Origin = site.Origin + shiftInContext }, MapPlacementRelativeTo(site, building), building, shiftInContext);
     }
 
     private IfcTransform MapStoreyLocalPlacement(IfcBuildingStorey storey, IfcTransform building, IfcTransform context) =>
@@ -258,6 +258,20 @@ public sealed partial class IfcModel
     private static bool MapVectorsMatch(IfcVector3 first, IfcVector3 second, double tolerance) =>
         Math.Abs(first.X - second.X) <= tolerance && Math.Abs(first.Y - second.Y) <= tolerance
         && Math.Abs(first.Z - second.Z) <= tolerance;
+
+    private void CheckWrittenMapDatum(IfcTransform intended, IfcTransform written, IfcVector3 shift,
+        IfcMapConversion conversion, string datum)
+    {
+        // Compare in context coordinates so a large projected offset cannot hide a lost local datum.
+        var origin = intended.Origin + shift;
+        double tolerance = 1e-8 / (conversion.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit() / (conversion.Scale ?? 1);
+        if (!IsFiniteMapVector(origin) || !IsFiniteMapVector(written.Origin)
+            || !MapVectorsMatch(origin, written.Origin, tolerance)
+            || !MapVectorsMatch(intended.X, written.X, 1e-12)
+            || !MapVectorsMatch(intended.Y, written.Y, 1e-12)
+            || !MapVectorsMatch(intended.Z, written.Z, 1e-12))
+            throw new InvalidDataException($"Cannot write the georeferenced {datum} placement without moving its datum or axes.");
+    }
 
     private static int WriteMapPlacement(StepWriter w, IfcTransform frame, int identityPlacement)
     {

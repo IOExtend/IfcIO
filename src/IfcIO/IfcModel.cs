@@ -903,8 +903,17 @@ public sealed partial class IfcModel
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        var (shiftedSite, buildingLocalFrame, buildingFrame) = mapped ? MapSpatialRootPlacements(contextFrame, MapSpatialOffset)
-            : (IfcTransform.Identity, IfcTransform.Identity, IfcTransform.Identity);
+        var (shiftedSite, buildingLocalFrame, buildingFrame, spatialShift) = mapped ? MapSpatialRootPlacements(contextFrame, MapSpatialOffset)
+            : (IfcTransform.Identity, IfcTransform.Identity, IfcTransform.Identity, IfcVector3.Zero);
+        var checkedMap = mapped && MapConversionWriteProblem(writtenMapConversion!) is null ? writtenMapConversion : null;
+        var siteAsWritten = MapPlacementAsWritten(shiftedSite);
+        var buildingLocalAsWritten = MapPlacementAsWritten(buildingLocalFrame);
+        var buildingAsWritten = siteAsWritten.Multiply(buildingLocalAsWritten);
+        if (checkedMap is not null)
+        {
+            CheckWrittenMapDatum(shiftedSite, siteAsWritten, IfcVector3.Zero, checkedMap, "site");
+            CheckWrittenMapDatum(buildingFrame, buildingAsWritten, spatialShift, checkedMap, "building");
+        }
         int sitePlacementId = PlaceSpatial(null, shiftedSite);
         int siteId = w.Add("IFCSITE",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
@@ -1016,15 +1025,22 @@ public sealed partial class IfcModel
         var storeyPlacementIds = new int[Storeys.Count];
         var storeyWorldFrames = mapped ? new IfcTransform[Storeys.Count] : null;
         var bakedProductAxes = mapped ? new int[Storeys.Count] : null;
-        var buildingWorldFrame = MapPlacementAsWritten(contextFrame).Multiply(MapPlacementAsWritten(shiftedSite))
-            .Multiply(MapPlacementAsWritten(buildingLocalFrame));
+        var buildingWorldFrame = MapPlacementAsWritten(contextFrame).Multiply(siteAsWritten).Multiply(buildingLocalAsWritten);
         var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
-            var storeyLocalFrame = mapped ? MapStoreyLocalPlacement(Storeys[sIdx], buildingFrame, contextFrame) : IfcTransform.Identity;
+            var storey = Storeys[sIdx];
+            var storeyFrame = mapped ? MapSpatialPlacement(storey.ImportedMapPlacement, buildingFrame, contextFrame) : IfcTransform.Identity;
+            var storeyLocalFrame = mapped ? MapPlacementRelativeTo(buildingFrame, storeyFrame) : IfcTransform.Identity;
             storeyPlacementIds[sIdx] = PlaceSpatial(buildingPlacementId, storeyLocalFrame);
             if (storeyWorldFrames is not null)
-                storeyWorldFrames[sIdx] = buildingWorldFrame.Multiply(MapPlacementAsWritten(storeyLocalFrame));
+            {
+                var localAsWritten = MapPlacementAsWritten(storeyLocalFrame);
+                if (checkedMap is not null)
+                    CheckWrittenMapDatum(storeyFrame, buildingAsWritten.Multiply(localAsWritten), spatialShift,
+                        checkedMap, $"storey '{storey.Name}'");
+                storeyWorldFrames[sIdx] = buildingWorldFrame.Multiply(localAsWritten);
+            }
             foreach (var host in Storeys[sIdx].Elements)
                 foreach (var opening in host.Openings)
                     if (opening.Filling is { } filling && !openingOfFilling.TryAdd(filling, (opening, host, sIdx)))

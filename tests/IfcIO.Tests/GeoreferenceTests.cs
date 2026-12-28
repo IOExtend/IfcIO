@@ -891,6 +891,42 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void Merge_RefusesToSaveWhenReparentingErasesAMappedStoreyDatum()
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Eastings = 458000;
+        model.MapConversion.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        string first = model.ToStepString();
+        Assert.Single(model.AllElements).Name = "Second wall";
+        string second = MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", 0.25));
+        Assert.Equal(458000.25, SpatialDatum(second, "IFCBUILDINGSTOREY").X);
+        var corner = Bounds(Open(second)).Max;
+
+        var unsafeMerge = IfcPatch.Merge([Open(MakeWallPlacementAbsolute(WithLocalDatum(first, "IFCSITE", 1e16))), Open(second)]);
+        using var destination = new StringWriter();
+        destination.Write("unchanged");
+        var error = Assert.Throws<InvalidDataException>(() => unsafeMerge.Save(destination));
+        Assert.Contains("storey", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("unchanged", destination.ToString());
+
+        var control = IfcPatch.Merge([Open(MakeWallPlacementAbsolute(WithLocalDatum(first, "IFCSITE", 25))), Open(second)]);
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = control.ToStepString();
+            var file = Read(saved);
+            var wall = Assert.Single(file.OfType("IFCWALL"), e => e.GetString(2) == "Second wall");
+            var containment = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(wall.Id));
+            var storey = file.Find(containment.GetRef(5))!;
+            Assert.Equal("IFCBUILDINGSTOREY", storey.Type);
+            Assert.Equal(458000.25, ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), PlacementOrigin(file, storey)).X, 8);
+            control = Open(saved);
+            Assert.Equal(2, control.AllElements.Count());
+            Assert.All(control.AllElements, element => AssertPoint(corner, element.GetEffectiveMesh()!.BoundingBox.Max));
+        }
+    }
+
+    [Fact]
     public void Merge_DoesNotEquateAPartialAxisWithAnExplicitDiagonal()
     {
         var first = Georeferenced();

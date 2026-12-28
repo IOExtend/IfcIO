@@ -8,6 +8,51 @@ namespace IfcIO.Tests;
 
 public class MergeExtractRelationshipRoundTripTests
 {
+    [Fact]
+    public void CopiesReportOmittedBoundarySubtypes()
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var wall = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddSpace("Room").Boundaries.Add(new() { Name = "Base boundary", RelatedBuildingElement = wall });
+        string text = source.ToStepString();
+        var original = Assert.Single(Read(text).OfType("IFCRELSPACEBOUNDARY"));
+        string owner = original.Arguments[1];
+        string BoundaryArgs(string name) => $"'{IfcGuid.NewGuid()}',{owner}," +
+            $"'{name}',$,#{original.GetRef(4)},#{original.GetRef(5)},#5004,.PHYSICAL.,.INTERNAL.";
+        var baseArgs = original.Arguments.ToArray();
+        baseArgs[6] = "#5004";
+        text = text.Replace($"#{original.Id}=IFCRELSPACEBOUNDARY({original.RawArgs});",
+            $"#{original.Id}=IFCRELSPACEBOUNDARY({string.Join(',', baseArgs)});", StringComparison.Ordinal);
+        text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #5001=IFCCARTESIANPOINT((0.,0.,0.));
+            #5002=IFCAXIS2PLACEMENT3D(#5001,$,$);
+            #5003=IFCPLANE(#5002);
+            #5004=IFCCONNECTIONSURFACEGEOMETRY(#5003,$);
+            #5005=IFCRELSPACEBOUNDARY1STLEVEL({BoundaryArgs("First level")},$);
+            #5006=IFCRELSPACEBOUNDARY2NDLEVEL({BoundaryArgs("Second level")},#5005,$);
+
+            """);
+
+        var input = Open(text);
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([input, input]) })
+        {
+            int count = model.AllSpaces.Count();
+            var step = Read(model.ToStepString());
+            var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToArray();
+            Assert.Equal(count, boundaries.Length);
+            Assert.All(boundaries, boundary => Assert.Null(boundary.GetRef(6)));
+            Assert.Empty(step.OfType("IFCRELSPACEBOUNDARY1STLEVEL"));
+            Assert.Empty(step.OfType("IFCRELSPACEBOUNDARY2NDLEVEL"));
+            Assert.Equal(count * 3, model.SaveWarnings.Count);
+            Assert.Equal(count, model.SaveWarnings.Count(w => w.Contains("'Base boundary' of space 'Room': connection geometry #5004", StringComparison.Ordinal)));
+            Assert.Equal(count, model.SaveWarnings.Count(w => w.Contains("IfcRelSpaceBoundary1stLevel #5005 'First level'", StringComparison.Ordinal)));
+            Assert.Equal(count, model.SaveWarnings.Count(w => w.Contains("IfcRelSpaceBoundary2ndLevel #5006 'Second level'", StringComparison.Ordinal)));
+        }
+        var withoutRoom = input.Extract(e => e is not IfcSpace);
+        _ = withoutRoom.ToStepString();
+        Assert.Empty(withoutRoom.SaveWarnings);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]

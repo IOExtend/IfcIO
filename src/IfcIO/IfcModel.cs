@@ -1254,6 +1254,7 @@ public sealed partial class IfcModel
         {
             if (elementEntityMap.TryGetValue(space, out int spaceId))
             {
+                if (space.OmittedBoundaryWarnings is { } warnings) saveWarnings.AddRange(warnings);
                 foreach (var boundary in space.Boundaries)
                 {
                     string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
@@ -3780,6 +3781,24 @@ public sealed partial class IfcModel
                     bound.ImportedVirtualTarget = target;
                 }
                 targetSpace.Boundaries.Add(bound);
+            }
+        }
+
+        if (schema != IfcSchema.Ifc2x3)
+        {
+            RecordOmittedBoundaryLevel("IFCRELSPACEBOUNDARY1STLEVEL", "IfcRelSpaceBoundary1stLevel");
+            RecordOmittedBoundaryLevel("IFCRELSPACEBOUNDARY2NDLEVEL", "IfcRelSpaceBoundary2ndLevel");
+        }
+
+        void RecordOmittedBoundaryLevel(string entityType, string label)
+        {
+            foreach (var relation in step.IndexedOfType(entityType))
+            {
+                if (relation.GetTokenRef(4) is not int id || !allElementsMap.TryGetValue(id, out var owner) ||
+                    owner is not IfcSpace space) continue;
+                string? name = relation.GetTokenString(2);
+                (space.OmittedBoundaryWarnings ??= []).Add(
+                    $"Source {label} #{relation.Id} '{name}' of space '{space.Name}' is not written: first- and second-level space boundaries are not supported.");
             }
         }
 

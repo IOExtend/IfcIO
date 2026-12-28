@@ -91,7 +91,8 @@ public static partial class IfcPatch
             {
                 if (element is IfcOpeningElement { Filling: { } filling })
                     ((IfcOpeningElement)copy).Filling = Elements.GetValueOrDefault(filling);
-                if (element is not IfcSpace space) continue;
+                if (element is not IfcSpace space || copy is not IfcSpace copiedSpace) continue;
+                if (space.OmittedBoundaryWarnings is { } warnings) copiedSpace.OmittedBoundaryWarnings = [.. warnings];
                 foreach (var boundary in space.Boundaries)
                 {
                     IfcElement? related = null;
@@ -105,7 +106,7 @@ public static partial class IfcPatch
                         virtualTarget = imported with { GlobalId = id };
                         virtualTargets.Add(imported, virtualTarget);
                     }
-                    ((IfcSpace)copy).Boundaries.Add(new IfcSpaceBoundary
+                    copiedSpace.Boundaries.Add(new IfcSpaceBoundary
                     {
                         Name = boundary.Name,
                         Description = boundary.Description,

@@ -649,6 +649,7 @@ public sealed class IfcSpace : IfcElement
     public double Height { get; set; } = 3.0;
     public double GrossVolume { get; set; }
     public List<IfcSpaceBoundary> Boundaries { get; } = [];
+    internal List<string>? OmittedBoundaryWarnings { get; set; }
 
     public IfcSpace()
     {

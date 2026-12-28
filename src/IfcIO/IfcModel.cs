@@ -892,9 +892,11 @@ public sealed partial class IfcModel
         }
 
         var siteOrigin = SiteOrigin ?? IfcVector3.Zero;
-        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable;
+        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable && !MapConversionTurnsNorth;
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
-            saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
+            saveWarnings.Add(MapConversionTurnsNorth
+                ? "Omitted IfcSite latitude, longitude and elevation because the source IfcMapConversion, which is not written, gives another north direction than TrueNorth."
+                : "Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
         string siteLatitude = keepSiteReference ? WriteSiteAngle(_siteLatitude, longitude: false, saveWarnings) : "$";
         string siteLongitude = keepSiteReference ? WriteSiteAngle(_siteLongitude, longitude: true, saveWarnings) : "$";
         string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";
@@ -904,7 +906,7 @@ public sealed partial class IfcModel
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
         string buildingRefHeight = WriteOptionalLength(BuildingElevationOfRefHeight);
-        if (!BuildingFrameAtOrigin && buildingRefHeight != "$")
+        if (!BuildingDatumAtZero && buildingRefHeight != "$")
         {
             buildingRefHeight = "$";
             saveWarnings.Add("Omitted IfcBuilding.ElevationOfRefHeight because the source building datum frame cannot be preserved.");

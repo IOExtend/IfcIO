@@ -82,7 +82,9 @@ public sealed partial class IfcModel
     internal IfcVector3? SiteOrigin { get; set; } = IfcVector3.Zero;
     internal IfcVector3? ModelTrueNorth { get; set; }
     internal bool ModelTrueNorthUnavailable { get; set; }
-    internal bool BuildingFrameAtOrigin { get; set; } = true;
+    // The dropped map conversion turned the model to a different north than TrueNorth says.
+    internal bool MapConversionTurnsNorth { get; set; }
+    internal bool BuildingDatumAtZero { get; set; } = true;
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
@@ -111,14 +113,20 @@ public sealed partial class IfcModel
         bool worldAligned = context is null || ReadAlignedTranslation(step, ReadPlacementRef(context, 4)) == IfcVector3.Zero;
         if (context is not null && !context.GetToken(5).SequenceEqual("$"))
         {
-            if (worldAligned && ReadSpatialRatios(step, ReadPlacementRef(context, 5), "IFCDIRECTION", 2) is { } north &&
-                (north[0] != 0 || north[1] != 0))
+            // Some exporters write the 2D direction with a zero third ratio.
+            int? northId = ReadPlacementRef(context, 5);
+            var north = ReadSpatialRatios(step, northId, "IFCDIRECTION", 2) ??
+                (ReadSpatialRatios(step, northId, "IFCDIRECTION", 3) is [_, _, 0.0] flat ? flat : null);
+            if (worldAligned && north is not null && (north[0] != 0 || north[1] != 0))
                 model.ModelTrueNorth = new IfcVector3(north[0], north[1], 0);
             else
                 model.ModelTrueNorthUnavailable = true;
         }
+        model.MapConversionTurnsNorth = context is not null &&
+            HasDifferentGridNorth(step, context, model.ModelTrueNorth ?? IfcVector3.UnitY);
 
-        var site = step.IndexedOfType("IFCSITE").FirstOrDefault();
+        var building = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
+        var site = FindSpatialSite(step, building);
         var sourceSiteOrigin = worldAligned && site is not null ? ReadSiteOrigin(step, site) : null;
         if (site is not null)
         {
@@ -135,9 +143,9 @@ public sealed partial class IfcModel
             model.SiteLandTitleNumber = Text(site, 12);
         }
 
-        if (step.IndexedOfType("IFCBUILDING").FirstOrDefault() is { } building)
+        if (building is not null)
         {
-            model.BuildingFrameAtOrigin = worldAligned && HasBuildingFrameAtOrigin(step, building, site, sourceSiteOrigin);
+            model.BuildingDatumAtZero = worldAligned && HasDatumAtZero(step, building);
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -147,31 +155,75 @@ public sealed partial class IfcModel
         }
     }
 
+    // The first site, unless the first building belongs to another one: then the outermost site above that building.
+    private static StepEntity? FindSpatialSite(StepFile step, StepEntity? building)
+    {
+        var sites = step.IndexedOfType("IFCSITE").ToList();
+        if (sites.Count < 2 || building is null) return sites.FirstOrDefault();
+
+        var parents = new Dictionary<int, int>();
+        foreach (var relation in step.IndexedOfType("IFCRELAGGREGATES"))
+            if (ReadPlacementRef(relation, 4) is int parent)
+                foreach (int child in relation.GetTokenRefList(5))
+                    parents.TryAdd(child, parent);
+
+        StepEntity? outermost = null;
+        // Each step removes its link, so a cycle ends.
+        for (int id = building.Id; parents.Remove(id, out int parentId); id = parentId)
+        {
+            if (parentId == sites[0].Id) return sites[0];
+            if (sites.Find(candidate => candidate.Id == parentId) is { } site) outermost = site;
+        }
+        return outermost ?? sites[0];
+    }
+
+    private static bool HasDifferentGridNorth(StepFile step, StepEntity context, IfcVector3 trueNorth)
+    {
+        // True north and grid north normally differ by the grid convergence, a few degrees at most.
+        const double maxConvergence = 10 * Math.PI / 180;
+        foreach (var conversion in step.IndexedOfType("IFCMAPCONVERSION"))
+        {
+            if (ReadPlacementRef(conversion, 0) != context.Id) continue;
+            double eastX = TryFiniteReal(conversion.GetToken(5), out double abscissa) ? abscissa : 1;
+            double eastY = TryFiniteReal(conversion.GetToken(6), out double ordinate) ? ordinate : 0;
+            double turn = Math.Atan2(eastY, eastX) - Math.Atan2(trueNorth.X, trueNorth.Y);
+            if (Math.Abs(Math.IEEERemainder(turn, 2 * Math.PI)) > maxConvergence) return true;
+        }
+        return false;
+    }
+
     private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site)
     {
-        // The geometry writer uses a world-aligned frame. Preserve a translation by putting the
+        // The geometry writer uses a world-aligned frame. Preserve the origin by putting the
         // inverse translation on the building, without moving any of the already placed bodies.
+        // Nothing written depends on the horizontal axes of the site, so it may be turned about Z.
         if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
         if (step.Find(ReadPlacementRef(site, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
             return null;
-        return ReadAlignedTranslation(step, ReadPlacementRef(placement, 1));
+        return ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true);
     }
 
-    private static bool HasBuildingFrameAtOrigin(StepFile step, StepEntity building, StepEntity? site, IfcVector3? siteOrigin)
+    private static bool HasDatumAtZero(StepFile step, StepEntity building)
     {
-        // The writer places the building at world zero. Check its original frame in source units,
+        // The writer places the building at world zero. Add up the original heights in source units,
         // before scaling can round a nonzero offset to zero.
-        if (step.Find(ReadPlacementRef(building, 5)) is not { Type: "IFCLOCALPLACEMENT" } placement ||
-            ReadAlignedTranslation(step, ReadPlacementRef(placement, 1)) is not { } offset) return false;
-        if (placement.GetToken(0).SequenceEqual("$")) return offset == IfcVector3.Zero;
-        return siteOrigin is { } origin && site is not null && ReadPlacementRef(site, 5) is int sitePlacement &&
-            ReadPlacementRef(placement, 0) == sitePlacement && offset == -origin;
+        double height = 0;
+        var visited = new HashSet<int>();
+        int? id = ReadPlacementRef(building, 5);
+        while (step.Find(id) is { Type: "IFCLOCALPLACEMENT" } placement && visited.Add(placement.Id) &&
+            ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true) is { } offset)
+        {
+            height += offset.Z;
+            if (placement.GetToken(0).SequenceEqual("$")) return height == 0;
+            id = ReadPlacementRef(placement, 0);
+        }
+        return false;
     }
 
-    private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId)
+    private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId, bool turnedAboutZ = false)
     {
-        if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis ||
-            !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) || !HasDefaultDirection(axis, 2, IfcVector3.UnitX)) return null;
+        if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis || !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) ||
+            (!turnedAboutZ && !HasDefaultDirection(axis, 2, IfcVector3.UnitX))) return null;
         return ReadTriple(ReadPlacementRef(axis, 0), "IFCCARTESIANPOINT");
 
         bool HasDefaultDirection(StepEntity axis, int slot, IfcVector3 expected) => axis.GetToken(slot).SequenceEqual("$") ||

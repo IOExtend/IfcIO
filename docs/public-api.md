@@ -15,15 +15,18 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 | `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
-An opened site's geographic reference is kept at its original origin when its placement is a world-aligned
-translation and the model context's north direction can be preserved. An explicit `TrueNorth` in an unchanged
-world frame is written back. If the source frame or north direction cannot be preserved, saving omits the site's
-latitude, longitude and reference elevation and reports the omission in `SaveWarnings`.
+An opened site's geographic reference is kept at its original origin when its placement has a vertical Z axis
+and the model context's north direction can be preserved. A site turned about Z is written with world-aligned axes
+at the same origin. An explicit `TrueNorth` in an unchanged world frame is written back. If the source frame or
+north direction cannot be preserved, or the file has an `IfcMapConversion` whose north differs from `TrueNorth` by
+more than 10°, saving omits the site's latitude, longitude and reference elevation and reports the omission in
+`SaveWarnings`. In a file with several sites, the kept site is the first one, or the outermost site above the first
+building when that building does not belong to the first site.
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
 and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
-The writer places the building at world zero without shifting the geometry. If it cannot keep an imported
-building's datum frame, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`.
+The writer places the building at world zero without shifting the geometry. If an imported building's placement is
+raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
 a new GlobalId and saving reports the collision in `SaveWarnings`.
 

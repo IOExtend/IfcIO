@@ -267,13 +267,66 @@ public class SpatialContextTests
             Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, wall.GetRef(5)));
         }
 
-        // A rotated site cannot be written by the translation-only preservation path.
-        string rotated = step.Replace($"#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#{axis.GetRef(2)});",
-            $"#900003=IFCDIRECTION((0.,1.,0.));\n#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#900003);", StringComparison.Ordinal);
-        var unsupported = Open(rotated);
-        site = Assert.Single(Read(unsupported.ToStepString()).OfType("IFCSITE"));
+        IfcModel WithSiteAxes(string axes, string direction) => Open(step.Replace(
+            $"#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#{axis.GetRef(2)});",
+            $"#900003=IFCDIRECTION({direction});\n#900002=IFCAXIS2PLACEMENT3D(#900001,{axes});", StringComparison.Ordinal));
+
+        // The reference belongs to the origin of the site, which a turn about Z keeps.
+        foreach (string direction in new[] { "(0.,1.,0.)", "(1.,0.,1.)" })
+        {
+            var turned = WithSiteAxes("$,#900003", direction);
+            var expected = Assert.Single(turned.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+            string saved = turned.ToStepString();
+            file = Read(saved);
+            site = Assert.Single(file.OfType("IFCSITE"));
+            Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117000."], Args(site, 9, 10, 11));
+            Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+            var written = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+            Assert.Equal(expected.Min(v => v.X), written.Min(v => v.X), 9);
+            Assert.Equal(expected.Max(v => v.Y), written.Max(v => v.Y), 9);
+            Assert.Equal(expected.Min(v => v.Z), written.Min(v => v.Z), 9);
+            Assert.DoesNotContain(turned.SaveWarnings, warning => warning.Contains("IfcSite", StringComparison.Ordinal));
+        }
+
+        // The height of a tilted site is not vertical in the written frame.
+        var tilted = WithSiteAxes("#900003,$", "(0.,1.,0.)");
+        site = Assert.Single(Read(tilted.ToStepString()).OfType("IFCSITE"));
         Assert.Equal(["$", "$", "$"], Args(site, 9, 10, 11));
-        Assert.Contains(unsupported.SaveWarnings, warning => warning.Contains("site placement", StringComparison.Ordinal));
+        Assert.Contains(tilted.SaveWarnings, warning => warning.Contains("site placement", StringComparison.Ordinal));
+    }
+
+    // The first site is kept unless the first building belongs to another one
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "sibling", "Second")]
+    [InlineData(IfcSchema.Ifc4, "sibling", "Second")]
+    [InlineData(IfcSchema.Ifc4, "sibling with an inner site", "Second")]
+    [InlineData(IfcSchema.Ifc4, "inside the first", "Main Site")]
+    [InlineData(IfcSchema.Ifc4, "none", "Main Site")]
+    public void Open_TakesTheSiteThatHoldsTheBuilding(IfcSchema schema, string second, string expected)
+    {
+        string step = Described(schema).ToStepString();
+        var file = Read(step);
+        int project = Assert.Single(file.OfType("IFCPROJECT")).Id;
+        int first = Assert.Single(file.OfType("IFCSITE")).Id;
+        var relation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == first);
+        string Site(int id, string name) => $"#{id}=IFCSITE('{IfcGuid.NewGuid()}',$,'{name}',$,$,$,$,$,.ELEMENT.,(1,2,3),$,$,$,$);\n";
+        string Aggregate(int id, int whole, int part) => $"#{id}=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',$,$,$,#{whole},(#{part}));\n";
+        var (secondParent, buildingParent) = second switch
+        {
+            "sibling" => (project, 900001),
+            "sibling with an inner site" => (project, 900002),
+            "inside the first" => (first, 900001),
+            _ => (project, project),
+        };
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(4).Append($"#{buildingParent}").Append(relation.Arguments[5])));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), Site(900001, "Second") + Site(900002, "Third") +
+            Aggregate(900003, secondParent, 900001) + Aggregate(900004, 900001, 900002));
+        Assert.Equal(buildingParent, Assert.Single(Read(step).OfType("IFCRELAGGREGATES"), rel => rel.Id == relation.Id).GetRef(4));
+
+        var model = Open(step);
+        Assert.Equal(expected, model.SiteName);
+        Assert.Equal(expected == "Second" ? [1, 2, 3] : [44, 48, 20, 0], model.SiteRefLatitude);
+        Assert.Equal(BuildingGuid, model.BuildingGlobalId);
     }
 
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)
@@ -371,11 +424,47 @@ public class SpatialContextTests
     [InlineData(IfcSchema.Ifc4)]
     public void Save_DoesNotPublishSiteReferenceWithInvalidTrueNorth(IfcSchema schema)
     {
-        // TrueNorth requires a 2D direction; a 3D +X is not one.
-        var model = Open(WithTrueNorth(TranslatedSite(schema), "#900005"));
+        // TrueNorth requires a 2D direction; one that points up is not usable.
+        string step = WithTrueNorth(TranslatedSite(schema), "#900006");
+        var model = Open(step.Replace("#900006=IFCDIRECTION((1.,0.));", "#900006=IFCDIRECTION((2.,0.,1.));", StringComparison.Ordinal));
         var file = Read(model.ToStepString());
         Assert.Equal(["$", "$", "$"], Args(Assert.Single(file.OfType("IFCSITE")), 9, 10, 11));
         Assert.Contains(model.SaveWarnings, warning => warning.Contains("TrueNorth", StringComparison.Ordinal));
+
+        // A zero third ratio leaves the direction in the plane, and it is written as 2D.
+        model = Open(WithTrueNorth(TranslatedSite(schema), "#900005"));
+        file = Read(model.ToStepString());
+        Assert.Equal("117.", Assert.Single(file.OfType("IFCSITE")).GetRaw(11));
+        Assert.Equal("(1.,0.)", file.Find(Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).GetRef(5))!.GetRaw(0));
+        Assert.DoesNotContain(model.SaveWarnings, warning => warning.Contains("TrueNorth", StringComparison.Ordinal));
+    }
+
+    // The conversion is not written, so TrueNorth has to give the same north for the reference to stay right
+    [Theory]
+    [InlineData("$", "$,$", true)]
+    [InlineData("$", "0.9998477,0.0174524", true)]
+    [InlineData("$", "0.7071068,0.7071068", false)]
+    [InlineData("(1.,0.)", "0.0174524,0.9998477", true)]
+    [InlineData("(1.,0.)", "$,$", false)]
+    [InlineData("(0.0174524,-0.9998477)", "-0.9998477,-0.0174524", true)]
+    public void Save_KeepsSiteReferenceOnlyWhenTheMapConversionAgreesWithTrueNorth(string trueNorth, string mapAxis, bool kept)
+    {
+        string step = WithTrueNorth(TranslatedSite(IfcSchema.Ifc4), trueNorth == "$" ? "$" : "#900006")
+            .Replace("#900006=IFCDIRECTION((1.,0.));", $"#900006=IFCDIRECTION({(trueNorth == "$" ? "(1.,0.)" : trueNorth)});", StringComparison.Ordinal);
+        int context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Id;
+        string Converted(int source) => step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900010=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);\n#900011=IFCMAPCONVERSION(#{source},#900010,500000.,5800000.,0.,{mapAxis},1.);\n");
+
+        var opened = Open(Converted(context));
+        foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", IfcSchema.Ifc4)]) })
+        {
+            var site = Assert.Single(Read(model.ToStepString()).OfType("IFCSITE"));
+            Assert.Equal(kept ? ["(44,48,20,0)", "(-20,-27,-30)", "117."] : ["$", "$", "$"], Args(site, 9, 10, 11));
+            Assert.Equal(!kept, model.SaveWarnings.Any(warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal)));
+        }
+
+        // A conversion of another coordinate system says nothing about this context.
+        Assert.Equal("117.", Assert.Single(Read(Open(Converted(900010)).ToStepString()).OfType("IFCSITE")).GetRaw(11));
     }
 
     private static string WithTrueNorth(string step, string reference)
@@ -417,13 +506,24 @@ public class SpatialContextTests
             Assert.Null(Open(reopened.ToStepString()).BuildingElevationOfRefHeight);
         }
 
-        // A translated site with an equal and opposite building offset keeps its original datum at zero.
-        var control = Open(step.Replace("((0.,0.,2.))", "((-32.,-48.,-6.))", StringComparison.Ordinal));
-        var writtenControl = Read(control.ToStepString());
-        var unchanged = Assert.Single(writtenControl.OfType("IFCBUILDING"));
-        Assert.Equal((0d, 0d, 0d), PlacementOrigin(writtenControl, unchanged.GetRef(5)));
-        Assert.Equal("119.", unchanged.GetRaw(9));
-        Assert.DoesNotContain(control.SaveWarnings, warning => warning.Contains("ElevationOfRefHeight", StringComparison.Ordinal));
+        // The datum stays at zero when the heights of the site and the building cancel out, wherever the building
+        // stands on the site and however the site is turned.
+        foreach (string turned in new[] { "((1.,0.,0.))", "((0.,1.,0.))" })
+            foreach (string offset in new[] { "((-32.,-48.,-6.))", "((5.,7.,-6.))" })
+            {
+                var control = Open(step.Replace("((0.,0.,2.))", offset, StringComparison.Ordinal)
+                    .Replace("#900005=IFCDIRECTION((1.,0.,0.))", $"#900005=IFCDIRECTION({turned})", StringComparison.Ordinal));
+                var writtenControl = Read(control.ToStepString());
+                var unchanged = Assert.Single(writtenControl.OfType("IFCBUILDING"));
+                Assert.Equal((0d, 0d, 0d), PlacementOrigin(writtenControl, unchanged.GetRef(5)));
+                Assert.Equal("119.", unchanged.GetRaw(9));
+                Assert.DoesNotContain(control.SaveWarnings, warning => warning.Contains("ElevationOfRefHeight", StringComparison.Ordinal));
+            }
+
+        // A tilted building has no vertical datum to keep.
+        var tilted = Open(step.Replace("((0.,0.,2.))", "((0.,0.,-6.))", StringComparison.Ordinal)
+            .Replace("(#900003,$,$)", "(#900003,#900005,#900007)", StringComparison.Ordinal));
+        Assert.Equal("$", Assert.Single(Read(tilted.ToStepString()).OfType("IFCBUILDING")).Arguments[9]);
     }
 
     [Theory]

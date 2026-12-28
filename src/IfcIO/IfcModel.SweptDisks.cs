@@ -243,7 +243,7 @@ public sealed partial class IfcModel
 
     // The same 1-based IfcLineIndex rules apply to a swept disk's directrix and a planar profile.
     private static List<IfcVector3>? ReadIndexedLinearCurve(StepEntity curve, IfcVector3?[] coordinates,
-        bool implicitOnly = false, bool requireClosed = false, int maxPoints = int.MaxValue)
+        bool implicitOnly = false, bool closeRing = false, int maxPoints = int.MaxValue)
     {
         if (coordinates.Length < 2) return null;
         var points = new List<IfcVector3>();
@@ -255,7 +255,7 @@ public sealed partial class IfcModel
                 if (point is not IfcVector3 coordinate) return null;
                 points.Add(coordinate);
             }
-            return !requireClosed || points[0] == points[^1] ? points : null;
+            return CloseRingIf(closeRing, points);
         }
         if (implicitOnly) return null; // The polygonal swept disk subtype requires Segments to be omitted.
 
@@ -287,6 +287,13 @@ public sealed partial class IfcModel
                 lastIndex = index;
             }
         }
-        return !requireClosed || firstIndex == lastIndex ? points : null;
+        return CloseRingIf(closeRing, points);
+    }
+
+    // A profile boundary is closed even when its last point does not repeat its first, as IfcOpenShell reads it
+    private static List<IfcVector3> CloseRingIf(bool close, List<IfcVector3> points)
+    {
+        if (close && points[0] != points[^1]) points.Add(points[0]);
+        return points;
     }
 }

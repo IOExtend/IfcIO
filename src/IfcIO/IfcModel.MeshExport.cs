@@ -32,43 +32,28 @@ public sealed partial class IfcModel
         return ("Brep", solids);
     }
 
-    private static int[] FindFacetedVoidOwners(IfcMesh mesh, List<IfcMeshTopology.MeshPart> parts)
+    /// <summary>
+    /// False when rounding to the coordinates of the scaled mesh, which has the same faces, flattened a closed shell or
+    /// took a void out of its outer shell.
+    /// </summary>
+    // shortcut: a detail of a shell as thin as the rounding of its coordinates may still flatten; compare faces when it matters.
+    internal static bool ScalingPreservesShells(IfcMesh mesh, IfcMesh scaled)
     {
-        var owners = new int[parts.Count];
-        Array.Fill(owners, -1);
-        if (parts.Count < 2) return owners;
-        var vertices = mesh.Vertices;
-        var volumes = parts.Select(p => SignedShellVolume(vertices, p.Indices)).ToArray();
-        if (!volumes.Any(v => v < 0)) return owners;
-        var outward = Enumerable.Range(0, parts.Count).Where(i => volumes[i] > 0 && double.IsFinite(volumes[i]))
-            .OrderBy(i => volumes[i]).ToArray();
-        var bounds = parts.Select(part =>
-        {
-            var first = vertices[part.Indices[0]];
-            var box = new IfcBoundingBox(first, first);
-            foreach (int index in part.Indices)
-                box = EncloseBoth(box, new(vertices[index], vertices[index]));
-            return box;
-        }).ToArray();
-        int budget = 8_000_000;
+        var parts = IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices);
+        var scaledParts = IfcMeshTopology.GetParts(scaled.Vertices.Count, scaled.Indices);
         for (int i = 0; i < parts.Count; i++)
         {
-            if (!(volumes[i] < 0) || !double.IsFinite(volumes[i])) continue;
-            foreach (int shell in outward)
-            {
-                if (--budget < 0) throw VoidWorkLimit();
-                if (volumes[shell] <= -volumes[i] || !StrictlyContains(bounds[shell], bounds[i])) continue;
-                var indices = parts[shell].Indices;
-                budget -= indices.Count / 3;
-                if (budget < 0) throw VoidWorkLimit();
-                // Bounds alone cannot establish containment in a concave shell. Of the shells
-                // enclosing this void, the smallest is its owner (there may be solid islands).
-                if (!EnclosesPoint(vertices, indices, vertices[parts[i].Indices[0]])) continue;
-                owners[i] = shell;
-                break;
-            }
+            if (parts[i].Closed && SignedShellVolume(mesh.Vertices, parts[i].Indices) != 0 &&
+                SignedShellVolume(scaled.Vertices, scaledParts[i].Indices) == 0) return false;
         }
+        // An open shell bounds no void. Without a result within the work limit, writing the voids is refused.
+        if (parts.Count < 2 || parts.Any(part => !part.Closed) || FindVoidOwners(mesh, parts) is not { } owners) return true;
+        return FindVoidOwners(scaled, scaledParts) is not { } scaledOwners || owners.SequenceEqual(scaledOwners);
+    }
 
+    private static int[] FindFacetedVoidOwners(IfcMesh mesh, List<IfcMeshTopology.MeshPart> parts)
+    {
+        var owners = FindVoidOwners(mesh, parts) ?? throw VoidWorkLimit();
         if (owners.Any(i => i >= 0))
         {
             // For disjoint connected boundaries, one interior sample proves containment of the
@@ -82,6 +67,69 @@ public sealed partial class IfcModel
 
         InvalidDataException VoidWorkLimit() =>
             new($"Cannot write mesh '{mesh.Name}': faceted void classification exceeded the work limit.");
+    }
+
+    // The enclosing shell of each inward shell, -1 for the others, or null when the work limit is exceeded.
+    private static int[]? FindVoidOwners(IfcMesh mesh, List<IfcMeshTopology.MeshPart> parts)
+    {
+        var owners = new int[parts.Count];
+        Array.Fill(owners, -1);
+        if (parts.Count < 2) return owners;
+        var vertices = mesh.Vertices;
+        var volumes = parts.Select(p => SignedShellVolume(vertices, p.Indices)).ToArray();
+        if (!volumes.Any(v => v < 0)) return owners;
+        var bounds = parts.Select(part =>
+        {
+            var first = vertices[part.Indices[0]];
+            var box = new IfcBoundingBox(first, first);
+            foreach (int index in part.Indices)
+                box = EncloseBoth(box, new(vertices[index], vertices[index]));
+            return box;
+        }).ToArray();
+        // The tree holds whole shells, not faces: only those around a void are candidates for its owner.
+        var outward = Enumerable.Range(0, parts.Count).Where(i => volumes[i] > 0 && double.IsFinite(volumes[i]))
+            .Select(i => new BooleanFace(i, i, i, bounds[i])).ToArray();
+        if (outward.Length == 0) return owners;
+        var tree = BuildFaceTree(outward, 0, outward.Length);
+        int budget = 8_000_000;
+        var candidates = new List<int>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (!(volumes[i] < 0) || !double.IsFinite(volumes[i])) continue;
+            candidates.Clear();
+            FindCandidates(tree, i);
+            if (budget < 0) return null;
+            foreach (int shell in candidates.OrderBy(shell => volumes[shell]))
+            {
+                var indices = parts[shell].Indices;
+                budget -= indices.Count / 3;
+                if (budget < 0) return null;
+                // Bounds alone cannot establish containment in a concave shell. Of the shells
+                // enclosing this void, the smallest is its owner (there may be solid islands).
+                if (!EnclosesPoint(vertices, indices, vertices[parts[i].Indices[0]])) continue;
+                owners[i] = shell;
+                break;
+            }
+        }
+
+        return owners;
+
+        void FindCandidates(BooleanFaceNode node, int cavity)
+        {
+            budget--;
+            if (!StrictlyContains(node.Bounds, bounds[cavity])) return;
+            if (node.Left is not null)
+            {
+                FindCandidates(node.Left, cavity);
+                FindCandidates(node.Right!, cavity);
+                return;
+            }
+            for (int i = node.Start; i < node.Start + node.Count; i++)
+            {
+                int shell = outward[i].A;
+                if (volumes[shell] > -volumes[cavity] && StrictlyContains(bounds[shell], bounds[cavity])) candidates.Add(shell);
+            }
+        }
 
         static bool StrictlyContains(IfcBoundingBox outer, IfcBoundingBox inner) =>
             outer.Min.X < inner.Min.X && outer.Min.Y < inner.Min.Y && outer.Min.Z < inner.Min.Z &&

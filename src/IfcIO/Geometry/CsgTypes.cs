@@ -76,8 +76,6 @@ public sealed class IfcHalfSpaceSolid
 /// </summary>
 public sealed partial class IfcBooleanResult
 {
-    private const int ConversionSweepSegments = 64;
-
     public IfcBooleanOperator Operator { get; set; } = IfcBooleanOperator.Difference;
 
     /// <summary>First operand (base solid or mesh to be clipped/joined).</summary>
@@ -204,7 +202,7 @@ public sealed partial class IfcBooleanResult
     }
 
     internal IfcMesh EvaluateForOffset(string meshName, Action<string> reportUnevaluated) =>
-        Evaluate(meshName, null, reportUnevaluated, null, consumeEvaluationMeshes: false);
+        ToMesh(meshName, null, reportUnevaluated, consumeEvaluationMeshes: false);
 
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
@@ -219,22 +217,9 @@ public sealed partial class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated) =>
-        Evaluate(meshName, chargeVertices, reportUnevaluated, null);
-
-    internal IfcMesh ToConversionMesh(string meshName, Action<string> reportUnevaluated)
-    {
-        var plan = new SweepConversion();
-        if (plan.Prepare(this) is { } reason)
-        {
-            reportUnevaluated(reason);
-            return IfcMesh.Create(0, meshName, [], []);
-        }
-        return Evaluate(meshName, null, reportUnevaluated, plan);
-    }
-
-    private IfcMesh Evaluate(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
-        SweepConversion? plan, bool consumeEvaluationMeshes = true)
+    /// <param name="consumeEvaluationMeshes">False to leave the meshes that import kept for the first evaluation.</param>
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        bool consumeEvaluationMeshes = true)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
@@ -243,16 +228,16 @@ public sealed partial class IfcBooleanResult
             FirstEvaluationMesh = null;
             SecondEvaluationMesh = null;
         }
-        bool separated = SeparatedAfterPlacementRejection || plan?.Separated.Contains(this) == true;
-        if (separated && Operator == IfcBooleanOperator.Intersection)
+        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
-        var baseMesh = OperandMesh(firstEvaluation, FirstMesh, FirstSolid, FirstRevolved, FirstBoolean);
+        var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
+            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
         }
 
-        if (separated && Operator == IfcBooleanOperator.Difference)
+        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Difference)
             return baseMesh;
         string label = SourceId is int id ? $"Boolean #{id}" : "Boolean";
         var halfSpace = SecondHalfSpace ?? SecondBoundedHalfSpace?.HalfSpace;
@@ -271,11 +256,6 @@ public sealed partial class IfcBooleanResult
             {
                 return Charged(clipped);
             }
-            if (plan is not null && baseMesh.TriangleCount > 0 && HasCurvedOperand)
-            {
-                reportUnevaluated?.Invoke($"{label}: the curved half-space cut did not produce a closed mesh for conversion.");
-                return baseMesh;
-            }
             if (SecondBoundedHalfSpace is null)
             {
                 return ClipMeshByHalfSpace(baseMesh, halfSpace, Operator == IfcBooleanOperator.Intersection, meshName, chargeVertices);
@@ -286,7 +266,8 @@ public sealed partial class IfcBooleanResult
             return baseMesh;
         }
 
-        var second = OperandMesh(secondEvaluation, SecondMesh, SecondSolid, SecondRevolved, SecondBoolean);
+        var second = secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
+            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
         if (second is null)
         {
             // A missing second operand is reported when it is read.
@@ -301,25 +282,6 @@ public sealed partial class IfcBooleanResult
         reportUnevaluated?.Invoke($"{label}: {Operator} with this second operand is not evaluated in the mesh "
             + "(an operand is not a closed mesh, or the operation exceeds the work limit).");
         return baseMesh;
-
-        IfcMesh? OperandMesh(IfcMesh? evaluation, IfcMesh? mesh, IfcExtrudedAreaSolid? solid,
-            IfcRevolvedAreaSolid? revolution, IfcBooleanResult? nested)
-        {
-            if (plan is not null)
-            {
-                if (solid is not null)
-                {
-                    var converted = plan.Mesh(solid);
-                    if (converted.TriangleCount == 0)
-                        reportUnevaluated?.Invoke("A swept Boolean operand did not produce a solid mesh for conversion.");
-                    return converted;
-                }
-                if (revolution is not null && IfcModel.CanWriteRevolution(revolution))
-                    return revolution.ToMesh(ConversionSweepSegments, ConversionSweepSegments);
-            }
-            return evaluation ?? mesh ?? solid?.ToMesh() ?? revolution?.ToMesh()
-                ?? nested?.Evaluate(meshName, chargeVertices, reportUnevaluated, plan, consumeEvaluationMeshes);
-        }
 
         IfcMesh Charged(IfcMesh mesh)
         {

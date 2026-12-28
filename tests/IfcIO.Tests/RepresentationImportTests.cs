@@ -32,13 +32,18 @@ public class RepresentationImportTests
         Assert.Empty(model.SkippedRepresentationItems);
         Assert.Contains("not evaluated", Assert.Single(model.BooleanImportWarnings));
         var saved = StepReader.Read(new StringReader(model.ToStepString()));
-        if (mapped) Assert.Empty(saved.OfType("IFCBOOLEANRESULT")); // The map was already flattened by import.
+        var merge = () => IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), model]);
+        if (mapped)
+        {
+            Assert.Empty(saved.OfType("IFCBOOLEANRESULT")); // The map was already flattened by import.
+            Assert.Throws<InvalidDataException>(merge);
+        }
         else
         {
             Assert.NotNull(element.BooleanResult);
             Assert.Single(saved.OfType("IFCBOOLEANRESULT"));
+            Assert.Single(StepReader.Read(new StringReader(merge().ToStepString())).OfType("IFCBOOLEANRESULT"));
         }
-        Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), model]));
 
         int Extrude(string x, string y, int z, int height)
         {

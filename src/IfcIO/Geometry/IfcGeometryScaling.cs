@@ -44,6 +44,67 @@ internal static class IfcGeometryScaling
         static bool Lost(double before, double written, double target) => written == before && target != before;
     }
 
+    /// <summary>The extruded Boolean operand with its lengths scaled, or null when its shape cannot be preserved.</summary>
+    internal static IfcExtrudedAreaSolid? ScaleOperand(IfcExtrudedAreaSolid solid, double factor)
+    {
+        if (Scale(solid, factor) is not { } converted) return null;
+        var rebuilt = ReopenExtrusionMesh(converted, BaseProfileSegments);
+        var expected = IfcTransform.Scale(factor).ApplyTo(solid.ToMesh());
+        if (rebuilt.Vertices.Count != expected.Vertices.Count) return null;
+        for (int i = 0; i < expected.Indices.Count; i++)
+        {
+            // The caps may be triangulated differently. Far from the origin the vertices round to the spacing of their
+            // coordinates in either unit, so a short edge must not set the tolerance.
+            var a = expected.Vertices[expected.Indices[i]];
+            var b = expected.Vertices[expected.Indices[i % 3 == 2 ? i - 2 : i + 1]];
+            double coordinate = Math.Max(Largest(a), Largest(b));
+            double tolerance = Math.Max(Largest(b - a) * 1e-6, (Math.BitIncrement(coordinate) - coordinate) * 8);
+            if (!(Largest(rebuilt.Vertices[expected.Indices[i]] - a) <= tolerance)) return null;
+        }
+        return converted;
+
+        static double Largest(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+    }
+
+    /// <summary>The extrusion mirrored in the origin, or null when its profile cannot be turned.</summary>
+    /// <remarks>Mirroring turns the profile half way round and swaps the two caps.</remarks>
+    internal static IfcExtrudedAreaSolid? Mirror(IfcExtrudedAreaSolid solid) => Mirror(solid.Profile) is { } profile
+        ? new IfcExtrudedAreaSolid(profile, solid.Depth, -(solid.Position + solid.GetProfileFrame().Z * solid.Depth), solid.Direction)
+        : null;
+
+    /// <summary>The revolution mirrored in the origin, or null when its profile cannot be turned.</summary>
+    internal static IfcRevolvedAreaSolid? Mirror(IfcRevolvedAreaSolid solid) => Mirror(solid.Profile) is { } profile
+        ? new IfcRevolvedAreaSolid(profile, solid.Angle, -solid.Position,
+            new IfcAxis1Placement(-solid.Axis.Location, solid.Axis.Axis, solid.Axis.DirectionRatios))
+        : null;
+
+    private static IfcProfileDef? Mirror(IfcProfileDef profile)
+    {
+        var turned = Scale(profile, 1);
+        switch (turned)
+        {
+            // Half a turn does not change these about their centres.
+            case IfcRectangleProfileDef p: p.Position = -p.Position; break;
+            case IfcRoundedRectangleProfileDef p: p.Position = -p.Position; break;
+            case IfcRectangleHollowProfileDef p: p.Position = -p.Position; break;
+            case IfcCircleProfileDef p: p.Position = -p.Position; break;
+            case IfcCircleHollowProfileDef p: p.Position = -p.Position; break;
+            case IfcEllipseProfileDef p: p.Position = -p.Position; break;
+            case IfcIShapeProfileDef p: p.Position = -p.Position; break;
+            case IfcZShapeProfileDef p: p.Position = -p.Position; break;
+            case IfcTrapeziumProfileDef p: (p.Position, p.RotationRadians) = (-p.Position, p.RotationRadians + Math.PI); break;
+            case IfcAsymmetricIShapeProfileDef p: (p.Position, p.RotationRadians) = (-p.Position, p.RotationRadians + Math.PI); break;
+            case IfcUShapeProfileDef p: (p.Position, p.RotationRadians) = (-p.Position, p.RotationRadians + Math.PI); break;
+            case IfcCShapeProfileDef p: (p.Position, p.RotationRadians) = (-p.Position, p.RotationRadians + Math.PI); break;
+            case IfcTShapeProfileDef p: (p.Position, p.RotationRadians) = (-p.Position, p.RotationRadians + Math.PI); break;
+            case IfcArbitraryClosedProfileDef or IfcArbitraryProfileDefWithVoids: return Scale(profile, -1);
+            case IfcCenterLineProfileDef p:
+                return new IfcCenterLineProfileDef(p.CurvePoints.Select(v => -v).ToArray(), p.Thickness, p.ProfileName);
+            default: return null;
+        }
+        return turned;
+    }
+
     private static IfcMesh ReopenExtrusionMesh(IfcExtrudedAreaSolid solid, int segments) =>
         new IfcExtrudedAreaSolid(ReopenSectionAnchor(solid.Profile), solid.Depth, solid.Position, solid.Direction).ToMesh(segments);
 

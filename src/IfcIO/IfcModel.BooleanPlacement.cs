@@ -553,25 +553,7 @@ public sealed partial class IfcModel
                     new(placed.Vertices[b], placed.Vertices[b]));
                 result[i] = new(a, b, c, EncloseBoth(box, new(placed.Vertices[c], placed.Vertices[c])));
             }
-            return trees[part] = (result, Build(result, 0, result.Length));
-        }
-
-        static BooleanFaceNode Build(BooleanFace[] faces, int start, int count)
-        {
-            var box = faces[start].Bounds;
-            for (int i = start + 1; i < start + count; i++) box = EncloseBoth(box, faces[i].Bounds);
-            if (count <= 8) return new(box, start, count);
-            var size = box.Max - box.Min;
-            int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
-            double Center(BooleanFace face) => axis switch
-            {
-                0 => face.Bounds.Min.X / 2 + face.Bounds.Max.X / 2,
-                1 => face.Bounds.Min.Y / 2 + face.Bounds.Max.Y / 2,
-                _ => face.Bounds.Min.Z / 2 + face.Bounds.Max.Z / 2
-            };
-            Array.Sort(faces, start, count, Comparer<BooleanFace>.Create((a, b) => Center(a).CompareTo(Center(b))));
-            int half = count / 2;
-            return new(box, start, count, Build(faces, start, half), Build(faces, start + half, count - half));
+            return trees[part] = (result, BuildFaceTree(result, 0, result.Length));
         }
 
         static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
@@ -613,6 +595,24 @@ public sealed partial class IfcModel
                 return minB - maxA > margin || minA - maxB > margin;
             }
         }
+    }
+
+    private static BooleanFaceNode BuildFaceTree(BooleanFace[] faces, int start, int count)
+    {
+        var box = faces[start].Bounds;
+        for (int i = start + 1; i < start + count; i++) box = EncloseBoth(box, faces[i].Bounds);
+        if (count <= 8) return new(box, start, count);
+        var size = box.Max - box.Min;
+        int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+        double Center(BooleanFace face) => axis switch
+        {
+            0 => face.Bounds.Min.X / 2 + face.Bounds.Max.X / 2,
+            1 => face.Bounds.Min.Y / 2 + face.Bounds.Max.Y / 2,
+            _ => face.Bounds.Min.Z / 2 + face.Bounds.Max.Z / 2
+        };
+        Array.Sort(faces, start, count, Comparer<BooleanFace>.Create((a, b) => Center(a).CompareTo(Center(b))));
+        int half = count / 2;
+        return new(box, start, count, BuildFaceTree(faces, start, half), BuildFaceTree(faces, start + half, count - half));
     }
 
     private readonly record struct ExactPoint(BigInteger X, BigInteger Y, BigInteger Z)

@@ -241,8 +241,9 @@ public static class IfcPatch
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their storeys' elevations and their length quantities. Their parametric bodies (extrusions,
     /// revolutions and Boolean results) are converted as triangulated meshes, as when a file in a length unit that IfcIO
-    /// cannot keep is opened; curved extrusions and revolutions are triangulated with 64 segments around a full turn.
-    /// A Boolean body that cannot be evaluated is rejected rather than converted to an uncut operand.
+    /// cannot keep is opened. Curved sweeps start with 64 segments around a full turn; a cylindrical Boolean host
+    /// can be refined near a cut. A complete mesh from a multi-item Boolean body can also be converted. A Boolean
+    /// body that cannot be evaluated is rejected rather than converted to an uncut operand.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
@@ -483,15 +484,15 @@ public static class IfcPatch
 
     private static IfcMesh GetBooleanMeshForConversion(IfcElement source, IfcBooleanResult boolean)
     {
-        InvalidDataException CannotConvert() =>
-            new($"Element '{source.Name}' has a Boolean body that cannot be converted because the operation could not be evaluated.");
+        InvalidDataException CannotConvert(string reason) =>
+            new($"Element '{source.Name}' has a Boolean body that cannot be converted: {reason}");
 
         if (boolean.LostOperandsOnImport || !boolean.HasRequiredOperands())
-            throw CannotConvert();
+            throw CannotConvert("the operation is missing operands.");
         // The public operands may have changed since open, so neither the imported mesh nor its warnings count.
-        bool unevaluated = false;
-        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true, preferWritableSweeps: true);
-        return unevaluated ? throw CannotConvert() : mesh;
+        string? unevaluated = null;
+        var mesh = boolean.ToMesh(source.Name, null, reason => unevaluated ??= reason, preferWritableSweeps: true);
+        return unevaluated is not null ? throw CannotConvert(unevaluated) : mesh;
     }
 
     /// <summary>

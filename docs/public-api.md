@@ -29,6 +29,9 @@ The terrain read from the body of the kept `IfcSite` has the site's GlobalId in 
 GlobalId on the `IfcSite`, writes the terrain as a separate `IfcBuildingElementProxy` contained directly in that
 site with a GlobalId derived from it, and reports this in `SaveWarnings`. Terrain from other merge inputs
 does not share the retained site's identity.
+When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
+inputs use the same length unit and agree on the geographic reference and its frame. Otherwise they are omitted
+with a warning in `SaveWarnings`; the merge does not geographically align the inputs.
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
 and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.

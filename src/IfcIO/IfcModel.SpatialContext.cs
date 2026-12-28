@@ -84,6 +84,7 @@ public sealed partial class IfcModel
     internal IfcVector3? ModelTrueNorth { get; set; }
     internal bool ModelTrueNorthUnavailable { get; set; }
     internal bool HasModelMapConversion { get; set; }
+    internal bool IncompatibleMergedGeography { get; set; }
     internal bool BuildingDatumAtZero { get; set; } = true;
     // The opened file has a site and a building, and no site is above the building.
     internal bool BuildingOutsideSite { get; set; }
@@ -102,6 +103,22 @@ public sealed partial class IfcModel
 
     private void AddSiteContent(IfcElement element) =>
         (_siteContents ??= new HashSet<IfcElement>(ReferenceEqualityComparer.Instance)).Add(element);
+
+    internal bool HasGeographicReference => SiteRefLatitude is not null || SiteRefLongitude is not null ||
+        SiteRefElevation.HasValue || ModelTrueNorth.HasValue || ModelTrueNorthUnavailable || HasModelMapConversion;
+
+    internal bool SharesGeographicFrame(IfcModel other) =>
+        // Do not assert a common geographic frame for geometry merged across different length units.
+        LengthUnit == other.LengthUnit && SiteOrigin is { } origin && other.SiteOrigin == origin &&
+        !ModelTrueNorthUnavailable && !other.ModelTrueNorthUnavailable &&
+        !HasModelMapConversion && !other.HasModelMapConversion &&
+        NorthDirection(ModelTrueNorth) == NorthDirection(other.ModelTrueNorth) &&
+        SiteRefElevation == other.SiteRefElevation &&
+        SiteAngleMillionths(_siteLatitude, longitude: false) == SiteAngleMillionths(other._siteLatitude, longitude: false) &&
+        SiteAngleMillionths(_siteLongitude, longitude: true) == SiteAngleMillionths(other._siteLongitude, longitude: true);
+
+    private static IfcVector3? NorthDirection(IfcVector3? direction) =>
+        direction is { } north ? NormalizeDirection(north) : null;
 
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
@@ -305,27 +322,35 @@ public sealed partial class IfcModel
         return signed.All(component => component >= 0) || signed.All(component => component <= 0);
     }
 
+    private const long ArcSecond = 1_000_000;
+    private const long ArcMinute = 60 * ArcSecond;
+    private const long ArcDegree = 60 * ArcMinute;
+
+    private static long? SiteAngleMillionths((IReadOnlyList<int>? Value, IfcSchema Schema) angle, bool longitude)
+    {
+        var (components, sourceSchema) = angle;
+        if (components is null || !IsCompoundPlaneAngle(components, sourceSchema)) return null;
+        // A common east-positive convention, with integer millionths so equivalent spellings agree exactly.
+        long total = components[0] * ArcDegree + components[1] * ArcMinute + components[2] * ArcSecond;
+        if (components.Count == 4) total += components[3];
+        return longitude && sourceSchema == IfcSchema.Ifc2x3 ? -total : total;
+    }
+
     private string WriteSiteAngle((IReadOnlyList<int>? Value, IfcSchema Schema) angle, bool longitude, List<string> saveWarnings)
     {
         var (components, sourceSchema) = angle;
-        if (components is null || !IsCompoundPlaneAngle(components, sourceSchema)) return "$";
+        if (components is null || SiteAngleMillionths(angle, longitude) is not long total) return "$";
         if (sourceSchema != Schema)
         {
-            // Use integer millionths of arcseconds so legacy -60 endpoints carry without rounding.
-            const long second = 1_000_000;
-            const long minute = 60 * second;
-            const long degree = 60 * minute;
-            long total = components[0] * degree + components[1] * minute + components[2] * second;
-            if (components.Count == 4) total += components[3];
-            if (longitude && (sourceSchema == IfcSchema.Ifc2x3) != (Schema == IfcSchema.Ifc2x3)) total = -total;
+            if (longitude && Schema == IfcSchema.Ifc2x3) total = -total;
 
-            long degrees = total / degree;
+            long degrees = total / ArcDegree;
             if (degrees is >= int.MinValue and <= int.MaxValue)
             {
-                int minutes = (int)(total % degree / minute);
-                int seconds = (int)(total % minute / second);
+                int minutes = (int)(total % ArcDegree / ArcMinute);
+                int seconds = (int)(total % ArcMinute / ArcSecond);
                 components = components.Count == 4
-                    ? [(int)degrees, minutes, seconds, (int)(total % second)]
+                    ? [(int)degrees, minutes, seconds, (int)(total % ArcSecond)]
                     : [(int)degrees, minutes, seconds];
             }
             if (degrees is < int.MinValue or > int.MaxValue || !IsCompoundPlaneAngle(components, Schema))

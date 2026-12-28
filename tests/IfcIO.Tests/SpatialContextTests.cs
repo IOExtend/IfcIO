@@ -828,6 +828,54 @@ public class SpatialContextTests
             """);
     }
 
+    [Theory]
+    [InlineData("same", true)]
+    [InlineData("latitude", false)]
+    [InlineData("longitude", false)]
+    [InlineData("elevation", false)]
+    [InlineData("site origin", false)]
+    [InlineData("true north", false)]
+    [InlineData("missing", false)]
+    public void Merge_PublishesTheAnchorOnlyForCompatibleInputs(string change, bool keep)
+    {
+        var first = Described(IfcSchema.Ifc2x3, metres: true);
+        var second = Described(IfcSchema.Ifc4, metres: true);
+        first.SiteRefLatitude = [45, 0, 0];
+        second.SiteRefLatitude = [change == "latitude" ? 46 : 45, 0, 0, 0];
+        second.SiteRefLongitude = [20, 27, change == "longitude" ? 31 : 30];
+        if (change == "elevation") second.SiteRefElevation += 1;
+        if (change == "missing") second.SiteRefLatitude = null;
+        string step = second.ToStepString();
+        if (change == "site origin")
+        {
+            var file = Read(step);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            step = ReplaceEntity(step, file.Find(site.GetRef(5))!, "$,#900002");
+            step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
+                #900001=IFCCARTESIANPOINT((1.,0.,0.));
+                #900002=IFCAXIS2PLACEMENT3D(#900001,$,$);
+
+                """);
+        }
+        static string WithNorth(string input, string direction)
+        {
+            input = WithTrueNorth(input, "#900003");
+            return input.Insert(input.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"#900003=IFCDIRECTION({direction});\n");
+        }
+        var inputs = new[] { Open(WithNorth(first.ToStepString(), "(0.,1.)")),
+            Open(WithNorth(step, change == "true north" ? "(1.,0.)" : "(0.,2.)")) };
+        var merged = IfcPatch.Merge(inputs);
+        string saved = merged.ToStepString();
+        var fileAfterMerge = Read(saved);
+        var written = Assert.Single(fileAfterMerge.OfType("IFCSITE"));
+        Assert.Equal(keep ? ["(45,0,0)", "(20,27,30)", "117000."] : ["$", "$", "$"], Args(written, 9, 10, 11));
+        var context = Assert.Single(fileAfterMerge.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        Assert.Equal(keep ? "(0.,1.)" : null, fileAfterMerge.Find(context.GetRef(5))?.GetRaw(0));
+        Assert.Equal(!keep, merged.SaveWarnings.Any(warning => warning.Contains("incompatible geographic references", StringComparison.Ordinal)));
+        Assert.Equal(inputs.SelectMany(input => input.AllElements).SelectMany(element => element.Mesh!.Vertices).ToArray(),
+            Open(saved).AllElements.SelectMany(element => element.Mesh!.Vertices).ToArray());
+    }
+
     private static string WithTerrain(string step, bool sibling = false, bool decorated = false)
     {
         var file = Read(step);

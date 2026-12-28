@@ -243,6 +243,8 @@ public static class IfcPatch
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// Site latitude, longitude, elevation and true north are omitted with a save warning when the retained
+    /// geographic reference is incompatible with another input contributing elements or spaces.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -281,6 +283,15 @@ public static class IfcPatch
         };
         merged.Storeys.Clear();
         CopySiteAndBuilding(baseModel, merged);
+        if (modelList.Skip(1).Any(model => model.Storeys.Any(s => s.Elements.Count != 0 || s.Spaces.Count != 0) &&
+            (baseModel.HasGeographicReference || model.HasGeographicReference) && !baseModel.SharesGeographicFrame(model)))
+        {
+            merged.IncompatibleMergedGeography = true;
+            merged.SiteRefLatitude = null;
+            merged.SiteRefLongitude = null;
+            merged.SiteRefElevation = null;
+            merged.ModelTrueNorth = null;
+        }
 
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -399,6 +410,7 @@ public static class IfcPatch
         target.BuildingDescription = source.BuildingDescription;
         target.BuildingLongName = source.BuildingLongName;
         target.HasModelMapConversion = source.HasModelMapConversion;
+        target.IncompatibleMergedGeography = source.IncompatibleMergedGeography;
         target.BuildingDatumAtZero = source.BuildingDatumAtZero;
         target.BuildingOutsideSite = source.BuildingOutsideSite;
         target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;

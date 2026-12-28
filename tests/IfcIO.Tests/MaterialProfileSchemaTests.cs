@@ -668,19 +668,14 @@ public sealed class MaterialProfileSchemaTests
     }
 
     [Theory]
-    [InlineData("#900005=IFCCOMPOSITECURVE((#900003,#900004),.F.);")]
     [InlineData("#900005=IFCPOLYLINE((#900001,#900002));")]
     [InlineData("#900005=IFCPOLYLINE((#900001,#900001,#900001,#900001));")]
-    public void Save_KeepsABooleanOperandWhoseOutlineHasNoReadableArea(string outline)
+    public void Save_KeepsABooleanOperandWhosePolylineHasNoReadableArea(string outline)
     {
         string source = WithOutline(IfcSchema.Ifc4, $"""
             #900001=IFCCARTESIANPOINT((0.,0.));
             #900002=IFCCARTESIANPOINT((1.,0.));
-            #900003=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#900006);
-            #900004=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#900007);
             {outline}
-            #900006=IFCPOLYLINE((#900001,#900002));
-            #900007=IFCPOLYLINE((#900002,#900001));
             """, clipped: true);
         var model = IfcModel.Open(new StringReader(source));
         var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);

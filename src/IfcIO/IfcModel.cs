@@ -4105,7 +4105,9 @@ public sealed partial class IfcModel
                 IfcEllipseProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef or IfcUShapeProfileDef)
             {
                 var definition = step.Find(profId)!;
-                if (!HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
+                // An arbitrary circular outline has its validated placement on the curve, not the profile.
+                if (!definition.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                    !HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
                     prof = null;
             }
             // Unlike the body mesh, the material profile does not pass through the scaled WCS.
@@ -6579,8 +6581,18 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            int? curveId = profEnt.GetRef(2);
+            int? curveId = profEnt.GetTokenRef(2);
             var curve = step.Find(curveId);
+            if (curve?.Type.Equals("IFCCIRCLE", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                // A full 2D circle is equivalent to a circle profile; the reference direction
+                // does not change the enclosed area, but the centre must be kept.
+                if (!isArea || curve.GetTokenReal(1) is not double radius || !Positive(radius) ||
+                    !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
+                    return null;
+                var centre = ParseAxis2Placement(step, curve.GetTokenRef(0)).Origin;
+                return new IfcCircleProfileDef(radius, centre, pName);
+            }
             if (curve?.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) == true)
             {
                 if (curve.GetBool(2) == true ||
@@ -6602,10 +6614,9 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
-            // An outline of another kind is not supported. A profile without an area has no mesh, but unlike a missing one it
-            // keeps the operand of a Boolean result, which cannot be saved without it.
+            // A missing operand is reported by the Boolean reader; do not replace it with a zero-area section.
             if (curve?.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) != true)
-                return new IfcArbitraryClosedProfileDef(Enumerable.Repeat(IfcVector3.Zero, 4), pName);
+                return null;
 
             // Ordinary sweeps have their own meshing budget, not the strict face-ring limit.
             int remaining = int.MaxValue;

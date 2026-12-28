@@ -1,4 +1,5 @@
 using System.Globalization;
+using IfcIO.Core;
 using IfcIO.Geometry;
 using Xunit;
 
@@ -53,6 +54,53 @@ public class BooleanOperandTests
     private static string R(double value) => value.ToString("0.0###########", CultureInfo.InvariantCulture);
 
     private static string BoxA => Box(100, 0, 0, 0, 20, 10, 100);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Clip_OnlyWritesAnOperandWhenItsBoundaryCanBeRetained(bool unsupported)
+    {
+        // A full circle (or an unsupported ellipse) in the sweep's XY plane, centred off the origin.
+        string curve = unsupported ? "IFCELLIPSE(#101,1000.,500.)" : "IFCCIRCLE(#101,1000.)";
+        string source = Model($"""
+            #100=IFCCARTESIANPOINT((200.,-300.));
+            #101=IFCAXIS2PLACEMENT2D(#100,$);
+            #102={curve};
+            #103=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Section',#102);
+            #104=IFCEXTRUDEDAREASOLID(#103,#6,#9,2000.);
+            #105=IFCCARTESIANPOINT((0.,0.,1000.));
+            #106=IFCAXIS2PLACEMENT3D(#105,$,$);
+            #107=IFCPLANE(#106);
+            #108=IFCHALFSPACESOLID(#107,.F.);
+            #109=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#104,#108);
+            """, 109).Replace("'Body','CSG'", "'Body','Clipping'", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        if (unsupported)
+        {
+            Assert.Contains(model.BooleanImportWarnings, w => w.Contains("skipped first operand", StringComparison.Ordinal));
+            Assert.Throws<InvalidDataException>(() => model.ToStepString());
+            return;
+        }
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            Assert.Empty(model.SaveWarnings);
+            var step = StepReader.Read(new StringReader(saved));
+            var clip = Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT"));
+            var sweep = step.Find(clip.GetRef(1))!;
+            var profile = step.Find(sweep.GetRef(0))!;
+            Assert.Equal("IFCCIRCLEPROFILEDEF", profile.Type);
+            Assert.Equal(1000, profile.GetReal(3));
+            (model, var mesh) = Open(saved);
+            Assert.Empty(model.BooleanImportWarnings);
+            var bounds = mesh.BoundingBox;
+            Assert.Equal(new IfcVector3(-800, -1300, 0), bounds.Min);
+            Assert.Equal(new IfcVector3(1200, 700, 1000), bounds.Max);
+            Assert.InRange(Volume(mesh), 2.99e9, Math.PI * 1e9);
+            Assert.True(IsClosed(mesh));
+        }
+    }
 
     private static (IfcModel Model, IfcMesh Mesh) Open(string ifc)
     {

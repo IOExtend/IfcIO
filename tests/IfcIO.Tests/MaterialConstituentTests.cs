@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml.Linq;
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -553,6 +554,7 @@ public class MaterialConstituentTests
     [InlineData("", false)]
     [InlineData("boundary", false)]
     [InlineData("boundary", true)]
+    [InlineData("circle", false)]
     [InlineData("offsets", false)]
     [InlineData("offsets", true)]
     public void Save_KeepsTheMaterialsOfAnIncompleteInheritedProfileSet(string unsupported, bool mixed)
@@ -586,14 +588,15 @@ public class MaterialConstituentTests
             source = source.Replace(EntityLine(member),
                 $"#{member.Id}=IFCMATERIALPROFILEWITHOFFSETS({member.RawArgs},(10.,-20.));", StringComparison.Ordinal);
         }
-        else if (unsupported == "boundary")
+        else if (unsupported is "boundary" or "circle")
         {
             source = source.Replace(EntityLine(member),
                 $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,'Structural');", StringComparison.Ordinal);
+            string curve = unsupported == "circle" ? $"IFCCIRCLE(#{id + 3},100.)" : $"IFCELLIPSE(#{id + 3},100.,50.)";
             source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
                 #{id + 2}=IFCCARTESIANPOINT((25.,50.));
                 #{id + 3}=IFCAXIS2PLACEMENT2D(#{id + 2},$);
-                #{id + 4}=IFCCIRCLE(#{id + 3},100.);
+                #{id + 4}={curve};
                 #{id + 5}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Round boundary',#{id + 4});
 
                 """);
@@ -605,7 +608,7 @@ public class MaterialConstituentTests
             string saved = candidate.ToStepString();
             var reopened = Open(saved);
             var written = Assert.Single(reopened.AllElements);
-            if (unsupported.Length > 0)
+            if (unsupported is "boundary" or "offsets")
             {
                 Assert.Contains($"#{member.Id}", Assert.Single(candidate.SaveWarnings), StringComparison.Ordinal);
                 Assert.DoesNotContain("IFCMATERIALPROFILE", saved, StringComparison.Ordinal);
@@ -615,7 +618,14 @@ public class MaterialConstituentTests
             else
             {
                 Assert.Empty(candidate.SaveWarnings);
-                Assert.Equal("Steel", Assert.Single(written.MaterialProfileSet!.ForProfileSet.MaterialProfiles).Material?.Name);
+                var profile = Assert.Single(written.MaterialProfileSet!.ForProfileSet.MaterialProfiles);
+                Assert.Equal("Steel", profile.Material?.Name);
+                if (unsupported == "circle")
+                {
+                    var circle = Assert.IsType<IfcCircleProfileDef>(profile.Profile);
+                    Assert.Equal(100, circle.Radius);
+                    Assert.Equal(new IfcVector3(25, 50, 0), circle.Position);
+                }
             }
             foreach (var checkedModel in new[] { candidate, reopened })
             foreach (string label in new[] { "Steel", "Replace boundary", "Structural" })

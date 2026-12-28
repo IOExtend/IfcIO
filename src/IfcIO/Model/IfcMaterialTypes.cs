@@ -17,7 +17,13 @@ public sealed class IfcMaterialLayer
     }
     internal bool MaterialOmitted { get; set; }
     public double LayerThickness { get; set; }
-    public bool IsVentilated { get; set; }
+    /// <summary>Whether this is an air gap with ventilation. Setting the value replaces an imported unknown or omission.</summary>
+    public bool IsVentilated
+    {
+        get => VentilationToken == ".T.";
+        set => VentilationToken = value ? ".T." : ".F.";
+    }
+    internal string VentilationToken { get; set; } = ".F.";
     public string? Name { get; set; }
     public string? Description { get; set; }
 

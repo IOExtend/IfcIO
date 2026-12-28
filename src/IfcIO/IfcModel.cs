@@ -1969,6 +1969,8 @@ public sealed partial class IfcModel
         int LayerSetId(IfcMaterialLayerSet ls)
         {
             if (layerSetMap.TryGetValue(ls, out int existing)) return existing;
+            if (Schema == IfcSchema.Ifc2x3 && ls.Layers.Any(layer => !(layer.LayerThickness > 0) || !double.IsFinite(layer.LayerThickness)))
+                throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC2x3 requires positive finite layer thicknesses.");
             var layerIds = new List<int>();
             foreach (var layer in ls.Layers)
             {
@@ -4002,12 +4004,12 @@ public sealed partial class IfcModel
             if (!double.TryParse(layEnt.GetToken(1), NumberStyles.Float, CultureInfo.InvariantCulture, out double sourceThickness)) continue;
             double thick = sourceThickness * geometryScale;
             if (!double.IsFinite(thick) || (thick == 0 && sourceThickness != 0)) continue;
-            string? isVentStr = layEnt.GetRaw(2);
-            bool isVent = isVentStr?.Contains(".T.", StringComparison.OrdinalIgnoreCase) == true;
+            string ventilation = layEnt.GetToken(2).ToString().ToUpperInvariant();
+            if (ventilation is not (".T." or ".F." or ".U." or "$")) continue;
             string? lName = layEnt.GetString(3);
             string? lDesc = layEnt.GetString(4);
-            layerMap[layEnt.Id] = new IfcMaterialLayer(mat ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, isVent, lName)
-                { Description = lDesc, MaterialOmitted = materialOmitted };
+            layerMap[layEnt.Id] = new IfcMaterialLayer(mat ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, name: lName)
+                { Description = lDesc, MaterialOmitted = materialOmitted, VentilationToken = ventilation };
         }
 
         var layerSetMap = new Dictionary<int, IfcMaterialLayerSet>();
@@ -6930,7 +6932,7 @@ public sealed partial class IfcModel
     // category and priority.
     private string MaterialLayerArgs(int? materialId, IfcMaterialLayer layer)
     {
-        string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
+        string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{layer.VentilationToken}";
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
     }
 

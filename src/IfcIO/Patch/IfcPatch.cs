@@ -436,8 +436,12 @@ public static class IfcPatch
             {
                 if (layerSets.TryGetValue(source, out var set)) return set;
                 set = new IfcMaterialLayerSet(source.LayerSetName, source.Layers.Select(layer => new IfcMaterialLayer(
-                    layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, source.LayerSetName), layer.IsVentilated, layer.Name)
-                { Description = layer.Description, MaterialOmitted = layer.MaterialOmitted })) { Description = source.Description };
+                    layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, source.LayerSetName), name: layer.Name)
+                {
+                    Description = layer.Description,
+                    MaterialOmitted = layer.MaterialOmitted,
+                    VentilationToken = layer.VentilationToken,
+                })) { Description = source.Description };
                 layerSets.Add(source, set);
                 return set;
             }

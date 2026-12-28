@@ -175,10 +175,23 @@ public class MaterialConstituentTests
             StringComparison.Ordinal);
         var owner = a.GetRaw(1);
         source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
-            #{typeId}=IFCBUILDINGELEMENTPROXYTYPE('{IfcGuid.NewGuid()}',{owner},'Window assembly',$,$,$,$,$,.NOTDEFINED.);
+            #{typeId}=IFCBUILDINGELEMENTPROXYTYPE('{IfcGuid.NewGuid()}',{owner},'Window assembly',$,$,$,$,$,$,.NOTDEFINED.);
             #{typeId + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',{owner},$,$,(#{a.Id},#{products["Timber override"].Id}),#{typeId});
 
             """);
+
+        var fixture = StepReader.Read(new StringReader(source));
+        var proxyType = Assert.Single(fixture.OfType("IFCBUILDINGELEMENTPROXYTYPE"));
+        Assert.Equal(10, proxyType.Arguments.Count);
+        Assert.Equal("$", proxyType.Arguments[8]); // ElementType
+        Assert.Equal(".NOTDEFINED.", proxyType.GetRaw(9)); // PredefinedType
+        var assignment = Assert.Single(fixture.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(proxyType.Id, assignment.GetRef(5));
+        Assert.Equal([a.Id, products["Timber override"].Id], assignment.GetRefList(4));
+        var typeMaterial = Assert.Single(fixture.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(proxyType.Id));
+        Assert.Equal(proxyType.Id, Assert.Single(typeMaterial.GetRefList(4)));
+        Assert.Equal(set.Id, typeMaterial.GetRef(5));
+        Assert.Equal(list ? "IFCMATERIALLIST" : "IFCMATERIALCONSTITUENTSET", fixture.Find(typeMaterial.GetRef(5))?.Type);
 
         var opened = IfcModel.Open(new StringReader(source));
         foreach (var candidate in new[] { opened, IfcModel.Open(new StringReader(opened.ToStepString())) })

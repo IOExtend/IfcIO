@@ -124,6 +124,19 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void ToMapCoordinates_ShrinksBeforeAnOverflowingRotationSum()
+    {
+        var map = Georeferenced().MapConversion!;
+        map.Offsets = IfcVector3.Zero;
+        map.XAxisAbscissa = map.XAxisOrdinate = 1;
+        map.Scale = 0.5;
+        var point = map.ToMapCoordinates(new IfcVector3(1.5e308, -1.5e308, 0));
+        Assert.True(double.IsFinite(point.X), $"Expected a finite easting, got {point.X}.");
+        Assert.Equal(1 / Math.Sqrt(2), point.X / 1.5e308, 15);
+        Assert.Equal(0, point.Y);
+    }
+
+    [Fact]
     public void Open_WarnsWhenTheBoundMapUnitHasNoConversionToMetres()
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);

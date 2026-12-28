@@ -100,8 +100,24 @@ public sealed class IfcMapConversion
     internal IfcVector3 ToMapVector(IfcVector3 vector)
     {
         var (x, y) = MapAxis;
-        var local = InSourceAxes(vector);
-        return new IfcVector3(x * local.X - y * local.Y, y * local.X + x * local.Y, local.Z) * (Scale ?? 1);
+        var rotated = Rotate(vector);
+        double scale = Scale ?? 1;
+        // Keep ordinary rounding (especially for tiny values), but shrink first if a rotation sum overflows.
+        var scaled = rotated * scale;
+        if (scale > 0 && scale < 1 && (!double.IsFinite(rotated.X) || !double.IsFinite(rotated.Y) || !double.IsFinite(rotated.Z)))
+        {
+            // Leave headroom through both rotations, not just the final sum.
+            var retry = Rotate(vector * 0.25) * (scale * 4);
+            return new IfcVector3(double.IsFinite(rotated.X) ? scaled.X : retry.X,
+                double.IsFinite(rotated.Y) ? scaled.Y : retry.Y, double.IsFinite(rotated.Z) ? scaled.Z : retry.Z);
+        }
+        return scaled;
+
+        IfcVector3 Rotate(IfcVector3 value)
+        {
+            var local = InSourceAxes(value);
+            return new IfcVector3(x * local.X - y * local.Y, y * local.X + x * local.Y, local.Z);
+        }
     }
 
     // Re-express the same operation in another frame with the same vertical axis.

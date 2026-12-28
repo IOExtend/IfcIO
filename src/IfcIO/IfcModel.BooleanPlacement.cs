@@ -426,7 +426,8 @@ public sealed partial class IfcModel
     private sealed record BooleanFaceNode(IfcBoundingBox Bounds, int Start, int Count,
         BooleanFaceNode? Left = null, BooleanFaceNode? Right = null);
 
-    private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
+    private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement,
+        Func<int, int, bool>? requireDisjoint = null)
     {
         var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
         var bounds = parts.Select(p => Bounds(p.Indices, i => placed.Vertices[i])).ToArray();
@@ -445,13 +446,14 @@ public sealed partial class IfcModel
             {
                 if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
                 int b = order[j];
+                if (requireDisjoint is not null && !requireDisjoint(a, b)) continue;
                 if (Disjoint(bounds[a], bounds[b])) continue;
                 var first = Tree(a);
                 var second = Tree(b);
                 // Strictly disjoint ideal bounds establish separation even when
                 // the gap is smaller than the triangle SAT roundoff margin.
                 // Only use this proof for pairs whose placed bounds overlap.
-                bool originallyDisjoint = Disjoint(IdealBounds(a), IdealBounds(b));
+                bool originallyDisjoint = requireDisjoint is null && Disjoint(IdealBounds(a), IdealBounds(b));
                 var result = Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
                 if (result != BooleanSeparation.Preserved) return result;
             }
@@ -483,18 +485,17 @@ public sealed partial class IfcModel
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
                     if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
-                    // The SAT margin can obscure a strict oblique gap. Use
-                    // exact binary64 coordinates in the original local frame:
-                    // an invertible affine placement cannot change separation.
-                    var localOrigin = local.Vertices[a.A];
-                    bool originallySeparated = originallyDisjoint ||
-                        Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin));
-                    if (!originallySeparated)
+                    if (requireDisjoint is null && !originallyDisjoint)
                     {
-                        if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
-                        originallySeparated = ExactlySeparated(a, b, local.Vertices);
+                        // Only new contact is a placement error. When checking a void's topology,
+                        // the caller instead requires separation regardless of the original frame.
+                        var localOrigin = local.Vertices[a.A];
+                        if (!Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
+                        {
+                            if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                            if (!ExactlySeparated(a, b, local.Vertices)) continue;
+                        }
                     }
-                    if (!originallySeparated) continue;
                     // Do not confuse the approximate placed SAT margin with
                     // contact if the rounded coordinates still separate.
                     if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;

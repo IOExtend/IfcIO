@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Diff;
 using IfcIO.Geometry;
 using IfcIO.Model;
@@ -433,6 +434,40 @@ public class PatchTests
             Assert.Equal(96, SignedVolume(mesh) / 1e9, 8);
             Assert.Equal(-1000, mesh.Vertices.Where(v => v.X < 0).Max(v => v.X), 8);
             Assert.Equal(1000, mesh.Vertices.Where(v => v.X > 0).Min(v => v.X), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_WritesAnEnclosedCutAsAVoidAndASlotAsSeparateSolids(bool throughSlot)
+    {
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc2x3);
+        var metres = Reopen(CreateBooleanBox(IfcSchema.Ifc2x3, throughSlot));
+        var merged = IfcPatch.Merge([millimetres, metres]);
+        var stepText = merged.ToStepString();
+        var step = StepReader.Read(new StringReader(stepText));
+        var body = Assert.Single(step.OfType("IFCSHAPEREPRESENTATION"));
+        var items = body.GetRefList(3).Select(id => step.Find(id)!).ToArray();
+        var reopened = IfcModel.Open(new StringReader(stepText));
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(reopened.AllElements).GetEffectiveMesh());
+        Assert.Equal(throughSlot ? 112 : 124, SignedVolume(mesh) / 1e9, 8);
+
+        if (throughSlot)
+        {
+            Assert.Equal(2, items.Length);
+            var parts = IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices);
+            Assert.Equal(2, parts.Count);
+            Assert.All(parts, part => Assert.Equal(56, SignedVolume(IfcMesh.Create(0, "Part", mesh.Vertices, part.Indices)) / 1e9, 8));
+            Assert.All(items, item => Assert.Equal("IFCFACETEDBREP", item.Type));
+        }
+        else
+        {
+            var item = Assert.Single(items);
+            Assert.Equal("IFCFACETEDBREPWITHVOIDS", item.Type);
+            int voidId = Assert.Single(item.GetRefList(1));
+            Assert.NotEqual(item.GetRef(0), voidId);
+            Assert.Equal("IFCCLOSEDSHELL", step.Find(voidId)?.Type);
         }
     }
 

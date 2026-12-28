@@ -7,22 +7,33 @@ namespace IfcIO.Validation.Ids;
 // kelvin, a power in watts. A value read from a file is converted with the unit it was read with before comparison
 internal static class IdsSiValues
 {
-    // The value in SI units as text, or its own text when it has no unit IfcIO can convert from
-    internal static string Text(IfcValue value)
-    {
-        if (!string.Equals(value.Value, value.ImportedValue, StringComparison.Ordinal)
-            || !double.TryParse(value.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) return value.Value;
+    private static readonly PropertyDecimal One = new(1, 0);
 
-        double? si = value.ImportedUnitFactor is { } factor
-            ? (factor.DivideAndRound(new PropertyDecimal(1, 0)) is double scale ? number * scale : null)
-            : value.ImportedUnit is { } unit && Conversion(unit.Records, unit.Records.Count - 1, 0) is var (unitScale, offset)
-                ? number * unitScale + offset
-                : null;
-        return si is double converted && double.IsFinite(converted) ? converted.ToString("R", CultureInfo.InvariantCulture) : value.Value;
+    // Null means there was a unit, but its SI value could not be determined. Preserve the original spelling for an
+    // identity conversion so that an INTEGER never passes through binary64 just to compare it with another INTEGER.
+    internal static string? Text(IfcValue value, out bool converted)
+    {
+        converted = false;
+        if (value.UneditedNominalType is null) return value.Value;
+        if (value.ImportedUnitUnresolved) return null;
+        if (value.ImportedUnitFactor is { } factor)
+        {
+            if (value.ImportedStepValue is not { } literal || PropertyDecimal.Parse(Inner(literal)) is not { } nominal) return null;
+            return nominal.Multiply(factor).DivideAndRound(One)?.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        if (value.ImportedUnit is not { } unit) return value.Value;
+        if (Conversion(unit.Records, unit.Records.Count - 1, 0) is not var (scale, offset)
+            || !double.IsFinite(scale) || scale <= 0 || !double.IsFinite(offset) || value.ImportedStepValue is null) return null;
+        if (scale == 1 && offset == 0) return value.Value;
+        if (!double.TryParse(value.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) return null;
+        double si = Math.FusedMultiplyAdd(number, scale, offset);
+        if (!double.IsFinite(si) || (si == 0 && offset == 0 && number != 0)) return null;
+        converted = true;
+        return si.ToString("R", CultureInfo.InvariantCulture);
     }
 
-    // The scale and offset from the unit to SI. Units nest at most a few levels; a unit with an offset of its own,
-    // other than the degree Celsius, and a monetary or context dependent unit are not converted
+    // The scale and offset from the unit to SI. A monetary or context dependent unit has no conversion to SI.
     private static (double Scale, double Offset)? Conversion(IReadOnlyList<ImportedUnitRecord> records, int index, int depth)
     {
         if (depth > 8 || index < 0 || index >= records.Count) return null;
@@ -42,14 +53,23 @@ internal static class IdsSiValues
                     _ => (multiplier, 0),
                 };
             }
-            case "IFCCONVERSIONBASEDUNIT" when arguments.Count == 4 && arguments[3] is ImportedUnitReference measure:
+            case "IFCCONVERSIONBASEDUNIT":
+            case "IFCCONVERSIONBASEDUNITWITHOFFSET":
             {
+                bool withOffset = record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET";
+                if (arguments.Count != (withOffset ? 5 : 4) || arguments[3] is not ImportedUnitReference measure) return null;
                 var measureRecord = records[measure.Index];
                 if (measureRecord.Type != "IFCMEASUREWITHUNIT" || measureRecord.Arguments.Count != 2
                     || Token(measureRecord.Arguments[0]) is not { } valueToken || measureRecord.Arguments[1] is not ImportedUnitReference inner
                     || !double.TryParse(Inner(valueToken), NumberStyles.Float, CultureInfo.InvariantCulture, out double factor)
-                    || Conversion(records, inner.Index, depth + 1) is not var (innerScale, _)) return null;
-                return (factor * innerScale, 0);
+                    || !double.IsFinite(factor) || factor <= 0
+                    || Conversion(records, inner.Index, depth + 1) is not var (innerScale, innerOffset)) return null;
+                if (!withOffset) return (factor * innerScale, innerOffset);
+                if (!double.TryParse(Token(arguments[4]), NumberStyles.Float, CultureInfo.InvariantCulture, out double offset)) return null;
+
+                // IFC4 defines the offset subtype in the other direction: stored = base * factor + offset.
+                double scale = innerScale / factor;
+                return (scale, Math.FusedMultiplyAdd(-offset, scale, innerOffset));
             }
             case "IFCDERIVEDUNIT" when arguments.Count >= 1 && arguments[0] is ImportedUnitReferences elements:
             {
@@ -61,7 +81,8 @@ internal static class IdsSiValues
                     if (element.Type != "IFCDERIVEDUNITELEMENT" || element.Arguments.Count != 2
                         || element.Arguments[0] is not ImportedUnitReference unit || Token(element.Arguments[1]) is not { } exponentToken
                         || !int.TryParse(exponentToken, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int exponent)
-                        || Conversion(records, unit.Index, depth + 1) is not var (unitScale, _)) return null;
+                        || Conversion(records, unit.Index, depth + 1) is not var (unitScale, _)
+                        || !double.IsFinite(unitScale) || unitScale <= 0) return null;
                     scale *= Math.Pow(unitScale, exponent);
                 }
                 return (scale, 0);

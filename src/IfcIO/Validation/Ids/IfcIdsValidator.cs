@@ -203,15 +203,22 @@ public static class IfcIdsValidator
             if (string.IsNullOrEmpty(baseName)) continue;
 
             string label = $"{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}";
-            bool matches = HasProperty(elem, pset, baseName, expectedVal, DataType(pr), out string? actualVal, out bool propertyFound);
+            string? dataType = DataType(pr);
+            bool matches = HasProperty(elem, pset, baseName, expectedVal, dataType, out var property, out bool unconvertible);
             string? msg = ReadCardinality(pr) switch
             {
-                IdsCardinality.Required when !propertyFound => $"Missing required property '{label}'",
-                IdsCardinality.Required or IdsCardinality.Optional when propertyFound && !matches =>
-                    $"Property '{label}' has value '{actualVal}', expected '{expectedVal}'",
+                IdsCardinality.Required when property is null => $"Missing required property '{label}'",
+                _ when !matches && unconvertible => $"Property '{label}' has a value that cannot be converted to SI",
+                IdsCardinality.Required or IdsCardinality.Optional when property is IfcComplexProperty =>
+                    $"Property '{label}' is complex and is not supported by IDS",
+                IdsCardinality.Required or IdsCardinality.Optional when property is not null && !matches =>
+                    $"Property '{label}' has value '{property}', expected '{expectedVal}'",
+                // A name-only prohibition rejects the property itself, even if it has no populated value.
+                IdsCardinality.Prohibited when property is not null and not IfcComplexProperty && dataType is null && string.IsNullOrEmpty(expectedVal) =>
+                    $"Prohibited property '{label}' is present",
                 IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedVal)
                     ? $"Prohibited property '{label}' is present"
-                    : $"Property '{label}' has prohibited value '{actualVal}'",
+                    : $"Property '{label}' has prohibited value '{property}'",
                 _ => null,
             };
 
@@ -339,10 +346,10 @@ public static class IfcIdsValidator
         HasProperty(elem, pset, baseName, expectedVal, dataType, out _, out _);
 
     private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType,
-        out string? actualVal, out bool propertyFound)
+        out IfcProperty? property, out bool unconvertible)
     {
-        actualVal = null;
-        propertyFound = false;
+        property = null;
+        unconvertible = false;
         if (string.IsNullOrEmpty(baseName)) return true;
 
         foreach (var ps in elem.PropertySets)
@@ -352,22 +359,29 @@ public static class IfcIdsValidator
                 continue;
             }
 
-            if (ps.Find(baseName) is not { } property) continue;
-            propertyFound = true;
-            actualVal = property.ToString();
+            if (ps.Find(baseName) is not { } found) continue;
+            property = found;
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
             // them equals it in SI units
-            var values = FacetValues(property, dataType);
-            if (values.Count == 0) return false;
-            if (string.IsNullOrEmpty(expectedVal)) return true; // Just existence required
-            return values.Exists(v => PropertyValuesEqual(ValueType(v), expectedVal, IdsSiValues.Text(v)));
+            foreach (var value in FacetValues(found, dataType))
+            {
+                if (string.IsNullOrWhiteSpace(value.Value)) continue;
+                if (string.IsNullOrEmpty(expectedVal)) return true;
+                if (IdsSiValues.Text(value, out bool converted) is not { } actual)
+                {
+                    unconvertible = true;
+                    continue;
+                }
+                if (PropertyValuesEqual(ValueType(value), expectedVal, actual, converted)) return true;
+            }
+            return false;
         }
 
         return false;
     }
 
-    private static string ValueType(IfcValue value) => value.ImportedNominalType ?? value.Type;
+    private static string ValueType(IfcValue value) => value.UneditedNominalType ?? value.Type;
 
     // The values that a property facet compares, as IfcTester takes them: the nominal value, the enumerated or list
     // values, or the bounds and set point, when the first of them has the facet's data type or the facet gives none;
@@ -389,14 +403,16 @@ public static class IfcIdsValidator
         return values.Count > 0 && OfType(values[0]) ? values : [];
     }
 
-    private static bool PropertyValuesEqual(string? type, string expected, string actual)
+    private static bool PropertyValuesEqual(string? type, string expected, string actual, bool converted)
     {
         string ifcType = type?.ToUpperInvariant() ?? string.Empty;
         if ((ifcType is "IFCBOOLEAN" or "IFCLOGICAL") && bool.TryParse(expected, out bool flag))
             return actual.Equals(flag ? ".T." : ".F.", StringComparison.OrdinalIgnoreCase)
                 || (bool.TryParse(actual, out bool actualFlag) && actualFlag == flag);
 
-        bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" or "IFCINTEGERCOUNTRATEMEASURE";
+        // A count rate is an integer in STEP but not necessarily in SI. A non-identity conversion uses real equality
+        // even when its result happens to be an integer.
+        bool integer = ifcType is "IFCINTEGER" or "IFCPOSITIVEINTEGER" || (!converted && ifcType == "IFCINTEGERCOUNTRATEMEASURE");
         // EXPRESS NUMBER can hold an integer or a real. The STEP value distinguishes them.
         if (integer || ifcType is "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE")
         {

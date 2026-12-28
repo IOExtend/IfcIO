@@ -2880,6 +2880,7 @@ public sealed partial class IfcModel
             bool hasExplicitUnit = !unitToken.SequenceEqual("$");
             int? unitId = StepEntity.ParseRef(unitToken);
             bool canKeepUnit = !hasExplicitUnit;
+            bool unitUnresolved = hasExplicitUnit;
             ImportedPropertyUnit? ownUnit = null;
             if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
             {
@@ -2902,6 +2903,7 @@ public sealed partial class IfcModel
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }
+                unitUnresolved = !canKeepUnit;
             }
             else if (PropertyUnitType(nominalType) is { } unitType)
             {
@@ -2911,6 +2913,7 @@ public sealed partial class IfcModel
                 if (unitType == ".PLANEANGLEUNIT." && (!hasExplicitUnit || (angleUnit is not null && unitId == angleUnit.Id)))
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
+                unitUnresolved = !canKeepUnit && (hasExplicitUnit || (!noProjectUnits && !projectPropertyUnits[unitType].IsAbsent));
             }
             return new IfcValue
             {
@@ -2922,6 +2925,7 @@ public sealed partial class IfcModel
                 ImportedSchema = schema,
                 ImportedUnitFactor = unitFactor,
                 ImportedUnit = ownUnit,
+                ImportedUnitUnresolved = unitUnresolved,
             };
         }
 

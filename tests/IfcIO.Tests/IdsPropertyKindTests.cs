@@ -26,7 +26,22 @@ public class IdsPropertyKindTests
         "#9014=IFCDERIVEDUNITELEMENT(#9013,-1);\n" +
         "#9015=IFCDERIVEDUNIT((#9011,#9012,#9014),.THERMALTRANSMITTANCEUNIT.,$);\n" +
         "#9020=IFCPROPERTYENUMERATION('Finish',(IFCLABEL('Matte'),IFCLABEL('Gloss')),$);\n" +
-        "#9021=IFCPROPERTYENUMERATION('Power',(IFCPOWERMEASURE(1.5),IFCPOWERMEASURE(3.)),#9002);\n";
+        "#9021=IFCPROPERTYENUMERATION('Power',(IFCPOWERMEASURE(1.5),IFCPOWERMEASURE(3.)),#9002);\n" +
+        "#9022=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
+        "#9023=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(1.8),#9013);\n" +
+        "#9024=IFCCONVERSIONBASEDUNITWITHOFFSET(#9022,.THERMODYNAMICTEMPERATUREUNIT.,'Fahrenheit',#9023,-459.67);\n" +
+        "#9025=IFCCONTEXTDEPENDENTUNIT(#9022,.THERMODYNAMICTEMPERATUREUNIT.,'uncalibrated scale');\n" +
+        "#9031=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);\n" +
+        "#9032=IFCSIUNIT(*,.TIMEUNIT.,.KILO.,.SECOND.);\n" +
+        "#9033=IFCDERIVEDUNITELEMENT(#9031,-1);\n" +
+        "#9034=IFCDERIVEDUNITELEMENT(#9032,-1);\n" +
+        "#9035=IFCDERIVEDUNIT((#9033),.INTEGERCOUNTRATEUNIT.,$);\n" +
+        "#9036=IFCDERIVEDUNIT((#9034),.INTEGERCOUNTRATEUNIT.,$);\n" +
+        "#9041=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n" +
+        "#9042=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E+308),#9009);\n" +
+        "#9043=IFCCONVERSIONBASEDUNIT(#9041,.LENGTHUNIT.,'large length',#9042);\n" +
+        "#9044=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(1.E+15),#9043);\n" +
+        "#9045=IFCCONVERSIONBASEDUNIT(#9041,.LENGTHUNIT.,'larger length',#9044);\n";
 
     // A wall in a model in metres whose property set Pset_Test holds the given property records, by id
     private static IfcModel Wall(string records, params int[] ids)
@@ -47,7 +62,10 @@ public class IdsPropertyKindTests
         return IfcModel.Open(opened);
     }
 
-    private static bool Passes(IfcModel model, string baseName, string? value, string? dataType = null, string cardinality = "required")
+    private static bool Passes(IfcModel model, string baseName, string? value, string? dataType = null, string cardinality = "required") =>
+        Validate(model, baseName, value, dataType, cardinality).Failures.Count == 0;
+
+    private static IfcIdsValidationReport Validate(IfcModel model, string baseName, string? value, string? dataType = null, string cardinality = "required")
     {
         string attributes = $"cardinality=\"{cardinality}\"" + (dataType is null ? "" : $" dataType=\"{dataType}\"");
         string ids = $"""
@@ -65,7 +83,7 @@ public class IdsPropertyKindTests
               </specifications>
             </ids>
             """;
-        return model.ValidateIds(XDocument.Parse(ids)).Failures.Count == 0;
+        return model.ValidateIds(XDocument.Parse(ids));
     }
 
     [Theory]
@@ -176,5 +194,104 @@ public class IdsPropertyKindTests
 
         Assert.True(Passes(opened, "Value", "2.5"));
         Assert.False(Passes(opened, "Value", "2500"));
+    }
+
+    [Fact]
+    public void CyclicComplexProperty_IsRejectedWithoutFormattingItsChildren()
+    {
+        var model = Wall("#9101=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9102));\n#9102=IFCPROPERTYSINGLEVALUE('Panes',$,IFCCOUNTMEASURE(3),$);\n", 9101);
+        var property = Assert.IsType<IfcComplexProperty>(model.AllElements.Single().PropertySets.Single().Find("Glazing"));
+        property.Properties.Add(property);
+
+        var failure = Assert.Single(Validate(model, "Glazing", null).Failures);
+        Assert.Contains("Glazing", failure.Message);
+    }
+
+    [Theory]
+    [InlineData("IFCLABEL('')", "IFCLABEL", false)]
+    [InlineData("IFCLABEL('   ')", null, false)]
+    [InlineData("$", null, false)]
+    [InlineData("IFCBOOLEAN(.F.)", "IFCBOOLEAN", true)]
+    [InlineData("IFCINTEGER(0)", "IFCINTEGER", true)]
+    public void ValueLessFacet_RequiresAPopulatedValue(string nominal, string? dataType, bool passes)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{nominal},$);\n", 9101);
+        Assert.Equal(passes, Passes(model, "Value", null, dataType));
+        Assert.False(Passes(model, "Value", null, cardinality: "prohibited"));
+    }
+
+    [Fact]
+    public void Fahrenheit_IsComparedInKelvinAfterImportAndResave()
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(68.),#9024);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "293.15", "IFCTHERMODYNAMICTEMPERATUREMEASURE"));
+            Assert.False(Passes(candidate, "Value", "68", "IFCTHERMODYNAMICTEMPERATUREMEASURE"));
+        }
+    }
+
+    [Theory]
+    [InlineData("#9025")]
+    [InlineData("#9999")]
+    public void AnUnconvertibleOrDanglingUnit_IsNotComparedAsSi(string unit)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(68.),{unit});\n", 9101);
+
+        Assert.True(Passes(model, "Value", null, "IFCTHERMODYNAMICTEMPERATUREMEASURE"));
+        var failure = Assert.Single(Validate(model, "Value", "68", "IFCTHERMODYNAMICTEMPERATUREMEASURE").Failures);
+        Assert.Contains("cannot be converted to SI", failure.Message);
+    }
+
+    [Theory]
+    [InlineData("9007199254740993", 9035, "9007199254740993", "9007199254740992")]
+    [InlineData("500", 9036, "0.5", "500")]
+    [InlineData("1000", 9036, "1.0", "1000")]
+    public void CountRates_KeepIdentityIntegersExactAndCompareScaledValuesAsReals(string nominal, int unit, string matching, string wrong)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCINTEGERCOUNTRATEMEASURE({nominal}),#{unit});\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", matching, "IFCINTEGERCOUNTRATEMEASURE"));
+            Assert.False(Passes(candidate, "Value", wrong, "IFCINTEGERCOUNTRATEMEASURE"));
+        }
+    }
+
+    [Theory]
+    [InlineData("1.E-320", "1000", "0")]
+    [InlineData("1.E-325", "0.01", "0")]
+    public void AScaleOutsideDoubleRange_IsAppliedBeforeRounding(string nominal, string matching, string wrong)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLENGTHMEASURE({nominal}),#9045);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", matching, "IFCLENGTHMEASURE"));
+            Assert.False(Passes(candidate, "Value", wrong, "IFCLENGTHMEASURE"));
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "3000", "IFCTEXT")]
+    [InlineData(false, "2500", "IFCREAL")]
+    public void EditedLength_UsesItsOwnValueAndTypeBeforeAndAfterSave(bool editText, string matching, string dataType)
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLENGTHMEASURE(2500.),#9001);\n", 9101);
+        Assert.True(Passes(model, "Value", "2.5", "IFCLENGTHMEASURE"));
+        var property = Assert.IsType<IfcPropertySingleValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        if (editText) property.Value = "3000";
+        else property.Type = "IfcReal";
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", matching, dataType));
+            Assert.False(Passes(candidate, "Value", "2.5", dataType));
+            Assert.False(Passes(candidate, "Value", null, "IFCLENGTHMEASURE"));
+        }
+    }
+
+    private static IfcModel Reopen(IfcModel model)
+    {
+        using var reader = new StringReader(model.ToStepString());
+        return IfcModel.Open(reader);
     }
 }

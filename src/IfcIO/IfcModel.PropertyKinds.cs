@@ -29,8 +29,7 @@ public sealed partial class IfcModel
     // would otherwise take
     private string? WriteImportedValue(IfcValue value, HashSet<string> projectOtherUnitTypes)
     {
-        if (value.ImportedStepValue is not { } literal || value.ImportedNominalType is not { } nominalType
-            || !string.Equals(value.Value, value.ImportedValue, StringComparison.Ordinal)) return null;
+        if (value.ImportedStepValue is not { } literal || value.UneditedNominalType is not { } nominalType) return null;
         int literalStart = literal.IndexOf('(') + 1;
         // The source read has already checked the literal and canonicalized it. A different schema may
         // disallow the wrapper or its value (for example, IFC4 bounds the length of an IfcLabel).

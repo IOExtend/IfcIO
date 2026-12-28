@@ -442,12 +442,14 @@ public static class IfcIdsValidator
         }
 
         int rows = property is IfcPropertyTableValue t ? Math.Min(t.DefiningValues.Count, t.DefinedValues.Count) : 0;
+        List<int>? selected = null;
         IEnumerable<List<IfcValue>> slots = property switch
         {
-            // The writer replaces the selections by the enumeration's own values they match
+            // The writer replaces the selections by the enumeration's own values they match and types all of its
+            // values together, so the unselected ones count towards the type but are not compared
             IfcPropertyEnumeratedValue { Enumeration: { } enumeration } enumerated
-                when IfcModel.MatchEnumerationValues(enumerated.Values, enumeration.Values) is { } members
-                => [members.ConvertAll(i => enumeration.Values[i])],
+                when (selected = IfcModel.MatchEnumerationValues(enumerated.Values, enumeration.Values)) is not null
+                => [enumeration.Values],
             IfcPropertyEnumeratedValue enumerated => [enumerated.Values],
             IfcPropertyListValue list => [list.Values],
             IfcPropertyBoundedValue bounded => [new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList()],
@@ -476,7 +478,7 @@ public static class IfcIdsValidator
             bool asText = literals.Count != count;
             string slotType = asText ? "IFCTEXT" : shape.Type!;
             bool typeMatches = MatchesType(slotType);
-            for (int i = 0; i < count; i++)
+            foreach (int i in selected ?? Enumerable.Range(0, count))
                 yield return (slot[i], slotType, asText ? null : literals[i], typeMatches, asText);
         }
     }

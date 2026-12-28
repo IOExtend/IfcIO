@@ -658,6 +658,23 @@ public class IdsPropertyKindTests
         }
     }
 
+    [Theory]
+    [InlineData("Gloss", 0)]
+    [InlineData("Matte", 1)]
+    public void UnselectedEnumerationMember_CountsTowardsTheTypeOfTheSelection(string selection, int unselected)
+    {
+        var model = Wall($"#9101=IFCPROPERTYENUMERATEDVALUE('Value',$,(IFCLABEL('{selection}')),#9020);\n", 9101);
+        var property = Assert.IsType<IfcPropertyEnumeratedValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        property.Enumeration!.Values[unselected] = IfcValue.FromInt(42);
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", selection, "IFCTEXT"));
+            Assert.False(Passes(candidate, "Value", null, "IFCLABEL"));
+            Assert.False(Passes(candidate, "Value", "42"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

@@ -124,9 +124,12 @@ public class ProductOccurrenceTests
         var product = Assert.Single(IfcModel.Open(new StringReader(ifc)).AllElements);
         Assert.Equal("IFCACTUATOR", product.IfcType);
         Assert.Null(product.Mesh);
-        var step = StepReader.Read(new StringReader(IfcModel.Open(new StringReader(ifc)).ToStepString()));
-        Assert.Null(Assert.Single(step.OfType("IFCACTUATOR")).GetRef(6));
+        // Open skips an actuator without a body, so it is saved as a proxy.
+        string saved = IfcModel.Open(new StringReader(ifc)).ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        Assert.Null(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).GetRef(6));
         Assert.Empty(step.OfType("IFCPRODUCTDEFINITIONSHAPE"));
+        Assert.Equal(product.GlobalId, Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).GlobalId);
     }
 
     [Fact]
@@ -195,6 +198,8 @@ public class ProductOccurrenceTests
     [InlineData("IFC4", "IFCSLAB", ",.ROOF.", null)]
     [InlineData("IFC4", "IFCWALL", ",.SOLIDWALL.", null)]
     [InlineData("IFC4", "IFCDOOR", ",2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$", null)]
+    [InlineData("IFC4", "IFCDOOR", ",2100.,900.,.DOOR.,.USERDEFINED.,'Own'", null)]
+    [InlineData("IFC2X3", "IFCREINFORCINGBAR", ",'B500',12.,113.,1000.,.MAIN.,.PLAIN.", null)]
     public void SaveAndOpen_ProductsWithoutDedicatedWriter_KeepTheirClass(string schema, string type, string tail, string? writtenAs)
     {
         string ifc = BuildIfc(schema, $"#20={type}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#6,#14,'P-01'{tail});");
@@ -209,6 +214,116 @@ public class ProductOccurrenceTests
         Assert.Equal((writtenAs ?? type, original.GlobalId, original.Tag), (reopened.IfcType, reopened.GlobalId, reopened.Tag));
         Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
     }
+
+    // The saved file declares square metres and no unit of mass, force or pressure.
+    [Theory]
+    [InlineData("IFC4", "IFCREINFORCINGBAR", "'B500',12.,113.,1000.,.MAIN.,.PLAIN.", "'B500',12.,0.000113,1000.,.MAIN.,.PLAIN.")]
+    [InlineData("IFC2X3", "IFCREINFORCINGBAR", "'B500',12.,113.,1000.,.MAIN.,.PLAIN.", "'B500',12.,0.000113,1000.,.MAIN.,.PLAIN.")]
+    [InlineData("IFC4", "IFCTENDON", "$,.STRAND.,15.,140.,200.,1300.,0.2,6.,$", "$,.STRAND.,15.,0.00014,$,$,0.2,6.,$")]
+    [InlineData("IFC2X3", "IFCTRANSPORTELEMENT", ".ELEVATOR.,630.,8.", ".ELEVATOR.,$,8.")]
+    public void Save_MeasuresInAnotherUnit_AreConvertedOrLeftOut(string schema, string type, string attributes, string expected)
+    {
+        string ifc = BuildIfc(schema, $"""
+            #20={type}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#6,#14,'P-01',{attributes});
+            #30=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);
+            """).Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#3,#30))", StringComparison.Ordinal);
+        Assert.Equal(expected, SavedAttributes(IfcModel.Open(new StringReader(ifc)), type));
+    }
+
+    [Fact]
+    public void Save_AreaInAnUnknownUnit_IsLeftOut()
+    {
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCREINFORCINGBAR('1YvctVUKr0kugbFTf53O9L',$,'Bar',$,$,#6,#14,'P-01',$,12.,113.,1000.,.MAIN.,.PLAIN.);
+            #30=IFCCONTEXTDEPENDENTUNIT($,.AREAUNIT.,'patch');
+            """).Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#3,#30))", StringComparison.Ordinal);
+        Assert.Equal("$,12.,$,1000.,.MAIN.,.PLAIN.", SavedAttributes(IfcModel.Open(new StringReader(ifc)), "IFCREINFORCINGBAR"));
+    }
+
+    [Theory]
+    [InlineData("IFCWALL", @".USERDEFINED.\N\", "$")] // It would need the ObjectType, which is not kept.
+    [InlineData("IFCWALL", "*", "$")]
+    [InlineData("IFCSTAIRFLIGHT", @"\N\7,8,175.,280.,$", "7,8,175.,280.,$")]
+    public void Save_SeparatorsAndDerivedValues_AreNotCopied(string type, string attributes, string expected)
+    {
+        string ifc = BuildIfc("IFC4", $"#20={type}('1YvctVUKr0kugbFTf53O9L',$,'Product',$,$,#6,#14,'P-01',{attributes});");
+        Assert.Equal(expected, SavedAttributes(IfcModel.Open(new StringReader(ifc)), type));
+    }
+
+    [Fact]
+    public void Save_AStringOfAnotherImplementationLevel_ReadsTheSame()
+    {
+        // The byte AF of code page H is a macron in level 3 and an overline in level 2, which IfcIO writes.
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCTENDONANCHOR('1YvctVUKr0kugbFTf53O9L',$,'Anchor',$,$,#6,#14,'P-01',$);
+            #21=IFCTENDON('2YvctVUKr0kugbFTf53O9L',$,'Tendon',$,$,#6,#14,'P-02','\PH\\S\/',.WIRE.,$,$,$,$,$,$,$);
+            """).Replace("HEADER;", "HEADER;\nFILE_DESCRIPTION((''),'3;1');", StringComparison.Ordinal);
+        var saved = StepReader.Read(new StringReader(IfcModel.Open(new StringReader(ifc)).ToStepString()));
+        Assert.Equal("\u00AF", Assert.Single(saved.OfType("IFCTENDON")).GetString(8));
+    }
+
+    [Fact]
+    public void Save_ARetypedElement_DoesNotKeepThePredefinedTypeOfItsOldClass()
+    {
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4",
+            "#20=IFCAIRTERMINALBOX('1YvctVUKr0kugbFTf53O9L',$,'Box',$,$,#6,#14,'P-01',.CONSTANTFLOW.);")));
+        Assert.Single(model.AllElements).IfcType = "IFCAIRTERMINAL";
+        Assert.Equal("$", SavedAttributes(model, "IFCAIRTERMINAL"));
+    }
+
+    // A projection needs the relation to the element it extends, which IfcIO does not write.
+    [Theory]
+    [InlineData("IFC2X3", "")]
+    [InlineData("IFC4", ",$")]
+    public void Save_AProjectionElement_IsWrittenAsAProxy(string schema, string tail)
+    {
+        string ifc = BuildIfc(schema, $"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$ {tail});
+            #21=IFCPROJECTIONELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Projection',$,$,#6,#14,$ {tail});
+            #22=IFCRELPROJECTSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            """);
+        var saved = StepReader.Read(new StringReader(IfcModel.Open(new StringReader(ifc)).ToStepString()));
+        Assert.Single(saved.OfType("IFCWALL"));
+        Assert.Equal("2YvctVUKr0kugbFTf53O9L", Assert.Single(saved.OfType("IFCBUILDINGELEMENTPROXY")).GetString(0));
+        Assert.Empty(saved.OfType("IFCPROJECTIONELEMENT"));
+    }
+
+    [Fact]
+    public void Save_ARecess_StaysARecess()
+    {
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", """
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,$);
+            #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Recess',$,$,#6,#14,$,.RECESS.);
+            #22=IFCRELVOIDSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            """)));
+        Assert.Equal(".RECESS.", SavedAttributes(model, "IFCOPENINGELEMENT"));
+    }
+
+    // An assembly without a body is read because it has an opening.
+    [Fact]
+    public void Save_AHostWithoutABody_KeepsItsClass()
+    {
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", """
+            #20=IFCELEMENTASSEMBLY('1YvctVUKr0kugbFTf53O9L',$,'Assembly',$,$,#6,$,$,.SITE.,.TRUSS.);
+            #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Opening',$,$,#6,#14,$,$);
+            #22=IFCRELVOIDSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            """)));
+        Assert.Equal(".SITE.,.TRUSS.", SavedAttributes(model, "IFCELEMENTASSEMBLY"));
+        Assert.Equal("IFCELEMENTASSEMBLY", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements).IfcType);
+    }
+
+    [Fact]
+    public void ScaleModel_DoesNotKeepLengthsAsRead()
+    {
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4",
+            "#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,'P-01',2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);")));
+        IfcIO.Patch.IfcPatch.ScaleModel(model, 0.001);
+        Assert.StartsWith("$,$,", SavedAttributes(model, "IFCDOOR"), StringComparison.Ordinal);
+    }
+
+    // The attributes after Tag of the only entity of the type in the saved file
+    private static string SavedAttributes(IfcModel model, string type) =>
+        string.Join(",", Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(type)).Arguments.Skip(8));
 
     [Fact]
     public void Save_WallStandardCaseWithItsLayerSetUsage_StaysAStandardCase()

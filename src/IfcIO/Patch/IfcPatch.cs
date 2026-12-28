@@ -481,6 +481,7 @@ public static class IfcPatch
 
         foreach (var element in model.AllElements)
         {
+            element.ImportedTail = null; // It may hold lengths, such as a door's height.
             if (element.Mesh is not null && element.Mesh.Vertices.Count > 0)
             {
                 var newVerts = new List<IfcVector3>(element.Mesh.Vertices.Count);

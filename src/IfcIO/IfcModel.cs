@@ -957,7 +957,7 @@ public sealed partial class IfcModel
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
-                            openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
+                            openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture), opening);
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
@@ -2434,10 +2434,10 @@ public sealed partial class IfcModel
             return noProjectAssignment || isAbsent ? siUnit : factor;
         }
 
-        double? ReadSiQuantity(StepEntity quantity, PropertyDecimal? factor)
+        double? ReadSiQuantity(StepEntity quantity, PropertyDecimal? factor, int index = 3)
         {
             if (factor is not { } scale) return null;
-            var token = quantity.GetToken(3);
+            var token = quantity.GetToken(index);
             // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
             if (!IsPropertyReal(token, out _) && !IsPropertyInteger(token))
                 return null;
@@ -2638,7 +2638,7 @@ public sealed partial class IfcModel
                 // Lengths among these attributes, such as a door's height, are kept only in the file's own unit
                 element.ImportedEntity = entity.Type.ToUpperInvariant();
                 element.ImportedSchema = schema;
-                element.ImportedTail = ImportedOccurrenceTail(entity, schema);
+                element.ImportedTail = ImportedOccurrenceTail(entity, schema, index => ReadSiQuantity(entity, projectAreaFactor, index));
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -5640,10 +5640,11 @@ public sealed partial class IfcModel
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
         string entityName = WrittenClass(ifcType.ToUpperInvariant(), element);
+        // Open skips an element of another class that has neither a body nor an opening
+        if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element is not { Openings.Count: > 0 })
+            entityName = "IFCBUILDINGELEMENTPROXY";
         if (element is { ImportedTail: { } imported, ImportedEntity: { } importedEntity } && element.ImportedSchema == Schema &&
-            (importedEntity == entityName || importedEntity.StartsWith(entityName, StringComparison.Ordinal) &&
-             IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out string declared) &&
-             declared.Count(c => c == ',') == imported.Count(c => c == ',')))
+            (importedEntity == entityName || importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE"))
             return w.Add(entityName, commonArgs + imported);
         ifcType = entityName;
 
@@ -5707,20 +5708,29 @@ public sealed partial class IfcModel
 
     // The attributes after an element's Tag, each preceded by a comma, when the schema declares that many, none of
     // them refers to another entity and the predefined type is not user-defined, which needs the ObjectType that is
-    // not kept
-    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema)
+    // not kept. Areas are in square metres, as saved; a mass, force or pressure is left out, as its unit is not saved.
+    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, Func<int, double?> readArea)
     {
-        if (!IfcOccurrenceAttributes.TryGetTail(schema, element.Type, out string declared) ||
-            declared.Count(c => c == ',') != element.Arguments.Count - 8)
+        if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { } marks || marks.Length != element.Arguments.Count - 8)
             return null;
-        var tail = new System.Text.StringBuilder();
+        var tail = new StringBuilder();
         for (int i = 8; i < element.Arguments.Count; i++)
         {
-            string raw = element.Arguments[i].Trim();
-            // A string may hold a #; any other value with one refers to an entity
-            if (!raw.StartsWith('\'') && (raw.Contains('#') || raw.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase)))
+            char mark = marks[i - 8];
+            string value = TrimStepSeparators(element.GetRaw(i)) ?? StepWriter.Null;
+            if (value.StartsWith('\''))
+                value = StepWriter.Str(element.GetString(i)); // It may hold a # and escapes the saved file does not declare.
+            else if (value.Contains('#') || mark == 'P' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
                 return null;
-            tail.Append(',').Append(raw);
+            else if (mark == 'U')
+                value = StepWriter.Null;
+            else if (mark is 'A' or 'a' && value != StepWriter.Null)
+            {
+                double? area = readArea(i);
+                if (area is null && mark == 'a') return null;
+                value = area is { } squareMetres ? StepWriter.RealRoundTrip(squareMetres) : StepWriter.Null;
+            }
+            tail.Append(',').Append(value);
         }
         return tail.ToString();
     }

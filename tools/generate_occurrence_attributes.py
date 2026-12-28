@@ -5,8 +5,10 @@ Usage: python tools/generate_occurrence_attributes.py
 Reads the IFC2X3 and IFC4 schemas that IfcOpenShell (pip package ifcopenshell) ships with. For each entity it writes
 the value IfcIO writes for each attribute after Tag when it knows nothing more: $ for an optional attribute,
 .NOTDEFINED. for a required enumeration and .F. for a required Boolean. An entity with another required attribute,
-such as an IFC2X3 reinforcing bar's diameter, is left out, as is an abstract one. For an entity that one schema lacks,
-the other schema's nearest supertype that it can write is listed.
+such as an IFC2X3 reinforcing bar's diameter, is left out, as is an abstract one. So is a feature that must be related
+to the element it changes, except an opening, whose relation IfcIO writes. For an entity that one schema lacks, the
+other schema's nearest supertype that it can write is listed. A second table marks the attributes after Tag that cannot
+be copied as read into another file.
 """
 
 from pathlib import Path
@@ -38,6 +40,35 @@ def tail(entity):
     return "".join("," + value for value in values)
 
 
+def measure(kind):
+    name = None
+    while hasattr(kind, "declared_type"):
+        kind = kind.declared_type()
+        name = kind.name() if hasattr(kind, "name") else name
+    return name
+
+
+def marks(entity):
+    result = ""
+    for attribute in entity.all_attributes()[8:]:
+        name = measure(attribute.type_of_attribute())
+        if attribute.name() in ("PredefinedType", "BarRole"):
+            result += "P"
+        elif name == "IfcAreaMeasure":
+            result += "A" if attribute.optional() else "a"
+        elif name in ("IfcMassMeasure", "IfcForceMeasure", "IfcPressureMeasure"):
+            if not attribute.optional():
+                raise ValueError(f"{entity.name()}.{attribute.name()} is required and has no unit in the saved file")
+            result += "U"
+        else:
+            result += "-"
+    return result
+
+
+def needs_host(entity):
+    return entity.name() != "IfcOpeningElement" and any(i.bound1() != 0 for i in entity.all_inverse_attributes())
+
+
 def entities(schema):
     def subtypes(declaration):
         for subtype in declaration.subtypes():
@@ -49,11 +80,14 @@ def entities(schema):
 
 def main():
     schemas = {name: wrapper.schema_by_name(name) for name in ("IFC2X3", "IFC4")}
-    tails = {}
+    tails, kinds = {}, {}
     for name, schema in schemas.items():
-        tails[name] = {}
+        tails[name], kinds[name] = {}, {}
         for entity in entities(schema):
-            if not entity.is_abstract() and (value := tail(entity)) is not None:
+            if entity.is_abstract() or needs_host(entity):
+                continue
+            kinds[name][entity.name().upper()] = marks(entity)
+            if (value := tail(entity)) is not None:
                 tails[name][entity.name().upper()] = value
 
     fallbacks = {}
@@ -88,6 +122,17 @@ def main():
         "        return table is not null && table.TryGetValue(entity, out tail!);",
         "    }",
         "",
+        "    /// <summary>",
+        "    /// A mark for each attribute after Tag: P for the predefined type or role, which needs an ObjectType when it is",
+        "    /// user-defined; A for an area, a for a required one; U for a mass, force or pressure, whose unit IfcIO does not",
+        "    /// write; - for any other. Null when the schema has no such concrete entity or it needs a relation IfcIO does not write.",
+        "    /// </summary>",
+        "    public static string? Marks(IfcSchema schema, string entity)",
+        "    {",
+        "        var table = schema == IfcSchema.Ifc2x3 ? Ifc2x3Marks : schema == IfcSchema.Ifc4 ? Ifc4Marks : null;",
+        "        return table is not null && table.TryGetValue(entity, out var marks) ? marks : null;",
+        "    }",
+        "",
         "    /// <summary>The nearest supertype the schema has for an entity of the other schema, or null.</summary>",
         "    public static string? Fallback(IfcSchema schema, string entity)",
         "    {",
@@ -98,7 +143,7 @@ def main():
     ]
     for name in ("IFC2X3", "IFC4"):
         field = "Ifc2x3" if name == "IFC2X3" else "Ifc4"
-        for suffix, table, quote in (("", tails[name], True), ("Fallbacks", fallbacks[name], True)):
+        for suffix, table, quote in (("", tails[name], True), ("Marks", kinds[name], True), ("Fallbacks", fallbacks[name], True)):
             output += [
                 f"    private static readonly FrozenDictionary<string, string> {field}{suffix} =",
                 "        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)",

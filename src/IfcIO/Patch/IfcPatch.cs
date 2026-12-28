@@ -532,6 +532,7 @@ public static class IfcPatch
                         {
                             IsBareSet = usage.IsBareSet,
                             ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
+                            LengthNormalizationWarning = usage.LengthNormalizationWarning,
                         };
                     }
                     if (profileUsage is not null)
@@ -577,7 +578,7 @@ public static class IfcPatch
         {
             Description = source.Description,
             LayerSetNameOmitted = source.LayerSetNameOmitted,
-            UnsupportedMemberId = source.UnsupportedMemberId,
+            UnsupportedMemberIds = source.UnsupportedMemberIds,
         };
 
     private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, double scale)
@@ -608,8 +609,7 @@ public static class IfcPatch
 
     private static double ScaleMaterialLength(double length, double scale, string field)
     {
-        double scaled = length * scale;
-        if (!double.IsFinite(scaled) || (scaled == 0 && length != 0))
+        if (!IfcGeometryScaling.TryScaleLength(length, scale, out double scaled))
             throw new InvalidDataException($"Material {field} cannot be represented in the merged project's length unit.");
         return scaled;
     }

@@ -246,6 +246,10 @@ Elements contained in a space are assigned to that space's storey. Nested produc
 parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
 spatial containment inherits the storey of the element its opening voids.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
+If normalizing the project's length unit would make a material layer's thickness or edge offsets non-finite,
+or round a nonzero value to zero, the layer is omitted. If this happens to a layer usage's offset, export
+keeps the bare layer set without alignment; if it happens only to the optional reference extent, export
+omits that extent. `SaveWarnings` identifies the affected source records.
 
 ## Supported geometry representations
 

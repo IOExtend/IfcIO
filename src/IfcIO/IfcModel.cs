@@ -2031,15 +2031,17 @@ public sealed partial class IfcModel
         int? WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
             if (layerSetMap.TryGetValue(layerSet, out int? existing)) return existing;
+            string? omittedMembers = layerSet.UnsupportedMemberIds is { Count: > 0 } ids
+                ? string.Join(", ", ids.Select(id => $"#{id}")) : null;
             if (layerSet.Layers.Count == 0)
             {
                 saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is not written because it has no " +
-                    (layerSet.UnsupportedMemberId is null ? "layers." : "supported layers."));
+                    (omittedMembers is null ? "layers." : $"supported layers (missing or unsupported: {omittedMembers})."));
                 layerSetMap.Add(layerSet, null);
                 return null;
             }
-            if (layerSet.UnsupportedMemberId is int memberId)
-                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is written without its member #{memberId}, which is missing or unsupported.");
+            if (omittedMembers is not null)
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is written without missing or unsupported layers {omittedMembers}.");
             var layerIds = new List<int>();
             foreach (var layer in layerSet.Layers)
             {
@@ -2060,11 +2062,14 @@ public sealed partial class IfcModel
         }
 
         var omittedExtents = new HashSet<IfcMaterialLayerSet>();
+        var layerNormalizationWarnings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var elem in AllElements)
         {
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
+                if (usage.LengthNormalizationWarning is string warning && layerNormalizationWarnings.Add(warning))
+                    saveWarnings.Add(warning);
                 if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
                 string extent = "$";
                 if (!usage.IsBareSet && usage.ReferenceExtent is double value)
@@ -4025,6 +4030,8 @@ public sealed partial class IfcModel
         var layerMap = new Dictionary<int, IfcMaterialLayer>();
         foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER").Concat(step.IndexedOfType("IFCMATERIALLAYERWITHOFFSETS")))
         {
+            if (!IfcGeometryScaling.TryScaleLength(layEnt.GetTokenReal(1) ?? 0, geometryScale, out double thick))
+                continue;
             (string Direction, double Start, double End)? offsets = null;
             if (layEnt.Type == "IFCMATERIALLAYERWITHOFFSETS")
             {
@@ -4035,14 +4042,16 @@ public sealed partial class IfcModel
                 var values = StepEntity.ParseArguments(list[1..^1].ToString());
                 if (values.Count != 2 || !TryOffset(values[0], out double start) || !TryOffset(values[1], out double end))
                     continue;
-                offsets = (direction, start * geometryScale, end * geometryScale);
+                if (!IfcGeometryScaling.TryScaleLength(start, geometryScale, out double scaledStart) ||
+                    !IfcGeometryScaling.TryScaleLength(end, geometryScale, out double scaledEnd))
+                    continue;
+                offsets = (direction, scaledStart, scaledEnd);
 
                 static bool TryOffset(string token, out double value) =>
                     double.TryParse(StepWriter.TrimSeparators(token), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
             }
             int? matId = StepEntity.ParseRef(layEnt.GetToken(0));
             var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
-            double thick = (layEnt.GetTokenReal(1) ?? 0.0) * geometryScale;
             var ventilation = layEnt.GetToken(2);
             bool isVent = ventilation.Equals(".T.", StringComparison.OrdinalIgnoreCase);
             string? lName = layEnt.GetTokenString(3);
@@ -4069,7 +4078,7 @@ public sealed partial class IfcModel
             foreach (int id in layIds)
             {
                 if (layerMap.TryGetValue(id, out var layer)) ls.Layers.Add(layer);
-                else ls.UnsupportedMemberId ??= id;
+                else (ls.UnsupportedMemberIds ??= []).Add(id);
             }
             layerSetMap[lsEnt.Id] = ls;
             model.MaterialLayerSets.Add(ls);
@@ -4085,11 +4094,24 @@ public sealed partial class IfcModel
                 if (dir is "$" or "*" or "") dir = ".AXIS2.";
                 string sense = usageEnt.GetToken(2).ToString();
                 if (sense is "$" or "*" or "") sense = ".POSITIVE.";
-                double offset = (usageEnt.GetTokenReal(3) ?? 0.0) * geometryScale;
-                layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense)
+                if (!IfcGeometryScaling.TryScaleLength(usageEnt.GetTokenReal(3) ?? 0, geometryScale, out double offset))
                 {
-                    ReferenceExtent = usageEnt.GetTokenReal(4) * geometryScale,
-                };
+                    layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls)
+                    {
+                        IsBareSet = true,
+                        LengthNormalizationWarning = $"The alignment of material layer usage #{usageEnt.Id} was not retained because its offset cannot be represented in the normalized length unit.",
+                    };
+                    continue;
+                }
+                var usage = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
+                if (usageEnt.GetTokenReal(4) is double extent)
+                {
+                    if (IfcGeometryScaling.TryScaleLength(extent, geometryScale, out double scaledExtent))
+                        usage.ReferenceExtent = scaledExtent;
+                    else
+                        usage.LengthNormalizationWarning = $"The reference extent of material layer usage #{usageEnt.Id} is omitted because it cannot be represented in the normalized length unit.";
+                }
+                layerSetUsageMap[usageEnt.Id] = usage;
             }
         }
 

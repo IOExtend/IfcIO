@@ -247,6 +247,12 @@ internal static class IfcGeometryScaling
         return profile;
     }
 
+    internal static bool TryScaleLength(double value, double scale, out double scaled)
+    {
+        scaled = value * scale;
+        return double.IsFinite(scaled) && (scaled != 0 || value == 0);
+    }
+
     /// <summary>The scaled profile, or null when the type or a required length cannot be represented.</summary>
     internal static IfcProfileDef? Scale(IfcProfileDef profile, double k, bool requireRepresentableLengths = false)
     {

@@ -166,6 +166,84 @@ public sealed class MaterialLayerTests
     }
 
     [Theory]
+    [InlineData("KILO", "1.E+308", "-0.125", "-0.125", "0.5", "layer")]
+    [InlineData("CENTI", "5.E-324", "-0.125", "-0.125", "0.5", "layer")]
+    [InlineData("KILO", "0.25", "-1.E+308", "-0.125", "0.5", "layer")]
+    [InlineData("KILO", "0.25", "-0.125", "-1.E+308", "0.5", "offset")]
+    [InlineData("CENTI", "0.25", "-0.125", "-5.E-324", "0.5", "offset")]
+    [InlineData("KILO", "0.25", "-0.125", "-0.125", "1.E+308", "extent")]
+    [InlineData("CENTI", "0.25", "-0.125", "-0.125", "5.E-324", "extent")]
+    [InlineData("KILO", "0.25", "-0.125", "-0.125", "0.5", null)]
+    [InlineData("CENTI", "0.", "0.", "0.", "0.5", null)]
+    public void Save_ReportsLayerDimensionsLostDuringImportNormalization(string prefix,
+        string thickness, string edgeOffset, string usageOffset, string extent, string? omitted)
+    {
+        var seed = IfcModel.Create("Layer normalization", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        var slab = seed.AddStorey("Level", 0).AddSlab("Slab");
+        slab.MaterialLayerSet = new(new IfcMaterialLayerSet("Layers",
+            [new(new IfcMaterial { Name = "Steel" }, 0.25, name: "With edges"), new(new IfcMaterial { Name = "Concrete" }, 0.125)]),
+            layerSetDirection: ".AXIS3.");
+        string source = seed.ToStepString();
+        using var input = new StringReader(source);
+        var step = StepReader.Read(input);
+        var layer = Assert.Single(step.OfType("IFCMATERIALLAYER"), l => l.GetString(3) == "With edges");
+        var usage = Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE"));
+        var layerArgs = layer.Arguments.ToArray();
+        layerArgs[1] = thickness;
+        source = source.Replace(".LENGTHUNIT.,$,.METRE.", $".LENGTHUNIT.,.{prefix}.,.METRE.", StringComparison.Ordinal)
+            .Replace($"#{layer.Id}=IFCMATERIALLAYER({layer.RawArgs});",
+                $"#{layer.Id}=IFCMATERIALLAYERWITHOFFSETS({string.Join(',', layerArgs)},.AXIS1.,({edgeOffset},0.));", StringComparison.Ordinal)
+            .Replace($"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({usage.RawArgs});",
+                $"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({usage.GetRaw(0)},.AXIS3.,.POSITIVE.,{usageOffset},{extent});", StringComparison.Ordinal);
+
+        using var sourceInput = new StringReader(source);
+        var opened = IfcModel.Open(sourceInput);
+        Assert.Equal(IfcLengthUnit.Metre, opened.LengthUnit);
+        double scale = prefix == "KILO" ? 1000 : 0.01;
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var (model, factor) in new[] { (opened, scale), (IfcPatch.Extract(opened, _ => true), scale) })
+            Check(model, factor);
+        Check(IfcPatch.Merge([target, opened]), scale * 1000);
+
+        void Check(IfcModel model, double factor)
+        {
+            string saved = model.ToStepString();
+            Assert.DoesNotContain("Infinity", saved, StringComparison.Ordinal);
+            if (omitted is null) Assert.Empty(model.SaveWarnings);
+            else Assert.Contains($"#{(omitted == "layer" ? layer.Id : usage.Id)}", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+
+            using var savedInput = new StringReader(saved);
+            var output = StepReader.Read(savedInput);
+            var relation = Assert.Single(output.OfType("IFCRELASSOCIATESMATERIAL"));
+            var assignment = output.Find(relation.GetRef(5))!;
+            Assert.Equal(omitted == "offset" ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", assignment.Type);
+            var set = omitted == "offset" ? assignment : output.Find(assignment.GetRef(0))!;
+            var members = set.GetRefList(0).Select(id => output.Find(id)!).ToArray();
+            Assert.Equal(omitted == "layer" ? 1 : 2, members.Length);
+            Assert.Equal(0.125 * factor, members[^1].GetReal(1)!.Value, 10);
+            if (omitted != "layer")
+            {
+                Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", members[0].Type);
+                Assert.Equal((thickness == "0." ? 0 : 0.25) * factor, members[0].GetReal(1)!.Value, 10);
+                Assert.Equal(StepWriter.List(StepWriter.RealRoundTrip((edgeOffset == "0." ? 0 : -0.125) * factor), "0."), members[0].GetRaw(8));
+            }
+            if (omitted != "offset")
+            {
+                Assert.Equal((usageOffset == "0." ? 0 : -0.125) * factor, assignment.GetReal(3)!.Value, 10);
+                if (omitted == "extent") Assert.Null(assignment.GetReal(4));
+                else Assert.Equal(0.5 * factor, assignment.GetReal(4)!.Value, 10);
+            }
+            using var reopenedInput = new StringReader(saved);
+            var reopened = IfcModel.Open(reopenedInput);
+            Assert.Equal(members.Length, Assert.Single(reopened.AllElements).MaterialLayerSet!.ForLayerSet.Layers.Count);
+            reopened.ToStepString();
+            Assert.Empty(reopened.SaveWarnings);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, ".U.")]
     [InlineData(IfcSchema.Ifc2x3, ".F.")]
     [InlineData(IfcSchema.Ifc2x3, "$")]

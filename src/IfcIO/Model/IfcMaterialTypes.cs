@@ -63,7 +63,7 @@ public sealed class IfcMaterialLayer
 /// </summary>
 public sealed class IfcMaterialLayerSet
 {
-    internal int? UnsupportedMemberId { get; set; }
+    internal List<int>? UnsupportedMemberIds { get; set; }
     private string _layerSetName = "Material Layer Set";
     public string LayerSetName
     {
@@ -109,6 +109,7 @@ public sealed class IfcMaterialLayerSetUsage
 {
     public required IfcMaterialLayerSet ForLayerSet { get; set; }
     internal double? ReferenceExtent { get; set; }
+    internal string? LengthNormalizationWarning { get; set; }
     // A bare set has no alignment, even though the public API exposes it through this wrapper.
     internal bool IsBareSet { get; set; }
     private string _layerSetDirection = ".AXIS2.";

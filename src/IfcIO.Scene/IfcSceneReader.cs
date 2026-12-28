@@ -268,41 +268,52 @@ public static class IfcSceneReader
         }
 
         var active = new HashSet<IfcComplexProperty>();
-        var flattened = properties.SelectMany(p => Flatten(p.Name, p, active, nested: false)).ToList();
-        var used = flattened.Where(p => !p.Nested).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var flattened = properties.SelectMany(p => Flatten(p.Name, [p.Name], p, active)).ToList();
+        var used = flattened.Where(p => p.Path.Length == 1).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         var reserved = flattened.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         var lastSuffix = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var (name, value, nested) in flattened)
+        var names = flattened.Select(p => p.Name).ToArray();
+        // Allocate colliding keys in ordinal segment order, but return properties in their original display order.
+        foreach (int i in Enumerable.Range(0, flattened.Count).Where(i => flattened[i].Path.Length > 1)
+            .OrderBy(i => flattened[i].Path, Comparer<string[]>.Create(ComparePaths)))
         {
-            if (!nested || used.Add(name))
-            {
-                yield return (name, value);
-                continue;
-            }
+            string name = names[i];
+            if (used.Add(name)) continue;
             // Never rename a top-level property, or use a suffix that is already a natural name in this set.
             for (int suffix = lastSuffix.GetValueOrDefault(name, 1) + 1; ; suffix++)
             {
                 string candidate = string.Create(CultureInfo.InvariantCulture, $"{name} ({suffix})");
                 if (reserved.Contains(candidate) || !used.Add(candidate)) continue;
                 lastSuffix[name] = suffix;
-                yield return (candidate, value);
+                names[i] = candidate;
                 break;
             }
         }
+        for (int i = 0; i < flattened.Count; i++) yield return (names[i], flattened[i].Value);
+    }
+
+    private static int ComparePaths(string[] first, string[] second)
+    {
+        for (int i = 0; i < Math.Min(first.Length, second.Length); i++)
+        {
+            int comparison = StringComparer.Ordinal.Compare(first[i], second[i]);
+            if (comparison != 0) return comparison;
+        }
+        return first.Length.CompareTo(second.Length);
     }
 
     // A complex property gives one scene property per leaf. Like IFC export, skip only edges back into the active path.
-    private static IEnumerable<(string Name, SceneValue Value, bool Nested)> Flatten(string name, IfcProperty property,
-        HashSet<IfcComplexProperty> active, bool nested)
+    private static IEnumerable<(string Name, SceneValue Value, string[] Path)> Flatten(string name, string[] path,
+        IfcProperty property, HashSet<IfcComplexProperty> active)
     {
         if (property is not IfcComplexProperty complex)
         {
-            yield return (name, SceneValue.FromText(property.ToString()), nested);
+            yield return (name, SceneValue.FromText(property.ToString()), path);
             yield break;
         }
         if (!active.Add(complex)) yield break;
         foreach (var child in complex.Properties)
-            foreach (var leaf in Flatten($"{name}.{child.Name}", child, active, nested: true)) yield return leaf;
+            foreach (var leaf in Flatten($"{name}.{child.Name}", [.. path, child.Name], child, active)) yield return leaf;
         active.Remove(complex);
     }
 

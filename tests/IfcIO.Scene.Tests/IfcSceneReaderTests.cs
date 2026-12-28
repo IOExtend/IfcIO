@@ -299,6 +299,27 @@ public class IfcSceneReaderTests
     }
 
     [Fact]
+    public void Read_CollidingNestedKeysAreIndependentOfPropertySetOrder()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var pset = wall.GetOrCreatePropertySet("Pset_Kinds");
+        pset.Properties.AddRange([
+            new IfcComplexProperty { Name = "A.B", UsageName = "Group", Properties = { IfcPropertySingleValue.FromText("C", "first") } },
+            new IfcComplexProperty { Name = "A", UsageName = "Group", Properties = { IfcPropertySingleValue.FromText("B.C", "second") } },
+        ]);
+        pset.Add("Unrelated", "control");
+        (string?, SceneValue)[] Keys() => Assert.Single(Valid(Read(SaveAndOpen(model))).Document.PropertySets, s => s.Name == "Pset_Kinds")
+            .Properties.Select(p => (p.Key, p.Value)).OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var keys = Keys();
+        pset.Properties.Reverse();
+        Assert.Equal(keys, Keys());
+        Assert.Equal([("ifc:Pset_Kinds.A.B.C", SceneValue.FromText("second")),
+            ("ifc:Pset_Kinds.A.B.C (2)", SceneValue.FromText("first")),
+            ("ifc:Pset_Kinds.Unrelated", SceneValue.FromText("control"))], keys);
+    }
+
+    [Fact]
     public void Read_ComplexPropertyTraversalSkipsCyclesButKeepsSharedChildren()
     {
         var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);

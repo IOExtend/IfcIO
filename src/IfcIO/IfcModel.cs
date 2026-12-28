@@ -3607,23 +3607,23 @@ public sealed partial class IfcModel
                 if (item.GetRef(0) is int facetId) classificationItemFacets.Add(facetId);
         foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
         {
-            if (relClass.GetRef(5) is not int referenceId) continue;
+            int? referenceId = relClass.GetTokenRef(5);
             IfcClassificationReference? reference = null;
             foreach (int objectId in relClass.GetTokenRefList(4))
             {
                 var classifications = allElementsMap.TryGetValue(objectId, out var classified) ? classified.Classifications
                     : typeMap.TryGetValue(objectId, out var classifiedType) ? classifiedType.Classifications : null;
                 if (classifications is null) continue;
-                reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences, classificationItemFacets);
-                if (reference is null)
+                if (referenceId is not int targetId ||
+                    (reference ??= ReadClassificationReference(step, targetId, schema, classificationSystems, classificationReferences, classificationItemFacets)) is not { } target)
                 {
                     foreach (int typeId in relClass.GetTokenRefList(4))
                         if (typeMap.TryGetValue(typeId, out var unreadType))
                             (unreadType.OmittedDefinitionData ??= []).Add($"type classification association #{relClass.Id}");
                     break;
                 }
-                if (classificationMemberships.Add((objectId, referenceId)))
-                    classifications.Add(reference);
+                if (classificationMemberships.Add((objectId, targetId)))
+                    classifications.Add(target);
             }
         }
 

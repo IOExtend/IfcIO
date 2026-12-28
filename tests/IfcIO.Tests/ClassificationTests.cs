@@ -405,9 +405,11 @@ public class ClassificationTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void SaveAndOpen_KeepsTheClassificationsOfAnElementType(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, "")]
+    [InlineData(IfcSchema.Ifc4, "")]
+    [InlineData(IfcSchema.Ifc2x3, @"\N\")]
+    [InlineData(IfcSchema.Ifc4, @"\N\")]
+    public void SaveAndOpen_KeepsTheClassificationsOfAnElementType(IfcSchema schema, string separator)
     {
         var model = IfcModel.Create("Classified types", schema);
         var uniclass = new IfcClassification { Name = "Uniclass", Source = "NBS", Edition = "2015" };
@@ -428,6 +430,9 @@ public class ClassificationTests
         Assert.Equal(2, relations.Count);
         Assert.All(relations, r => Assert.Contains(typeEntity.Id, r.GetRefList(4)));
 
+        foreach (var relation in relations)
+            saved = saved.Replace($"),{StepWriter.Ref(relation.GetRef(5)!.Value)});",
+                $"),{separator}{StepWriter.Ref(relation.GetRef(5)!.Value)});", StringComparison.Ordinal);
         var reopened = IfcModel.Open(new StringReader(saved));
         var readType = Assert.Single(reopened.TypeProducts);
         // A classification relation relates a set of objects, so a reader does not get the order of an object's items back
@@ -440,6 +445,15 @@ public class ClassificationTests
 
         var again = Assert.Single(IfcModel.Open(new StringReader(reopened.ToStepString())).TypeProducts);
         Assert.Equal(["EF_25_10", "Pr_20_93"], again.Classifications.Select(c => c.Identification).Order());
+
+        if (separator.Length != 0)
+        {
+            foreach (var relation in relations)
+                saved = saved.Replace($"),{separator}{StepWriter.Ref(relation.GetRef(5)!.Value)});", $"),{separator}$);", StringComparison.Ordinal);
+            var missing = IfcModel.Open(new StringReader(saved));
+            missing.ToStepString();
+            Assert.Contains(missing.TypeProductWriteWarnings, warning => warning.Contains("type classification association", StringComparison.Ordinal));
+        }
     }
 
     // Types that share a GlobalId are written as one entity only when they agree, classifications and material included

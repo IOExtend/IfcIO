@@ -204,10 +204,39 @@ The documentation site with API references and guides is at <https://ioextend.gi
 ## Supported files
 
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
-IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0, and so do IFC2x3 files written with `IfcFacetedBrepWithVoids`, which Coordination View V2.0 excludes.
+IFC2x3 exports that include work or cost schedules, or an `IfcElectricDistributionPoint`, `IfcElectricalElement` or
+`IfcEquipmentElement`, declare the full schema without claiming Coordination View 2.0, and so do IFC2x3 files written with `IfcFacetedBrepWithVoids`, which
+Coordination View V2.0 excludes.
+Exports write standard-case elements as their ordinary parent class, for example `IfcWall` or `IfcBeam`, because
+the writer does not emit their required representations.
+An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint of its host's void
+relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
+Standalone subtraction features are saved as building element proxies because they have no host void relationship.
+Element assemblies and surface features are saved as building element proxies because element aggregation is not
+written. IFC2x3 proxies marked `COMPLEX` or `PARTIAL` are saved as `ELEMENT` for the same reason.
+`SaveWarnings` reports these changes.
+IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when their required attributes can
+be written in the output units. Otherwise these occurrences are written as building element proxies and
+`SaveWarnings` reports them.
+When import converts project lengths, dimensionless occurrence attributes such as a slab's predefined type
+are retained independently of the converted measures. An occurrence's retained predefined type is omitted
+when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
+reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
+against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
+it. Door and window width and height are kept. Material layer set usages keep their values. `SaveWarnings` reports
+when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
+a body but without the extrusion that defines its reference plane.
+Changing `LengthUnit` changes only the declared unit; retained occurrence
+lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
+`ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
+`IfcPatch.ScaleModel` discards potentially stale imported lengths and areas but keeps dimensionless attributes
+where the class does not require those measures. A negative factor mirrors the bodies, so while the bodies are
+mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
+scaling by a negative factor again restores the bodies and the operation.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
+Bodiless elements with ports keep their class when that class can be written in the target schema.
 IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
 including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
 If a source nest contains both ports and non-port members, only ports are written in the nest; `SaveWarnings`

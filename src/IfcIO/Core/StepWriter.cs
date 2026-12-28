@@ -56,6 +56,7 @@ public sealed class StepWriter
 
     public int EntityCount => _entities.Count;
 
+
     public (int Id, string Type, string Args) EntityAt(int index) => _entities[index];
 
     internal bool ContainsEntity(string type) => _entities.Exists(entity => entity.Type == type);

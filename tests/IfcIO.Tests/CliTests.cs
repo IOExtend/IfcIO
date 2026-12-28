@@ -376,17 +376,17 @@ public class CliTests
         finally { File.Delete(input); }
     }
 
-    // A dynamic port of a tank is written as fixed nesting; the command line says so, as SaveWarnings does.
+    // A legacy dynamic port on a proxy is rewritten as fixed nesting, with a CLI warning.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Cli_Writes_PrintSaveWarnings(bool dynamicPort)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
-        var host = model.AddExtrudedRectangle("Tank", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var host = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
         var port = IfcModel.AddDistributionPort(host, "Inlet", IfcFlowDirection.Sink);
         if (dynamicPort) port.Attachment = IfcPortAttachment.Connected;
-        string source = model.ToStepString().Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal);
+        string source = model.ToStepString().Replace("=IFCDUCTSEGMENT(", "=IFCBUILDINGELEMENTPROXY(", StringComparison.Ordinal);
 
         string stem = Path.Combine(Path.GetTempPath(), $"cli_warn_{Guid.NewGuid():N}");
         string input = stem + ".ifc", archive = stem + ".in.ifczip", csv = stem + ".csv";

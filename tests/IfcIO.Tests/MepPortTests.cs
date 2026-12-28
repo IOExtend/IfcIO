@@ -1487,10 +1487,15 @@ public sealed class MepPortTests
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        segment.Solid = null;
         if (hasPort) IfcModel.AddDistributionPort(segment, "End", IfcFlowDirection.Source).Attachment = attachment;
-        string source = System.Text.RegularExpressions.Regex.Replace(model.ToStepString(),
-            @"=IFCDUCTSEGMENT\((.*),#\d+,('[^']*',\$\);)", "=IFCTANK($1,$$,$2");
-        Assert.Matches(@"=IFCTANK\(.*,\$,'[^']*',\$\);", source);
+        string source = model.ToStepString();
+        var duct = Assert.Single(StepReader.Read(new StringReader(source)).OfType("IFCDUCTSEGMENT"));
+        Assert.Null(duct.GetRef(6));
+        var args = duct.Arguments.ToArray();
+        args[8] = ".STORAGE.";
+        source = source.Replace($"#{duct.Id}=IFCDUCTSEGMENT({duct.RawArgs});",
+            $"#{duct.Id}=IFCTANK({string.Join(',', args)});", StringComparison.Ordinal);
 
         using var reader = new StringReader(source);
         var imported = IfcModel.Open(reader);
@@ -1499,12 +1504,39 @@ public sealed class MepPortTests
             Assert.DoesNotContain(imported.AllElements, e => e.Name == "Host");
             return;
         }
-        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
-        Assert.Equal("IFCTANK", host.IfcType);
-        Assert.Equal(attachment, Assert.Single(host.Ports).Attachment);
+        for (int save = 0; save < 2; save++)
+        {
+            var host = Assert.Single(imported.AllElements);
+            Assert.Equal("IFCTANK", host.IfcType);
+            Assert.Null(host.GetEffectiveMesh());
+            var port = Assert.Single(host.Ports);
+            Assert.Same(host, port.HostElement);
+            Assert.Equal(("End", attachment), (port.Name, port.Attachment));
 
-        using var resaved = new StringReader(imported.ToStepString());
-        Assert.Equal("End", Assert.Single(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host").Ports).Name);
+            string saved = imported.ToStepString();
+            Assert.Empty(imported.SaveWarnings);
+            var step = StepReader.Read(new StringReader(saved));
+            var tank = Assert.Single(step.OfType("IFCTANK"));
+            Assert.Equal(host.GlobalId, tank.GetString(0));
+            Assert.Null(tank.GetRef(6));
+            Assert.Equal(".STORAGE.", tank.GetRaw(8));
+            int portId = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT")).Id;
+            if (attachment == IfcPortAttachment.Connected)
+            {
+                var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+                Assert.Equal(portId, connection.GetRef(4));
+                Assert.Equal(tank.Id, connection.GetRef(5));
+                Assert.Empty(step.OfType("IFCRELNESTS"));
+            }
+            else
+            {
+                var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+                Assert.Equal(tank.Id, nest.GetRef(4));
+                Assert.Equal(portId, Assert.Single(nest.GetRefList(5)));
+                Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+            }
+            imported = IfcModel.Open(new StringReader(saved));
+        }
     }
 
     [Theory]
@@ -1560,7 +1592,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData("IFCTANK")]
     [InlineData("IFCFAN")]
-    public void SaveAndOpen_NestsTheDynamicPortOfADistributionHostWrittenAsAProxy(string hostType)
+    public void SaveAndOpen_KeepsDynamicAndFixedPortsOnARetainedDistributionHost(string hostType)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -1574,10 +1606,28 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
         Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
 
-        AssertPortsNestedInTheProxy(imported.ToStepString(), ["Fixed"], ["Dynamic"]);
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = imported.ToStepString();
+            using var stepReader = new StringReader(saved);
+            var step = StepReader.Read(stepReader);
+            int hostId = Assert.Single(step.OfType(hostType)).Id;
+            var dynamicLink = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+            Assert.Equal(hostId, dynamicLink.GetRef(5));
+            Assert.Equal("Dynamic", step.Find(dynamicLink.GetRef(4))!.GetString(2));
+            var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+            Assert.Equal(hostId, nest.GetRef(4));
+            Assert.Equal("Fixed", step.Find(Assert.Single(nest.GetRefList(5)))!.GetString(2));
+            Assert.Empty(imported.SaveWarnings);
+            using var reopenReader = new StringReader(saved);
+            imported = IfcModel.Open(reopenReader);
+            host = Assert.Single(imported.AllElements);
+            Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
+            Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
+        }
     }
 
-    // IFC2X3 connects every port, also to fittings, which the writer emits as proxies
+    // IFC2X3 connects every port, also to fittings. That alone does not indicate a dynamic attachment.
     [Fact]
     public void MigrateSchema_NestsThePortOfAnIfc2x3Fitting()
     {
@@ -1591,7 +1641,12 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Nested, Assert.Single(host.Ports).Attachment);
 
         IfcPatch.MigrateSchema(imported, IfcSchema.Ifc4);
-        AssertPortsNestedInTheProxy(imported.ToStepString(), ["End"]);
+        using var saved = new StringReader(imported.ToStepString());
+        var step = StepReader.Read(saved);
+        Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+        Assert.Equal(Assert.Single(step.OfType("IFCFLOWFITTING")).Id, nest.GetRef(4));
+        Assert.Equal(Assert.Single(step.OfType("IFCDISTRIBUTIONPORT")).Id, Assert.Single(nest.GetRefList(5)));
     }
 
     [Theory]
@@ -1658,29 +1713,26 @@ public sealed class MepPortTests
 
     // IFC4 connects a port only to a distribution element, so a connected port on any other element is nested
     [Fact]
-    public void Save_ReportsDynamicAttachmentLostWhenAnImportedTankBecomesAProxy()
+    public void Save_ReportsDynamicAttachmentWasNestedOnABodilessNonDistributionHost()
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
-        var duct = model.AddExtrudedRectangle("Tank host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
-        IfcModel.AddDistributionPort(duct, "Tank inlet", IfcFlowDirection.Sink).Attachment = IfcPortAttachment.Connected;
-        string source = model.ToStepString();
-        Assert.Empty(model.SaveWarnings);
-        using var reader = new StringReader(source.Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal));
-        var imported = IfcModel.Open(reader);
-        var tank = Assert.Single(imported.AllElements);
-        Assert.Equal("IFCTANK", tank.IfcType);
-        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(tank.Ports).Attachment);
+        var furniture = model.AddExtrudedRectangle("Furniture host", 250, 150, 2000, ifcType: "IFCFURNITURE");
+        furniture.Solid = null;
+        IfcModel.AddDistributionPort(furniture, "Inlet", IfcFlowDirection.Sink).Attachment = IfcPortAttachment.Connected;
 
-        using var saved = new StringReader(imported.ToStepString());
-        var step = StepReader.Read(saved);
-        var fallback = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
-        Assert.Equal(fallback.Id, Assert.Single(step.OfType("IFCRELNESTS")).GetRef(4));
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var host = Assert.Single(step.OfType("IFCFURNITURE"));
+        Assert.Null(host.GetRef(6));
+        Assert.Equal(host.Id, Assert.Single(step.OfType("IFCRELNESTS")).GetRef(4));
         Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
-        var warning = Assert.Single(imported.SaveWarnings);
-        Assert.Contains("Tank host", warning);
-        Assert.Contains("Tank inlet", warning);
-        Assert.Contains("IFCTANK", warning);
-        Assert.Contains("IFCBUILDINGELEMENTPROXY", warning);
+        var warning = Assert.Single(model.SaveWarnings);
+        Assert.Contains("Furniture host", warning);
+        Assert.Contains("Inlet", warning);
+        Assert.Contains("IFCFURNITURE, not a distribution element", warning);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal("IFCFURNITURE", reopened.IfcType);
+        Assert.Equal(IfcPortAttachment.Nested, Assert.Single(reopened.Ports).Attachment);
     }
 
     [Fact]
@@ -2012,7 +2064,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(4)]
     [InlineData(5)]
-    public void SaveAndOpen_NestsADecoratedDynamicConnectionOfABodilessHostWrittenAsAProxy(int slot)
+    public void SaveAndOpen_KeepsADecoratedDynamicConnectionOnABodilessTank(int slot)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -2026,7 +2078,16 @@ public sealed class MepPortTests
         var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
         Assert.Null(host.GetEffectiveMesh());
         Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
-        AssertPortsNestedInTheProxy(imported.ToStepString(), ["Dynamic"]);
+        string saved = imported.ToStepString();
+        Assert.Empty(imported.SaveWarnings);
+        var step = StepReader.Read(new StringReader(saved));
+        var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        Assert.Equal(Assert.Single(step.OfType("IFCTANK")).Id, connection.GetRef(5));
+        Assert.Equal(Assert.Single(step.OfType("IFCDISTRIBUTIONPORT")).Id, connection.GetRef(4));
+        Assert.Empty(step.OfType("IFCRELNESTS"));
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal("IFCTANK", reopened.IfcType);
+        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(reopened.Ports).Attachment);
     }
 
     [Theory]

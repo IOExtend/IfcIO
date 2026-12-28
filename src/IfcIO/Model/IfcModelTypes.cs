@@ -287,7 +287,7 @@ public sealed class IfcBuildingStorey
         if (ReferenceEquals(Model, model)) RecordSnapshot(model);
     }
 
-    // Whether an assignment to this storey replaces the site or building that this model read the element from.
+    // Whether this assignment replaces the imported site, building or inherited containment.
     // Another model that also lists the element keeps its own containment.
     internal bool ReplacesImportedContainer(IfcElement element) =>
         element.ImportedContainerStorey?.Model is { } source
@@ -299,7 +299,7 @@ public sealed class IfcBuildingStorey
         bool alreadyHere = false;
         if (ReplacesImportedContainer(element))
         {
-            // Reuse or remove the list entry that stood in for the site's or building's containment.
+            // Reuse or remove the list entry that stood in for the imported containment.
             if (element.ImportedContainerStorey is { } fallback && !ReferenceEquals(fallback, this))
                 fallback.Elements.Remove(element);
             alreadyHere = Elements.Contains(element);

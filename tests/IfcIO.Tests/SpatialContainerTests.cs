@@ -363,12 +363,23 @@ public class SpatialContainerTests
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCBUILDINGSTOREY")]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDINGSTOREY", "IFCBUILDING")]
     [InlineData(IfcSchema.Ifc4, "IFCBUILDINGSTOREY", "IFCBUILDING")]
-    public void Save_FlattenedPartsKeepTheNearestSpatialContainer(IfcSchema schema, string hostContainer, string? partContainer)
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", null, "IFCRELAGGREGATES", "same")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", null, "IFCRELNESTS", "same")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", null, "IFCRELAGGREGATES", "upper")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", null, "IFCRELNESTS", "same")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCSPACE")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "IFCSPACE")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCBUILDING", "IFCRELNESTS", "upper")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", null, "IFCRELNESTS", "part")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", null, "IFCRELAGGREGATES", "public list")]
+    public void Save_FlattenedPartsKeepTheNearestSpatialContainer(IfcSchema schema, string hostContainer, string? partContainer,
+        string decomposition = "IFCRELAGGREGATES", string? move = null)
     {
         var source = IfcModel.Create("Assembly containment", schema);
         source.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL");
         source.AddExtrudedRectangle("Part", 2, 2, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
         source.AddExtrudedRectangle("Nested part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        if (partContainer == "IFCSPACE") source.AddSpace("Office", storey: source.AddStorey("Upper", 3000));
         string step = source.ToStepString();
         var file = Read(step);
         int wall = Assert.Single(file.OfType("IFCWALL")).Id;
@@ -380,22 +391,46 @@ public class SpatialContainerTests
         string child = partContainer is null ? "" :
             $"#9001={relation.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{part}),#{Assert.Single(file.OfType(partContainer)).Id});\n";
         string aggregates =
-            $"#9002=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{part},(#{nested}));\n" +
-            $"#9003=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05z',{history},$,$,#{wall},(#{part}));";
+            $"#9002={decomposition}('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{part},(#{nested}));\n" +
+            $"#9003={decomposition}('3vB2YO$MX4xv5uCqZZG05z',{history},$,$,#{wall},(#{part}));";
         step = step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", host + "\n" + child + aggregates,
             StringComparison.Ordinal);
 
-        string saved = Open(step).ToStepString();
-        for (int round = 0; round < 2; round++)
+        var imported = Open(step);
+        bool moveHost = move is "same" or "upper" or "public list";
+        if (moveHost)
         {
-            Assert.Equal(hostContainer, ContainerOf(saved, "Wall"));
+            var target = move == "same" ? imported.Storeys[0] : imported.AddStorey("Upper", 3000);
+            var hostElement = imported.AllElements.Single(e => e.Name == "Wall");
+            if (move == "public list")
+            {
+                imported.Storeys[0].Elements.Remove(hostElement);
+                target.Elements.Add(hostElement);
+            }
+            else IfcApi.Spatial.AssignContainer(target, hostElement);
+        }
+        if (move == "part")
+            imported.AddElement(imported.AllElements.Single(e => e.Name == "Part"), imported.AddStorey("Upper", 3000));
+
+        string saved = imported.ToStepString();
+        Check(saved);
+        Check(Open(saved).ToStepString());
+        Check(IfcPatch.Extract(imported, _ => true).ToStepString());
+        Check(IfcPatch.Merge([imported, IfcModel.Create("Other", schema)]).ToStepString());
+
+        void Check(string written)
+        {
+            Assert.Equal(moveHost ? "IFCBUILDINGSTOREY" : hostContainer, ContainerOf(written, "Wall"));
+            var reopened = Read(written);
             foreach (string name in new[] { "Part", "Nested part" })
             {
-                string expected = partContainer ?? hostContainer;
-                Assert.Equal(expected, ContainerOf(saved, name));
-                Assert.Equal(Assert.Single(Read(saved).OfType(expected)).GetRef(5), PlacementParentOf(saved, name));
+                string expected = partContainer == "IFCSPACE" || move == "part" || (partContainer is null && moveHost)
+                    ? "IFCBUILDINGSTOREY" : partContainer ?? hostContainer;
+                Assert.Equal(expected, ContainerOf(written, name));
+                string storey = partContainer == "IFCSPACE" || move is "upper" or "part" or "public list" ? "Upper" : imported.Storeys[0].Name;
+                Assert.Equal(Assert.Single(reopened.OfType(expected), e => expected != "IFCBUILDINGSTOREY" || e.GetString(2) == storey).GetRef(5),
+                    PlacementParentOf(written, name));
             }
-            saved = Open(saved).ToStepString();
         }
     }
 

@@ -102,6 +102,49 @@ public sealed partial class IfcModel
     private readonly HashSet<int> _reservedElementIds = [];
     private int _nextElementId = 1;
 
+    // Ordered by the import walk so a part can use its parent's already resolved containment.
+    private readonly List<(IfcElement Child, IfcElement Parent)> _inheritedContainers = [];
+
+    internal readonly record struct SpatialElement(IfcElement Element, ImportedSpatialContainer Container, bool IsWritten);
+
+    private static SpatialElement SpatialEntry(IfcElement element, IfcBuildingStorey storey, IfcElement source) =>
+        ReferenceEquals(source.ImportedContainerStorey, storey)
+            ? new(element, source.ImportedContainer, source.ImportedContainerIsWritten)
+            : new(element, ImportedSpatialContainer.None, false);
+
+    internal static IEnumerable<SpatialElement> ElementsForSave(IfcBuildingStorey storey,
+        ILookup<IfcBuildingStorey, SpatialElement>? inherited) =>
+        inherited is null ? storey.Elements.Select(e => SpatialEntry(e, storey, e)) : inherited[storey];
+
+    internal ILookup<IfcBuildingStorey, SpatialElement>? ResolveInheritedContainment()
+    {
+        if (_inheritedContainers.Count == 0) return null;
+
+        var locations = new Dictionary<IfcElement, IfcBuildingStorey>();
+        foreach (var storey in Storeys)
+            foreach (var element in storey.Elements)
+                locations[element] = storey;
+
+        var resolved = new Dictionary<IfcElement, (IfcBuildingStorey Storey, IfcElement Source)>();
+        foreach (var (child, parent) in _inheritedContainers)
+            if (locations.TryGetValue(child, out var listed) && ReferenceEquals(listed, child.ImportedContainerStorey)
+                && locations.TryGetValue(parent, out var parentStorey))
+                resolved[child] = resolved.GetValueOrDefault(parent, (parentStorey, parent));
+
+        IEnumerable<(IfcBuildingStorey Storey, SpatialElement Entry)> Entries()
+        {
+            foreach (var storey in Storeys)
+                foreach (var element in storey.Elements)
+                {
+                    if (ReferenceEquals(storey, element.ImportedContainerStorey) && resolved.TryGetValue(element, out var location))
+                        yield return (location.Storey, SpatialEntry(element, location.Storey, location.Source));
+                    else
+                        yield return (storey, SpatialEntry(element, storey, element));
+                }
+        }
+        return Entries().ToLookup(pair => pair.Storey, pair => pair.Entry);
+    }
+
     public IfcModel()
     {
         // Default storey
@@ -989,6 +1032,7 @@ public sealed partial class IfcModel
                     if (fillingPlacements.TryGetValue(element, out var placement) && placement.Id == 0)
                         fillingPlacements[element] = (w.NextId(), 0);
         var listedFillings = new List<(int OpeningId, IfcElement Filling)>();
+        var inheritedContainment = ResolveInheritedContainment();
 
         // Openings are emitted with their hosts rather than in the ordinary product map.
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
@@ -1004,16 +1048,12 @@ public sealed partial class IfcModel
             // A space is a spatial structure element: it decomposes the storey instead of being contained in it
             var storeySpaceIds = new List<int>(storey.Spaces.Count);
 
-            for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
+            foreach (var (element, importedContainer, containerIsWritten) in ElementsForSave(storey, inheritedContainment))
             {
-                var element = storey.Elements[eIdx];
-
                 // An element read from a site or building is contained there again, with a placement relative to the
                 // same spatial element, while it stays in the storey it was put in. A filling is placed on its opening.
-                bool restoreContainer = element.ImportedContainer != ImportedSpatialContainer.None
-                    && element.ImportedContainerIsWritten
-                    && ReferenceEquals(element.ImportedContainerStorey, storey);
-                bool containerIsSite = element.ImportedContainer == ImportedSpatialContainer.Site;
+                bool restoreContainer = importedContainer != ImportedSpatialContainer.None && containerIsWritten;
+                bool containerIsSite = importedContainer == ImportedSpatialContainer.Site;
                 int placementParentId = restoreContainer
                     ? (containerIsSite ? sitePlacementId : buildingPlacementId)
                     : storeyPlacementId;
@@ -1034,9 +1074,7 @@ public sealed partial class IfcModel
                 var containerIds = restoreContainer
                     ? (containerIsSite ? siteElementIds : buildingElementIds)
                     : storeyElementIds;
-                if (element.ImportedContainer != ImportedSpatialContainer.None
-                    && !element.ImportedContainerIsWritten
-                    && ReferenceEquals(element.ImportedContainerStorey, storey))
+                if (importedContainer != ImportedSpatialContainer.None && !containerIsWritten)
                 {
                     string sourceContainer = containerIsSite ? "site" : "building";
                     saveWarnings.Add($"Element '{element.Name}' is saved in storey '{storey.Name}' instead of its {sourceContainer}, because the model writes only one site and one building.");
@@ -2903,13 +2941,13 @@ public sealed partial class IfcModel
             int? containerId = StepEntity.ParseRef(relSpatial.GetToken(5));
             if (step.Find(containerId) is not { } container) continue;
             bool isStorey = storeyMap.ContainsKey(container.Id);
-            // An element of a space follows its host. A storey comes before a site or building that also lists the element.
-            if (!isStorey && container.Type is not ("IFCSITE" or "IFCBUILDING")) continue;
+            // A storey takes precedence if a malformed file lists an element in more than one container.
+            if (!isStorey && container.Type is not ("IFCSITE" or "IFCBUILDING" or "IFCSPACE")) continue;
             foreach (int id in relSpatial.GetTokenRefList(4))
                 if (isStorey) elementToContainer[id] = container.Id;
                 else elementToContainer.TryAdd(id, container.Id);
         }
-        InheritContainers(step, storeyMap.Keys, elementToContainer);
+        var inheritedContainers = InheritContainers(step, storeyMap.Keys, elementToContainer);
 
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
         // remember their container so that saving can contain them there again. The model writes only the first site
@@ -3138,6 +3176,13 @@ public sealed partial class IfcModel
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         var defaultStorey = model.Storeys[0];
+        IfcBuildingStorey ImportStorey(int? containerId, string? containerType)
+        {
+            int? storeyId = containerId;
+            if (containerId is int room && containerType == "IFCSPACE")
+                storeyId = elementToContainer.TryGetValue(room, out int roomStorey) ? roomStorey : null;
+            return storeyId is int spatialId && storeyMap.TryGetValue(spatialId, out var storey) ? storey : defaultStorey;
+        }
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);
         var voidHosts = FindVoidHosts(step, productTypes);
@@ -3154,7 +3199,8 @@ public sealed partial class IfcModel
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
             int? containerId = elementToContainer.TryGetValue(entity.Id, out int id) ? id : null;
-            var targetStorey = containerId is int spatialId && storeyMap.TryGetValue(spatialId, out var s) ? s : defaultStorey;
+            string? containerType = step.Find(containerId)?.Type;
+            var targetStorey = ImportStorey(containerId, containerType);
 
             bool isSpace = entity.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase);
             bool isOpening = occurrence.IsOpening;
@@ -3288,7 +3334,7 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
-                var container = step.Find(containerId)?.Type switch
+                var container = containerType switch
                 {
                     "IFCSITE" => ImportedSpatialContainer.Site,
                     "IFCBUILDING" => ImportedSpatialContainer.Building,
@@ -3301,6 +3347,24 @@ public sealed partial class IfcModel
                     element.ImportedContainerStorey = targetStorey;
                 }
             }
+        }
+
+        // The inheritance walk records ancestors before descendants. Unsupported intermediate products
+        // still pass on their nearest imported host, but a direct assignment starts a new chain.
+        var inheritedContainersHost = new Dictionary<int, IfcElement>();
+        foreach (var (childId, parentId) in inheritedContainers)
+        {
+            var parent = allElementsMap.GetValueOrDefault(parentId);
+            if (parent is null or IfcSpace or IfcOpeningElement)
+                parent = inheritedContainersHost.GetValueOrDefault(parentId);
+            if (parent is null) continue;
+            if (allElementsMap.GetValueOrDefault(childId) is { } child and not IfcSpace and not IfcOpeningElement)
+            {
+                int containerId = elementToContainer[childId];
+                child.ImportedContainerStorey ??= ImportStorey(containerId, step.Find(containerId)?.Type);
+                model._inheritedContainers.Add((child, parent));
+            }
+            else inheritedContainersHost[childId] = parent;
         }
 
         // The schema table describes concrete descendants of IfcTypeProduct, not process or resource types.
@@ -6296,7 +6360,7 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritContainers(StepFile step, IEnumerable<int> storeyIds, Dictionary<int, int> assignments)
+    private static List<(int Child, int Parent)> InheritContainers(StepFile step, IEnumerable<int> storeyIds, Dictionary<int, int> assignments)
     {
         // Both kinds of decomposition name the parent and its children in the same attributes.
         var children = new Dictionary<int, List<int>>();
@@ -6306,7 +6370,8 @@ public sealed partial class IfcModel
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
             group.AddRange(rel.GetTokenRefList(5));
         }
-        if (children.Count == 0) return;
+        var inherited = new List<(int Child, int Parent)>();
+        if (children.Count == 0) return inherited;
 
         var pending = new Queue<int>();
         foreach (int id in assignments.Keys)
@@ -6318,8 +6383,13 @@ public sealed partial class IfcModel
         {
             int container = assignments[parent];
             foreach (int child in children[parent])
-                if (assignments.TryAdd(child, container) && children.ContainsKey(child)) pending.Enqueue(child);
+            {
+                if (!assignments.TryAdd(child, container)) continue;
+                inherited.Add((child, parent));
+                if (children.ContainsKey(child)) pending.Enqueue(child);
+            }
         }
+        return inherited;
     }
 
     private static HashSet<int> FindVoidHosts(StepFile step, Dictionary<string, ProductImportInfo> productTypes)

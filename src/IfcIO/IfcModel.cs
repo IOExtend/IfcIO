@@ -1934,11 +1934,23 @@ public sealed partial class IfcModel
         int WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
             if (layerSetMap.TryGetValue(layerSet, out int existing)) return existing;
+            if (layerSet.UnsupportedMemberId is int memberId)
+                throw new InvalidDataException($"Material layer set '{layerSet.LayerSetName}' cannot be saved: member #{memberId} is missing or unsupported.");
+            if (layerSet.Layers.Count == 0)
+                throw new InvalidDataException($"Material layer set '{layerSet.LayerSetName}' cannot be saved without layers.");
             var layerIds = new List<int>();
             foreach (var layer in layerSet.Layers)
             {
                 int? matId = layer.HasMaterialPlaceholder ? null : WriteMaterial(layer.Material);
-                layerIds.Add(w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer)));
+                string args = MaterialLayerArgs(matId, layer);
+                if (layer.EdgeOffsets is { } offsets)
+                {
+                    if (Schema != IfcSchema.Ifc4)
+                        throw new InvalidDataException("IFC2X3 cannot represent material layers with edge offsets.");
+                    string values = StepWriter.List(StepWriter.RealRoundTrip(offsets.Start), StepWriter.RealRoundTrip(offsets.End));
+                    layerIds.Add(w.Add("IFCMATERIALLAYERWITHOFFSETS", $"{args},{offsets.Direction},{values}"));
+                }
+                else layerIds.Add(w.Add("IFCMATERIALLAYER", args));
             }
             int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, layerSet));
             layerSetMap[layerSet] = lsId;
@@ -1951,8 +1963,11 @@ public sealed partial class IfcModel
             {
                 var usage = elem.MaterialLayerSet;
                 int lsId = WriteLayerSet(usage.ForLayerSet);
+                if (Schema == IfcSchema.Ifc2x3 && usage.ReferenceExtent.HasValue && !usage.IsBareSet)
+                    throw new InvalidDataException("IFC2X3 cannot represent a material layer usage's reference extent.");
+                string extent = usage.ReferenceExtent is double value ? StepWriter.RealRoundTrip(value) : "$";
                 int assignmentId = usage.IsBareSet ? lsId : w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
@@ -3651,8 +3666,23 @@ public sealed partial class IfcModel
         }
 
         var layerMap = new Dictionary<int, IfcMaterialLayer>();
-        foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER"))
+        foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER").Concat(step.IndexedOfType("IFCMATERIALLAYERWITHOFFSETS")))
         {
+            (string Direction, double Start, double End)? offsets = null;
+            if (layEnt.Type == "IFCMATERIALLAYERWITHOFFSETS")
+            {
+                var direction = layEnt.GetToken(7).ToString().ToUpperInvariant();
+                var list = layEnt.GetToken(8);
+                if (direction is not (".AXIS1." or ".AXIS2." or ".AXIS3.") || list.Length < 2 || list[0] != '(' || list[^1] != ')')
+                    continue;
+                var values = StepEntity.ParseArguments(list[1..^1].ToString());
+                if (values.Count != 2 || !TryOffset(values[0], out double start) || !TryOffset(values[1], out double end))
+                    continue;
+                offsets = (direction, start, end);
+
+                static bool TryOffset(string token, out double value) =>
+                    double.TryParse(StepWriter.TrimSeparators(token), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+            }
             int? matId = StepEntity.ParseRef(layEnt.GetToken(0));
             var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
             double thick = layEnt.GetTokenReal(1) ?? 0.0;
@@ -3665,6 +3695,7 @@ public sealed partial class IfcModel
                 Description = lDesc,
                 Category = layEnt.GetTokenString(5),
                 HasMaterialPlaceholder = material is null,
+                EdgeOffsets = offsets,
                 RetainedVentilationToken = ventilation.Equals(".U.", StringComparison.OrdinalIgnoreCase) ? ".U." :
                     ventilation is "$" or "" ? "$" : null,
             };
@@ -3676,10 +3707,13 @@ public sealed partial class IfcModel
             var layIds = lsEnt.GetTokenRefList(0);
             string? lsName = lsEnt.GetTokenString(1);
             string? lsDesc = lsEnt.GetTokenString(2);
-            var layers = layIds.Where(id => layerMap.ContainsKey(id)).Select(id => layerMap[id]);
             var ls = new IfcMaterialLayerSet { Description = lsDesc };
             if (lsName is not null) ls.LayerSetName = lsName;
-            ls.Layers.AddRange(layers);
+            foreach (int id in layIds)
+            {
+                if (layerMap.TryGetValue(id, out var layer)) ls.Layers.Add(layer);
+                else ls.UnsupportedMemberId ??= id;
+            }
             layerSetMap[lsEnt.Id] = ls;
             model.MaterialLayerSets.Add(ls);
         }
@@ -3695,7 +3729,10 @@ public sealed partial class IfcModel
                 string sense = usageEnt.GetToken(2).ToString();
                 if (sense is "$" or "*" or "") sense = ".POSITIVE.";
                 double offset = usageEnt.GetTokenReal(3) ?? 0.0;
-                layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
+                layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense)
+                {
+                    ReferenceExtent = usageEnt.GetTokenReal(4),
+                };
             }
         }
 

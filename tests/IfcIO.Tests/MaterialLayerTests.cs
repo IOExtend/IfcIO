@@ -9,6 +9,74 @@ namespace IfcIO.Tests;
 
 public sealed class MaterialLayerTests
 {
+    [Theory]
+    [InlineData(false, IfcLengthUnit.Millimetre, 1000)]
+    [InlineData(true, IfcLengthUnit.Millimetre, 1000)]
+    [InlineData(true, IfcLengthUnit.Metre, 1)]
+    public void Merge_PreservesOffsetBearingLayersAndTheirReferenceExtent(bool mixed, IfcLengthUnit targetUnit, int scale)
+    {
+        var model = IfcModel.Create("Layer end offsets", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var wall = model.AddStorey("Level", 0).AddWall("Layered wall");
+        var layers = new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 0.125, name: "Offset")]);
+        if (mixed) layers.AddLayer(new IfcMaterial { Name = "Brick" }, 0.25, name: "Ordinary");
+        wall.MaterialLayerSet = new(layers, -0.125);
+        string source = model.ToStepString();
+        using var input = new StringReader(source);
+        var step = StepReader.Read(input);
+        var offsetLayer = Assert.Single(step.OfType("IFCMATERIALLAYER"), l => l.GetString(3) == "Offset");
+        var usage = Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE"));
+        source = source.Replace($"#{offsetLayer.Id}=IFCMATERIALLAYER({offsetLayer.RawArgs});",
+                $"#{offsetLayer.Id}=IFCMATERIALLAYERWITHOFFSETS({offsetLayer.RawArgs},/*axis*/.AXIS3.,(/*start*/-0.0625,0.125));", StringComparison.Ordinal)
+            .Replace($"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({usage.RawArgs});",
+                $"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({string.Join(",", usage.Arguments.Take(4))},/*extent*/3.);", StringComparison.Ordinal);
+
+        using var reader = new StringReader(source);
+        var opened = IfcModel.Open(reader);
+        AssertAssignment(opened.ToStepString(), IfcLengthUnit.Metre, 1);
+        AssertAssignment(IfcPatch.Extract(opened, _ => true).ToStepString(), IfcLengthUnit.Metre, 1);
+
+        var target = IfcModel.Create("Target", IfcSchema.Ifc4);
+        target.LengthUnit = targetUnit;
+        string saved = IfcPatch.Merge([target, opened]).ToStepString();
+        AssertAssignment(saved, targetUnit, scale);
+        using var savedReader = new StringReader(saved);
+        var reopened = IfcModel.Open(savedReader);
+        AssertAssignment(reopened.ToStepString(), targetUnit, scale);
+        reopened.Schema = IfcSchema.Ifc2x3;
+        Assert.Throws<InvalidDataException>(() => reopened.ToStepString());
+
+        void AssertAssignment(string text, IfcLengthUnit unit, int factor)
+        {
+            using var savedInput = new StringReader(text);
+            var output = StepReader.Read(savedInput);
+            var project = Assert.Single(output.OfType("IFCPROJECT"));
+            var units = output.Find(project.GetRef(8))!;
+            var length = Assert.Single(units.GetRefList(0).Select(id => output.Find(id)!), u => u.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.Equal(unit == IfcLengthUnit.Millimetre ? ".MILLI." : null, length.GetRaw(2));
+            var occurrence = Assert.Single(output.OfType("IFCWALL"));
+            var relation = Assert.Single(output.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(occurrence.Id));
+            var writtenUsage = output.Find(relation.GetRef(5))!;
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", writtenUsage.Type);
+            var writtenSet = output.Find(writtenUsage.GetRef(0))!;
+            var members = writtenSet.GetRefList(0).Select(id => output.Find(id)!).ToArray();
+            Assert.Equal(mixed ? 2 : 1, members.Length);
+            Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", members[0].Type);
+            Assert.Equal("Steel", output.Find(members[0].GetRef(0))!.GetString(0));
+            Assert.Equal(0.125 * factor, members[0].GetReal(1));
+            Assert.Equal(".AXIS3.", members[0].GetRaw(7));
+            Assert.Equal(StepWriter.List(StepWriter.RealRoundTrip(-0.0625 * factor), StepWriter.RealRoundTrip(0.125 * factor)), members[0].GetRaw(8));
+            Assert.Equal(-0.125 * factor, writtenUsage.GetReal(3));
+            Assert.Equal(3 * factor, writtenUsage.GetReal(4));
+            if (mixed)
+            {
+                Assert.Equal("IFCMATERIALLAYER", members[1].Type);
+                Assert.Equal("Brick", output.Find(members[1].GetRef(0))!.GetString(0));
+                Assert.Equal(0.25 * factor, members[1].GetReal(1));
+            }
+        }
+    }
+
     [Fact]
     public void Merge_RejectsMixedUnitsForAProjectedLayerUsageWithABody()
     {

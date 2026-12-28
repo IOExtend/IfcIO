@@ -326,7 +326,10 @@ Saving also refuses an incomplete material profile set, for example when an impo
 closed profile has a curved boundary that cannot be written. Extract and Merge carry that refusal
 with the retained assignment instead of writing a partial set or an empty boundary.
 
-`IfcPatch.Merge` converts material layer thicknesses and usage offsets to the first model's length unit.
+IFC4 saves retain imported layer edge offsets and usage reference extents. IFC2x3 cannot represent
+these fields and export refuses them. Saving also refuses a material layer set with missing or unsupported members.
+`IfcPatch.Merge` converts material layer thicknesses, edge offsets, usage offsets and reference extents
+to the first model's length unit.
 It rejects a conversion if those values cannot be represented or if an element with a layer assignment
 has geometry that would also need conversion. It converts no other lengths: geometry, storey elevations
 and profile sets keep their source numbers. An imported layer's unknown or omitted ventilation stays

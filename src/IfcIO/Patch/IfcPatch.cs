@@ -384,7 +384,11 @@ public static class IfcPatch
                         }
                         clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(set,
                             ScaleLayerLength(usage.OffsetFromReferenceLine, lengthScale, "offset"),
-                            usage.LayerSetDirection, usage.DirectionSense) { IsBareSet = usage.IsBareSet };
+                            usage.LayerSetDirection, usage.DirectionSense)
+                        {
+                            IsBareSet = usage.IsBareSet,
+                            ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleLayerLength(extent, lengthScale, "reference extent") : null,
+                        };
                     }
                     merged.AddElement(clone, targetStorey);
                 }
@@ -405,7 +409,15 @@ public static class IfcPatch
                 Category = layer.Category,
                 HasMaterialPlaceholder = layer.HasMaterialPlaceholder,
                 RetainedVentilationToken = layer.RetainedVentilationToken,
-            })) { Description = source.Description, LayerSetNameOmitted = source.LayerSetNameOmitted };
+                EdgeOffsets = layer.EdgeOffsets is { } offsets
+                    ? (offsets.Direction, ScaleLayerLength(offsets.Start, scale, "start offset"), ScaleLayerLength(offsets.End, scale, "end offset"))
+                    : null,
+            }))
+        {
+            Description = source.Description,
+            LayerSetNameOmitted = source.LayerSetNameOmitted,
+            UnsupportedMemberId = source.UnsupportedMemberId,
+        };
 
     private static double ScaleLayerLength(double length, double scale, string field)
     {

@@ -34,6 +34,7 @@ public sealed class IfcMaterialLayer
     }
     // UNKNOWN and omission both project to false, but neither means FALSE in STEP.
     internal string? RetainedVentilationToken { get; set; }
+    internal (string Direction, double Start, double End)? EdgeOffsets { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
     public string? Category { get; set; }
@@ -56,6 +57,7 @@ public sealed class IfcMaterialLayer
 /// </summary>
 public sealed class IfcMaterialLayerSet
 {
+    internal int? UnsupportedMemberId { get; set; }
     private string _layerSetName = "Material Layer Set";
     public string LayerSetName
     {
@@ -100,6 +102,7 @@ public sealed class IfcMaterialLayerSet
 public sealed class IfcMaterialLayerSetUsage
 {
     public required IfcMaterialLayerSet ForLayerSet { get; set; }
+    internal double? ReferenceExtent { get; set; }
     // A bare set has no alignment, even though the public API exposes it through this wrapper.
     internal bool IsBareSet { get; set; }
     private string _layerSetDirection = ".AXIS2.";

@@ -1058,6 +1058,7 @@ public sealed partial class IfcModel
                                 storeyElementIds.Add(fillElemId);
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
+                                // A filling that only its opening holds has its property and quantity sets written here
                                 WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
                             }
 

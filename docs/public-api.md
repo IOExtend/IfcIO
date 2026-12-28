@@ -36,7 +36,8 @@ the link between a filling and its opening, so they place the filling relative t
 is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
 `IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
-or inherited containment of elements in an input's written site or building.
+or inherited containment of elements in an input's written site or building. Those elements are listed in the
+merged model's first storey, as they will be when the result is reopened.
 
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.

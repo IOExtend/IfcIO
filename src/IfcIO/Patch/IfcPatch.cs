@@ -516,6 +516,19 @@ public static class IfcPatch
         AssignReplacementGlobalIds(globalIds, replacements);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
+        if (merged.Storeys.Count > 1)
+        {
+            // A restored site/building member is listed in the first written storey when reopened.
+            var first = merged.Storeys[0];
+            for (int i = 1; i < merged.Storeys.Count; i++)
+                merged.Storeys[i].Elements.RemoveAll(element =>
+                {
+                    if (!element.ImportedContainerIsWritten) return false;
+                    first.Elements.Add(element);
+                    element.ImportedContainerStorey = first;
+                    return true;
+                });
+        }
         return merged;
     }
 

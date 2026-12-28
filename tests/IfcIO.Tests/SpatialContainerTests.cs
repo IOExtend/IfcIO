@@ -435,6 +435,29 @@ public class SpatialContainerTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", -3000)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", 3000)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", 3000)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", -3000)]
+    public void Merge_UsesTheSameFallbackStoreyBeforeAndAfterSave(IfcSchema schema, string container, int elevation)
+    {
+        var model = Open(Source(schema, container));
+        var other = IfcModel.Create("Other", schema);
+        other.AddStorey("Other storey", elevation);
+        var merged = IfcPatch.Merge([model, other]);
+        var terrain = model.AllElements.Single(e => e.Name == "Terrain");
+        string expected = elevation < 0 ? "Other storey" : model.Storeys[0].Name;
+        for (int round = 0; round < 2; round++)
+        {
+            Assert.Equal(expected, Assert.Single(merged.Storeys, s => s.Elements.Any(e => e.GlobalId == terrain.GlobalId)).Name);
+            string saved = merged.ToStepString();
+            Assert.Equal(container, ContainerOf(saved, "Terrain"));
+            merged = Open(saved);
+            Assert.Equal(terrain.GetEffectiveMesh()!.BoundingBox, merged.AllElements.Single(e => e.GlobalId == terrain.GlobalId).GetEffectiveMesh()!.BoundingBox);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ExtractAndMerge_KeepTheSiteContainer(IfcSchema schema)

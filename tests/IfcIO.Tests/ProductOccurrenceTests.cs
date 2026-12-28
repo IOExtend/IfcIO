@@ -562,7 +562,7 @@ public class ProductOccurrenceTests
     [Theory]
     [InlineData(false, "SweptSolid")]
     [InlineData(true, "Tessellation")]
-    public void Save_Ifc4WallWithoutWrittenAxis_KeepsTheLayersWithoutUsage(bool meshOnly, string bodyType)
+    public void Save_Ifc4WallWithoutWrittenAxis_KeepsItsLayerPlacement(bool meshOnly, string bodyType)
     {
         string ifc = BuildIfc("IFC4", """
             #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
@@ -572,7 +572,7 @@ public class ProductOccurrenceTests
             #24=IFCMATERIAL('Concrete',$,$);
             #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
             #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
-            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-5.,$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.NEGATIVE.,-5.,$);
             #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
             """).Replace("$,$,(#13)", "$,$,(#23,#13)", StringComparison.Ordinal);
         var model = IfcModel.Open(new StringReader(ifc));
@@ -583,7 +583,7 @@ public class ProductOccurrenceTests
         for (int save = 0; save < 2; save++)
         {
             string saved = model.ToStepString();
-            Assert.Equal(save == 0, model.SaveWarnings.Any(warning => warning.Contains("layer set usage", StringComparison.OrdinalIgnoreCase)));
+            Assert.Empty(model.SaveWarnings);
             var step = StepReader.Read(new StringReader(saved));
             Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
             var written = Assert.Single(step.OfType("IFCWALL"));
@@ -591,8 +591,9 @@ public class ProductOccurrenceTests
             Assert.Equal("Body", body.GetString(1));
             Assert.Equal(bodyType, body.GetString(2));
             var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
-            var layers = step.Find(association.GetRef(5))!;
-            Assert.Equal("IFCMATERIALLAYERSET", layers.Type);
+            var usage = step.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", usage.Type);
+            var layers = step.Find(usage.GetRef(0))!;
             var layer = step.Find(Assert.Single(layers.GetRefList(0)))!;
             Assert.Equal("Concrete", step.Find(layer.GetRef(0))!.GetString(0));
             Assert.Equal(10, layer.GetReal(1));
@@ -600,6 +601,41 @@ public class ProductOccurrenceTests
             var reopened = Assert.Single(model.AllElements);
             Assert.Equal(original.GlobalId, reopened.GlobalId);
             Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+            var placement = reopened.MaterialLayerSet!;
+            Assert.Equal((-5, ".AXIS2.", ".NEGATIVE."),
+                (placement.OffsetFromReferenceLine, placement.LayerSetDirection, placement.DirectionSense));
+        }
+    }
+
+    // A layer set associated without a usage stays bare until its placement is edited
+    [Theory]
+    [InlineData("IFC2X3", "IFCWALL", "$")]
+    [InlineData("IFC4", "IFCWALL", "$,$")]
+    [InlineData("IFC4", "IFCSLAB", "$,$")]
+    public void Save_BareLayerSet_GetsAUsageOnceItsPlacementIsEdited(string schema, string type, string tail)
+    {
+        string omitted = schema == "IFC4" ? ",$" : "";
+        string ifc = BuildIfc(schema, $"""
+            #20={type}('1YvctVUKr0kugbFTf53O9L',$,'Element',$,$,#6,#14,{tail});
+            #24=IFCMATERIAL('Concrete'{(schema == "IFC4" ? ",$,$" : "")});
+            #25=IFCMATERIALLAYER(#24,10.,.F.{(schema == "IFC4" ? ",$,$,$,$" : "")});
+            #26=IFCMATERIALLAYERSET((#25),'Layers'{omitted});
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#26);
+            """);
+        foreach (var (offset, direction, sense) in new[]
+        {
+            (0.0, ".AXIS2.", ".POSITIVE."), (25, ".AXIS2.", ".POSITIVE."), (0, ".AXIS3.", ".POSITIVE."), (0, ".AXIS2.", ".NEGATIVE."),
+        })
+        {
+            var model = IfcModel.Open(new StringReader(ifc));
+            var usage = Assert.Single(model.AllElements).MaterialLayerSet!;
+            (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense) = (offset, direction, sense);
+            string saved = model.ToStepString();
+            bool edited = (offset, direction, sense) != (0.0, ".AXIS2.", ".POSITIVE.");
+            Assert.Equal(edited ? 1 : 0, StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALLAYERSETUSAGE").Count());
+            var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).MaterialLayerSet!;
+            Assert.Equal((offset, direction, sense), (reopened.OffsetFromReferenceLine, reopened.LayerSetDirection, reopened.DirectionSense));
+            Assert.Equal("Layers", reopened.ForLayerSet.LayerSetName);
         }
     }
 

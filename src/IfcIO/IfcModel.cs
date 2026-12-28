@@ -1592,22 +1592,21 @@ public sealed partial class IfcModel
         return $"{prop.ImportedNominalType}({converted})";
     }
 
-    // The attributes after a type's eighth, each preceded by a comma, when the schema declares that many and none of
-    // them refers to another entity
-    private static string? ImportedTypeTail(StepEntity type, IfcSchema schema)
+    // The attributes after a type's eighth when the schema declares that many and none refers to another entity.
+    private static string[]? ImportedTypeTail(StepEntity type, IfcSchema schema)
     {
         if (!IfcTypeAttributes.TryGetTail(schema, type.Type, out string declared) ||
             declared.Count(c => c == ',') != type.Arguments.Count - 8)
             return null;
-        var tail = new System.Text.StringBuilder();
+        var tail = new string[type.Arguments.Count - 8];
         for (int i = 8; i < type.Arguments.Count; i++)
         {
             string raw = type.Arguments[i].Trim();
             // A string may hold a #; any other value with one refers to an entity
             if (!raw.StartsWith('\'') && raw.Contains('#')) return null;
-            tail.Append(',').Append(raw);
+            tail[i - 8] = raw;
         }
-        return tail.ToString();
+        return tail;
     }
 
     // For the occurrence classes this writer emits, IFC4's CorrectTypeAssigned (or CorrectStyleAssigned for
@@ -1638,7 +1637,11 @@ public sealed partial class IfcModel
         }
         if (type.ImportedTail is { } imported && type.ImportedSchema == Schema &&
             string.Equals(type.ImportedEntity, entity, StringComparison.OrdinalIgnoreCase))
-            tail = imported;
+            tail = WriteImportedTypeTail(type, entity, imported, warnings);
+        else if (type.ImportedSchema == IfcSchema.Ifc4 && type.ImportedEntity is { } source && type.ImportedTail is { } oldTail)
+            foreach (var (index, name, _) in TypeProductMeasures(source))
+                if (oldTail[index] != StepWriter.Null)
+                    warnings.Add($"Type '{type.Name}' ({source}): omitted {name} when writing {entity} in {Schema}.");
 
         var psetIds = new List<int>();
         foreach (var pset in type.PropertySets)
@@ -2204,6 +2207,7 @@ public sealed partial class IfcModel
                     ImportedEntity = typeEnt.Type.ToUpperInvariant(),
                     ImportedSchema = schema,
                     ImportedTail = ImportedTypeTail(typeEnt, schema),
+                    ImportedUnitFactors = projectPropertyUnits,
                 };
                 foreach (int psetId in typeEnt.GetRefList(5))
                     if (psetMap.TryGetValue(psetId, out var pset)) type.PropertySets.Add(pset);

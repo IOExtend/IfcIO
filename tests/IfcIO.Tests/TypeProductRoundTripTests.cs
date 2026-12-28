@@ -231,6 +231,53 @@ public class TypeProductRoundTripTests
         Assert.All(model.TypeProductWriteWarnings, warning => Assert.Contains("IFCPROPERTYENUMERATEDVALUE 'Finish'", warning, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(".CENTI.", 0.02, 0.05)]
+    [InlineData("$", 2, 5)]
+    public void Save_WritesFastenerTypeDimensionsInTheOutputProjectLengthUnit(string prefix, double diameter, double length)
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCMECHANICALFASTENERTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Fastener type',$,$,$,$,$,$,.BOLT.,2.,5.);",
+            relatedObjects: null).Replace(".MILLI.", prefix)));
+        for (int save = 0; save < 2; save++)
+        {
+            string text = model.ToStepString();
+            var step = StepReader.Read(new StringReader(text));
+            var unit = Assert.Single(step.OfType("IFCSIUNIT"), e => e.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.True(unit.IsNullParameter(2));
+            var type = Assert.Single(step.OfType("IFCMECHANICALFASTENERTYPE"));
+            Assert.Equal((diameter, length, ".BOLT."), (type.GetReal(10), type.GetReal(11), type.Arguments[9]));
+            model = IfcModel.Open(new StringReader(text));
+        }
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        var converted = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCMECHANICALFASTENERTYPE"));
+        Assert.Equal((diameter * 1000, length * 1000), (converted.GetReal(10), converted.GetReal(11)));
+    }
+
+    [Fact]
+    public void Save_ConvertsSeparateAreaAndLengthUnitsOnAReinforcementType()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCREINFORCINGBARTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Bar type',$,$,$,$,$,$,.MAIN.,2.,5.,3.,.TEXTURED.,$,(IFCLENGTHMEASURE(4.),IFCPLANEANGLEMEASURE(1.)));",
+            "#40=IFCSIUNIT(*,.AREAUNIT.,.CENTI.,.SQUARE_METRE.); #41=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);", relatedObjects: null)
+            .Replace("((#3))", "((#3,#40,#41))").Replace(".MILLI.", ".CENTI.")));
+        var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCREINFORCINGBARTYPE"));
+        Assert.Equal((0.02, 0.0005, 0.03), (type.GetReal(10), type.GetReal(11), type.GetReal(12)));
+        Assert.Equal("(IFCLENGTHMEASURE(0.04),IFCPLANEANGLEMEASURE(1.))", type.GetRaw(15));
+    }
+
+    [Fact]
+    public void Save_DoesNotAssumeUnitsForAnImportedDimensionWithNoKnownFactor()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCMECHANICALFASTENERTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Fastener type',$,$,$,$,$,$,.BOLT.,2.,$);",
+            relatedObjects: null).Replace(".LENGTHUNIT.,.MILLI.,.METRE.", ".AREAUNIT.,$,.SQUARE_METRE.")));
+        var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCMECHANICALFASTENERTYPE"));
+        Assert.True(type.IsNullParameter(10));
+        Assert.Equal(".BOLT.", type.GetRaw(9));
+        Assert.Contains("NominalDiameter", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+    }
+
     private static string Fixture(string type, string extra = "", string? relatedObjects = "#14") => $"""
         ISO-10303-21;
         HEADER;

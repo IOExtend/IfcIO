@@ -353,7 +353,8 @@ public sealed class IfcTypeProduct
     // predefined type and the other values IfcIO does not model
     internal string? ImportedEntity { get; set; }
     internal IfcSchema? ImportedSchema { get; set; }
-    internal string? ImportedTail { get; set; }
+    internal string[]? ImportedTail { get; set; }
+    internal IReadOnlyDictionary<string, PropertyDecimal?>? ImportedUnitFactors { get; set; }
     internal bool DeclaredInProject { get; set; }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)

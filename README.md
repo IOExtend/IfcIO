@@ -225,10 +225,9 @@ links to omitted ports and ports on openings or opening-only fillings that the c
 Copies keep earlier port-omission warnings on the affected occurrences they retain.
 Merge converts the ports of an input in a different length unit from the first model together with their hosts.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
-priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
-determined by the port flows.
-Saving refuses a port linked to itself or a port that still has more than one incoming or outgoing link after
-orientation. The destination is not overwritten.
+priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a
+direction determined by the port flows. If a port still exceeds IFC's limit of one link per role, all links are saved
+and `SaveWarnings` names the port once. Saving refuses a self-link without overwriting the destination.
 `AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
 to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.

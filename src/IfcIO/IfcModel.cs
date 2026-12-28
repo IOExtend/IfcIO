@@ -593,8 +593,8 @@ public sealed partial class IfcModel
     /// Connects two distribution ports to model fluid, airflow, or electrical continuity between MEP elements.
     /// By their flow directions when the model is saved, a source is the relating port and a sink is the related port.
     /// When the directions do not distinguish the ports, the first argument is preferred as the relating port, but export
-    /// may reverse the link so that each port has at most one connection in each role. Saving refuses a graph
-    /// that cannot meet this limit.
+    /// may reverse the link to give each port at most one connection in each role. Saving keeps branches that exceed
+    /// this limit and reports them in <see cref="SaveWarnings"/>. A self-link is refused.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {
@@ -2116,6 +2116,7 @@ public sealed partial class IfcModel
 
         var relatingPorts = new HashSet<int>();
         var relatedPorts = new HashSet<int>();
+        var repeatedRoles = new Dictionary<int, (string Name, bool ConnectedTo, bool ConnectedFrom)>();
         var connectedPairs = new HashSet<(int, int)>();
         var flexibleLinks = new List<(int Relating, int Related, string RelatingName, string RelatedName)>();
         foreach (var (port, id) in portEntityMap)
@@ -2137,6 +2138,11 @@ public sealed partial class IfcModel
                 DirectPortLink(id, peerId, port, peer);
         }
         if (flexibleLinks.Count > 0) WriteFlexiblePortLinks();
+        foreach (var (_, (name, connectedTo, connectedFrom)) in repeatedRoles)
+        {
+            string roles = connectedTo && connectedFrom ? "ConnectedTo and ConnectedFrom" : connectedTo ? "ConnectedTo" : "ConnectedFrom";
+            saveWarnings.Add($"IFC port '{name}' exceeds IFC's limit of one relationship per role ({roles}); all links are written.");
+        }
 
         void DirectPortLink(int id, int peerId, IfcDistributionPort port, IfcDistributionPort peer,
             IfcDistributionPort.Connection? link = null)
@@ -2227,9 +2233,9 @@ public sealed partial class IfcModel
             if (relating == related)
                 throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
             if (!relatingPorts.Add(relating))
-                throw new InvalidDataException($"IFC port '{relatingName}' has more than one ConnectedTo relationship; IFC allows one.");
+                repeatedRoles[relating] = (relatingName, true, repeatedRoles.GetValueOrDefault(relating).ConnectedFrom);
             if (!relatedPorts.Add(related))
-                throw new InvalidDataException($"IFC port '{relatedName}' has more than one ConnectedFrom relationship; IFC allows one.");
+                repeatedRoles[related] = (relatedName, repeatedRoles.GetValueOrDefault(related).ConnectedTo, true);
             string realizingRef = "$";
             if (link is { RealizingElementSourceId: int sourceId } imported)
             {

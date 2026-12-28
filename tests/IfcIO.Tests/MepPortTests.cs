@@ -209,7 +209,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Save_OrientsAFlexibleCycleAndRefusesAThirdLink(IfcSchema schema)
+    public void Save_OrientsAFlexibleCycleAndWarnsAboutAThirdLink(IfcSchema schema)
     {
         var model = IfcModel.Create("Ports", schema);
         IfcDistributionPort AddPort(string name) => IfcModel.AddDistributionPort(
@@ -229,10 +229,8 @@ public sealed class MepPortTests
         var d = AddPort("D");
         Assert.Empty(model.SaveWarnings);
         IfcModel.ConnectPorts(b, d);
-        Assert.Contains("'B'", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
-        b.ConnectedPort = null;
-        IfcModel.ConnectPorts(d, d);
-        Assert.Contains("itself", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
+        Assert.Equal(4, ReadPortLinks(model.ToStepString()).Length);
+        Assert.Contains("'B'", Assert.Single(model.SaveWarnings));
     }
 
     [Theory]
@@ -240,7 +238,7 @@ public sealed class MepPortTests
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, true)]
     [InlineData(IfcSchema.Ifc4, false)]
-    public void Save_RefusesABranchingPortWithoutReplacingDestination(IfcSchema schema, bool sourceBranches)
+    public void Save_KeepsAllBranchesAndWarnsOnceForThePort(IfcSchema schema, bool sourceBranches)
     {
         var model = IfcModel.Create("Ports", schema);
         IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
@@ -250,19 +248,43 @@ public sealed class MepPortTests
         (string?, string?) Link(IfcDistributionPort peer) =>
             sourceBranches ? (hub.GlobalId, peer.GlobalId) : (peer.GlobalId, hub.GlobalId);
         var first = AddPort("First", peerFlow);
-        IfcModel.ConnectPorts(hub, first);
+        first.ConnectedPort = hub;
         Assert.Equal(Link(first), Assert.Single(ReadPortLinks(model.ToStepString())));
         Assert.Empty(model.SaveWarnings);
 
         var second = AddPort("Second", peerFlow);
-        IfcModel.ConnectPorts(second, hub);
+        second.ConnectedPort = hub;
+        var third = AddPort("Third", peerFlow);
+        third.ConnectedPort = hub;
+        var links = ReadPortLinks(model.ToStepString());
+        Assert.Equal(3, links.Length);
+        Assert.Contains(Link(first), links);
+        Assert.Contains(Link(second), links);
+        Assert.Contains(Link(third), links);
+        string warning = Assert.Single(model.SaveWarnings);
+        Assert.Contains("'Hub'", warning);
+        Assert.Contains(sourceBranches ? "ConnectedTo" : "ConnectedFrom", warning);
+
+        using var reader = new StringReader(model.ToStepString());
+        var reopened = IfcModel.Open(reader);
+        Assert.Equal(links, ReadPortLinks(reopened.ToStepString()));
+        Assert.Contains("'Hub'", Assert.Single(reopened.SaveWarnings));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesASelfLinkWithoutReplacingDestination(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var port = IfcModel.AddDistributionPort(model.AddExtrudedRectangle("Duct", 250, 150, 2000), "Port");
+        IfcModel.ConnectPorts(port, port);
         string path = Path.GetTempFileName();
         try
         {
             File.WriteAllText(path, "original");
             string error = Assert.Throws<InvalidDataException>(() => model.Save(path)).Message;
-            Assert.Contains("'Hub'", error);
-            Assert.Contains(sourceBranches ? "ConnectedTo" : "ConnectedFrom", error);
+            Assert.Contains("itself", error);
             Assert.Equal("original", File.ReadAllText(path));
         }
         finally { File.Delete(path); }

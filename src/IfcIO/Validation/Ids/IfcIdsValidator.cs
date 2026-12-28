@@ -434,8 +434,9 @@ public static class IfcIdsValidator
         {
             var value = single.Nominal;
             string? literal = value.ImportedNominalType is { } imported ? IfcModel.ImportedLiteral(value, imported, allowEdit: false) : null;
-            string type = value.ImportedNominalType is null ? value.Type
-                : literal is not null || value.Value == value.ImportedValue ? value.ImportedNominalType : "IFCTEXT";
+            // Authored, retyped and rejected values have the type the writer emits for them, not the requested one.
+            string type = value.ImportedNominalType is { } kept && (literal is not null || value.Value == value.ImportedValue)
+                ? kept : IfcModel.LiteralType(IfcModel.WriteValueByType(value));
             yield return (value, type, literal, MatchesType(type), false);
             yield break;
         }

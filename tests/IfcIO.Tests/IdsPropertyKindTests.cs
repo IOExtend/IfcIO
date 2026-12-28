@@ -638,6 +638,26 @@ public class IdsPropertyKindTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "actual", "IfcReal", "IFCTEXT")]
+    [InlineData(false, "2.5", "IfcReal", "IFCREAL")]
+    [InlineData(true, "actual", "IfcReal", "IFCTEXT")]
+    [InlineData(true, "2.5", "IfcReal", "IFCREAL")]
+    [InlineData(true, "actual", "IfcLabel", "IFCTEXT")]
+    public void AuthoredOrRetypedSingleValue_HasTheTypeTheWriterEmits(bool authored, string value, string type, string written)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL('{value}'),$);\n", 9101);
+        var set = model.AllElements.Single().PropertySets.Single();
+        if (authored) set.Properties[0] = new IfcPropertySingleValue { Name = "Value", Value = value, Type = type };
+        else Assert.IsType<IfcPropertySingleValue>(set.Find("Value")).Type = type;
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", null, written));
+            Assert.Equal(written == "IFCREAL", Passes(candidate, "Value", null, "IFCREAL"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

@@ -24,6 +24,7 @@ public sealed class IfcMaterial
 public sealed class IfcPropertySingleValue
 {
     public string Name { get; set; } = string.Empty;
+    internal string? Description { get; set; }
     public string Value { get; set; } = string.Empty;
     private string _type = "IfcText";
     public string Type
@@ -45,6 +46,8 @@ public sealed class IfcPropertySingleValue
     internal string? ImportedValue { get; set; }
     internal IfcSchema ImportedSchema { get; set; }
     internal PropertyDecimal? ImportedUnitFactor { get; set; }
+    // The unit of a measure kept with its own unit, written as the property's Unit; null when it was read without one
+    internal ImportedPropertyUnit? ImportedUnit { get; set; }
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };
@@ -75,7 +78,9 @@ public sealed class IfcPropertySingleValue
 public sealed class IfcPropertySet
 {
     public string Name { get; set; } = string.Empty;
+    internal string? Description { get; set; }
     public List<IfcPropertySingleValue> Properties { get; } = [];
+    internal List<string>? OmittedProperties { get; set; }
 
     public IfcPropertySet() { }
 
@@ -252,7 +257,18 @@ public sealed class IfcQuantitySet
 public sealed class IfcBuildingStorey
 {
     public required string Name { get; set; }
-    public double Elevation { get; set; }
+    public double Elevation
+    {
+        get => _elevation;
+        set
+        {
+            _elevation = value;
+            ElevationOmitted = false;
+        }
+    }
+    private double _elevation;
+    // The imported storey recorded no Elevation: the property reads 0, which is not a measured height.
+    internal bool ElevationOmitted { get; set; }
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcSpace> Spaces { get; } = [];
@@ -345,7 +361,17 @@ public sealed class IfcTypeProduct
     public string? GlobalId { get; set; }
     public string? Description { get; set; }
     public string? Tag { get; set; }
+    public string? ApplicableOccurrence { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
+
+    // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
+    // predefined type and the other values IfcIO does not model
+    internal string? ImportedEntity { get; set; }
+    internal IfcSchema? ImportedSchema { get; set; }
+    internal string[]? ImportedTail { get; set; }
+    internal IReadOnlyDictionary<string, PropertyDecimal?>? ImportedUnitFactors { get; set; }
+    internal bool DeclaredInProject { get; set; }
+    internal List<string>? OmittedDefinitionData { get; set; }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {
@@ -358,6 +384,8 @@ public sealed class IfcTypeProduct
     }
 }
 
+internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
+
 /// <summary>
 /// Base class for physical BIM elements (Wall, Slab, Column, Beam, Proxy, etc.).
 /// </summary>
@@ -368,17 +396,69 @@ public class IfcElement
 
     public required int Id { get; init; }
     public required string Name { get; set; }
+    public virtual string? Description { get; set; }
+    public string? ObjectType { get; set; }
     public string IfcType { get; set; } = "IFCBUILDINGELEMENTPROXY";
     public string? GlobalId { get; set; }
     public string? Tag { get; set; }
     public string? GridLocation { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
-    public IfcMesh? Mesh { get; set; }
+    private IfcMesh? _mesh;
+    private IfcBooleanResult? _booleanResult;
+    private Func<bool>? _booleanDisplayState;
+    private bool _meshAwaitingBoolean;
+
+    /// <summary>The display mesh. After editing Boolean operands, assign a new mesh to mark it current.</summary>
+    public IfcMesh? Mesh
+    {
+        get => _mesh;
+        set
+        {
+            _mesh = value;
+            BooleanPreviewWarning = null;
+            _meshAwaitingBoolean = value is not null && _booleanResult is null && Solid is null && RevolvedSolid is null;
+            _booleanDisplayState = value is null ? null : _booleanResult?.CaptureDisplayState();
+        }
+    }
     public IfcExtrudedAreaSolid? Solid { get; set; }
     public IfcRevolvedAreaSolid? RevolvedSolid { get; set; }
-    public IfcBooleanResult? BooleanResult { get; set; }
-    internal bool HasUnwritableBooleanBody { get; set; }
+    public IfcBooleanResult? BooleanResult
+    {
+        get => _booleanResult;
+        set
+        {
+            if (ReferenceEquals(_booleanResult, value)) return;
+            _booleanResult = value;
+            BooleanPreviewWarning = null;
+            _booleanDisplayState = _meshAwaitingBoolean ? value?.CaptureDisplayState() : null;
+            _meshAwaitingBoolean = false;
+        }
+    }
+
+    internal bool HasCurrentBooleanDisplay => _booleanDisplayState?.Invoke() == true;
+
+    /// <summary>Why a patch could not fully evaluate the Boolean display mesh; its retained operands are separate.</summary>
+    public string? BooleanPreviewWarning { get; private set; }
+
+    internal void SetBooleanDisplay(IfcBooleanResult? boolean, IfcMesh? mesh, bool current, string? warning = null)
+    {
+        _booleanResult = boolean;
+        _mesh = mesh;
+        _meshAwaitingBoolean = false;
+        _booleanDisplayState = current && mesh is not null ? boolean?.CaptureDisplayState() : null;
+        BooleanPreviewWarning = warning;
+    }
+
+    // An extract or same-unit merge shares the tree. Do not take a fresh snapshot of an edited tree.
+    internal void CopyBooleanDisplayFrom(IfcElement source)
+    {
+        _booleanResult = source._booleanResult;
+        _booleanDisplayState = source._booleanDisplayState;
+        _meshAwaitingBoolean = false;
+        BooleanPreviewWarning = source.BooleanPreviewWarning;
+    }
+    internal IfcBooleanMeshFallback BooleanMeshFallback { get; set; }
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
     public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }
@@ -391,6 +471,11 @@ public class IfcElement
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
+    /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
+
+    // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
+    internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;
 
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.
@@ -525,7 +610,27 @@ public sealed class IfcSpace : IfcElement
 {
     public string? LongName { get; set; }
     public string? SpaceNumber { get; set; }
-    public IfcInternalOrExternal InteriorOrExteriorSpace { get; set; } = IfcInternalOrExternal.Internal;
+    // The existing space API stores the IFC Description attribute as SpaceNumber.
+    public override string? Description { get => SpaceNumber; set => SpaceNumber = value; }
+    private IfcInternalOrExternal _interiorOrExteriorSpace = IfcInternalOrExternal.Internal;
+
+    /// <summary>Whether the space is internal or external. Setting it, even to its current value, replaces an IFC4
+    /// space type that the three values cannot express.</summary>
+    public IfcInternalOrExternal InteriorOrExteriorSpace
+    {
+        get => _interiorOrExteriorSpace;
+        set
+        {
+            _interiorOrExteriorSpace = value;
+            ImportedIfc4PredefinedType = null;
+        }
+    }
+
+    /// <summary>The IFC4 <c>PredefinedType</c> as an IFC4 file gave it, <c>$</c> included.
+    /// Saved as IFC4 before <see cref="InteriorOrExteriorSpace"/> is set, the space
+    /// keeps the type, such as <c>.GFA.</c>, which the three values cannot express.</summary>
+    internal string? ImportedIfc4PredefinedType { get; set; }
+
     public double GrossFloorArea { get; set; }
     public double NetFloorArea { get; set; }
     public double GrossPerimeter { get; set; }

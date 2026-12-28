@@ -182,7 +182,7 @@ public sealed partial class IfcModel
         return AreSeparated(firstBox, secondBox, translation.Origin);
     }
 
-    private static bool AreSeparated(IfcBoundingBox firstBox, IfcBoundingBox secondBox, IfcVector3 shift)
+    internal static bool AreSeparated(IfcBoundingBox firstBox, IfcBoundingBox secondBox, IfcVector3 shift)
     {
         if (firstBox.IsEmpty || secondBox.IsEmpty) return false;
         // Allow for roundoff before treating the operands as provably disjoint.
@@ -402,7 +402,7 @@ public sealed partial class IfcModel
     // A closed mesh can keep its total volume while rounding two separate
     // shells onto each other. Preserve separating coordinate intervals of the
     // evaluated components, even when no original taper seam was lost.
-    private enum BooleanSeparation { Preserved, Lost, BudgetExceeded }
+    internal enum BooleanSeparation { Preserved, Lost, BudgetExceeded }
 
     private static BooleanSeparation CheckBooleanComponentSeparation(IfcMesh local, IfcMesh placed,
         IReadOnlyList<int> referenceWinding, IfcTransform placement)
@@ -426,37 +426,58 @@ public sealed partial class IfcModel
     private sealed record BooleanFaceNode(IfcBoundingBox Bounds, int Start, int Count,
         BooleanFaceNode? Left = null, BooleanFaceNode? Right = null);
 
-    private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement)
+    private static BooleanSeparation CheckBooleanFaceSeparation(IfcMesh local, IfcMesh placed, IfcTransform placement,
+        List<IfcMeshTopology.MeshPart>? shellParts = null, int[]? voidOwners = null)
     {
-        var parts = IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
+        var parts = shellParts ?? IfcMeshTopology.GetParts(placed.Vertices.Count, placed.Indices);
         var bounds = parts.Select(p => Bounds(p.Indices, i => placed.Vertices[i])).ToArray();
         var idealBounds = new Dictionary<int, IfcBoundingBox>();
-        var order = Enumerable.Range(0, parts.Count).OrderBy(i => bounds[i].Min.X).ToArray();
         var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
         // Limit both the broad phase and the narrow phase. Disjoint boxes
         // never consume the expensive triangle-contact budget.
         int traversalBudget = 8_000_000;
         int contactBudget = 1_000_000;
         int exactBudget = 250_000;
-        for (int i = 0; i < order.Length; i++)
+        if (voidOwners is null)
+            return Sweep(Enumerable.Range(0, parts.Count));
+
+        // Only the outer shell and its own voids have to be disjoint for this BREP.
+        // Group first, so unrelated shells cannot spend the pair traversal budget.
+        foreach (var group in Enumerable.Range(0, parts.Count).Where(i => voidOwners[i] >= 0).GroupBy(i => voidOwners[i]))
         {
-            int a = order[i];
-            for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[a].Max.X; j++)
+            foreach (int cavity in group)
             {
-                if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
-                int b = order[j];
-                if (Disjoint(bounds[a], bounds[b])) continue;
-                var first = Tree(a);
-                var second = Tree(b);
-                // Strictly disjoint ideal bounds establish separation even when
-                // the gap is smaller than the triangle SAT roundoff margin.
-                // Only use this proof for pairs whose placed bounds overlap.
-                bool originallyDisjoint = Disjoint(IdealBounds(a), IdealBounds(b));
-                var result = Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
-                if (result != BooleanSeparation.Preserved) return result;
+                var shellResult = CheckPair(group.Key, cavity);
+                if (shellResult != BooleanSeparation.Preserved) return shellResult;
             }
+            var result = Sweep(group);
+            if (result != BooleanSeparation.Preserved) return result;
         }
         return BooleanSeparation.Preserved;
+
+        BooleanSeparation Sweep(IEnumerable<int> shells)
+        {
+            var order = shells.OrderBy(i => bounds[i].Min.X).ToArray();
+            for (int i = 0; i < order.Length; i++)
+                for (int j = i + 1; j < order.Length && bounds[order[j]].Min.X <= bounds[order[i]].Max.X; j++)
+                {
+                    var result = CheckPair(order[i], order[j]);
+                    if (result != BooleanSeparation.Preserved) return result;
+                }
+            return BooleanSeparation.Preserved;
+        }
+
+        BooleanSeparation CheckPair(int a, int b)
+        {
+            if (--traversalBudget < 0) return BooleanSeparation.BudgetExceeded;
+            if (Disjoint(bounds[a], bounds[b])) return BooleanSeparation.Preserved;
+            var first = Tree(a);
+            var second = Tree(b);
+            // Strictly disjoint ideal bounds establish separation even when
+            // the gap is smaller than the triangle SAT roundoff margin.
+            bool originallyDisjoint = voidOwners is null && Disjoint(IdealBounds(a), IdealBounds(b));
+            return Check(first.Faces, first.Root, second.Faces, second.Root, originallyDisjoint);
+        }
 
         BooleanSeparation Check(BooleanFace[] first, BooleanFaceNode f, BooleanFace[] second, BooleanFaceNode g, bool originallyDisjoint)
         {
@@ -482,19 +503,18 @@ public sealed partial class IfcModel
                     if (Disjoint(a.Bounds, b.Bounds)) continue;
                     if (--contactBudget < 0) return BooleanSeparation.BudgetExceeded;
                     var origin = placed.Vertices[a.A];
-                    if (Separated(a, b, k => placed.Vertices[k] - origin)) continue;
-                    // The SAT margin can obscure a strict oblique gap. Use
-                    // exact binary64 coordinates in the original local frame:
-                    // an invertible affine placement cannot change separation.
-                    var localOrigin = local.Vertices[a.A];
-                    bool originallySeparated = originallyDisjoint ||
-                        Separated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin));
-                    if (!originallySeparated)
+                    if (FacesSeparated(a, b, k => placed.Vertices[k] - origin)) continue;
+                    if (voidOwners is null && !originallyDisjoint)
                     {
-                        if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
-                        originallySeparated = ExactlySeparated(a, b, local.Vertices);
+                        // Only new contact is a placement error. When checking a void's topology,
+                        // the caller instead requires separation regardless of the original frame.
+                        var localOrigin = local.Vertices[a.A];
+                        if (!FacesSeparated(a, b, k => placement.ApplyVector(local.Vertices[k] - localOrigin)))
+                        {
+                            if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
+                            if (!ExactlySeparated(a, b, local.Vertices)) continue;
+                        }
                     }
-                    if (!originallySeparated) continue;
                     // Do not confuse the approximate placed SAT margin with
                     // contact if the rounded coordinates still separate.
                     if (--exactBudget < 0) return BooleanSeparation.BudgetExceeded;
@@ -533,66 +553,67 @@ public sealed partial class IfcModel
                     new(placed.Vertices[b], placed.Vertices[b]));
                 result[i] = new(a, b, c, EncloseBoth(box, new(placed.Vertices[c], placed.Vertices[c])));
             }
-            return trees[part] = (result, Build(result, 0, result.Length));
+            return trees[part] = (result, BuildFaceTree(result, 0, result.Length));
         }
+    }
 
-        static BooleanFaceNode Build(BooleanFace[] faces, int start, int count)
+    private static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
+        a.Max.X < b.Min.X || b.Max.X < a.Min.X || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y ||
+        a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
+
+    // True when an axis keeps the two triangles more than roundoff apart.
+    private static bool FacesSeparated(BooleanFace f, BooleanFace g, Func<int, IfcVector3> point)
+    {
+        var a = point(f.A); var b = point(f.B); var c = point(f.C);
+        var d = point(g.A); var e = point(g.B); var h = point(g.C);
+        var ab = b - a; var bc = c - b; var ca = a - c;
+        var de = e - d; var eh = h - e; var hd = d - h;
+        var n = IfcVector3.Cross(ab, bc);
+        var m = IfcVector3.Cross(de, eh);
+        if (Gap(n) || Gap(m)) return true;
+        // Face normals and edge-cross-edge axes cover noncoplanar
+        // triangles. The in-plane edge normals also cover coplanar ones.
+        ReadOnlySpan<IfcVector3> firstEdges = [ab, bc, ca];
+        ReadOnlySpan<IfcVector3> secondEdges = [de, eh, hd];
+        foreach (var u in firstEdges)
         {
-            var box = faces[start].Bounds;
-            for (int i = start + 1; i < start + count; i++) box = EncloseBoth(box, faces[i].Bounds);
-            if (count <= 8) return new(box, start, count);
-            var size = box.Max - box.Min;
-            int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
-            double Center(BooleanFace face) => axis switch
-            {
-                0 => face.Bounds.Min.X / 2 + face.Bounds.Max.X / 2,
-                1 => face.Bounds.Min.Y / 2 + face.Bounds.Max.Y / 2,
-                _ => face.Bounds.Min.Z / 2 + face.Bounds.Max.Z / 2
-            };
-            Array.Sort(faces, start, count, Comparer<BooleanFace>.Create((a, b) => Center(a).CompareTo(Center(b))));
-            int half = count / 2;
-            return new(box, start, count, Build(faces, start, half), Build(faces, start + half, count - half));
+            if (Gap(IfcVector3.Cross(n, u))) return true;
+            foreach (var v in secondEdges)
+                if (Gap(IfcVector3.Cross(u, v))) return true;
         }
+        return Gap(IfcVector3.Cross(m, de)) || Gap(IfcVector3.Cross(m, eh)) || Gap(IfcVector3.Cross(m, hd));
 
-        static bool Disjoint(IfcBoundingBox a, IfcBoundingBox b) =>
-            a.Max.X < b.Min.X || b.Max.X < a.Min.X || a.Max.Y < b.Min.Y || b.Max.Y < a.Min.Y ||
-            a.Max.Z < b.Min.Z || b.Max.Z < a.Min.Z;
-
-        static bool Separated(BooleanFace f, BooleanFace g, Func<int, IfcVector3> point)
+        bool Gap(IfcVector3 axis)
         {
-            var a = point(f.A); var b = point(f.B); var c = point(f.C);
-            var d = point(g.A); var e = point(g.B); var h = point(g.C);
-            var ab = b - a; var bc = c - b; var ca = a - c;
-            var de = e - d; var eh = h - e; var hd = d - h;
-            var n = IfcVector3.Cross(ab, bc);
-            var m = IfcVector3.Cross(de, eh);
-            if (Gap(n) || Gap(m)) return true;
-            // Face normals and edge-cross-edge axes cover noncoplanar
-            // triangles. The in-plane edge normals also cover coplanar ones.
-            ReadOnlySpan<IfcVector3> firstEdges = [ab, bc, ca];
-            ReadOnlySpan<IfcVector3> secondEdges = [de, eh, hd];
-            foreach (var u in firstEdges)
-            {
-                if (Gap(IfcVector3.Cross(n, u))) return true;
-                foreach (var v in secondEdges)
-                    if (Gap(IfcVector3.Cross(u, v))) return true;
-            }
-            return Gap(IfcVector3.Cross(m, de)) || Gap(IfcVector3.Cross(m, eh)) || Gap(IfcVector3.Cross(m, hd));
-
-            bool Gap(IfcVector3 axis)
-            {
-                double magnitude = AbsMax(axis);
-                if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
-                axis = axis * (1 / magnitude);
-                double p = IfcVector3.Dot(a, axis), q = IfcVector3.Dot(b, axis), r = IfcVector3.Dot(c, axis);
-                double x = IfcVector3.Dot(d, axis), y = IfcVector3.Dot(e, axis), z = IfcVector3.Dot(h, axis);
-                double minA = Math.Min(p, Math.Min(q, r)), maxA = Math.Max(p, Math.Max(q, r));
-                double minB = Math.Min(x, Math.Min(y, z)), maxB = Math.Max(x, Math.Max(y, z));
-                double margin = Math.ScaleB(Math.Max(Math.Max(AbsMax(a), AbsMax(b)), Math.Max(AbsMax(c),
-                    Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
-                return minB - maxA > margin || minA - maxB > margin;
-            }
+            double magnitude = AbsMax(axis);
+            if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+            axis = axis * (1 / magnitude);
+            double p = IfcVector3.Dot(a, axis), q = IfcVector3.Dot(b, axis), r = IfcVector3.Dot(c, axis);
+            double x = IfcVector3.Dot(d, axis), y = IfcVector3.Dot(e, axis), z = IfcVector3.Dot(h, axis);
+            double minA = Math.Min(p, Math.Min(q, r)), maxA = Math.Max(p, Math.Max(q, r));
+            double minB = Math.Min(x, Math.Min(y, z)), maxB = Math.Max(x, Math.Max(y, z));
+            double margin = Math.ScaleB(Math.Max(Math.Max(AbsMax(a), AbsMax(b)), Math.Max(AbsMax(c),
+                Math.Max(AbsMax(d), Math.Max(AbsMax(e), AbsMax(h))))), -45);
+            return minB - maxA > margin || minA - maxB > margin;
         }
+    }
+
+    private static BooleanFaceNode BuildFaceTree(BooleanFace[] faces, int start, int count)
+    {
+        var box = faces[start].Bounds;
+        for (int i = start + 1; i < start + count; i++) box = EncloseBoth(box, faces[i].Bounds);
+        if (count <= 8) return new(box, start, count);
+        var size = box.Max - box.Min;
+        int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+        double Center(BooleanFace face) => axis switch
+        {
+            0 => face.Bounds.Min.X / 2 + face.Bounds.Max.X / 2,
+            1 => face.Bounds.Min.Y / 2 + face.Bounds.Max.Y / 2,
+            _ => face.Bounds.Min.Z / 2 + face.Bounds.Max.Z / 2
+        };
+        Array.Sort(faces, start, count, Comparer<BooleanFace>.Create((a, b) => Center(a).CompareTo(Center(b))));
+        int half = count / 2;
+        return new(box, start, count, BuildFaceTree(faces, start, half), BuildFaceTree(faces, start + half, count - half));
     }
 
     private readonly record struct ExactPoint(BigInteger X, BigInteger Y, BigInteger Z)

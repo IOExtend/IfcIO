@@ -6418,8 +6418,8 @@ public sealed partial class IfcModel
         var structure = step.IndexedOfType("IFCPROJECT").Concat(step.IndexedOfType("IFCSITE"))
             .Concat(step.IndexedOfType("IFCBUILDING")).Select(entity => entity.Id).ToHashSet();
         var parts = children.Where(group => !structure.Contains(group.Key)).SelectMany(group => group.Value).ToHashSet();
-        foreach (int id in children.Keys)
-            if (!assignments.ContainsKey(id) && !structure.Contains(id) && !parts.Contains(id)) pending.Enqueue(id);
+        foreach (int id in children.Keys.Where(id => !assignments.ContainsKey(id) && !structure.Contains(id) && !parts.Contains(id)))
+            pending.Enqueue(id);
         var reached = new HashSet<int>();
         while (pending.TryDequeue(out int parent))
         {

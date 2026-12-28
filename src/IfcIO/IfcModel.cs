@@ -863,21 +863,22 @@ public sealed partial class IfcModel
         var originalTypeGuids = typesToWrite.Select(type => type.GlobalId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var typeWriteWarnings = new List<string>();
         var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity, string Tail)>();
-        var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, List<string> Warnings)>>(StringComparer.Ordinal);
+        var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, IEnumerable<IfcPropertySet> Sets, List<string> Warnings)>>(StringComparer.Ordinal);
         void WriteType(IfcTypeProduct type)
         {
             if (typeIdMap.ContainsKey(type)) return;
             var warnings = new List<string>();
             var (entity, tail) = GetTypeProductAttributes(type, warnings);
             AddTypeDefinitionWarnings(type, warnings);
+            var sets = WrittenTypePropertySets(type, warnings);
             string guid = type.GlobalId ?? IfcGuid.NewGuid();
             if (type.GlobalId is not null)
             {
                 if (!typesByGuid.TryGetValue(guid, out var sameGuid)) typesByGuid.Add(guid, sameGuid = []);
-                foreach (var (previous, reported) in sameGuid)
+                foreach (var (previous, previousSets, reported) in sameGuid)
                 {
                     var written = typeIdMap[previous];
-                    if (entity != written.Entity || tail != written.Tail || !TypeDefinitionsAgree(previous, type)) continue;
+                    if (entity != written.Entity || tail != written.Tail || !TypeDefinitionsAgree(previous, previousSets, type, sets)) continue;
                     typeWriteWarnings.AddRange(warnings.Except(reported));
                     typeIdMap[type] = written;
                     return;
@@ -890,10 +891,10 @@ public sealed partial class IfcModel
                         guid = IfcGuid.FromKey(FormattableString.Invariant($"type-replacement:{type.GlobalId}:{++suffix}"));
                     while (originalTypeGuids.Contains(guid) || !productGuids.Add(guid));
                 }
-                sameGuid.Add((type, warnings));
+                sameGuid.Add((type, sets, warnings));
             }
             typeWriteWarnings.AddRange(warnings);
-            typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId), entity, tail);
+            typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId, sets), entity, tail);
         }
         foreach (var type in typesToWrite) WriteType(type);
         // 6. Storeys & Elements
@@ -2004,16 +2005,16 @@ public sealed partial class IfcModel
 
     private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
 
-    private bool TypeDefinitionsAgree(IfcTypeProduct first, IfcTypeProduct second)
+    private bool TypeDefinitionsAgree(IfcTypeProduct first, IEnumerable<IfcPropertySet> firstSets,
+        IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets)
     {
         if (first.Name != second.Name || first.Description != second.Description ||
             first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
 
         // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
-        IEnumerable<string> PropertySets(IfcTypeProduct type) => type.PropertySets.Where(pset => pset.Properties.Count > 0)
-            .Select(pset => $"{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal))}")
+        IEnumerable<string> PropertySets(IEnumerable<IfcPropertySet> sets) => sets.Select(TypePropertySetDefinition)
             .Order(StringComparer.Ordinal);
-        return PropertySets(first).SequenceEqual(PropertySets(second), StringComparer.Ordinal);
+        return PropertySets(firstSets).SequenceEqual(PropertySets(secondSets), StringComparer.Ordinal);
     }
 
     private void AddTypeDefinitionWarnings(IfcTypeProduct type, List<string> warnings)
@@ -2033,10 +2034,67 @@ public sealed partial class IfcModel
         }
     }
 
-    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string guid, string entity, string tail, int ownerHistoryId)
+    private string TypePropertySetDefinition(IfcPropertySet pset) =>
+        $"{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal))}";
+
+    private IEnumerable<IfcPropertySet> WrittenTypePropertySets(IfcTypeProduct type, List<string> warnings)
+    {
+        var populated = type.PropertySets.Where(pset => pset.Properties.Count > 0);
+        if (Schema != IfcSchema.Ifc4) return populated;
+
+        // IfcTypeObject.UniquePropertySetNames applies to IFC4. Reserve authored names before assigning any new ones.
+        var groups = populated.ToLookup(pset => pset.Name, StringComparer.Ordinal);
+        if (groups.All(group => group.Count() == 1)) return populated;
+
+        var names = groups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var result = new List<IfcPropertySet>();
+        int suffix = 0;
+        foreach (var group in groups.OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            if (group.Count() == 1)
+            {
+                result.Add(group.First());
+                continue;
+            }
+            var sets = group.OrderBy(TypePropertySetDefinition, StringComparer.Ordinal).ToArray();
+            var first = sets[0];
+            var combined = new IfcPropertySet(first.Name) { Description = first.Description };
+            combined.Properties.AddRange(first.Properties);
+            result.Add(combined);
+            var byName = new Dictionary<string, IfcPropertySingleValue>(StringComparer.Ordinal);
+            foreach (var property in first.Properties) byName.TryAdd(property.Name, property);
+
+            foreach (var set in sets.Skip(1))
+            {
+                bool descriptionsAgree = set.Description == combined.Description;
+                var conflict = set.Properties.FirstOrDefault(property => byName.TryGetValue(property.Name, out var prior) &&
+                    (property.ImportedNominalType != prior.ImportedNominalType || property.ImportedStepValue != prior.ImportedStepValue ||
+                     property.ImportedUnitFactor != prior.ImportedUnitFactor || WritePropertyArguments(property) != WritePropertyArguments(prior)));
+                if (descriptionsAgree && conflict is null)
+                {
+                    foreach (var property in set.Properties)
+                        if (byName.TryAdd(property.Name, property)) combined.Properties.Add(property);
+                    continue;
+                }
+                // Do not pick a winning value or description. Keep the conflicting set intact under a unique name.
+                string name;
+                do name = FormattableString.Invariant($"IfcIO_TypePropertySet_{++suffix}");
+                while (!names.Add(name));
+                var renamed = new IfcPropertySet(name) { Description = set.Description };
+                renamed.Properties.AddRange(set.Properties);
+                result.Add(renamed);
+                string reason = descriptionsAgree ? $"conflicting property '{conflict!.Name}'" : "different descriptions";
+                warnings.Add($"Type '{type.Name}': renamed duplicate property set '{set.Name}' to '{name}' for IFC4 because of {reason}.");
+            }
+        }
+        return result;
+    }
+
+    private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string guid, string entity, string tail, int ownerHistoryId,
+        IEnumerable<IfcPropertySet> sets)
     {
         var psetIds = new List<int>();
-        foreach (var pset in type.PropertySets)
+        foreach (var pset in sets)
             if (WritePropertySet(w, pset, ownerHistoryId) is int psetId)
                 psetIds.Add(psetId);
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";

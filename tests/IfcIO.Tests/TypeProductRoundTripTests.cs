@@ -125,6 +125,50 @@ public class TypeProductRoundTripTests
             Assert.Empty(model.TypeProductWriteWarnings);
     }
 
+    [Theory]
+    [InlineData("SoundRating", "$", "42 dB", false)]
+    [InlineData("FireRating", "$", "EI60", false)]
+    [InlineData("FireRating", "$", "EI90", true)]
+    [InlineData("SoundRating", "'Acoustic requirements'", "42 dB", true)]
+    public void MigrateSchema_ReconcilesDuplicateTypePropertySetNames(string property, string description, string value, bool conflict)
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Wall type',$,$,(#22,#31,#33),$,$,$,.STANDARD.);",
+            $"""
+            #30=IFCPROPERTYSINGLEVALUE('{property}',$,IFCLABEL('{value}'),$);
+            #31=IFCPROPERTYSET('2O2Fr$t4X7Zf8NOew3FLOI',$,'Performance',{description},(#30));
+            #32=IFCPROPERTYSINGLEVALUE('Unrelated',$,IFCLABEL('Control'),$);
+            #33=IFCPROPERTYSET('2O2Fr$t4X7Zf8NOew3FLOJ',$,'IfcIO_TypePropertySet_1',$,(#32));
+            """).Replace("'Pset_WallCommon'", "'Performance'").Replace("'IFC4'", "'IFC2X3'")
+            .Replace(",#7,$,$,.SOLIDWALL.);", ",#7,$,$);");
+        var model = IfcModel.Open(new StringReader(source));
+        var legacy = Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).TypeProducts);
+        Assert.Equal(2, legacy.PropertySets.Count(set => set.Name == "Performance"));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var sets = Assert.Single(reopened.AllElements).TypeProduct!.PropertySets;
+        Assert.Equal(conflict ? 3 : 2, sets.Count);
+        var primary = Assert.Single(sets, set => set.Name == "Performance");
+        Assert.Equal("EI60", primary.GetValue("FireRating"));
+        Assert.Equal("Control", Assert.Single(sets, set => set.Name == "IfcIO_TypePropertySet_1").GetValue("Unrelated"));
+        if (conflict)
+        {
+            var renamed = Assert.Single(sets, set => set.Name == "IfcIO_TypePropertySet_2");
+            Assert.Equal(value, renamed.GetValue(property));
+            Assert.Equal(description == "$" ? null : "Acoustic requirements", renamed.Description);
+            Assert.Contains("renamed", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(property == "FireRating" ? 1 : 2, primary.Properties.Count);
+            Assert.Equal(value, primary.GetValue(property));
+            Assert.Empty(model.TypeProductWriteWarnings);
+        }
+        Assert.Equal(2, Assert.Single(model.TypeProducts).PropertySets.Count(set => set.Name == "Performance"));
+        var savedAgain = Assert.Single(IfcModel.Open(new StringReader(reopened.ToStepString())).TypeProducts);
+        Assert.Equal(sets.Select(set => set.Name), savedAgain.PropertySets.Select(set => set.Name));
+        Assert.Empty(reopened.TypeProductWriteWarnings);
+    }
+
     // IFC4 forbids relating a property set to a type (NoRelatedTypeObject). The reader accepts it, and the set is saved
     // where it belongs, among the type's own ones
     [Fact]

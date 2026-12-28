@@ -525,6 +525,7 @@ public static class IfcPatch
 
     /// <summary>
     /// Uniformly scales all 3D mesh vertices across all elements in the model by a specified scaling factor (e.g. 0.001 to convert mm to m).
+    /// When an element's mesh is scaled, its retained sweep is discarded so that saving uses the scaled mesh.
     /// </summary>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
@@ -546,6 +547,8 @@ public static class IfcPatch
                     element.Mesh.Name,
                     newVerts,
                     element.Mesh.Indices);
+                element.Solid = null;
+                element.RevolvedSolid = null;
             }
         }
 

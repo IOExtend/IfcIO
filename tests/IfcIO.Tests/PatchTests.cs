@@ -413,6 +413,29 @@ public class PatchTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ScaleModel_SavesTheScaledMeshesOfMergedSweeps(IfcSchema schema)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        second.AddExtrudedRectangle("Stock", 1000, 500, 2000, ifcType: "IfcBuildingElementProxy");
+        second.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(200, 400, new IfcVector3(1000, 0, 0)), Math.PI,
+            axis: new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+
+        var merged = IfcPatch.Merge([first, second]);
+        double ringVolume = GeometryItemFile.SignedVolume(merged.AllElements.Single(e => e.Name == "Ring").GetEffectiveMesh()!);
+        IfcPatch.ScaleModel(merged, 2);
+        var reopened = Reopen(merged);
+        var stock = reopened.AllElements.Single(e => e.Name == "Stock").GetEffectiveMesh()!;
+        Assert.Equal(4, stock.BoundingBox.Max.Z - stock.BoundingBox.Min.Z);
+        Assert.Equal(8, GeometryItemFile.SignedVolume(stock), 12);
+        var ring = reopened.AllElements.Single(e => e.Name == "Ring").GetEffectiveMesh()!;
+        Assert.Equal(8 * ringVolume, GeometryItemFile.SignedVolume(ring), 12);
+    }
+
     // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]

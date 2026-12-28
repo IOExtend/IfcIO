@@ -372,8 +372,13 @@ public sealed class IfcTypeProduct
     public IfcMaterialLayerSet? MaterialLayerSet { get; set; }
     /// <summary>The material profile set of the type, such as a beam type's section (IFCRELASSOCIATESMATERIAL).</summary>
     public IfcMaterialProfileSet? MaterialProfileSet { get; set; }
+    private IfcMaterial? _material;
     /// <summary>The single material of the type, when it has neither a layer set nor a profile set.</summary>
-    public IfcMaterial? Material { get; set; }
+    public IfcMaterial? Material
+    {
+        get => _material;
+        set { _material = value; RetainedMaterialList = null; }
+    }
     internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
@@ -484,7 +489,11 @@ public class IfcElement
     internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
-    public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }
+    public IfcMaterial? Material
+    {
+        get => _material ?? SurfaceMaterial;
+        set { _material = value; RetainedMaterialList = null; }
+    }
     /// <summary>Explicit visual appearance, separate from the assigned construction material.</summary>
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;

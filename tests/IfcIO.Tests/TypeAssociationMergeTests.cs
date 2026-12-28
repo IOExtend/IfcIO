@@ -9,6 +9,45 @@ namespace IfcIO.Tests;
 
 public class TypeAssociationMergeTests
 {
+    [Fact]
+    public void Merge_WritesEditedMaterialInsteadOfRetainedListAndCoalescesWithSingleMaterial()
+    {
+        var source = IfcModel.Create("Materials", IfcSchema.Ifc2x3);
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", GlobalId = IfcGuid.NewGuid() };
+        var beam = source.AddExtrudedRectangle("Beam", 200, 190, 6000, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        var section = new IfcMaterialProfileSet("Section",
+            [new(new IfcRectangleProfileDef(200, 190), new IfcMaterial { Name = "Steel" }),
+             new(new IfcRectangleProfileDef(100, 90), new IfcMaterial { Name = "Wood" })]);
+        type.MaterialProfileSet = section;
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(section);
+        var edited = IfcModel.Open(new StringReader(source.ToStepString()));
+
+        var aluminium = new IfcMaterial { Name = "Aluminium" };
+        Assert.Single(edited.TypeProducts).Material = aluminium;
+        Assert.Single(edited.AllElements).Material = aluminium;
+        type.MaterialProfileSet = null;
+        beam.MaterialProfileSet = null;
+        type.Material = aluminium;
+        beam.Material = aluminium;
+        var single = IfcModel.Open(new StringReader(source.ToStepString()));
+
+        var merged = IfcPatch.Merge([edited, single]);
+        foreach (var model in new[] { edited, merged, IfcModel.Open(new StringReader(merged.ToStepString())) })
+        {
+            var step = StepReader.Read(new StringReader(model.ToStepString()));
+            var writtenType = Assert.Single(step.OfType("IFCBEAMTYPE"));
+            Assert.Empty(step.OfType("IFCMATERIALLIST"));
+            foreach (var entity in step.OfType("IFCBEAM").Append(writtenType))
+            {
+                var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(entity.Id));
+                var material = step.Find(relation.GetRef(5))!;
+                Assert.Equal("IFCMATERIAL", material.Type);
+                Assert.Equal("Aluminium", material.GetString(0));
+            }
+        }
+    }
+
     [Theory]
     [InlineData("none", false)]
     [InlineData("classification", false)]

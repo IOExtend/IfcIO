@@ -1958,8 +1958,8 @@ public sealed partial class IfcModel
             if (element.OmittedMaterialWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
             if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
                 continue;
-            int? definition = element.RetainedMaterialList is { } list ? WriteMaterialList(list)
-                : element.AssignedMaterial is { } material ? WriteMaterial(material) : null;
+            int? definition = element.AssignedMaterial is { } material ? WriteMaterial(material)
+                : element.RetainedMaterialList is { } list ? WriteMaterialList(list) : null;
             if (definition is int matId)
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
@@ -2066,8 +2066,8 @@ public sealed partial class IfcModel
             int? definition = type.MaterialLayerSet is { } typeLayers ? LayerSetId(typeLayers)
                 : type.MaterialProfileSet is { } typeProfiles
                     ? Schema == IfcSchema.Ifc4 ? ProfileSetId(typeProfiles) : ProfileSetMaterialId(typeProfiles)
-                : type.RetainedMaterialList is { } list ? WriteMaterialList(list)
                 : type.Material is { } typeMaterial ? WriteMaterial(typeMaterial)
+                : type.RetainedMaterialList is { } list ? WriteMaterialList(list)
                 : null;
             if (definition is int definitionId)
                 w.Add("IFCRELASSOCIATESMATERIAL",

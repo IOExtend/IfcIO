@@ -60,7 +60,7 @@ public sealed partial class IfcModel
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
                     profiles.MaterialProfiles.Select(profile => $"({StepWriter.Str(profile.Name)},{Material(profile.Material)},{Profile(profile.Profile)})"))})";
             }
-            return type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
+            return type.Material is null && type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
         }
 
         private static string MaterialList(IEnumerable<IfcMaterial> materials) => "LIST" + StepWriter.List(materials.Select(Material));

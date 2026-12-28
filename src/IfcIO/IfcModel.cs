@@ -757,6 +757,9 @@ public sealed partial class IfcModel
         string viewDef = Schema == IfcSchema.Ifc4
             ? "ViewDefinition [DesignTransferView_V1.0]"
             : "ViewDefinition [CoordinationView_V2.0]";
+        // IFC2x3 supports these shells, but Coordination View 2.0 excludes the entity.
+        if (Schema == IfcSchema.Ifc2x3 && step.ContainsEntity("IFCFACETEDBREPWITHVOIDS"))
+            viewDef = "IFC2X3";
         step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
     }
 

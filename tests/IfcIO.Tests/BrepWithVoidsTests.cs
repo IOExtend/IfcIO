@@ -72,6 +72,30 @@ public sealed class BrepWithVoidsTests
     [Theory]
     [InlineData("IFC2X3")]
     [InlineData("IFC4")]
+    public void FacetedExport_DeclaresOnlyAViewThatAllowsVoidShells(string schema)
+    {
+        var model = BoxWithCavity(schema, voidPointsIntoCavity: true);
+        model.UseTessellationInIfc4 = false;
+        var output = model.ToStepString();
+        Assert.Single(StepReader.Read(new StringReader(output)).OfType("IFCFACETEDBREPWITHVOIDS"));
+        if (schema == "IFC2X3")
+        {
+            Assert.Contains("FILE_SCHEMA(('IFC2X3'));", output);
+            Assert.DoesNotContain("ViewDefinition [CoordinationView_V2.0]", output);
+            var ordinary = MeshBoxes([(new(0, 0, 0), 10, true)]).ToStepString();
+            Assert.Contains("ViewDefinition [CoordinationView_V2.0]", ordinary);
+        }
+        else
+        {
+            Assert.Contains("ViewDefinition [DesignTransferView_V1.0]", output);
+        }
+        var mesh = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(output))));
+        Assert.Equal(-64.0, SignedVolume(mesh, p => p.X is >= 2 and <= 6 && p.Y is >= 2 and <= 6 && p.Z is >= 2 and <= 6), 9);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
     public void FacetedExport_AssignsVoidsToTheirOwnShells(string schema)
     {
         var body = new StepBody();

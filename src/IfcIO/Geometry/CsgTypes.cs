@@ -164,7 +164,9 @@ public sealed class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated)
+    /// <param name="preferWritableSweeps">Use retained writable sweeps before their display meshes, as IFC export does.</param>
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        bool preferWritableSweeps = false)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
@@ -172,8 +174,7 @@ public sealed class IfcBooleanResult
         SecondEvaluationMesh = null;
         if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
-        var baseMesh = firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
-            ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+        var baseMesh = OperandMesh(firstEvaluation, FirstMesh, FirstSolid, FirstRevolved, FirstBoolean);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
@@ -208,8 +209,7 @@ public sealed class IfcBooleanResult
             return baseMesh;
         }
 
-        var second = secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
-            ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated);
+        var second = OperandMesh(secondEvaluation, SecondMesh, SecondSolid, SecondRevolved, SecondBoolean);
         if (second is null)
         {
             // A missing second operand is reported when it is read.
@@ -224,6 +224,18 @@ public sealed class IfcBooleanResult
         reportUnevaluated?.Invoke($"{label}: {Operator} with this second operand is not evaluated in the mesh "
             + "(an operand is not a closed mesh, or the operation exceeds the work limit).");
         return baseMesh;
+
+        IfcMesh? OperandMesh(IfcMesh? evaluation, IfcMesh? mesh, IfcExtrudedAreaSolid? solid,
+            IfcRevolvedAreaSolid? revolution, IfcBooleanResult? nested)
+        {
+            if (preferWritableSweeps)
+            {
+                if (solid is not null) return solid.ToMesh();
+                if (revolution is not null && IfcModel.CanWriteRevolution(revolution)) return revolution.ToMesh();
+            }
+            return evaluation ?? mesh ?? solid?.ToMesh() ?? revolution?.ToMesh()
+                ?? nested?.ToMesh(meshName, chargeVertices, reportUnevaluated, preferWritableSweeps);
+        }
 
         IfcMesh Charged(IfcMesh mesh)
         {

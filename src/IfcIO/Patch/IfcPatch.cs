@@ -501,11 +501,9 @@ public static class IfcPatch
 
         if (boolean.EvaluatedOnImport == false || !boolean.HasRequiredOperands())
             throw CannotConvert();
-        if (boolean.EvaluatedOnImport == true && source.Mesh is { } evaluated)
-            return evaluated;
-
+        // Import success is not a freshness check: the public operands may have changed since open.
         bool unevaluated = false;
-        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true);
+        var mesh = boolean.ToMesh(source.Name, null, _ => unevaluated = true, preferWritableSweeps: true);
         return unevaluated ? throw CannotConvert() : mesh;
     }
 

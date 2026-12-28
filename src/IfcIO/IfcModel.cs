@@ -2256,7 +2256,7 @@ public sealed partial class IfcModel
                 string? original = property.ImportedNominalType;
                 string fallback = PropertyFallbackType(property);
                 if (property.ImportedValue is not null && original != fallback
-                    && WriteImportedValue(property.Nominal, projectOtherUnitTypes) is null)
+                    && WriteImportedValue(property.Nominal, projectOtherUnitTypes, allowEdit: false) is null)
                     warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as {fallback} instead of {original ?? "an omitted nominal value"}.");
             }
         }
@@ -2865,14 +2865,20 @@ public sealed partial class IfcModel
         // IFC4 project without units declares none, so its properties' measures have no default unit
         bool noProjectUnits = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$");
         var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
-        var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
+        var explicitOtherUnits = new Dictionary<(int?, string?), ImportedPropertyUnit?>();
+        ImportedPropertyUnit? CopyOtherUnit(int? id, string? unitType)
+        {
+            if (!explicitOtherUnits.TryGetValue((id, unitType), out var copied))
+                explicitOtherUnits[(id, unitType)] = copied = ReadImportedPropertyUnit(step, id, unitType, schema);
+            return copied;
+        }
         // A value as read with the unit attribute that applies to it: a property's or a table column's own Unit, the
         // Unit of the enumeration that an enumerated value refers to, or "$" for the project unit
-        IfcValue ReadPropertyValue(string? rawItem, ReadOnlySpan<char> unitToken, Iso8859Revision revision)
+        IfcValue ReadPropertyValue(ReadOnlySpan<char> token, ReadOnlySpan<char> unitToken, Iso8859Revision revision, bool exposeType = true)
         {
             // StepReader has already replaced comments with separators; print control directives around the
             // value and its literal separate tokens too
-            string? rawVal = rawItem is null || rawItem is "$" or "*" ? null : StepWriter.TrimSeparators(rawItem).ToString();
+            string? rawVal = token.IsEmpty || token is "$" or "*" ? null : token.ToString();
             int typeEnd = rawVal?.IndexOf('(') ?? -1;
             string? nominalType = typeEnd > 0 ? StepWriter.TrimSeparators(rawVal.AsSpan(0, typeEnd)).ToString().ToUpperInvariant() : null;
             string value = ExtractNominalValue(rawVal, revision);
@@ -2883,22 +2889,16 @@ public sealed partial class IfcModel
             ImportedPropertyUnit? ownUnit = null;
             if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
             {
-                ImportedPropertyUnit? OtherUnit(int? id)
-                {
-                    if (!explicitOtherUnits.TryGetValue((id, otherUnitType), out var copied))
-                        explicitOtherUnits[(id, otherUnitType)] = copied = ReadImportedPropertyUnit(step, id, otherUnitType, schema);
-                    return copied;
-                }
                 if (hasExplicitUnit)
                 {
-                    ownUnit = OtherUnit(ParseCopiedUnitRef(unitToken));
+                    ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), otherUnitType);
                     canKeepUnit = ownUnit is not null;
                 }
                 else
                 {
                     if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
                         projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
-                            ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => OtherUnit(id));
+                            ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => CopyOtherUnit(id, otherUnitType));
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }
@@ -2912,9 +2912,16 @@ public sealed partial class IfcModel
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
             }
+            else if (hasExplicitUnit && nominalType == "IFCNUMERICMEASURE")
+            {
+                // The explicit IfcUnit supplies the meaning of this number; its wrapper says nothing about dimensions.
+                ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), null);
+                canKeepUnit = ownUnit is not null;
+            }
             return new IfcValue
             {
                 Value = value,
+                Type = exposeType ? PropertyValueType(nominalType) : "IfcText",
                 ImportedNominalType = nominalType,
                 ImportedStepValue = canKeepUnit && nominalType is not null
                     ? ReadImportedPropertyLiteral(rawVal!.AsSpan(typeEnd + 1), nominalType, value, schema, revision) : null,
@@ -2936,7 +2943,7 @@ public sealed partial class IfcModel
         IfcPropertyEnumeration ReadEnumeration(StepEntity entity)
         {
             if (enumerations.TryGetValue(entity.Id, out var enumeration)) return enumeration;
-            enumeration = new IfcPropertyEnumeration { Name = entity.GetString(0) ?? string.Empty };
+            enumeration = new IfcPropertyEnumeration { Name = entity.GetTokenString(0) ?? string.Empty };
             ReadPropertyValues(enumeration.Values, entity, 1, entity.GetToken(2));
             return enumerations[entity.Id] = enumeration;
         }
@@ -2952,10 +2959,10 @@ public sealed partial class IfcModel
             switch (entity.Type.ToUpperInvariant())
             {
                 case "IFCPROPERTYSINGLEVALUE":
-                    return IfcPropertySingleValue.FromNominal(name, description, ReadPropertyValue(entity.GetRaw(2), entity.GetToken(3), entity.Revision));
+                    return IfcPropertySingleValue.FromNominal(name, description, ReadPropertyValue(entity.GetToken(2), entity.GetToken(3), entity.Revision, exposeType: false));
                 case "IFCPROPERTYENUMERATEDVALUE":
                 {
-                    var reference = step.Find(entity.GetRef(3)) is { } found
+                    var reference = step.Find(StepEntity.ParseRef(entity.GetToken(3))) is { } found
                         && found.Type.Equals("IFCPROPERTYENUMERATION", StringComparison.OrdinalIgnoreCase) ? found : null;
                     var enumerated = new IfcPropertyEnumeratedValue
                     {
@@ -2974,14 +2981,18 @@ public sealed partial class IfcModel
                 }
                 case "IFCPROPERTYBOUNDEDVALUE":
                 {
-                    var unit = entity.GetToken(4);
+                    IfcValue? ReadBound(int index)
+                    {
+                        var token = entity.GetToken(index);
+                        return token.IsEmpty || token is "$" or "*" ? null : ReadPropertyValue(token, entity.GetToken(4), entity.Revision);
+                    }
                     return new IfcPropertyBoundedValue
                     {
                         Name = name,
                         Description = description,
-                        UpperBound = entity.GetRaw(2) is { } upper ? ReadPropertyValue(upper, unit, entity.Revision) : null,
-                        LowerBound = entity.GetRaw(3) is { } lower ? ReadPropertyValue(lower, unit, entity.Revision) : null,
-                        SetPoint = schema != IfcSchema.Ifc2x3 && entity.GetRaw(5) is { } setPoint ? ReadPropertyValue(setPoint, unit, entity.Revision) : null,
+                        UpperBound = ReadBound(2),
+                        LowerBound = ReadBound(3),
+                        SetPoint = schema != IfcSchema.Ifc2x3 ? ReadBound(5) : null,
                     };
                 }
                 case "IFCPROPERTYTABLEVALUE":
@@ -2990,7 +3001,7 @@ public sealed partial class IfcModel
                     {
                         Name = name,
                         Description = description,
-                        Expression = entity.GetString(4),
+                        Expression = entity.GetTokenString(4),
                         CurveInterpolation = schema == IfcSchema.Ifc2x3 ? null : ReadEnumerationName(entity.GetToken(7)),
                     };
                     ReadPropertyValues(table.DefiningValues, entity, 2, entity.GetToken(5));
@@ -3000,8 +3011,8 @@ public sealed partial class IfcModel
                 case "IFCCOMPLEXPROPERTY":
                 {
                     if (depth >= MaxComplexPropertyDepth || !openComplexProperties.Add(entity.Id)) return null;
-                    var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetString(2) ?? string.Empty };
-                    foreach (int nestedId in entity.GetRefList(3))
+                    var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetTokenString(2) ?? string.Empty };
+                    foreach (int nestedId in entity.GetTokenRefList(3))
                     {
                         if (ReadProperty(step.Find(nestedId), depth + 1) is { } nested) complex.Properties.Add(nested);
                     }

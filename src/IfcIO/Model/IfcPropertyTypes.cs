@@ -27,9 +27,9 @@ public abstract class IfcProperty
 }
 
 /// <summary>
-/// One value of a property: its IFC type, such as IfcLabel, IfcReal or IfcLengthMeasure, and its text. Values that are
-/// created or changed are written by <see cref="Type"/> as IfcInteger, IfcReal, IfcBoolean or else IfcText; an
-/// unchanged imported value is written with the type it was read with.
+/// One value of a property: its IFC type, such as IfcLabel, IfcReal or IfcLengthMeasure, and its text.
+/// Imported types may use uppercase STEP names. A compatible text-only edit keeps the imported type;
+/// explicitly setting <see cref="Type"/> discards the imported representation.
 /// </summary>
 public sealed class IfcValue
 {

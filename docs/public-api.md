@@ -291,14 +291,17 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 | `IfcComplexProperty` | Nested properties of any kind, with a `UsageName`. |
 | `IfcValue` | One value of a property: `Type`, such as `IfcLabel` or `IfcLengthMeasure`, and `Value` as text. |
 
-An unchanged imported value keeps its IFC type and unit when the model is saved in the schema it was read from;
-lengths, areas, volumes and plane angles are converted to the written project unit. Values that are created or
-changed are written by `Type` as `IfcInteger`, `IfcReal`, `IfcBoolean` or `IfcText`. The values of one list, range,
-table column or enumeration share a type and a unit in IFC, so when one of them is changed, all of them are written by
-`Type`, and as `IfcText` when their Types differ. An enumerated value refers to its enumeration only while each of its
-values is one of the enumeration's values. A table is written up to its shorter column, and a pair whose defining value
-repeats an earlier one is left out. In IFC2X3, an empty list, enumerated value or table and a range without a bound are
-not written; neither is an empty complex property in either schema, nor a property set that is left with no property.
+An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
+Lengths, areas, volumes and plane angles are converted to the written project unit. A generic `IfcNumericMeasure`
+can keep a validated explicit unit without implying a project default. Imported `IfcValue.Type` identifies the original
+wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
+keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
+Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
+Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
+and uniqueness of allowed values and table keys use typed value equality, not spelling. A table is written up to its
+shorter column and keeps the first pair for each defining value. Complex property traversal skips edges back to an ancestor.
+In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
+complex property in either schema, nor a property set that is left with no property.
 `IfcPropertyReferenceValue` is not read.
 
 ## Import & Export

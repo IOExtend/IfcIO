@@ -1250,11 +1250,15 @@ public sealed class MepPortTests
     [InlineData("IFCRELNESTS", false, true)]
     [InlineData("IFCRELAGGREGATES", false, false)]
     [InlineData("IFCRELNESTS", true, false)]
-    public void SaveAndOpen_InheritsPortHostStoreyUnlessExplicitlyContained(string relationType, bool explicitContainment, bool separators)
+    [InlineData("IFCRELNESTS", false, false, true)]
+    [InlineData("IFCRELAGGREGATES", false, false, true)]
+    [InlineData("IFCRELNESTS", true, false, true)]
+    public void SaveAndOpen_InheritsPortHostStoreyUnlessExplicitlyContained(string relationType, bool explicitContainment, bool separators, bool inSpace = false)
     {
         var model = IfcModel.Create("Port host storey", IfcSchema.Ifc4);
         var ground = model.AddStorey("Ground");
         var upper = model.AddStorey("Upper", 3000);
+        model.AddSpace("Upper space", storey: upper);
         model.AddExtrudedRectangle("Ground marker", 200, 200, 100, storey: ground, ifcType: "IFCBUILDINGELEMENTPROXY");
         model.AddExtrudedRectangle("Parent", 250, 150, 2000, storey: upper, ifcType: "IFCDUCTSEGMENT");
         var child = model.AddExtrudedRectangle("Child", 250, 150, 1000, storey: ground, ifcType: "IFCDUCTSEGMENT");
@@ -1265,6 +1269,16 @@ public sealed class MepPortTests
         var step = StepReader.Read(generated);
         var childEntity = Assert.Single(step.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Child");
         var parentEntity = Assert.Single(step.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Parent");
+        if (inSpace)
+        {
+            var space = Assert.Single(step.OfType("IFCSPACE"));
+            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(parentEntity.Id));
+            var args = containment.Arguments.ToArray();
+            args[5] = $"#{space.Id}";
+            source = ReplaceEntity(source, containment, containment.Type, args);
+            var parentPlacement = step.Find(parentEntity.GetRef(5))!;
+            source = ReplaceEntity(source, parentPlacement, parentPlacement.Type, [$"#{space.GetRef(5)}", parentPlacement.Arguments[1]]);
+        }
         Assert.Null(childEntity.GetRef(6));
         if (!explicitContainment)
         {
@@ -1283,6 +1297,7 @@ public sealed class MepPortTests
         using var reader = new StringReader(source);
         var imported = IfcModel.Open(reader);
         string expectedStorey = explicitContainment ? "Ground" : "Upper";
+        Assert.Contains(imported.Storeys.Single(s => s.Name == "Upper").Elements, e => e.Name == "Parent");
         var loadedChild = Assert.Single(imported.AllElements, e => e.Name == "Child");
         Assert.Equal(expectedStorey, Assert.Single(imported.Storeys, s => s.Elements.Contains(loadedChild)).Name);
         Assert.Equal(port.GlobalId, Assert.Single(loadedChild.Ports).GlobalId);
@@ -1290,6 +1305,9 @@ public sealed class MepPortTests
         using var saved = new StringReader(imported.ToStepString());
         var written = StepReader.Read(saved);
         var writtenChild = Assert.Single(written.OfType("IFCDUCTSEGMENT"), e => e.GetString(0) == loadedChild.GlobalId);
+        var writtenParent = Assert.Single(written.OfType("IFCDUCTSEGMENT"), e => e.GetString(2) == "Parent");
+        var parentContainment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(writtenParent.Id));
+        Assert.Equal("Upper", written.Find(parentContainment.GetRef(5))!.GetString(2));
         var writtenContainment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(writtenChild.Id));
         Assert.Equal(expectedStorey, written.Find(writtenContainment.GetRef(5))!.GetString(2));
         var nesting = Assert.Single(written.OfType("IFCRELNESTS"), r => r.GetRef(4) == writtenChild.Id);

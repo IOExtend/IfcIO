@@ -1941,21 +1941,8 @@ public sealed partial class IfcModel
         var (geomToMaterialMap, materialAppearances) = ReadSurfaceStyles(step);
 
         // 4. Map Elements to Storeys
-        var elementToStoreyMap = new Dictionary<int, IfcBuildingStorey>();
-        foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
-        {
-            int? structId = relSpatial.GetRef(5);
-            if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
-            {
-                var elemIds = relSpatial.GetRefList(4);
-                foreach (int eId in elemIds)
-                {
-                    elementToStoreyMap[eId] = targetStorey;
-                }
-            }
-        }
         var productTypes = GetProductImportTypes(step, schema);
-        InheritDecompositionStoreys(step, storeyMap, elementToStoreyMap, productTypes);
+        var elementToStoreyMap = MapProductStoreys(step, storeyMap, productTypes);
 
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
@@ -5060,16 +5047,37 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritDecompositionStoreys(StepFile step, Dictionary<int, IfcBuildingStorey> storeys,
-        Dictionary<int, IfcBuildingStorey> assignments, Dictionary<string, ProductImportInfo> productTypes)
+    private static Dictionary<int, IfcBuildingStorey> MapProductStoreys(StepFile step, Dictionary<int, IfcBuildingStorey> storeys,
+        Dictionary<string, ProductImportInfo> productTypes)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES"))
         {
-            if (rel.GetRef(4) is not int parent) continue;
+            if (StepEntity.ParseRef(rel.GetToken(4)) is not int parent) continue;
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
-            group.AddRange(rel.GetRefList(5));
+            group.AddRange(rel.GetRefList(5, trimSeparators: true));
         }
+
+        // A storey may be decomposed into spaces, which can themselves be subdivided. Resolve these spatial
+        // containers before assigning explicitly contained products, then propagate those assignments to their parts.
+        var spatialStoreys = new Dictionary<int, IfcBuildingStorey>(storeys);
+        var pending = new Queue<int>(storeys.Keys);
+        while (pending.TryDequeue(out int container))
+        {
+            if (!children.TryGetValue(container, out var parts)) continue;
+            var storey = spatialStoreys[container];
+            foreach (int part in parts)
+                if (step.Find(part)?.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase) == true &&
+                    spatialStoreys.TryAdd(part, storey)) pending.Enqueue(part);
+        }
+
+        var assignments = new Dictionary<int, IfcBuildingStorey>();
+        foreach (var rel in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
+        {
+            if (StepEntity.ParseRef(rel.GetToken(5)) is int containerId && spatialStoreys.TryGetValue(containerId, out var storey))
+                foreach (int id in rel.GetRefList(4, trimSeparators: true)) assignments[id] = storey;
+        }
+
         foreach (var rel in step.IndexedOfType("IFCRELNESTS"))
         {
             // Port, task, and cost-item nesting is handled separately. Only product occurrences inherit a storey here.
@@ -5081,9 +5089,6 @@ public sealed partial class IfcModel
                 group.Add(id);
             }
         }
-        if (children.Count == 0) return;
-
-        var pending = new Queue<int>();
         foreach (int id in assignments.Keys)
             if (children.ContainsKey(id)) pending.Enqueue(id);
         foreach (var (id, storey) in storeys)
@@ -5095,6 +5100,7 @@ public sealed partial class IfcModel
             foreach (int child in children[parent])
                 if (assignments.TryAdd(child, storey) && children.ContainsKey(child)) pending.Enqueue(child);
         }
+        return assignments;
     }
 
     private static HashSet<int> FindVoidHosts(StepFile step, Dictionary<string, ProductImportInfo> productTypes)

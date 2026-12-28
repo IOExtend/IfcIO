@@ -67,15 +67,16 @@ public sealed partial class IfcModel
 
     private string? ConvertBendingParameters(IfcTypeProduct type, string raw)
     {
-        if (raw.Length < 3 || raw[0] != '(' || raw[^1] != ')') return null;
+        if (raw.Length < 3 || raw[0] != '(' || raw[^1] != ')' || !TryReadStepMembers(raw[1..^1], out var members)) return null;
         var converted = new List<string>();
-        foreach (string member in StepEntity.ParseArguments(raw[1..^1]))
+        foreach (string member in members)
         {
             int open = member.IndexOf('(');
             if (open <= 0 || member[^1] != ')') return null;
-            string measure = member[..open].TrimEnd().ToUpperInvariant();
+            string measure = StepWriter.TrimSeparators(member.AsSpan(0, open)).ToString().ToUpperInvariant();
             if (measure is not ("IFCLENGTHMEASURE" or "IFCPLANEANGLEMEASURE") ||
-                ConvertTypeMeasure(type, member[(open + 1)..^1].Trim(), measure) is not { } value) return null;
+                ConvertTypeMeasure(type, StepWriter.TrimSeparators(member.AsSpan(open + 1, member.Length - open - 2)).ToString(), measure)
+                    is not { } value) return null;
             converted.Add($"{measure}({value})");
         }
         return converted.Count > 0 ? StepWriter.List(converted) : null;

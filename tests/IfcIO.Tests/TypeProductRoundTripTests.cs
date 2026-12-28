@@ -212,6 +212,20 @@ public class TypeProductRoundTripTests
     }
 
     [Fact]
+    public void Save_PreservesTheIfc2x3PipeTypeOnTheEmittedFlowSegment()
+    {
+        var model = IfcModel.Create("Pipe", IfcSchema.Ifc2x3);
+        var pipe = model.AddExtrudedRectangle("Pipe", 200, 200, 3000, ifcType: "IFCPIPESEGMENT");
+        pipe.TypeProduct = model.GetOrCreateType("Pipe type", "IFCPIPESEGMENTTYPE");
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var segment = Assert.Single(step.OfType("IFCFLOWSEGMENT"));
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(segment.Id, Assert.Single(assignment.GetRefList(4)));
+        Assert.Equal("IFCPIPESEGMENTTYPE", step.Find(assignment.GetRef(5))?.Type);
+        Assert.Empty(model.TypeProductWriteWarnings);
+    }
+
+    [Fact]
     public void Save_OmitsEmptyTypeSetsButKeepsSupportedMembersOfMixedSets()
     {
         var model = IfcModel.Open(new StringReader(Fixture(
@@ -259,7 +273,7 @@ public class TypeProductRoundTripTests
     public void Save_ConvertsSeparateAreaAndLengthUnitsOnAReinforcementType()
     {
         var model = IfcModel.Open(new StringReader(Fixture(
-            "#20=IFCREINFORCINGBARTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Bar type',$,$,$,$,$,$,.MAIN.,2.,5.,3.,.TEXTURED.,'01',(IFCLENGTHMEASURE(4.),IFCPLANEANGLEMEASURE(1.)));",
+            """#20=IFCREINFORCINGBARTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Bar type',$,$,$,$,$,$,.MAIN.,\N\2.,5.,3.,.TEXTURED.,'01',(\F\IFCLENGTHMEASURE(4.\N\),IFCPLANEANGLEMEASURE(1.)));""",
             "#40=IFCSIUNIT(*,.AREAUNIT.,.CENTI.,.SQUARE_METRE.); #41=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);", relatedObjects: null)
             .Replace("((#3))", "((#3,#40,#41))").Replace(".MILLI.", ".CENTI.")));
         var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCREINFORCINGBARTYPE"));

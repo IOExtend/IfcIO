@@ -953,6 +953,7 @@ public sealed partial class IfcModel
                 // placement and the storey that holds the opening.
                 bool restoreContainer = !fillingPlacements.ContainsKey(element)
                     && element.ImportedContainer != ImportedSpatialContainer.None
+                    && element.ImportedContainerIsWritten
                     && ReferenceEquals(element.ImportedContainerStorey, storey);
                 bool containerIsSite = element.ImportedContainer == ImportedSpatialContainer.Site;
                 int placementParentId = restoreContainer
@@ -974,6 +975,13 @@ public sealed partial class IfcModel
                 var containerIds = restoreContainer
                     ? (containerIsSite ? siteElementIds : buildingElementIds)
                     : storeyElementIds;
+                if (element.ImportedContainer != ImportedSpatialContainer.None
+                    && !element.ImportedContainerIsWritten
+                    && ReferenceEquals(element.ImportedContainerStorey, storey))
+                {
+                    string sourceContainer = containerIsSite ? "site" : "building";
+                    saveWarnings.Add($"Element '{element.Name}' is saved in storey '{storey.Name}' instead of its {sourceContainer}, because the model writes only one site and one building.");
+                }
                 containerIds.Add(elemId);
                 elementEntityMap[element] = elemId;
                 elementPlacementMap[element] = prodPlacementId;
@@ -2583,19 +2591,24 @@ public sealed partial class IfcModel
         InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
 
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
-        // remember their container so that saving can contain them there again.
-        var elementToContainer = new Dictionary<int, ImportedSpatialContainer>();
+        // remember their container so that saving can contain them there again. The model writes only the first site
+        // and the first building of the file, so another site or building is only remembered as a remapping warning.
+        var siteEntity = step.IndexedOfType("IFCSITE").FirstOrDefault();
+        var elementToContainer = new Dictionary<int, (ImportedSpatialContainer Container, bool IsWritten)>();
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            var container = step.Find(relSpatial.GetRef(5))?.Type switch
+            var containerEntity = step.Find(relSpatial.GetRef(5));
+            var container = containerEntity?.Type switch
             {
                 "IFCSITE" => ImportedSpatialContainer.Site,
                 "IFCBUILDING" => ImportedSpatialContainer.Building,
                 _ => ImportedSpatialContainer.None,
             };
-            if (container == ImportedSpatialContainer.None) continue;
+            if (container == ImportedSpatialContainer.None || containerEntity is null) continue;
+            int? writtenId = container == ImportedSpatialContainer.Site ? siteEntity?.Id : buildingEntity?.Id;
+            bool isWritten = containerEntity.Id == writtenId;
             foreach (int eId in relSpatial.GetRefList(4))
-                if (!elementToStoreyMap.ContainsKey(eId)) elementToContainer.TryAdd(eId, container);
+                if (!elementToStoreyMap.ContainsKey(eId)) elementToContainer.TryAdd(eId, (container, isWritten));
         }
 
         // 5. Parse Property Sets and Quantity Sets
@@ -2937,9 +2950,10 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
-                if (elementToContainer.TryGetValue(entity.Id, out var container))
+                if (elementToContainer.TryGetValue(entity.Id, out var imported))
                 {
-                    element.ImportedContainer = container;
+                    element.ImportedContainer = imported.Container;
+                    element.ImportedContainerIsWritten = imported.IsWritten;
                     element.ImportedContainerStorey = targetStorey;
                 }
             }

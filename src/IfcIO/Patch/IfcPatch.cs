@@ -384,6 +384,7 @@ public static class IfcPatch
         if (source.ImportedContainer == ImportedSpatialContainer.None || !ReferenceEquals(source.ImportedContainerStorey, sourceStorey))
             return;
         clone.ImportedContainer = source.ImportedContainer;
+        clone.ImportedContainerIsWritten = source.ImportedContainerIsWritten;
         clone.ImportedContainerStorey = targetStorey;
     }
 

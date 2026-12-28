@@ -40,6 +40,26 @@ public class SpatialContainerTests
         return step.Replace(original, kept + "\n" + moved, StringComparison.Ordinal);
     }
 
+    // A file with a second building under the same site, where the terrain element is contained
+    private static string SourceWithSecondBuilding(IfcSchema schema)
+    {
+        string step = Source(schema, "IFCBUILDING");
+        var file = Read(step);
+        var terrain = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Terrain");
+        var firstBuilding = Assert.Single(file.OfType("IFCBUILDING"));
+        var firstPlacement = file.Find(firstBuilding.GetRef(5)!)!;
+        var terrainRel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(terrain.Id));
+        string original = $"#{terrainRel.Id}={terrainRel.Type}({terrainRel.RawArgs});";
+        string moved = $"#{terrainRel.Id}={terrainRel.Type}({terrainRel.RawArgs});"
+            .Replace($",#{firstBuilding.Id}", ",#9002", StringComparison.Ordinal);
+        const int secondPlacementId = 9003;
+        string secondPlacement = $"#{secondPlacementId}=IFCLOCALPLACEMENT(#{firstPlacement.GetRef(0)},#{firstPlacement.GetRef(1)});";
+        string secondBuilding = $"#9002=IFCBUILDING('3vB2YO$MX4xv5uCqZZG05y',$,'Second Building',$,$,#{secondPlacementId},$,$,.ELEMENT.,$,$,$);";
+        step = step.Replace(original, moved, StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        return step[..end] + secondPlacement + "\n" + secondBuilding + "\n" + step[end..];
+    }
+
     // The type of the spatial structure element that contains the named element in the saved file
     private static string ContainerOf(string step, string element)
     {
@@ -80,6 +100,25 @@ public class SpatialContainerTests
             Assert.Equal(Assert.Single(file.OfType("IFCBUILDINGSTOREY")).GetRef(5), PlacementParentOf(saved, "Wall"));
             model = Open(saved);
         }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DoesNotContainAnElementOfASecondBuildingInTheFirst(IfcSchema schema)
+    {
+        var model = Open(SourceWithSecondBuilding(schema));
+        string saved = model.ToStepString();
+
+        // The model writes one building, so the element is saved in its storey instead of the first building
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(saved, "Terrain"));
+        var file = Read(saved);
+        Assert.Equal(Assert.Single(file.OfType("IFCBUILDINGSTOREY")).GetRef(5), PlacementParentOf(saved, "Terrain"));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("Terrain", StringComparison.Ordinal));
+
+        var extracted = IfcPatch.Extract(model, e => e.Name == "Terrain");
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(extracted.ToStepString(), "Terrain"));
+        Assert.Contains(extracted.SaveWarnings, w => w.Contains("Terrain", StringComparison.Ordinal));
     }
 
     [Fact]

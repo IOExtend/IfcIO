@@ -392,8 +392,10 @@ public class IfcElement
     public string? GridLocation { get; set; }
 
     // The site or building that the file contained this element in directly, and the storey that it was put in for
-    // want of one. While the element stays in that storey, saving contains it in the site or building again.
+    // want of one. While the element stays in that storey, saving contains it in the site or building again when
+    // that is the one the model writes.
     internal ImportedSpatialContainer ImportedContainer { get; set; }
+    internal bool ImportedContainerIsWritten { get; set; }
     internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }

@@ -27,7 +27,9 @@ are not occurrences. On save, product aggregations and nests are flattened: part
 their parent's current container, even after a storey reassignment, also in the results of `IfcPatch.Extract` and
 `IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
 explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
-not in its assembly's container.
+not in its assembly's container. Explicit containment in an unsupported spatial entity, such as an
+`IfcExternalSpatialElement`, also blocks inheritance from the assembly; the element uses the first storey on import
+and `IfcModel.SaveWarnings` reports the remapping on export.
 The original element classes, hosts of imported openings and elements with ports can still be read without a
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 A filling without direct containment uses the container of the element whose opening it fills.

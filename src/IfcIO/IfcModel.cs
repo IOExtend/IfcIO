@@ -1149,8 +1149,13 @@ public sealed partial class IfcModel
                     : storeyElementIds;
                 if (importedContainer != ImportedSpatialContainer.None && !containerIsWritten)
                 {
-                    string sourceContainer = containerIsSite ? "site" : "building";
-                    saveWarnings.Add($"Element '{element.Name}' is saved in storey '{storey.Name}' instead of its {sourceContainer}, because the model writes only one site and one building.");
+                    if (importedContainer == ImportedSpatialContainer.Unsupported)
+                        saveWarnings.Add($"Element '{element.Name}' is saved in storey '{storey.Name}' because its source spatial container is not supported for export.");
+                    else
+                    {
+                        string sourceContainer = containerIsSite ? "site" : "building";
+                        saveWarnings.Add($"Element '{element.Name}' is saved in storey '{storey.Name}' instead of its {sourceContainer}, because the model writes only one site and one building.");
+                    }
                 }
                 containerIds.Add(elemId);
                 elementEntityMap[element] = elemId;
@@ -3189,7 +3194,7 @@ public sealed partial class IfcModel
             if (step.Find(containerId) is not { } container) continue;
             bool isStorey = storeyMap.ContainsKey(container.Id);
             // A storey takes precedence if a malformed file lists an element in more than one container.
-            if (!isStorey && container.Type is not ("IFCSITE" or "IFCBUILDING" or "IFCSPACE")) continue;
+            // An unsupported container still blocks inheritance from the product's assembly host.
             foreach (int id in relSpatial.GetTokenRefList(4))
                 if (isStorey) elementToContainer[id] = container.Id;
                 else elementToContainer.TryAdd(id, container.Id);
@@ -3587,12 +3592,18 @@ public sealed partial class IfcModel
                 {
                     "IFCSITE" => ImportedSpatialContainer.Site,
                     "IFCBUILDING" => ImportedSpatialContainer.Building,
-                    _ => ImportedSpatialContainer.None,
+                    null or "IFCBUILDINGSTOREY" or "IFCSPACE" => ImportedSpatialContainer.None,
+                    _ => ImportedSpatialContainer.Unsupported,
                 };
                 if (container != ImportedSpatialContainer.None)
                 {
                     element.ImportedContainer = container;
-                    element.ImportedContainerIsWritten = containerId == (container == ImportedSpatialContainer.Site ? siteEntity?.Id : buildingEntity?.Id);
+                    element.ImportedContainerIsWritten = container switch
+                    {
+                        ImportedSpatialContainer.Site => containerId == siteEntity?.Id,
+                        ImportedSpatialContainer.Building => containerId == buildingEntity?.Id,
+                        _ => false,
+                    };
                     element.ImportedContainerStorey = targetStorey;
                 }
             }

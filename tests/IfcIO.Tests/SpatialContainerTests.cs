@@ -403,6 +403,7 @@ public class SpatialContainerTests
     [InlineData(IfcSchema.Ifc4, "IFCSITE", null, "IFCRELNESTS", "same")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCSPACE")]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "IFCSPACE")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCEXTERNALSPATIALELEMENT", "IFCRELAGGREGATES", "upper")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCBUILDING", "IFCRELNESTS", "upper")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", null, "IFCRELNESTS", "part")]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE", null, "IFCRELAGGREGATES", "public list")]
@@ -421,16 +422,19 @@ public class SpatialContainerTests
         int nested = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Nested part").Id;
         var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
         string history = relation.GetRaw(1) ?? "$";
+        bool external = partContainer == "IFCEXTERNALSPATIALELEMENT";
+        string externalSpace = external ? $"#9004=IFCEXTERNALSPATIALELEMENT('3vB2YO$MX4xv5uCqZZG05w',{history},'Exterior',$,$,$,$,$,.EXTERNAL.);\n" : "";
         string host = $"#{relation.Id}={relation.Type}({relation.GetRaw(0)},{history},$,$,(#{wall}),#{Assert.Single(file.OfType(hostContainer)).Id});";
         string child = partContainer is null ? "" :
-            $"#9001={relation.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{part}),#{Assert.Single(file.OfType(partContainer)).Id});\n";
+            $"#9001={relation.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{part}),#{(external ? 9004 : Assert.Single(file.OfType(partContainer)).Id)});\n";
         string aggregates =
             $"#9002={decomposition}('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{part},(#{nested}));\n" +
             $"#9003={decomposition}('3vB2YO$MX4xv5uCqZZG05z',{history},$,$,#{wall},(#{part}));";
-        step = step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", host + "\n" + child + aggregates,
+        step = step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", host + "\n" + externalSpace + child + aggregates,
             StringComparison.Ordinal);
 
         var imported = Open(step);
+        if (external) CheckExternalFallback(imported);
         bool moveHost = move is "same" or "upper" or "public list";
         if (moveHost)
         {
@@ -446,11 +450,23 @@ public class SpatialContainerTests
         if (move == "part")
             imported.AddElement(imported.AllElements.Single(e => e.Name == "Part"), imported.AddStorey("Upper", 3000));
 
-        string saved = imported.ToStepString();
+        string saved = CheckExternalFallback(imported);
         Check(saved);
         Check(Open(saved).ToStepString());
-        Check(IfcPatch.Extract(imported, _ => true).ToStepString());
-        Check(IfcPatch.Merge([imported, IfcModel.Create("Other", schema)]).ToStepString());
+        Check(CheckExternalFallback(IfcPatch.Extract(imported, _ => true)));
+        Check(CheckExternalFallback(IfcPatch.Merge([imported, IfcModel.Create("Other", schema)])));
+
+        string CheckExternalFallback(IfcModel model)
+        {
+            string written = model.ToStepString();
+            if (external)
+            {
+                Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(written, "Part"));
+                Assert.Contains(model.SaveWarnings, w => w.Contains("Element 'Part'", StringComparison.Ordinal)
+                    && w.Contains("storey 'Level 1'", StringComparison.Ordinal));
+            }
+            return written;
+        }
 
         void Check(string written)
         {
@@ -458,10 +474,10 @@ public class SpatialContainerTests
             var reopened = Read(written);
             foreach (string name in new[] { "Part", "Nested part" })
             {
-                string expected = partContainer == "IFCSPACE" || move == "part" || (partContainer is null && moveHost)
+                string expected = external || partContainer == "IFCSPACE" || move == "part" || (partContainer is null && moveHost)
                     ? "IFCBUILDINGSTOREY" : partContainer ?? hostContainer;
                 Assert.Equal(expected, ContainerOf(written, name));
-                string storey = partContainer == "IFCSPACE" || move is "upper" or "part" or "public list" ? "Upper" : imported.Storeys[0].Name;
+                string storey = !external && (partContainer == "IFCSPACE" || move is "upper" or "part" or "public list") ? "Upper" : imported.Storeys[0].Name;
                 Assert.Equal(Assert.Single(reopened.OfType(expected), e => expected != "IFCBUILDINGSTOREY" || e.GetString(2) == storey).GetRef(5),
                     PlacementParentOf(written, name));
             }

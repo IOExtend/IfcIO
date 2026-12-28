@@ -407,6 +407,7 @@ internal enum ImportedSpatialContainer
     None,
     Site,
     Building,
+    Unsupported,
 }
 
 internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
@@ -428,9 +429,8 @@ public class IfcElement
     public string? Tag { get; set; }
     public string? GridLocation { get; set; }
 
-    // The site or building that the file contained this element in directly, and the storey that it was put in for
-    // want of one. While the element stays in that storey, saving contains it in the site or building again when
-    // that is the one the model writes.
+    // Source containment that cannot be represented by a storey alone, and the storey used in memory. While the
+    // element stays there, save restores its site or building if written, or warns about the storey fallback.
     internal ImportedSpatialContainer ImportedContainer { get; set; }
     internal bool ImportedContainerIsWritten { get; set; }
     internal IfcBuildingStorey? ImportedContainerStorey { get; set; }

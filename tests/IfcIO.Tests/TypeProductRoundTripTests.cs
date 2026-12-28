@@ -80,6 +80,29 @@ public class TypeProductRoundTripTests
         Assert.True(Assert.Single(output.OfType("IFCPROPERTYSINGLEVALUE"), value => value.GetString(0) == "Length").IsNullParameter(3));
     }
 
+    [Fact]
+    public void Save_ReportsOmittedProjectLibraryDeclarationButKeepsDirectProjectDeclaration()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Direct wall type',$,$,$,$,$,$,.SOLIDWALL.);",
+            """
+            #30=IFCPROJECTLIBRARY('1O2Fr$t4X7Zf8NOew3FLOH',$,'Wall library',$,$,$,$,$,$);
+            #31=IFCWALLTYPE('1O2Fr$t4X7Zf8NOew3FLOI',$,'Library wall type',$,$,$,$,$,$,.SOLIDWALL.);
+            #32=IFCRELDECLARES('1O2Fr$t4X7Zf8NOew3FLOJ',$,$,$,#1,(#20,#30));
+            #33=IFCRELDECLARES('1O2Fr$t4X7Zf8NOew3FLOK',$,$,$,#30 \N\ ,(#31 \F\ ));
+            """, relatedObjects: null)));
+
+        var saved = StepReader.Read(new StringReader(model.ToStepString()));
+        var types = saved.OfType("IFCWALLTYPE").ToDictionary(type => type.GetString(2)!);
+        Assert.Equal(2, types.Count);
+        var declaration = Assert.Single(saved.OfType("IFCRELDECLARES"));
+        Assert.Equal(Assert.Single(saved.OfType("IFCPROJECT")).Id, declaration.GetRef(4));
+        Assert.Equal(types["Direct wall type"].Id, Assert.Single(declaration.GetRefList(5)));
+        var warning = Assert.Single(model.TypeProductWriteWarnings);
+        Assert.Contains("Library wall type", warning, StringComparison.Ordinal);
+        Assert.Contains("IFCPROJECTLIBRARY #30", warning, StringComparison.Ordinal);
+    }
+
     // Each type entity has the attributes its schema declares (IFC2X3 TC1 and IFC4 ADD2 TC1, as IfcOpenShell lists
     // them), and a type the schema lacks is written as its IFC2X3 style or as a building element proxy type
     [Theory]

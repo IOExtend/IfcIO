@@ -2764,12 +2764,21 @@ public sealed partial class IfcModel
                 model.TypeProducts.Add(type);
             }
         }
-        if (schema != IfcSchema.Ifc2x3 && projectEntity is not null)
+        if (schema != IfcSchema.Ifc2x3)
         {
             foreach (var declaration in step.IndexedOfType("IFCRELDECLARES"))
-                if (StepEntity.ParseRef(declaration.GetToken(4)) == projectEntity.Id)
-                    foreach (int id in declaration.GetTokenRefList(5))
-                        if (typeMap.TryGetValue(id, out var declaredType)) declaredType.DeclaredInProject = true;
+            {
+                int? contextId = StepEntity.ParseRef(declaration.GetToken(4));
+                var context = step.Find(contextId);
+                foreach (int id in declaration.GetTokenRefList(5))
+                {
+                    if (!typeMap.TryGetValue(id, out var declaredType)) continue;
+                    if (projectEntity is not null && contextId == projectEntity.Id) declaredType.DeclaredInProject = true;
+                    else (declaredType.OmittedDefinitionData ??= []).Add(context is null
+                        ? $"declaration #{declaration.Id} with missing context"
+                        : $"declaration #{declaration.Id} in {context.Type} #{context.Id}");
+                }
+            }
         }
         foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
         {

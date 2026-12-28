@@ -5561,28 +5561,30 @@ public sealed partial class IfcModel
             _ => ".RADIAN.",
         };
         if (!string.Equals(unit.GetRaw(3), baseUnit, StringComparison.OrdinalIgnoreCase)) return null;
-        return unit.GetRaw(2)?.Trim('.').ToUpperInvariant() switch
-        {
-            null => (1.0, 0),
-            "EXA" => (1e18, 18),
-            "PETA" => (1e15, 15),
-            "TERA" => (1e12, 12),
-            "GIGA" => (1e9, 9),
-            "MEGA" => (1e6, 6),
-            "KILO" => (1e3, 3),
-            "HECTO" => (1e2, 2),
-            "DECA" => (1e1, 1),
-            "DECI" => (1e-1, -1),
-            "CENTI" => (1e-2, -2),
-            "MILLI" => (1e-3, -3),
-            "MICRO" => (1e-6, -6),
-            "NANO" => (1e-9, -9),
-            "PICO" => (1e-12, -12),
-            "FEMTO" => (1e-15, -15),
-            "ATTO" => (1e-18, -18),
-            _ => null,
-        };
+        return SiPrefix(unit.GetRaw(2)?.Trim('.').ToUpperInvariant());
     }
+
+    private static (double Factor, int Exponent)? SiPrefix(string? prefix) => prefix switch
+    {
+        null => (1.0, 0),
+        "EXA" => (1e18, 18),
+        "PETA" => (1e15, 15),
+        "TERA" => (1e12, 12),
+        "GIGA" => (1e9, 9),
+        "MEGA" => (1e6, 6),
+        "KILO" => (1e3, 3),
+        "HECTO" => (1e2, 2),
+        "DECA" => (1e1, 1),
+        "DECI" => (1e-1, -1),
+        "CENTI" => (1e-2, -2),
+        "MILLI" => (1e-3, -3),
+        "MICRO" => (1e-6, -6),
+        "NANO" => (1e-9, -9),
+        "PICO" => (1e-12, -12),
+        "FEMTO" => (1e-15, -15),
+        "ATTO" => (1e-18, -18),
+        _ => null,
+    };
 
     private static IfcLengthUnit? ToLengthUnit(double metresPerUnit)
     {

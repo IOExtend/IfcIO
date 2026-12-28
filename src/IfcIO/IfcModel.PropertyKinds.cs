@@ -134,30 +134,85 @@ public sealed partial class IfcModel
         return string.Create(CultureInfo.InvariantCulture, $"{(negative ? "-" : "")}{withoutTrailingZeros.TrimStart('0')}E{(Int128)exponent + adjustment}");
     }
 
-    private static (string Type, string Value)? EnumerationValueKey(IfcValue value)
+    // Match imported measures in their source units, before the writer rounds any conversions. For units whose
+    // conversion is not known here, require the same unit definition as well as the same exact nominal value.
+    private static (string Type, string Value, string? Unit)? InputValueKey(IfcValue value, Dictionary<ImportedPropertyUnit, string> units)
     {
         string? literal = value.ImportedNominalType is { } nominalType
             ? ImportedLiteral(value, nominalType, allowEdit: true) : WriteValueByType(value);
-        return literal is null ? null : TypedValueKey(literal);
+        if (literal is null) return null;
+        var (type, key) = TypedValueKey(literal);
+        if (value.ImportedNominalType is null) return (type, key, null);
+        var token = literal.AsSpan(type.Length + 1, literal.Length - type.Length - 2);
+        if (value.ImportedUnitFactor is { } factor)
+        {
+            return PropertyDecimal.Parse(token) is { } number
+                ? (type, ExactNumberKey(number.Multiply(factor)), PropertyUnitType(type))
+                : (type, key, $"{PropertyUnitType(type)}:{ExactNumberKey(factor)}");
+        }
+        if (value.ImportedUnit is not { } unit) return (type, key, null);
+        if (unit.Records[^1] is { Type: "IFCSIUNIT", Arguments: [_, ImportedUnitToken kind, ImportedUnitToken prefix, ImportedUnitToken name] }
+            && name.Token != ".DEGREE_CELSIUS." && SiPrefix(prefix.Token == "$" ? null : prefix.Token.Trim('.')) is { } si
+            && PropertyDecimal.Parse(token) is { } magnitude)
+        {
+            int power = name.Token switch { ".SQUARE_METRE." => 2, ".CUBIC_METRE." => 3, _ => 1 };
+            return (type, ExactNumberKey(magnitude.Multiply(new PropertyDecimal(1, power * si.Exponent))), $"{kind.Token}{name.Token}");
+        }
+        if (!units.TryGetValue(unit, out string? definition))
+        {
+            var scratch = new StepWriter();
+            int id = StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value;
+            units.Add(unit, definition = DescribePropertyRecord(scratch, id));
+        }
+        return (type, key, definition);
     }
+
+    private static string ExactNumberKey(PropertyDecimal number) =>
+        string.Create(CultureInfo.InvariantCulture, $"{number.Significand}E{number.Exponent}");
+
+    private static bool HasImportedUnit(IfcValue value) => value.ImportedNominalType is not null
+        && (value.ImportedUnit is not null || value.ImportedUnitFactor.HasValue);
 
     private static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members)
     {
-        var indices = new Dictionary<(string Type, string Value), int>();
+        var units = new Dictionary<ImportedPropertyUnit, string>();
+        var indices = new Dictionary<(string Type, string Value, string? Unit), int>();
         for (int i = 0; i < members.Count; i++)
-            if (EnumerationValueKey(members[i]) is { } key) indices.TryAdd(key, i);
+            if (InputValueKey(members[i], units) is { } key) indices.TryAdd(key, i);
         var matches = new List<int>(selections.Count);
         foreach (var selection in selections)
         {
-            if (EnumerationValueKey(selection) is not { } key) return null;
+            if (InputValueKey(selection, units) is not { } key) return null;
             // A caller can still pick a label or identifier with FromText. Imported selections must match their IFC type.
             if (!indices.TryGetValue(key, out int index)
                 && !(selection.ImportedNominalType is null && key.Type == "IFCTEXT"
-                    && (indices.TryGetValue(("IFCLABEL", key.Value), out index)
-                        || indices.TryGetValue(("IFCIDENTIFIER", key.Value), out index)))) return null;
+                    && (indices.TryGetValue(("IFCLABEL", key.Value, null), out index)
+                        || indices.TryGetValue(("IFCIDENTIFIER", key.Value, null), out index)))) return null;
             matches.Add(index);
         }
         return matches;
+    }
+
+    // Keep the first of genuinely equal values, not of distinct source values that round to the same output.
+    private static int[] UniqueWrittenValues(List<IfcValue> values, List<string> literals, string description)
+    {
+        var units = new Dictionary<ImportedPropertyUnit, string>();
+        var seen = new Dictionary<(string Type, string Value), int>();
+        var firstIndices = new int[literals.Count];
+        for (int i = 0; i < literals.Count; i++)
+        {
+            var written = TypedValueKey(literals[i]);
+            if (seen.TryAdd(written, i)) firstIndices[i] = i;
+            else
+            {
+                int first = seen[written];
+                var firstValue = InputValueKey(values[first], units);
+                if (!ReferenceEquals(values[first], values[i]) && (firstValue is null || firstValue != InputValueKey(values[i], units)))
+                    throw new InvalidOperationException($"Cannot write {description}: distinct input values would have the same written value.");
+                firstIndices[i] = first;
+            }
+        }
+        return firstIndices;
     }
 
     // Imported values keep their type when all of them have compatible literals and share one unit, which an attribute
@@ -188,17 +243,12 @@ public sealed partial class IfcModel
     {
         if (enumeration.Values.Count == 0) return null;
         var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
-        var unique = new Dictionary<(string Type, string Value), string>();
+        var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
         for (int i = 0; i < literals.Count; i++)
         {
-            var key = TypedValueKey(literals[i]);
-            if (unique.TryGetValue(key, out var first)) literals[i] = first;
-            else
-            {
-                unique.Add(key, literals[i]);
-                uniqueLiterals.Add(literals[i]);
-            }
+            if (firstIndices[i] == i) uniqueLiterals.Add(literals[i]);
+            else literals[i] = literals[firstIndices[i]];
         }
         if (w.WrittenObjects.TryGetValue(enumeration, out int written)) return (written, literals);
 
@@ -248,6 +298,8 @@ public sealed partial class IfcModel
                     literals = indexes.ConvertAll(i => enumerationLiterals[i]);
                     reference = StepWriter.Ref(enumerationId);
                 }
+                if (literals is null && enumerated.Enumeration is not null && enumerated.Values.Exists(HasImportedUnit))
+                    throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': its selection does not match the enumeration in type, unit and magnitude.");
                 literals ??= WriteValueSlot(w, enumerated.Values, hasUnitAttribute: false, projectOtherUnitTypes).Literals;
                 string values = literals.Count == 0 ? "$" : StepWriter.List(literals);
                 return w.Add("IFCPROPERTYENUMERATEDVALUE", $"{head},{values},{reference}");
@@ -274,10 +326,11 @@ public sealed partial class IfcModel
                 // Pairs up to the shorter list; a pair whose defining value repeats an earlier one is left out, as the
                 // defining values are unique
                 int count = Math.Min(table.DefiningValues.Count, table.DefinedValues.Count);
-                var (defining, definingUnit) = WriteValueSlot(w, table.DefiningValues.Take(count).ToList(), hasUnitAttribute: true, projectOtherUnitTypes);
+                var definingValues = table.DefiningValues.Take(count).ToList();
+                var (defining, definingUnit) = WriteValueSlot(w, definingValues, hasUnitAttribute: true, projectOtherUnitTypes);
                 var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true, projectOtherUnitTypes);
-                var seen = new HashSet<(string Type, string Value)>();
-                var pairs = Enumerable.Range(0, count).Where(i => seen.Add(TypedValueKey(defining[i]))).ToList();
+                var firstIndices = UniqueWrittenValues(definingValues, defining, $"defining column of table property '{property.Name}'");
+                var pairs = Enumerable.Range(0, count).Where(i => firstIndices[i] == i).ToList();
                 if (pairs.Count == 0 && ifc2x3) return null;
                 string definingList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defining[i]));
                 string definedList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defined[i]));

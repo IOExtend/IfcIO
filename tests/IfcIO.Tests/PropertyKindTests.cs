@@ -545,6 +545,47 @@ public class PropertyKindTests
         Assert.Equal(2, file.OfType("IFCCOMPLEXPROPERTY").Count());
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_MatchesEnumerationSelectionsByPhysicalMagnitude(IfcSchema schema)
+    {
+        var model = Opened(schema,
+            "#9011=IFCPROPERTYENUMERATION('Power',(IFCPOWERMEASURE(3.)),#9002);\n" +
+            "#9008=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Rated',$,(IFCPOWERMEASURE(3.)),#9011);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Watts',$,(IFCPOWERMEASURE(3.),IFCPOWERMEASURE(3000.)),#9008);\n", 9101, 9102);
+        var rated = Assert.IsType<IfcPropertyEnumeratedValue>(Properties(model)[0]);
+        var watts = Assert.IsType<IfcPropertyListValue>(Properties(model)[1]);
+        rated.Values[0] = watts.Values[0];
+        Assert.Contains("Rated", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+
+        rated.Values[0] = watts.Values[1];
+        var file = Read(model.ToStepString());
+        var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+        Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, enumeration.GetRef(2)));
+        Assert.Equal($"'Rated',$,(IFCPOWERMEASURE(3.)),#{enumeration.Id}", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesToCollapseDistinctTableKeysWhenConvertingUnits(IfcSchema schema)
+    {
+        string interpolation = schema == IfcSchema.Ifc4 ? ",$" : "";
+        var model = Opened(schema,
+            "#9101=IFCPROPERTYTABLEVALUE('Curve',$,(IFCLENGTHMEASURE(1.025),IFCLENGTHMEASURE(1.0250000000000001))," +
+            $"(IFCREAL(10.),IFCREAL(20.)),$,#9001,${interpolation});\n", 9101);
+        Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+        Assert.Contains("Curve", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model = Reopened(model);
+        var table = Assert.IsType<IfcPropertyTableValue>(Assert.Single(Properties(model)));
+        Assert.Equal(["1.025", "1.0250000000000001"], table.DefiningValues.Select(v => v.Value));
+        Assert.Equal(["10.", "20."], table.DefinedValues.Select(v => v.Value));
+    }
+
     // The property records of the file and the units they refer to, without entity numbers
     private static string OwnRecords(StepFile file) => string.Join("\n", PropertyTypes.SelectMany(file.OfType).Select(e => Describe(file, e.Id)));
 

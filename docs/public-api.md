@@ -298,8 +298,10 @@ wrapper (some names use uppercase STEP spelling). A text-only edit to an importe
 keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
 Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
-and uniqueness of allowed values and table keys use typed value equality, not spelling. A table is written up to its
-shorter column and keeps the first pair for each defining value. Complex property traversal skips edges back to an ancestor.
+compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
+that cannot be matched, or a table or enumeration whose distinct values would collapse to one written key. A table is
+written up to its shorter column and keeps the first pair for each genuinely equal defining value.
+Complex property traversal skips edges back to an ancestor.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
 `IfcPropertyReferenceValue` is not read.

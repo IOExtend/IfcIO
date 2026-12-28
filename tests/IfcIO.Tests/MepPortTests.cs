@@ -730,6 +730,38 @@ public sealed class MepPortTests
 
     private static int? PlacementParent(StepFile step, StepEntity product) => step.Find(product.GetRef(5))!.GetRef(0);
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    public void Save_RefusesOneFillingForTwoOpeningsWithoutReplacingDestination(IfcSchema schema, bool inStorey)
+    {
+        var model = IfcModel.Create("Fillings", schema);
+        var first = model.AddExtrudedRectangle("First wall", 300, 4000, 2700);
+        var second = model.AddExtrudedRectangle("Second wall", 300, 4000, 2700);
+        var filling = model.AddExtrudedRectangle("Shared filling", 250, 150, 300);
+        if (!inStorey) Assert.True(Assert.Single(model.Storeys).Elements.Remove(filling));
+        Assert.Null(filling.GlobalId);
+        model.AddOpening(first, "First opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: filling);
+        using var control = new StringReader(model.ToStepString());
+        Assert.Single(StepReader.Read(control).OfType("IFCRELFILLSELEMENT"));
+        model.AddOpening(second, "Second opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: filling);
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "existing content");
+            var error = Assert.Throws<InvalidDataException>(() => model.Save(path));
+            Assert.Contains("Shared filling", error.Message, StringComparison.Ordinal);
+            Assert.Equal("existing content", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The space is written before the element on the later storey that bounds it
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]

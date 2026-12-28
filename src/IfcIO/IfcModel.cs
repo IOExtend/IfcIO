@@ -863,7 +863,8 @@ public sealed partial class IfcModel
             storeyPlacementIds[sIdx] = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             foreach (var host in Storeys[sIdx].Elements)
                 foreach (var opening in host.Openings)
-                    if (opening.Filling is { } filling) openingOfFilling.TryAdd(filling, (opening, host, sIdx));
+                    if (opening.Filling is { } filling && !openingOfFilling.TryAdd(filling, (opening, host, sIdx)))
+                        throw new InvalidDataException($"IFC filling '{filling.Name}' cannot fill more than one opening.");
         }
 
         int Place(IfcElement product, int parentPlacementId)

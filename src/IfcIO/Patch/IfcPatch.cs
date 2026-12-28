@@ -1,3 +1,4 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Query;
@@ -163,6 +164,7 @@ public static class IfcPatch
     /// <summary>
     /// Extracts a subset of elements matching an <see cref="IfcSelector"/> query string into a new, self-contained IFC model.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, string query, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -176,6 +178,7 @@ public static class IfcPatch
     /// Extracts a subset of elements matching a predicate function into a new, self-contained IFC model.
     /// Preserves spatial storeys, project units, materials, and property sets of extracted elements.
     /// </summary>
+    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
     public static IfcModel Extract(IfcModel source, Func<IfcElement, bool> predicate, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -202,6 +205,8 @@ public static class IfcPatch
         target.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
 
         foreach (var srcStorey in source.Storeys)
         {
@@ -212,17 +217,19 @@ public static class IfcPatch
             {
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
+                ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
             foreach (var elem in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++);
+                var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         return target;
     }
 
@@ -230,6 +237,11 @@ public static class IfcPatch
     /// Merges multiple IFC models into a single coordinated model, reconciling storeys by name/elevation
     /// and assigning unique, non-colliding entity IDs.
     /// </summary>
+    /// <remarks>
+    /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
+    /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -268,15 +280,74 @@ public static class IfcPatch
         merged.Storeys.Clear();
 
         int nextId = 1;
+        var globalIds = new HashSet<string>(StringComparer.Ordinal);
+        var replacements = new List<IfcElement>();
+
+        // Length unit in which each merged storey's elevation was recorded. Elevations are kept as read,
+        // so they are only comparable with elevations of the same unit.
+        var storeyUnits = new Dictionary<IfcBuildingStorey, IfcLengthUnit>(ReferenceEqualityComparer.Instance);
+
+        // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
+        var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
         foreach (var model in modelList)
         {
-            foreach (var storey in model.Storeys)
+            // The merged storey found for each storey of this input, and the input's storey name that has taken
+            // each one: no other name of the same input joins it by elevation.
+            var targets = new IfcBuildingStorey?[model.Storeys.Count];
+            var taken = new Dictionary<IfcBuildingStorey, string>(ReferenceEqualityComparer.Instance);
+
+            bool Free(IfcBuildingStorey target, string name) =>
+                !taken.TryGetValue(target, out var other) || other.Equals(name, StringComparison.OrdinalIgnoreCase);
+
+            void Assign(int index, IfcBuildingStorey target)
             {
-                // Find matching storey by name or elevation within 50mm tolerance
-                var targetStorey = merged.Storeys.FirstOrDefault(s =>
-                    s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase) ||
-                    Math.Abs(s.Elevation - storey.Elevation) < 0.05);
+                targets[index] = target;
+                taken[target] = model.Storeys[index].Name;
+                storeyNames[target].Add(model.Storeys[index].Name);
+            }
+
+            // A merged storey of the same name always matches, whatever its elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (merged.Storeys.Find(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
+                    Assign(i, named);
+            }
+
+            // Then a name that an earlier input gave to a storey matched by elevation.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var name = model.Storeys[i].Name;
+                if (targets[i] is null &&
+                    merged.Storeys.Find(s => Free(s, name) && storeyNames[s].Contains(name)) is { } known)
+                    Assign(i, known);
+            }
+
+            // Then elevations within 50mm, nearest first, when both are recorded and in the same length unit.
+            double tolerance = 0.05 / model.LengthUnit.MetresPerUnit();
+            var nearby =
+                from i in Enumerable.Range(0, targets.Length)
+                let storey = model.Storeys[i]
+                where targets[i] is null && !storey.ElevationOmitted
+                from target in merged.Storeys
+                where !target.ElevationOmitted && storeyUnits[target] == model.LengthUnit
+                let distance = Math.Abs(target.Elevation - storey.Elevation)
+                where distance < tolerance
+                orderby distance
+                select (Index: i, Target: target);
+            foreach (var (i, target) in nearby)
+            {
+                if (targets[i] is null && Free(target, model.Storeys[i].Name))
+                    Assign(i, target);
+            }
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var storey = model.Storeys[i];
+                // A namesake earlier in this input may just have created the storey.
+                var targetStorey = targets[i] ??
+                    merged.Storeys.Find(s => s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
 
                 if (targetStorey is null)
                 {
@@ -284,31 +355,47 @@ public static class IfcPatch
                     {
                         Name = storey.Name,
                         Elevation = storey.Elevation,
+                        ElevationOmitted = storey.ElevationOmitted,
                     };
                     merged.RegisterStorey(targetStorey);
+                    storeyUnits[targetStorey] = model.LengthUnit;
+                    storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
                 foreach (var elem in storey.Elements)
                 {
-                    var clone = CloneElement(elem, nextId++);
+                    var clone = CloneElement(elem, nextId++, globalIds, replacements);
                     merged.AddElement(clone, targetStorey);
                 }
             }
         }
 
+        AssignReplacementGlobalIds(globalIds, replacements);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId)
+    private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
+    {
+        // All retained element IDs have been reserved before generating any replacements.
+        foreach (var element in replacements)
+        {
+            string id;
+            do { id = IfcGuid.NewGuid(); }
+            while (!globalIds.Add(id));
+            element.GlobalId = id;
+        }
+    }
+
+    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)
     {
         var clone = new IfcElement
         {
             Id = newId,
             Name = source.Name,
             IfcType = source.IfcType,
-            GlobalId = source.GlobalId ?? Guid.NewGuid().ToString("N")[..22],
+            GlobalId = source.GlobalId,
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
@@ -326,6 +413,9 @@ public static class IfcPatch
             BooleanResult = source.BooleanResult,
             HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
         };
+
+        if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
+            replacements.Add(clone);
 
         foreach (var pset in source.PropertySets)
         {
@@ -410,8 +500,8 @@ public static class IfcPatch
             }
         }
 
-        // Also scale storey elevations
-        foreach (var s in model.Storeys)
+        // Also scale storey elevations; an omitted one stays omitted
+        foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
         {
             s.Elevation *= scaleFactor;
         }

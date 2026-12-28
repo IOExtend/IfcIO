@@ -386,8 +386,7 @@ public static class IfcPatch
         target.SiteGlobalId = source.SiteGlobalId;
         target.SiteDescription = source.SiteDescription;
         target.SiteLongName = source.SiteLongName;
-        target.SiteRefLatitude = source.SiteRefLatitude;
-        target.SiteRefLongitude = source.SiteRefLongitude;
+        target.CopySiteAnglesFrom(source);
         target.SiteRefElevation = source.SiteRefElevation;
         target.SiteOrigin = source.SiteOrigin;
         target.ModelTrueNorth = source.ModelTrueNorth;

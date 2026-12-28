@@ -895,8 +895,8 @@ public sealed partial class IfcModel
         bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable;
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
             saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
-        string siteLatitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLatitude, Schema) : "$";
-        string siteLongitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLongitude, Schema) : "$";
+        string siteLatitude = keepSiteReference ? WriteSiteAngle(_siteLatitude, longitude: false, saveWarnings) : "$";
+        string siteLongitude = keepSiteReference ? WriteSiteAngle(_siteLongitude, longitude: true, saveWarnings) : "$";
         string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";
         int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
         int siteId = w.Add("IFCSITE",

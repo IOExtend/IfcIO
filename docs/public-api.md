@@ -19,6 +19,9 @@ An opened site's geographic reference is kept at its original origin when its pl
 translation and the model context's north direction can be preserved. An explicit `TrueNorth` in an unchanged
 world frame is written back. If the source frame or north direction cannot be preserved, saving omits the site's
 latitude, longitude and reference elevation and reports the omission in `SaveWarnings`.
+Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
+saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
+and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
 The writer places the building at world zero without shifting the geometry. If it cannot keep an imported
 building's datum frame, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives

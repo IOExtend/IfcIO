@@ -177,6 +177,50 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3)]
+    public void Save_ReversesImportedLongitudeOnlyWhenSchemaChanges(IfcSchema source, IfcSchema target)
+    {
+        var authored = Described(source);
+        authored.SiteRefLongitude = [20, 27, 30, 100];
+        var opened = Open(authored.ToStepString());
+        Assert.Equal([20, 27, 30, 100], Open(opened.ToStepString()).SiteRefLongitude);
+
+        var mixed = IfcPatch.Merge([opened, IfcModel.Create("Other", target)]);
+        Assert.Equal(IfcSchema.Ifc4, mixed.Schema);
+        var mergedLongitude = Open(mixed.ToStepString()).SiteRefLongitude;
+        if (source == IfcSchema.Ifc2x3)
+            Assert.Equal([-20, -27, -30, -100], mergedLongitude);
+        else
+            Assert.Equal([20, 27, 30, 100], mergedLongitude);
+
+        opened.Schema = target;
+        var converted = Open(opened.ToStepString());
+        Assert.Equal(target, converted.Schema);
+        Assert.Equal([-20, -27, -30, -100], converted.SiteRefLongitude);
+        Assert.Equal([-20, -27, -30, -100], Open(converted.ToStepString()).SiteRefLongitude);
+
+        // Replacing the value after changing schema authors the replacement in the new convention.
+        opened.SiteRefLongitude = [0, 0, 0, 100];
+        Assert.Equal([0, 0, 0, 100], Open(opened.ToStepString()).SiteRefLongitude);
+    }
+
+    [Theory]
+    [InlineData(-60, 0, -21, 0, 0)]
+    [InlineData(-60, -60, -21, -1, 0)]
+    [InlineData(0, -60, -20, -1, 0)]
+    public void Save_NormalizesLegacyLatitudeEndpointsOnlyWhenSchemaChanges(
+        int minutes, int seconds, int newDegrees, int newMinutes, int newSeconds)
+    {
+        var authored = Described(IfcSchema.Ifc2x3);
+        authored.SiteRefLatitude = [-20, minutes, seconds];
+        var opened = Open(authored.ToStepString());
+        Assert.Equal([-20, minutes, seconds], Open(opened.ToStepString()).SiteRefLatitude);
+        opened.Schema = IfcSchema.Ifc4;
+        Assert.Equal([newDegrees, newMinutes, newSeconds], Open(opened.ToStepString()).SiteRefLatitude);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_PreservesRoundTripPrecisionOfSpatialElevations(IfcSchema schema)

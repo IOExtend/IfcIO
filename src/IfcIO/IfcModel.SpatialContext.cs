@@ -31,14 +31,31 @@ public sealed partial class IfcModel
     /// <summary>IfcSite.LongName.</summary>
     public string? SiteLongName { get; set; }
 
+    private (IReadOnlyList<int>? Value, IfcSchema Schema) _siteLatitude;
+    private (IReadOnlyList<int>? Value, IfcSchema Schema) _siteLongitude;
+
     /// <summary>
     /// IfcSite.RefLatitude as degrees, minutes, seconds and optionally millionths of a second.
-    /// A value outside the target schema's IfcCompoundPlaneAngleMeasure rules is not written.
+    /// The value uses the schema active when it was read or set, and is converted when writing another schema.
     /// </summary>
-    public IReadOnlyList<int>? SiteRefLatitude { get; set; }
+    public IReadOnlyList<int>? SiteRefLatitude
+    {
+        get => _siteLatitude.Value;
+        set => _siteLatitude = (value, Schema);
+    }
 
-    /// <summary>IfcSite.RefLongitude, in the form of <see cref="SiteRefLatitude"/>.</summary>
-    public IReadOnlyList<int>? SiteRefLongitude { get; set; }
+    /// <summary>IfcSite.RefLongitude, as in <see cref="SiteRefLatitude"/>; positive is west in IFC2x3 and east in IFC4.</summary>
+    public IReadOnlyList<int>? SiteRefLongitude
+    {
+        get => _siteLongitude.Value;
+        set => _siteLongitude = (value, Schema);
+    }
+
+    internal void CopySiteAnglesFrom(IfcModel source)
+    {
+        _siteLatitude = source._siteLatitude;
+        _siteLongitude = source._siteLongitude;
+    }
 
     /// <summary>IfcSite.RefElevation, the site's height above sea level, in <see cref="LengthUnit"/>.</summary>
     public double? SiteRefElevation { get; set; }
@@ -210,10 +227,37 @@ public sealed partial class IfcModel
         return signed.All(component => component >= 0) || signed.All(component => component <= 0);
     }
 
-    private static string WriteCompoundPlaneAngle(IReadOnlyList<int>? value, IfcSchema schema) =>
-        IsCompoundPlaneAngle(value, schema)
-            ? StepWriter.List(value!.Select(component => component.ToString(CultureInfo.InvariantCulture)))
-            : "$";
+    private string WriteSiteAngle((IReadOnlyList<int>? Value, IfcSchema Schema) angle, bool longitude, List<string> saveWarnings)
+    {
+        var (components, sourceSchema) = angle;
+        if (components is null || !IsCompoundPlaneAngle(components, sourceSchema)) return "$";
+        if (sourceSchema != Schema)
+        {
+            // Use integer millionths of arcseconds so legacy -60 endpoints carry without rounding.
+            const long second = 1_000_000;
+            const long minute = 60 * second;
+            const long degree = 60 * minute;
+            long total = components[0] * degree + components[1] * minute + components[2] * second;
+            if (components.Count == 4) total += components[3];
+            if (longitude && (sourceSchema == IfcSchema.Ifc2x3) != (Schema == IfcSchema.Ifc2x3)) total = -total;
+
+            long degrees = total / degree;
+            if (degrees is >= int.MinValue and <= int.MaxValue)
+            {
+                int minutes = (int)(total % degree / minute);
+                int seconds = (int)(total % minute / second);
+                components = components.Count == 4
+                    ? [(int)degrees, minutes, seconds, (int)(total % second)]
+                    : [(int)degrees, minutes, seconds];
+            }
+            if (degrees is < int.MinValue or > int.MaxValue || !IsCompoundPlaneAngle(components, Schema))
+            {
+                saveWarnings.Add($"Omitted IfcSite.{(longitude ? "RefLongitude" : "RefLatitude")} because it cannot be represented in {Schema}.");
+                return "$";
+            }
+        }
+        return StepWriter.List(components.Select(component => component.ToString(CultureInfo.InvariantCulture)));
+    }
 
     private static string WriteOptionalLength(double? value) =>
         value is double length && double.IsFinite(length) ? StepWriter.RealRoundTrip(length) : "$";

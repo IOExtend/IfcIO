@@ -2391,7 +2391,7 @@ public sealed partial class IfcModel
                     int? explicitUnitId = StepEntity.ParseRef(unitToken);
                     var factor = usesDefault ? (isArea ? projectAreaFactor : projectVolumeFactor)
                         : ReadPropertyUnitFactor(step, step.Find(explicitUnitId), unitType, schema);
-                    if (ReadSiQuantity(qEnt, factor) is double siValue)
+                    if (ReadSiQuantity(qEnt.GetToken(3), factor) is double siValue)
                     {
                         if (isArea) qset.AddArea(qName, siValue, qDesc);
                         else qset.AddVolume(qName, siValue, qDesc);
@@ -2432,16 +2432,6 @@ public sealed partial class IfcModel
         {
             var (factor, isAbsent) = projectPropertyUnits[unitType];
             return noProjectAssignment || isAbsent ? siUnit : factor;
-        }
-
-        double? ReadSiQuantity(StepEntity quantity, PropertyDecimal? factor, int index = 3)
-        {
-            if (factor is not { } scale) return null;
-            var token = quantity.GetToken(index);
-            // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
-            if (!IsPropertyReal(token, out _) && !IsPropertyInteger(token))
-                return null;
-            return PropertyDecimal.Parse(token)?.Multiply(scale).DivideAndRound(siUnit);
         }
 
         var elementPropertySets = new Dictionary<int, List<IfcPropertySet>>();
@@ -2635,10 +2625,13 @@ public sealed partial class IfcModel
 
             if (!isSpace && geometryScale == 1)
             {
-                // Lengths among these attributes, such as a door's height, are kept only in the file's own unit
-                element.ImportedEntity = entity.Type.ToUpperInvariant();
-                element.ImportedSchema = schema;
-                element.ImportedTail = ImportedOccurrenceTail(entity, schema, index => ReadSiQuantity(entity, projectAreaFactor, index));
+                // Lengths such as a door's height are kept only in the file's own unit.
+                if (ImportedOccurrenceTail(entity, schema, projectAreaFactor) is { } tail)
+                {
+                    element.ImportedEntity = entity.Type.ToUpperInvariant();
+                    element.ImportedSchema = schema;
+                    element.ImportedTail = tail;
+                }
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -5706,27 +5699,37 @@ public sealed partial class IfcModel
             : $"{commonArgs},.ELEMENT.");
     }
 
-    // The attributes after an element's Tag, each preceded by a comma, when the schema declares that many, none of
-    // them refers to another entity and the predefined type is not user-defined, which needs the ObjectType that is
-    // not kept. Areas are in square metres, as saved; a mass, force or pressure is left out, as its unit is not saved.
-    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, Func<int, double?> readArea)
+    private static double? ReadSiQuantity(ReadOnlySpan<char> token, PropertyDecimal? factor)
     {
-        if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { } marks || marks.Length != element.Arguments.Count - 8)
+        // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
+        if (factor is not { } scale || !IsPropertyReal(token, out _) && !IsPropertyInteger(token)) return null;
+        return PropertyDecimal.Parse(token)?.Multiply(scale).DivideAndRound(new PropertyDecimal(1, 0));
+    }
+
+    // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure
+    // has no written unit. USERDEFINED predefined types need the ObjectType, which is not written.
+    private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, PropertyDecimal? areaFactor)
+    {
+        if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { Length: > 0 } marks || marks.Length != element.ArgumentCount - 8)
             return null;
         var tail = new StringBuilder();
-        for (int i = 8; i < element.Arguments.Count; i++)
+        for (int i = 8; i < marks.Length + 8; i++)
         {
             char mark = marks[i - 8];
-            string value = TrimStepSeparators(element.GetRaw(i)) ?? StepWriter.Null;
-            if (value.StartsWith('\''))
-                value = StepWriter.Str(element.GetString(i)); // It may hold a # and escapes the saved file does not declare.
-            else if (value.Contains('#') || mark == 'P' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
+            var value = element.GetToken(i);
+            if (value.IsEmpty || value.SequenceEqual("*")) value = StepWriter.Null;
+            if (value[0] != '\'' && value.Contains('#')) return null;
+            if (value[0] == '\'')
+                value = StepWriter.Str(StepEntity.DecodeString(value, element.Revision));
+            else if (mark == 'P' && value.Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
+                return null;
+            else if (mark == 'a' && value.SequenceEqual(StepWriter.Null))
                 return null;
             else if (mark == 'U')
                 value = StepWriter.Null;
-            else if (mark is 'A' or 'a' && value != StepWriter.Null)
+            else if (mark is 'A' or 'a' && !value.SequenceEqual(StepWriter.Null))
             {
-                double? area = readArea(i);
+                double? area = ReadSiQuantity(value, areaFactor);
                 if (area is null && mark == 'a') return null;
                 value = area is { } squareMetres ? StepWriter.RealRoundTrip(squareMetres) : StepWriter.Null;
             }

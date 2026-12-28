@@ -251,6 +251,48 @@ public class ProductOccurrenceTests
     }
 
     [Fact]
+    public void Open_MetadataOnlyIfc2x3Walls_DoNotMaterializeEmptyOccurrenceTails()
+    {
+        const int count = 10_000;
+        string input = BuildIfc("IFC2X3", string.Join('\n', Enumerable.Range(100, count)
+            .Select(id => $"#{id}=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,$,$);")));
+        Assert.Equal(count, IfcModel.Open(new StringReader(input)).AllElements.Count());
+        using var reader = new StringReader(input);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var model = IfcModel.Open(reader);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(count, model.AllElements.Count());
+        Assert.True(allocated < 1_700L * count, $"Open allocated {allocated:N0} bytes for {count:N0} walls.");
+    }
+
+    [Theory]
+    [InlineData("'Pocket custom'")]
+    [InlineData(@"\N\'Pocket custom'")]
+    [InlineData(@"'Pocket custom'\F\")]
+    [InlineData(@"\N\'Pocket custom'\F\")]
+    public void Save_DoorOperationLabel_IgnoresAdjacentPrintSeparators(string label)
+    {
+        string ifc = BuildIfc("IFC4",
+            $"#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,2100.,900.,.DOOR.,.USERDEFINED.,{label});");
+        var model = IfcModel.Open(new StringReader(ifc));
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var door = Assert.Single(StepReader.Read(new StringReader(saved)).OfType("IFCDOOR"));
+            Assert.Equal("Pocket custom", door.GetString(12));
+            Assert.Null(door.GetString(4));
+            model = IfcModel.Open(new StringReader(saved));
+        }
+    }
+
+    [Fact]
+    public void Save_MixedCaseOccurrenceName_KeepsItsTail()
+    {
+        string ifc = BuildIfc("IFC4", "#20=IfcSlab('1YvctVUKr0kugbFTf53O9L',$,'Slab',$,$,#6,#14,$,.ROOF.);");
+        Assert.Equal(".ROOF.", SavedAttributes(IfcModel.Open(new StringReader(ifc)), "IFCSLAB"));
+    }
+
+    [Fact]
     public void Save_AStringOfAnotherImplementationLevel_ReadsTheSame()
     {
         // The byte AF of code page H is a macron in level 3 and an overline in level 2, which IfcIO writes.

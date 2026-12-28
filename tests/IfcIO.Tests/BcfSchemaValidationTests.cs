@@ -543,9 +543,9 @@ public class BcfSchemaValidationTests
     }
 
     [Theory]
-    [InlineData(75.0)]
-    [InlineData(44.999)]
-    [InlineData(60.001)]
+    [InlineData(0.0)]
+    [InlineData(-60.0)]
+    [InlineData(180.0)]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     public void Save_RejectsUnrepresentableFieldOfViewBeforeTouchingOutput(double fieldOfView)
@@ -596,6 +596,29 @@ public class BcfSchemaValidationTests
             Assert.Empty(Validate(zip));
         stream.Position = 0;
         var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal(fieldOfView, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid).FieldOfView);
+    }
+
+    // Other programs write angles outside the 45 to 60 degrees of the 2.1 schema, whose documentation tells to expect them
+    [Theory]
+    [InlineData(29.39495760413827)]
+    [InlineData(60.058803523029333)]
+    [InlineData(70)]
+    [InlineData(179.9)]
+    public void SaveOpenSave_KeepsAFieldOfViewOutsideTheSchemaLimit(double fieldOfView)
+    {
+        var topic = Topic(true, true, true, true, false);
+        topic.Viewpoints[1].FieldOfView = fieldOfView;
+        using var first = new MemoryStream();
+        BcfZipExporter.Write(first, [topic]);
+        first.Position = 0;
+        using var second = new MemoryStream();
+        BcfZipExporter.Write(second, BcfArchive.Open(first).Topics);
+        second.Position = 0;
+        using (var zip = new ZipArchive(second, ZipArchiveMode.Read, leaveOpen: true))
+            Assert.All(Validate(zip), error => Assert.Contains("FieldOfView", error, StringComparison.Ordinal));
+        second.Position = 0;
+        var loaded = Assert.Single(BcfArchive.Open(second).Topics);
         Assert.Equal(fieldOfView, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == topic.Viewpoints[1].ViewpointGuid).FieldOfView);
     }
 

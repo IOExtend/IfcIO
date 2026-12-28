@@ -699,6 +699,72 @@ public class PatchTests
         Assert.Equal(63.875, SignedVolume(Assert.IsType<IfcMesh>(after.Mesh), new(0, 10, 0)), 9);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void OffsetCoordinates_DoesNotReplaceAnAnalyticCutWithACoarsePreview(IfcSchema schema, bool ordinary)
+    {
+        var model = IfcModel.Create("Cylinder and sector", schema);
+        var control = model.AddExtrudedRectangle("Stock", 4, 2, 2, ifcType: "IfcBuildingElementProxy");
+        var stock = control.Solid;
+        var body = model.AddExtrudedRectangle("Cylinder and sector", 1, 1, 1, ifcType: "IfcBuildingElementProxy");
+        var centre = new IfcVector3(30000, 0, 0);
+        double angle = Math.PI / 16;
+        double radius = ordinary ? 9600 : 9900;
+        var hole = centre + new IfcVector3(radius * Math.Cos(angle), radius * Math.Sin(angle), -1000);
+        var cut = new IfcBooleanResult
+        {
+            FirstSolid = new(new IfcCircleProfileDef(10000), 2000, centre),
+            SecondSolid = new(new IfcRectangleProfileDef(60, 60), 4000, hole),
+        };
+        var tree = new IfcBooleanResult
+        {
+            Operator = IfcBooleanOperator.Union,
+            FirstBoolean = cut,
+            SecondRevolved = new IfcRevolvedAreaSolid(new IfcArbitraryClosedProfileDef([
+                new(125, 375, 0), new(250, 750, 0), new(375, 750, 0), new(250, 375, 0),
+            ]), Math.PI, IfcVector3.Zero, new IfcAxis1Placement(IfcVector3.Zero, new(3, 9, 0))),
+        };
+        body.Solid = null;
+        body.BooleanResult = tree;
+
+        if (!ordinary)
+        {
+            Assert.Throws<InvalidDataException>(() => model.OffsetCoordinates(new(370.0 / 123, -370.0 / 223, 0)));
+            Assert.Same(stock, control.Solid);
+            Assert.Same(tree, body.BooleanResult);
+            Assert.Null(body.Mesh);
+            var unchanged = Reopen(model).AllElements.Single(e => e.Name == body.Name);
+            Assert.NotNull(unchanged.BooleanResult?.FirstBoolean?.FirstSolid?.Profile as IfcCircleProfileDef);
+            Assert.Equal(hole, unchanged.BooleanResult?.FirstBoolean?.SecondSolid?.Position);
+            return;
+        }
+
+        var offset = new IfcVector3(3, -2, 0);
+        model.OffsetCoordinates(offset);
+        var reopened = Reopen(model);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var moved = reopened.AllElements.Single(e => e.Name == body.Name);
+        Assert.Equal(hole + offset, moved.BooleanResult?.FirstBoolean?.SecondSolid?.Position);
+        var mesh = Assert.IsType<IfcMesh>(moved.Mesh);
+        var at = hole + offset;
+        double AreaOnPlane(Func<IfcVector3, double> across, double wall) => Enumerable.Range(0, mesh.TriangleCount).Sum(i =>
+        {
+            var a = mesh.Vertices[mesh.Indices[3 * i]];
+            var b = mesh.Vertices[mesh.Indices[3 * i + 1]];
+            var c = mesh.Vertices[mesh.Indices[3 * i + 2]];
+            return Math.Abs(across(a) - wall) < 1e-6 && Math.Abs(across(b) - wall) < 1e-6 && Math.Abs(across(c) - wall) < 1e-6
+                ? IfcVector3.Cross(b - a, c - a).Length / 2 : 0;
+        });
+        foreach (double wall in new[] { -30.0, 30.0 })
+        {
+            Assert.Equal(120000, AreaOnPlane(v => v.X - at.X, wall), 5);
+            Assert.Equal(120000, AreaOnPlane(v => v.Y - at.Y, wall), 5);
+        }
+    }
+
     [Fact]
     public void OffsetCoordinates_RejectsAnUnsafeBooleanWithoutMovingOtherBodies()
     {

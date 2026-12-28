@@ -182,7 +182,7 @@ public sealed partial class IfcModel
         return AreSeparated(firstBox, secondBox, translation.Origin);
     }
 
-    private static bool AreSeparated(IfcBoundingBox firstBox, IfcBoundingBox secondBox, IfcVector3 shift)
+    internal static bool AreSeparated(IfcBoundingBox firstBox, IfcBoundingBox secondBox, IfcVector3 shift)
     {
         if (firstBox.IsEmpty || secondBox.IsEmpty) return false;
         // Allow for roundoff before treating the operands as provably disjoint.

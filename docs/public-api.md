@@ -38,6 +38,11 @@ absent. Quantities with unusable units or values are omitted and reported by `Va
 `IfcModel.CalculateAllBaseQuantities()` uses these same units; the standalone `IfcQuantityCalculator` uses powers
 of the geometry's length unit.
 
+Mixed-unit merge rejects non-finite converted storey elevations or length quantities, and void shells
+that would touch after rounding. `IfcPatch.OffsetCoordinates` leaves the model unchanged if a revolution
+or Boolean body cannot be moved safely. An overlapping curved Boolean is not replaced by a tessellated
+preview when its operands cannot be retained: the preview can miss a cut even when its mesh is closed.
+
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use
 `IfcModel.Open(path, new IfcReadOptions { LegacyIfcIoRevolvedAnglesInRadians = true })`, then save the model, or run

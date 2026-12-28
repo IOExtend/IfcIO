@@ -205,8 +205,44 @@ public sealed partial class IfcBooleanResult
         }
     }
 
-    internal IfcMesh EvaluateForOffset(string meshName, Action<string> reportUnevaluated) =>
-        ToMesh(meshName, null, reportUnevaluated, consumeEvaluationMeshes: false);
+    internal IfcMesh? EvaluateForOffset(string meshName, Action<string> reportUnevaluated)
+    {
+        // Closure of the preview cannot prove that a curved cut was made: the
+        // tessellated host can miss a cutter that intersects the analytic solid.
+        // Still allow a simple, provably disjoint operation (for example a
+        // stationary-edge sector with a remote cutter that removes nothing).
+        if (HasCurvedOperand && (FirstBoolean is not null || SecondBoolean is not null ||
+            FirstBakedSweep is not null || SecondBakedSweep is not null ||
+            FirstEvaluationMesh is not null || SecondEvaluationMesh is not null ||
+            SecondHalfSpace is not null || SecondBoundedHalfSpace is not null ||
+            !IfcModel.AreSeparated(OperandBounds(FirstSolid, FirstRevolved, FirstMesh),
+                OperandBounds(SecondSolid, SecondRevolved, SecondMesh), IfcVector3.Zero)))
+            return null;
+
+        return ToMesh(meshName, null, reportUnevaluated, consumeEvaluationMeshes: false);
+
+        static IfcBoundingBox OperandBounds(IfcExtrudedAreaSolid? extrusion, IfcRevolvedAreaSolid? revolution, IfcMesh? mesh)
+        {
+            if (mesh is not null)
+                return extrusion is null && revolution is null ? mesh.BoundingBox : IfcBoundingBox.Empty;
+            if (extrusion is not null)
+                return revolution is null && HasStraightProfile(extrusion.Profile)
+                    ? extrusion.ToMesh().BoundingBox : IfcBoundingBox.Empty;
+            if (revolution is null || revolution.Profile is not (IfcRectangleProfileDef or IfcArbitraryClosedProfileDef))
+                return IfcBoundingBox.Empty;
+
+            // Use the whole swept envelope, not the box of sampled rings. Rotation
+            // around a line keeps every profile point within a sphere about its axis point.
+            var relative = revolution.Position - revolution.Axis.Location;
+            double radius = 0;
+            foreach (var p in revolution.Profile.GetBoundaryPoints())
+                radius = Math.Max(radius, Math.Abs(p.X) + Math.Abs(p.Y));
+            radius += Math.Abs(relative.X) + Math.Abs(relative.Y) + Math.Abs(relative.Z);
+            if (!(radius > 0) || !double.IsFinite(radius)) return IfcBoundingBox.Empty;
+            var extent = new IfcVector3(radius, radius, radius);
+            return new IfcBoundingBox(revolution.Axis.Location - extent, revolution.Axis.Location + extent);
+        }
+    }
 
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.

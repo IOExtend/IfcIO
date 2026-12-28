@@ -134,7 +134,7 @@ public static class IfcPatch
                 if (tree.LostOperandsOnImport || !tree.HasRequiredOperands()) throw CannotMoveBoolean(element);
                 string? unevaluated = null;
                 mesh = tree.EvaluateForOffset(element.Name, reason => unevaluated ??= reason);
-                if (unevaluated is not null) throw CannotMoveBoolean(element);
+                if (mesh is null || unevaluated is not null) throw CannotMoveBoolean(element);
                 var movedMesh = translation.ApplyTo(mesh);
                 if (mesh.TriangleCount > 0 && (!IfcGeometryScaling.PreservesTranslatedSolidMesh(mesh, movedMesh, offset) ||
                     IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed) ||

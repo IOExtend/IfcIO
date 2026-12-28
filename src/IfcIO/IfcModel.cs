@@ -832,6 +832,8 @@ public sealed partial class IfcModel
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, (int PlacementId, string WrittenType)>();
+        HashSet<IfcElement>? storeyElements = null;
+        var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -897,6 +899,20 @@ public sealed partial class IfcModel
                         if (opening.Filling is not null)
                         {
                             var filling = opening.Filling;
+                            if (elementEntityMap.TryGetValue(filling, out int existingId))
+                            {
+                                WriteFillingRelation(openElemId, existingId);
+                                continue;
+                            }
+
+                            // Let the element loop write a storey member in its own storey, even if it comes later.
+                            storeyElements ??= AllElements.ToHashSet();
+                            if (storeyElements.Contains(filling))
+                            {
+                                pendingFillings.Add((openElemId, filling));
+                                continue;
+                            }
+
                             int fillPlacementId = w.Add("IFCLOCALPLACEMENT",
                                 $"{StepWriter.Ref(openPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
                             int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
@@ -908,8 +924,7 @@ public sealed partial class IfcModel
                             elementEntityMap[filling] = fillElemId;
                             elementPlacementMap[filling] = (fillPlacementId, writtenFillType);
 
-                            w.Add("IFCRELFILLSELEMENT",
-                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
+                            WriteFillingRelation(openElemId, fillElemId);
                         }
                     }
                 }
@@ -1002,6 +1017,12 @@ public sealed partial class IfcModel
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(storeyId)},{StepWriter.List(storeySpaceIds.Select(StepWriter.Ref))}");
             }
         }
+
+        foreach (var (openingId, filling) in pendingFillings)
+            WriteFillingRelation(openingId, elementEntityMap[filling]);
+
+        void WriteFillingRelation(int openingId, int fillingId) => w.Add("IFCRELFILLSELEMENT",
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(fillingId)}");
 
         // 7. RelDefinesByType
         foreach (var (typeProduct, elemIds) in typeToElementsMap)

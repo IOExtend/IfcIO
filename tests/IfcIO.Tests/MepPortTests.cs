@@ -644,22 +644,44 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Save_UsesTheDistributionClassForAnOpeningFilling(bool ductFirst)
+    public void SaveAndOpen_ReusesTheDuctOccurrenceForItsOpeningAndPort(bool ductFirst)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var first = ductFirst ? AddDuct() : AddWall();
         var second = ductFirst ? AddWall() : AddDuct();
         var duct = ductFirst ? first : second;
         var wall = ductFirst ? second : first;
-        IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        duct.GlobalId = IfcGuid.NewGuid();
+        var position = new IfcVector3(125, 15, 1000);
+        IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source, position).Attachment = IfcPortAttachment.Connected;
         model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: duct);
 
-        using var reader = new StringReader(model.ToStepString());
-        var step = StepReader.Read(reader);
-        var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
-        Assert.Equal("IFCDUCTSEGMENT", step.Find(connection.GetRef(5))!.Type);
-        var filling = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
-        Assert.Equal("IFCDUCTSEGMENT", step.Find(filling.GetRef(5))!.Type);
+        string saved = model.ToStepString();
+        AssertSingleOccurrence(saved);
+        using var reader = new StringReader(saved);
+        var reopened = IfcModel.Open(reader);
+        var loadedDuct = Assert.Single(reopened.AllElements, e => e.GlobalId == duct.GlobalId);
+        Assert.Same(loadedDuct, Assert.Single(reopened.AllOpenings).Filling);
+        var port = Assert.Single(reopened.AllPorts);
+        Assert.Same(loadedDuct, port.HostElement);
+        Assert.Equal(position, port.Position);
+        AssertSingleOccurrence(reopened.ToStepString());
+
+        void AssertSingleOccurrence(string source)
+        {
+            using var stepReader = new StringReader(source);
+            var step = StepReader.Read(stepReader);
+            var occurrence = Assert.Single(step.OfType("IFCDUCTSEGMENT"));
+            Assert.Equal(duct.GlobalId, occurrence.GetString(0));
+            var filling = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+            var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+            Assert.Equal(occurrence.Id, filling.GetRef(5));
+            Assert.Equal(occurrence.Id, connection.GetRef(5));
+            var port = step.Find(connection.GetRef(4))!;
+            Assert.Equal(occurrence.GetRef(5), step.Find(port.GetRef(5))!.GetRef(0));
+            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+            Assert.Single(containment.GetRefList(4), id => id == occurrence.Id);
+        }
 
         IfcElement AddDuct() => model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IfcDuctSegment");
         IfcElement AddWall() => model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");

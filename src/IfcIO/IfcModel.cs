@@ -3905,6 +3905,7 @@ public sealed partial class IfcModel
 
         // 13. Parse MEP Distribution Ports & Network Connectivity
         var portMap = new Dictionary<int, IfcDistributionPort>();
+        var portPlacementWarnings = new List<string>();
         foreach (var portEnt in step.IndexedOfType("IFCDISTRIBUTIONPORT"))
         {
             string? PortString(int index)
@@ -3924,10 +3925,15 @@ public sealed partial class IfcModel
             string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(8)) : null;
             var placementToken = portEnt.GetToken(5);
             bool hasPlacement = placementToken is not ([] or ['$']);
-            var resolvedPlacement = hasPlacement ? ResolveObjectPlacement(geometry, StepEntity.ParseRef(placementToken)) : IfcTransform.Identity;
+            var resolvedPlacement = !hasPlacement ? IfcTransform.Identity
+                : StepEntity.ParseRef(placementToken) is int placementId
+                    ? ResolveObjectPlacement(geometry, placementId, requireComplete: true) : null;
             if (resolvedPlacement is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
+                string warning = $"IFC port '{portName}' (#{portEnt.Id}) and its connections are omitted because its placement chain is unsupported.";
+                portPlacementWarnings.Add(warning);
+                geometry.GeometryWarnings.Add(warning);
                 continue;
             }
             var pos = portPlacement.Origin;
@@ -3988,6 +3994,8 @@ public sealed partial class IfcModel
             }
         }
         if (model.Schema == IfcSchema.Ifc4) RecordUnimportedPortNests(step, model, allElementsMap, portMap);
+        if (portPlacementWarnings.Count > 0)
+            model.UnimportedPortWarnings = model.UnimportedPortWarnings.Concat(portPlacementWarnings).ToArray();
 
         foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {
@@ -4680,7 +4688,7 @@ public sealed partial class IfcModel
 
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
-        public Dictionary<int, IfcTransform> Placements { get; } = [];
+        public Dictionary<int, (IfcTransform World, bool Complete)> Placements { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
@@ -5383,17 +5391,19 @@ public sealed partial class IfcModel
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
-    private static IfcTransform? ResolveObjectPlacement(GeometryReadContext ctx, int? placementId)
+    private static IfcTransform? ResolveObjectPlacement(GeometryReadContext ctx, int? placementId, bool requireComplete = false)
     {
         // Walk up to a resolved or root placement, then compose downwards (iterative: chains may be deep).
         var chain = new List<(int PlacementId, int? AxisId)>();
         var visited = new HashSet<int>();
         var world = ctx.Root;
+        bool complete = true;
         for (int? id = placementId; id.HasValue;)
         {
             if (ctx.Placements.TryGetValue(id.Value, out var cached))
             {
-                world = cached;
+                if (requireComplete && !cached.Complete) return null;
+                (world, complete) = cached;
                 break;
             }
 
@@ -5417,7 +5427,8 @@ public sealed partial class IfcModel
             else
             {
                 // Curve-only linear and grid placements are still unsupported.
-                if (ctx.OmitUnsupportedPlacements) return null;
+                if (ctx.OmitUnsupportedPlacements || requireComplete) return null;
+                complete = false;
                 break;
             }
             if (!visited.Add(id.Value))
@@ -5432,7 +5443,7 @@ public sealed partial class IfcModel
         for (int i = chain.Count - 1; i >= 0; i--)
         {
             world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].AxisId, preserveExplicitReference: true));
-            ctx.Placements[chain[i].PlacementId] = world;
+            ctx.Placements[chain[i].PlacementId] = (world, complete);
         }
         return world;
     }

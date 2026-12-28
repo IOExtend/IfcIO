@@ -1955,6 +1955,54 @@ public sealed class MepPortTests
             p => p.GetString(0) == unplaced.GlobalId).GetRef(5));
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void Open_DoesNotUseAPartialPortPlacement(bool grid, bool hasBody)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        if (!hasBody) duct.Solid = null;
+        IfcModel.AddDistributionPort(duct, "Grid end");
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var host = Assert.Single(step.OfType("IFCDUCTSEGMENT"));
+        var placement = step.Find(host.GetRef(5))!;
+        int n = step.Entities.Keys.Max() + 1;
+        string addition = grid
+            ? $"#{n}=IFCGRIDPLACEMENT(#{n + 1},$);\n" +
+              $"#{n + 1}=IFCVIRTUALGRIDINTERSECTION((#{n + 2},#{n + 3}),(0.,0.));\n" +
+              $"#{n + 2}=IFCGRIDAXIS('A',#{n + 4},.T.);\n#{n + 3}=IFCGRIDAXIS('1',#{n + 5},.T.);\n" +
+              $"#{n + 4}=IFCPOLYLINE((#{n + 6},#{n + 7}));\n#{n + 5}=IFCPOLYLINE((#{n + 8},#{n + 9}));\n" +
+              $"#{n + 6}=IFCCARTESIANPOINT((0.,200.));\n#{n + 7}=IFCCARTESIANPOINT((500.,200.));\n" +
+              $"#{n + 8}=IFCCARTESIANPOINT((300.,0.));\n#{n + 9}=IFCCARTESIANPOINT((300.,500.));\n" +
+              $"#{n + 10}=IFCGRID('{IfcGuid.NewGuid()}',$,'Grid',$,$,{placement.Arguments[0]},$,(#{n + 2}),(#{n + 3}),$,$);\n"
+            : $"#{n}=IFCLOCALPLACEMENT({placement.Arguments[0]},#{n + 1});\n" +
+              $"#{n + 1}=IFCAXIS2PLACEMENT3D(#{n + 2},$,$);\n#{n + 2}=IFCCARTESIANPOINT((300.,200.,0.));\n";
+        source = ReplaceEntity(source, placement, placement.Type, [$"#{n}", placement.Arguments[1]]);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), addition);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        string saved = imported.ToStepString();
+        using var savedReader = new StringReader(saved);
+        if (grid)
+        {
+            Assert.Equal(1, imported.UnsupportedPlacementCount);
+            Assert.Empty(imported.AllPorts);
+            Assert.Empty(StepReader.Read(savedReader).OfType("IFCDISTRIBUTIONPORT"));
+            Assert.Contains(imported.SaveWarnings, warning => warning.Contains("Grid end") && warning.Contains("placement"));
+        }
+        else
+        {
+            Assert.Equal(0, imported.UnsupportedPlacementCount);
+            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(imported.AllPorts).Position);
+            Assert.Equal(new IfcVector3(300, 200, 0), Assert.Single(IfcModel.Open(savedReader).AllPorts).Position);
+        }
+    }
+
     // Resolved placement axes carry the model's length scale, which must not change their directions.
     [Theory]
     [InlineData("CENTI")]

@@ -213,6 +213,8 @@ references, attachment references, and port-to-port connection endpoints do not 
 Port placements retain their resolved reference direction as well as their position and connector axis on export,
 including when a nearly parallel reference defines the roll in an enclosing placement. An imported port with no
 placement is saved without one unless its position or direction is set.
+Ports whose placement chains use an unsupported placement (such as `IfcGridPlacement`) are omitted with a warning
+instead of being given a partial position or frame.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow

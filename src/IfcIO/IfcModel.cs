@@ -4030,14 +4030,14 @@ public sealed partial class IfcModel
                 var values = StepEntity.ParseArguments(list[1..^1].ToString());
                 if (values.Count != 2 || !TryOffset(values[0], out double start) || !TryOffset(values[1], out double end))
                     continue;
-                offsets = (direction, start, end);
+                offsets = (direction, start * geometryScale, end * geometryScale);
 
                 static bool TryOffset(string token, out double value) =>
                     double.TryParse(StepWriter.TrimSeparators(token), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
             }
             int? matId = StepEntity.ParseRef(layEnt.GetToken(0));
             var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
-            double thick = layEnt.GetTokenReal(1) ?? 0.0;
+            double thick = (layEnt.GetTokenReal(1) ?? 0.0) * geometryScale;
             var ventilation = layEnt.GetToken(2);
             bool isVent = ventilation.Equals(".T.", StringComparison.OrdinalIgnoreCase);
             string? lName = layEnt.GetTokenString(3);
@@ -4080,10 +4080,10 @@ public sealed partial class IfcModel
                 if (dir is "$" or "*" or "") dir = ".AXIS2.";
                 string sense = usageEnt.GetToken(2).ToString();
                 if (sense is "$" or "*" or "") sense = ".POSITIVE.";
-                double offset = usageEnt.GetTokenReal(3) ?? 0.0;
+                double offset = (usageEnt.GetTokenReal(3) ?? 0.0) * geometryScale;
                 layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense)
                 {
-                    ReferenceExtent = usageEnt.GetTokenReal(4),
+                    ReferenceExtent = usageEnt.GetTokenReal(4) * geometryScale,
                 };
             }
         }
@@ -4108,6 +4108,9 @@ public sealed partial class IfcModel
                 if (!HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
                     prof = null;
             }
+            // Unlike the body mesh, the material profile does not pass through the scaled WCS.
+            if (prof is not null && geometryScale != 1.0)
+                prof = IfcGeometryScaling.Scale(prof, geometryScale, requireRepresentableLengths: true);
             if (prof is not null && CanWriteMaterialProfile(prof))
                 materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName)
                 {
@@ -4152,7 +4155,7 @@ public sealed partial class IfcModel
                 profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
                 {
                     CardinalPointOmitted = !hasCardinalPoint,
-                    ReferenceExtent = usageEnt.GetTokenReal(2),
+                    ReferenceExtent = usageEnt.GetTokenReal(2) * geometryScale,
                 };
             }
         }

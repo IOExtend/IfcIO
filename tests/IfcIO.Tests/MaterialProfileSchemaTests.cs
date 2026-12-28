@@ -9,6 +9,64 @@ namespace IfcIO.Tests;
 
 public sealed class MaterialProfileSchemaTests
 {
+    [Theory]
+    [InlineData("CENTI", IfcLengthUnit.Metre, 0.01)]
+    [InlineData("MILLI", IfcLengthUnit.Millimetre, 1)]
+    public void RoundTrip_UsesTheSameLengthUnitForBodiesAndMaterials(string prefix, IfcLengthUnit unit, double scale)
+    {
+        var seed = IfcModel.Create("Material units", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Millimetre;
+        var steel = new IfcMaterial { Name = "Steel" };
+        var slab = seed.AddExtrudedRectangle("Slab", 100, 100, 10, ifcType: "IFCSLAB");
+        slab.MaterialLayerSet = new(new IfcMaterialLayerSet("Layers", [new(steel, 10)]), -2, ".AXIS3.");
+        var beam = seed.AddExtrudedRectangle("Beam", 20, 30, 100, ifcType: "IFCBEAM");
+        Assert.IsType<IfcRectangleProfileDef>(beam.Solid!.Profile).Position = new IfcVector3(4, -5, 0);
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Section", [new(beam.Solid.Profile, steel)]), 8);
+        string source = seed.ToStepString();
+        var records = StepReader.Read(new StringReader(source));
+        var layer = Assert.Single(records.OfType("IFCMATERIALLAYER"));
+        var usage = Assert.Single(records.OfType("IFCMATERIALLAYERSETUSAGE"));
+        var profileUsage = Assert.Single(records.OfType("IFCMATERIALPROFILESETUSAGE"));
+        source = source.Replace(".LENGTHUNIT.,.MILLI.,.METRE.", $".LENGTHUNIT.,.{prefix}.,.METRE.", StringComparison.Ordinal)
+            .Replace($"#{layer.Id}=IFCMATERIALLAYER({layer.RawArgs});",
+                $"#{layer.Id}=IFCMATERIALLAYERWITHOFFSETS({layer.RawArgs},.AXIS1.,(-3.,6.));", StringComparison.Ordinal)
+            .Replace($"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({usage.RawArgs});",
+                $"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({string.Join(',', usage.Arguments.Take(4))},100.);", StringComparison.Ordinal)
+            .Replace($"#{profileUsage.Id}=IFCMATERIALPROFILESETUSAGE({profileUsage.RawArgs});",
+                $"#{profileUsage.Id}=IFCMATERIALPROFILESETUSAGE({profileUsage.GetRaw(0)},8,100.);", StringComparison.Ordinal);
+        var imported = IfcModel.Open(new StringReader(source));
+        Check(imported, unit, scale);
+        Check(IfcModel.Open(new StringReader(imported.ToStepString())), unit, scale);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var merge = IfcPatch.Merge([target, imported]);
+        Check(IfcModel.Open(new StringReader(merge.ToStepString())), IfcLengthUnit.Millimetre, scale * (unit == IfcLengthUnit.Metre ? 1000 : 1));
+
+        static void Check(IfcModel model, IfcLengthUnit expectedUnit, double factor)
+        {
+            Assert.Equal(expectedUnit, model.LengthUnit);
+            var slab = model.AllElements.Single(e => e.Name == "Slab");
+            var layerUsage = slab.MaterialLayerSet!;
+            var layer = Assert.Single(layerUsage.ForLayerSet.Layers);
+            var slabVertices = slab.GetEffectiveMesh()!.Vertices;
+            Assert.Equal(10 * factor, slabVertices.Max(v => v.Z) - slabVertices.Min(v => v.Z), 10);
+            Assert.Equal(10 * factor, layer.LayerThickness, 10);
+            Assert.Equal(-2 * factor, layerUsage.OffsetFromReferenceLine, 10);
+            Assert.Equal(100 * factor, layerUsage.ReferenceExtent!.Value, 10);
+            Assert.Equal((".AXIS1.", -3 * factor, 6 * factor), layer.EdgeOffsets);
+            var beam = model.AllElements.Single(e => e.Name == "Beam");
+            var profileUsage = beam.MaterialProfileSet!;
+            var profile = Assert.IsType<IfcRectangleProfileDef>(Assert.Single(profileUsage.ForProfileSet.MaterialProfiles).Profile);
+            Assert.Equal(100 * factor, profileUsage.ReferenceExtent!.Value, 10);
+            Assert.Equal(20 * factor, profile.XDim, 10);
+            Assert.Equal(30 * factor, profile.YDim, 10);
+            Assert.Equal(new IfcVector3(4 * factor, -5 * factor, 0), profile.Position);
+            var vertices = beam.GetEffectiveMesh()!.Vertices;
+            Assert.Equal(profile.XDim, vertices.Max(v => v.X) - vertices.Min(v => v.X), 10);
+            Assert.Equal(profile.YDim, vertices.Max(v => v.Y) - vertices.Min(v => v.Y), 10);
+        }
+    }
+
     [Fact]
     public void Save_Ifc2x3_WritesTheMaterialsOfAMergedProfileSetAsAList()
     {

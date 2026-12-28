@@ -850,7 +850,12 @@ public sealed partial class IfcModel
         var projectUnits = new List<string> { StepWriter.Ref(lengthUnitId), StepWriter.Ref(angleUnitId), StepWriter.Ref(areaUnitId), StepWriter.Ref(volumeUnitId) };
         if (projectCurrency is not null) projectUnits.Add(StepWriter.Ref(MonetaryUnit(projectCurrency)));
         // IFC2X3 gives durations and lags as time measures in the project's time unit: seconds, named so
-        if (Schema == IfcSchema.Ifc2x3 && WorkSchedules.Count > 0) projectUnits.Add(StepWriter.Ref(w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")));
+        bool writesTimeUnit = Schema == IfcSchema.Ifc2x3 && WorkSchedules.Count > 0;
+        if (writesTimeUnit) projectUnits.Add(StepWriter.Ref(w.Add("IFCSIUNIT", "*,.TIMEUNIT.,$,.SECOND.")));
+        // The kinds of retained measures that the written project gives a default unit the source may not have had
+        var projectOtherUnitTypes = new HashSet<string>(StringComparer.Ordinal);
+        if (projectCurrency is not null) projectOtherUnitTypes.Add(MonetaryUnitType);
+        if (writesTimeUnit) projectOtherUnitTypes.Add(".TIMEUNIT.");
         int unitAssignmentId = w.Add("IFCUNITASSIGNMENT", StepWriter.List(projectUnits));
 
         int originPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(0), StepWriter.Real(0), StepWriter.Real(0)));
@@ -933,8 +938,8 @@ public sealed partial class IfcModel
             if (typeIdMap.ContainsKey(type)) return;
             var warnings = new List<string>();
             var (entity, tail) = GetTypeProductAttributes(type, warnings);
-            AddTypeDefinitionWarnings(type, warnings);
-            var sets = WrittenTypePropertySets(type, warnings);
+            AddTypeDefinitionWarnings(type, warnings, projectOtherUnitTypes);
+            var sets = WrittenTypePropertySets(type, warnings, projectOtherUnitTypes);
             string guid;
             if (type.GlobalId is { } assigned)
             {
@@ -943,7 +948,8 @@ public sealed partial class IfcModel
                 foreach (var (previous, previousSets, reported) in sameGuid)
                 {
                     var written = typeIdMap[previous];
-                    if (entity != written.Entity || tail != written.Tail || !TypeDefinitionsAgree(previous, previousSets, type, sets)) continue;
+                    if (entity != written.Entity || tail != written.Tail
+                        || !TypeDefinitionsAgree(previous, previousSets, type, sets, projectOtherUnitTypes)) continue;
                     typeWriteWarnings.AddRange(warnings.Except(reported));
                     typeIdMap[type] = written;
                     return;
@@ -964,7 +970,7 @@ public sealed partial class IfcModel
                 while (originalTypeGuids.Contains(guid) || !productGuids.Add(guid));
             }
             typeWriteWarnings.AddRange(warnings);
-            typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId, sets), entity, tail);
+            typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId, sets, projectOtherUnitTypes), entity, tail);
         }
         foreach (var type in typesToWrite) WriteType(type);
         // 6. Storeys & Elements
@@ -1102,7 +1108,7 @@ public sealed partial class IfcModel
                                 elementEntityMap[filling] = fillElemId;
                                 elementPlacementMap[filling] = fillPlacementId;
                                 // A filling that only its opening holds has its property and quantity sets written here
-                                WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId);
+                                WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);
                             }
 
                             w.Add("IFCRELFILLSELEMENT",
@@ -1112,7 +1118,7 @@ public sealed partial class IfcModel
                 }
 
                 // Property sets & Quantity sets
-                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId, projectOtherUnitTypes);
             }
 
             // Spaces within this storey
@@ -1150,7 +1156,7 @@ public sealed partial class IfcModel
                 elementEntityMap[space] = spaceId;
                 elementPlacementMap[space] = spacePlacementId;
 
-                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectOtherUnitTypes);
             }
 
             // Space boundaries
@@ -2177,6 +2183,9 @@ public sealed partial class IfcModel
         if (prop.ImportedSchema != Schema &&
             ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, prop.Value, Schema, Iso8859Revision.Current) is null)
             return null;
+        // The copied unit was checked against the source schema only, and the schemas differ in currencies, units with
+        // an offset and the meaning of a sound power.
+        if (prop.ImportedSchema is { } source && source != Schema && OtherMeasureUnitType(nominalType, source) is not null) return null;
 
         if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (prop.ImportedUnitFactor is not { } sourceFactor) return null;
@@ -2288,18 +2297,19 @@ public sealed partial class IfcModel
     private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
 
     private bool TypeDefinitionsAgree(IfcTypeProduct first, IEnumerable<IfcPropertySet> firstSets,
-        IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets)
+        IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets, HashSet<string> projectOtherUnitTypes)
     {
         if (first.Name != second.Name || first.Description != second.Description ||
             first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)) return false;
 
-        // HasPropertySets and HasProperties are unordered sets. Compare written values, not generated references.
-        IEnumerable<string> PropertySets(IEnumerable<IfcPropertySet> sets) => sets.Select(TypePropertySetDefinition)
+        // HasPropertySets and HasProperties are unordered sets. Compare written values and their effective units,
+        // not generated references.
+        IEnumerable<string> PropertySets(IEnumerable<IfcPropertySet> sets) => sets.Select(pset => TypePropertySetDefinition(pset, projectOtherUnitTypes))
             .Order(StringComparer.Ordinal);
         return PropertySets(firstSets).SequenceEqual(PropertySets(secondSets), StringComparer.Ordinal);
     }
 
-    private void AddTypeDefinitionWarnings(IfcTypeProduct type, List<string> warnings)
+    private void AddTypeDefinitionWarnings(IfcTypeProduct type, List<string> warnings, HashSet<string> projectOtherUnitTypes)
     {
         foreach (string definition in type.OmittedDefinitionData ?? [])
             warnings.Add($"Type '{type.Name}': omitted {definition}.");
@@ -2311,16 +2321,17 @@ public sealed partial class IfcModel
             {
                 string? original = property.ImportedNominalType;
                 string fallback = PropertyFallbackType(property);
-                if (property.ImportedValue is not null && original != fallback && WriteImportedPropertyValue(property) is null)
+                if (property.ImportedValue is not null && original != fallback
+                    && !WrittenPropertyValue(property, projectOtherUnitTypes).Imported)
                     warnings.Add($"Type '{type.Name}', property set '{pset.Name}': wrote '{property.Name}' as {fallback} instead of {original ?? "an omitted nominal value"}.");
             }
         }
     }
 
-    private string TypePropertySetDefinition(IfcPropertySet pset) =>
-        $"{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(pset.Properties.Select(WritePropertyArguments).Order(StringComparer.Ordinal))}";
+    private string TypePropertySetDefinition(IfcPropertySet pset, HashSet<string> projectOtherUnitTypes) =>
+        $"{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(pset.Properties.Select(property => PropertyDefinition(property, projectOtherUnitTypes)).Order(StringComparer.Ordinal))}";
 
-    private IEnumerable<IfcPropertySet> WrittenTypePropertySets(IfcTypeProduct type, List<string> warnings)
+    private IEnumerable<IfcPropertySet> WrittenTypePropertySets(IfcTypeProduct type, List<string> warnings, HashSet<string> projectOtherUnitTypes)
     {
         var populated = type.PropertySets.Where(pset => pset.Properties.Count > 0);
         if (Schema != IfcSchema.Ifc4) return populated;
@@ -2339,7 +2350,7 @@ public sealed partial class IfcModel
                 result.Add(group.First());
                 continue;
             }
-            var sets = group.OrderBy(TypePropertySetDefinition, StringComparer.Ordinal).ToArray();
+            var sets = group.OrderBy(pset => TypePropertySetDefinition(pset, projectOtherUnitTypes), StringComparer.Ordinal).ToArray();
             var first = sets[0];
             var combined = new IfcPropertySet(first.Name) { Description = first.Description };
             combined.Properties.AddRange(first.Properties);
@@ -2352,7 +2363,8 @@ public sealed partial class IfcModel
                 bool descriptionsAgree = set.Description == combined.Description;
                 var conflict = set.Properties.FirstOrDefault(property => byName.TryGetValue(property.Name, out var prior) &&
                     (property.ImportedNominalType != prior.ImportedNominalType || property.ImportedStepValue != prior.ImportedStepValue ||
-                     property.ImportedUnitFactor != prior.ImportedUnitFactor || WritePropertyArguments(property) != WritePropertyArguments(prior)));
+                     property.ImportedUnitFactor != prior.ImportedUnitFactor ||
+                     PropertyDefinition(property, projectOtherUnitTypes) != PropertyDefinition(prior, projectOtherUnitTypes)));
                 if (descriptionsAgree && conflict is null)
                 {
                     foreach (var property in set.Properties)
@@ -2374,11 +2386,11 @@ public sealed partial class IfcModel
     }
 
     private int WriteTypeProduct(StepWriter w, IfcTypeProduct type, string guid, string entity, string tail, int ownerHistoryId,
-        IEnumerable<IfcPropertySet> sets)
+        IEnumerable<IfcPropertySet> sets, HashSet<string> projectOtherUnitTypes)
     {
         var psetIds = new List<int>();
         foreach (var pset in sets)
-            if (WritePropertySet(w, pset, ownerHistoryId) is int psetId)
+            if (WritePropertySet(w, pset, ownerHistoryId, projectOtherUnitTypes) is int psetId)
                 psetIds.Add(psetId);
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
         return w.Add(entity,
@@ -2393,30 +2405,69 @@ public sealed partial class IfcModel
         _ => "IFCTEXT",
     };
 
-    private string WritePropertyArguments(IfcPropertySingleValue property)
+    // The written nominal value and the unit it is written with. Leaving Unit omitted would bind a previously
+    // unitless value to a unit the written project declares, such as the currency of a cost schedule or the time unit
+    // of an IFC2X3 work schedule.
+    private (string TypeWrapper, ImportedPropertyUnit? Unit, bool Imported) WrittenPropertyValue(IfcPropertySingleValue property,
+        HashSet<string> projectOtherUnitTypes)
     {
         string? typeWrapper = WriteImportedPropertyValue(property);
-        if (typeWrapper is null)
+        if (typeWrapper is not null && property.ImportedUnit is null
+            && OtherMeasureUnitType(property.ImportedNominalType, Schema) is { } unitKind && projectOtherUnitTypes.Contains(unitKind))
+            typeWrapper = null;
+        if (typeWrapper is not null) return (typeWrapper, property.ImportedUnit, true);
+        string type = PropertyFallbackType(property);
+        string value = type switch
         {
-            string type = PropertyFallbackType(property);
-            string value = type switch
-            {
-                "IFCREAL" => StepReal(property.Value),
-                "IFCTEXT" => StepWriter.Str(property.Value),
-                _ => property.Value,
-            };
-            typeWrapper = $"{type}({value})";
-        }
-        return $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)},{typeWrapper},$";
+            "IFCREAL" => StepReal(property.Value),
+            "IFCTEXT" => StepWriter.Str(property.Value),
+            _ => property.Value,
+        };
+        return ($"{type}({value})", null, false);
     }
 
-    private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
+    // The copied unit records without generated references, so that written definitions can be compared. References are
+    // replaced by what they refer to, and the elements of a derived unit, which are a set, are sorted.
+    private static string DescribeImportedPropertyUnit(ImportedPropertyUnit unit)
+    {
+        var records = new string[unit.Records.Count];
+        for (int i = 0; i < records.Length; i++)
+        {
+            var record = unit.Records[i];
+            var arguments = record.Arguments.Select(argument => argument switch
+            {
+                ImportedUnitToken token => token.Token,
+                ImportedUnitReference reference => records[reference.Index],
+                ImportedUnitReferences references => "(" + string.Join(',', references.Indices.Select(index => records[index]).Order(StringComparer.Ordinal)) + ")",
+                _ => throw new InvalidOperationException("Unknown unit argument."),
+            });
+            records[i] = $"{record.Type}({string.Join(',', arguments)})";
+        }
+        return records[^1];
+    }
+
+    // The written property without generated references, including its effective unit
+    private string PropertyDefinition(IfcPropertySingleValue property, HashSet<string> projectOtherUnitTypes)
+    {
+        var (typeWrapper, unit, _) = WrittenPropertyValue(property, projectOtherUnitTypes);
+        string unitDefinition = unit is null ? "$" : DescribeImportedPropertyUnit(unit);
+        return $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)},{typeWrapper},{unitDefinition}";
+    }
+
+    private string WritePropertyArguments(StepWriter w, IfcPropertySingleValue property, HashSet<string> projectOtherUnitTypes)
+    {
+        var (typeWrapper, unit, _) = WrittenPropertyValue(property, projectOtherUnitTypes);
+        string unitRef = unit is null ? "$" : WriteImportedPropertyUnit(w, unit);
+        return $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)},{typeWrapper},{unitRef}";
+    }
+
+    private int? WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
     {
         // IfcPropertySet.HasProperties is SET [1:?] in both writable schemas.
         if (pset.Properties.Count == 0) return null;
         var propIds = new List<int>(pset.Properties.Count);
         foreach (var prop in pset.Properties)
-            propIds.Add(w.Add("IFCPROPERTYSINGLEVALUE", WritePropertyArguments(prop)));
+            propIds.Add(w.Add("IFCPROPERTYSINGLEVALUE", WritePropertyArguments(w, prop, projectOtherUnitTypes)));
 
         return w.Add("IFCPROPERTYSET",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(pset.Name)},{StepWriter.Str(pset.Description)},{StepWriter.List(propIds.Select(StepWriter.Ref))}");
@@ -2643,14 +2694,14 @@ public sealed partial class IfcModel
     private static bool IsClassificationCalendarDate(int year, int month, int day) =>
         month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(2000 + year % 400, month);
 
-    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
+    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, HashSet<string> projectOtherUnitTypes)
     {
         // Property sets
         if (element.PropertySets.Count > 0)
         {
             foreach (var pset in element.PropertySets)
             {
-                if (WritePropertySet(w, pset, ownerHistoryId) is not int psetId) continue;
+                if (WritePropertySet(w, pset, ownerHistoryId, projectOtherUnitTypes) is not int psetId) continue;
 
                 w.Add("IFCRELDEFINESBYPROPERTIES",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(entityId)}),{StepWriter.Ref(psetId)}");
@@ -2871,6 +2922,10 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
+        var copiedUnitAssignment = ParseCopiedUnitRef(projectUnitToken) is null ? null : propertyAssignment;
+        // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy
+        var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
+        var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
         var psetMap = new Dictionary<int, IfcPropertySet>();
         foreach (var psetEnt in step.IndexedOfType("IFCPROPERTYSET"))
         {
@@ -2895,7 +2950,30 @@ public sealed partial class IfcModel
                     bool hasExplicitUnit = !unitToken.SequenceEqual("$");
                     int? unitId = StepEntity.ParseRef(unitToken);
                     bool canKeepUnit = !hasExplicitUnit;
-                    if (PropertyUnitType(nominalType) is { } unitType)
+                    ImportedPropertyUnit? ownUnit = null;
+                    if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
+                    {
+                        ImportedPropertyUnit? OtherUnit(int? id)
+                        {
+                            if (!explicitOtherUnits.TryGetValue((id, otherUnitType), out var copied))
+                                explicitOtherUnits[(id, otherUnitType)] = copied = ReadImportedPropertyUnit(step, id, otherUnitType, schema);
+                            return copied;
+                        }
+                        if (hasExplicitUnit)
+                        {
+                            ownUnit = OtherUnit(ParseCopiedUnitRef(unitToken));
+                            canKeepUnit = ownUnit is not null;
+                        }
+                        else
+                        {
+                            if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
+                                projectOtherUnits[otherUnitType] = projectUnit = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$")
+                                    ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => OtherUnit(id));
+                            ownUnit = projectUnit.Unit;
+                            canKeepUnit = projectUnit.Found;
+                        }
+                    }
+                    else if (PropertyUnitType(nominalType) is { } unitType)
                     {
                         unitFactor = hasExplicitUnit
                             ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
@@ -2915,6 +2993,7 @@ public sealed partial class IfcModel
                         ImportedValue = value,
                         ImportedSchema = schema,
                         ImportedUnitFactor = unitFactor,
+                        ImportedUnit = ownUnit,
                     });
                 }
                 else

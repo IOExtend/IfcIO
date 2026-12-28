@@ -457,6 +457,7 @@ public static class IfcPatch
                     ImportedValue = p.ImportedValue,
                     ImportedSchema = p.ImportedSchema,
                     ImportedUnitFactor = p.ImportedUnitFactor,
+                    ImportedUnit = p.ImportedUnit,
                 });
             }
             clone.PropertySets.Add(psetClone);

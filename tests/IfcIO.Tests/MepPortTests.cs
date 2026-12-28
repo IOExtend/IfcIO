@@ -1676,6 +1676,28 @@ public sealed class MepPortTests
         Assert.Equal(port.GlobalId, written.Find(Assert.Single(nesting.GetRefList(5)))!.GetString(0));
     }
 
+    // A ConnectedPort peer is directed by the flows like a ConnectPorts link, so the two ways of linking fit together.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DirectsConnectedPortPeersTogetherWithConnectPortsLinks(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var a = AddPort("A", IfcFlowDirection.Sink);
+        var b = AddPort("B", IfcFlowDirection.SourceAndSink);
+        var c = AddPort("C", IfcFlowDirection.Source);
+        a.ConnectedPort = b;
+        b.ConnectedPort = a;
+        IfcModel.ConnectPorts(c, b);
+
+        var links = ReadPortLinks(model.ToStepString());
+        Assert.Equal(2, links.Length);
+        Assert.Contains((c.GlobalId, b.GlobalId), links);
+        Assert.Contains((b.GlobalId, a.GlobalId), links);
+    }
+
     private static string ReplaceEntity(string source, StepEntity entity, string type, string[] args) =>
         source.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={type}({string.Join(',', args)});", StringComparison.Ordinal);
 

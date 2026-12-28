@@ -2055,24 +2055,28 @@ public sealed partial class IfcModel
             for (int i = 0; i < links.Count; i++)
             {
                 var link = links[i];
-                var (relating, related, imported, _, _) = link;
-                if (ReferenceEquals(relating, port) && portEntityMap.TryGetValue(related, out int relatedId))
-                {
-                    int order = imported ? -1 : PortFlowOrder(relating).CompareTo(PortFlowOrder(related));
-                    if (order == 0) flexibleLinks.Add((id, relatedId, port.Name, related.Name));
-                    else if (order < 0) WritePortLink(id, relatedId, port.Name, related.Name, link);
-                    else WritePortLink(relatedId, id, related.Name, port.Name);
-                }
+                if (ReferenceEquals(link.Relating, port) && portEntityMap.TryGetValue(link.Related, out int relatedId))
+                    DirectPortLink(id, relatedId, port, link.Related, link);
             }
         }
+        // A peer set through ConnectedPort is directed like a ConnectPorts link, so both resolve together.
         foreach (var (port, id) in portEntityMap)
         {
             if (port.Connections.Count != 0 || port.ConnectedPort is not { } peer ||
                 !portEntityMap.TryGetValue(peer, out int peerId)) continue;
             if (connectedPairs.Add((Math.Min(id, peerId), Math.Max(id, peerId))))
-                WritePortLink(id, peerId, port.Name, peer.Name);
+                DirectPortLink(id, peerId, port, peer);
         }
         if (flexibleLinks.Count > 0) WriteFlexiblePortLinks();
+
+        void DirectPortLink(int id, int peerId, IfcDistributionPort port, IfcDistributionPort peer,
+            IfcDistributionPort.Connection? link = null)
+        {
+            int order = link is { Imported: true } ? -1 : PortFlowOrder(port).CompareTo(PortFlowOrder(peer));
+            if (order == 0) flexibleLinks.Add((id, peerId, port.Name, peer.Name));
+            else if (order < 0) WritePortLink(id, peerId, port.Name, peer.Name, link);
+            else WritePortLink(peerId, id, peer.Name, port.Name);
+        }
 
         void WriteFlexiblePortLinks()
         {

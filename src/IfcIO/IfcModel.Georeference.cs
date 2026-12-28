@@ -17,6 +17,8 @@ public sealed partial class IfcModel
     // Retain the original frame for the spatial placements, separately from the public map operation.
     private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
     private (IfcMapConversion Source, IfcMapConversion Model)? _importedMapParameters;
+    private IfcTransform? _mapSitePlacement, _mapBuildingPlacement;
+    internal IfcVector3 MapSpatialOffset { get; set; }
     internal IReadOnlyList<string> OmittedMapOperations { get; set; } = [];
 
     private void SetImportedMapConversion(IfcMapConversion conversion, IfcTransform frame)
@@ -143,12 +145,69 @@ public sealed partial class IfcModel
         return offsets;
     }
 
-    // Shapes are already in model coordinates. Cancel the written context on their placements, not the spatial datums.
-    private (int Context, int Product, IfcMapConversion? Conversion) WriteMapFrame(StepWriter w, int identityPlacement)
+    // Spatial placements are composed without the WCS so a small local datum is not rounded away by a large WCS origin.
+    private void ReadMapSpatialPlacements(StepFile step, Dictionary<int, IfcBuildingStorey> storeys, double geometryScale,
+        ICollection<string> warnings)
     {
-        var conversion = MapConversion;
+        var placements = new Dictionary<int, (IfcTransform World, bool Complete)>();
+        IfcTransform? Placement(StepEntity? spatial)
+        {
+            if (spatial is null || spatial.GetToken(5).SequenceEqual("$")) return null;
+            var frame = spatial.GetTokenRef(5) is int id
+                ? ResolveObjectPlacement(step, Schema, IfcTransform.Identity, placements, id,
+                    omitUnsupportedPlacements: true, requireComplete: true) : null;
+            if (frame is { } value && IsFiniteMapVector(value.Origin * geometryScale))
+                return value with { Origin = value.Origin * geometryScale };
+            warnings.Add($"The mapped spatial placement of {spatial.Type} #{spatial.Id} was omitted: it cannot be resolved.");
+            return null;
+        }
+
+        _mapSitePlacement = Placement(step.IndexedOfType("IFCSITE").FirstOrDefault());
+        _mapBuildingPlacement = Placement(step.IndexedOfType("IFCBUILDING").FirstOrDefault());
+        foreach (var (id, storey) in storeys)
+            storey.ImportedMapPlacement = Placement(step.Find(id));
+    }
+
+    private IfcTransform MapSpatialPlacement(IfcTransform? placement, IfcTransform fallback, IfcTransform context)
+    {
+        if (placement is not { } local) return fallback;
+        var source = _mapConversionWorldFrame;
+        if (source == context) return local;
+        // Work from the difference of the context origins rather than adding and subtracting a large datum.
+        return MapPlacementRelativeTo(context with { Origin = IfcVector3.Zero }, new IfcTransform(
+            source.ApplyVector(local.X), source.ApplyVector(local.Y), source.ApplyVector(local.Z),
+            source.ApplyVector(local.Origin) + (source.Origin - context.Origin)));
+    }
+
+    private static IfcTransform MapPlacementRelativeTo(IfcTransform parent, IfcTransform child)
+    {
+        IfcVector3 Project(IfcVector3 vector) => new(IfcVector3.Dot(parent.X, vector), IfcVector3.Dot(parent.Y, vector),
+            IfcVector3.Dot(parent.Z, vector));
+        var origin = Project(child.Origin - parent.Origin);
+        return parent.X == child.X && parent.Y == child.Y && parent.Z == child.Z
+            ? IfcTransform.Translation(origin) : new IfcTransform(Project(child.X), Project(child.Y), Project(child.Z), origin);
+    }
+
+    private static bool IsFiniteMapVector(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
+
+    private static int WriteMapPlacement(StepWriter w, IfcTransform frame, int identityPlacement)
+    {
+        if (frame.IsExactIdentity) return identityPlacement;
+        var origin = frame.Origin;
+        if (!IsFiniteMapVector(origin) || !IsFiniteMapVector(frame.Z) || !IsFiniteMapVector(frame.X))
+            throw new InvalidDataException("Cannot write a georeferenced placement with non-finite coordinates or directions.");
+        int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(origin.X),
+            StepWriter.RealRoundTrip(origin.Y), StepWriter.RealRoundTrip(origin.Z)));
+        return w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(point)},"
+            + $"{StepWriter.Ref(WriteDirection(w, frame.Z, preservePrecision: true))},{StepWriter.Ref(WriteDirection(w, frame.X, preservePrecision: true))}");
+    }
+
+    // Shapes are already in model coordinates. Cancel the written context and spatial frames only on products.
+    private IfcTransform GetWrittenMapFrame(out IfcMapConversion? conversion)
+    {
+        conversion = MapConversion;
         if (Schema != IfcSchema.Ifc4 || conversion is null)
-            return (identityPlacement, identityPlacement, conversion);
+            return IfcTransform.Identity;
 
         var frame = _mapConversionWorldFrame;
         // A replacement map acts on model coordinates. For a formerly tilted context, keep its datum
@@ -163,22 +222,7 @@ public sealed partial class IfcModel
             conversion.TargetCrs = crs;
         }
         else if (TryRebaseMap(conversion, frame) is { } rebased) conversion = rebased;
-        frame = conversion.Frame;
-        if (frame.IsExactIdentity) return (identityPlacement, identityPlacement, conversion);
-
-        int WritePlacement(IfcVector3 origin, IfcVector3 z, IfcVector3 x)
-        {
-            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(origin.X),
-                StepWriter.RealRoundTrip(origin.Y), StepWriter.RealRoundTrip(origin.Z)));
-            return w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(point)},"
-                + $"{StepWriter.Ref(WriteDirection(w, z, preservePrecision: true))},{StepWriter.Ref(WriteDirection(w, x, preservePrecision: true))}");
-        }
-
-        var inverseOrigin = new IfcVector3(-IfcVector3.Dot(frame.X, frame.Origin),
-            -IfcVector3.Dot(frame.Y, frame.Origin), -IfcVector3.Dot(frame.Z, frame.Origin));
-        var inverseZ = new IfcVector3(frame.X.Z, frame.Y.Z, frame.Z.Z);
-        var inverseX = new IfcVector3(frame.X.X, frame.Y.X, frame.Z.X);
-        return (WritePlacement(frame.Origin, frame.Z, frame.X), WritePlacement(inverseOrigin, inverseZ, inverseX), conversion);
+        return conversion.Frame;
     }
 
     internal void CopyMapConversionFrom(IfcModel source)
@@ -186,6 +230,19 @@ public sealed partial class IfcModel
         MapConversion = source.MapConversion?.Copy();
         _mapConversionWorldFrame = source._mapConversionWorldFrame;
         _importedMapParameters = source._importedMapParameters;
+        _mapSitePlacement = source._mapSitePlacement;
+        _mapBuildingPlacement = source._mapBuildingPlacement;
+        MapSpatialOffset = source.MapSpatialOffset;
+    }
+
+    internal IfcTransform? MapStoreyPlacementFrom(IfcModel source, IfcBuildingStorey storey)
+    {
+        if (MapConversion is null) return null;
+        var frame = storey.ImportedMapPlacement ?? source._mapBuildingPlacement ?? source._mapSitePlacement ?? IfcTransform.Identity;
+        // Merge has already checked that the source context axes and units match.
+        var offset = MapPlacementRelativeTo(_mapConversionWorldFrame with { Origin = IfcVector3.Zero },
+            IfcTransform.Translation(source.MapSpatialOffset - MapSpatialOffset)).Origin;
+        return frame with { Origin = frame.Origin + offset };
     }
 
     internal bool HasSameMapFrame(IfcModel other)

@@ -314,13 +314,79 @@ public class GeoreferenceTests
 
     [Theory]
     [InlineData("Translated")]
+    [InlineData("Oblique")]
+    [InlineData("Tilted")]
+    public void Save_PreservesNonIdentitySpatialPlacementsAndBakedBodies(string placement)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        string step = WithSpatialPlacements(WithWorldFrame(model.ToStepString(), placement));
+        var imported = Open(step);
+        var corner = Bounds(imported).Max;
+        foreach (var copy in new[] { imported, IfcPatch.Extract(imported, _ => true), IfcPatch.Merge([imported, imported]) })
+        {
+            string saved = copy.ToStepString();
+            for (int i = 0; i < 2; i++)
+            {
+                foreach (string type in new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" })
+                    AssertPoint(SpatialDatum(step, type), SpatialDatum(saved, type));
+                var reopened = Open(saved);
+                foreach (var element in reopened.AllElements)
+                {
+                    var actual = element.GetEffectiveMesh()!.BoundingBox.Max;
+                    AssertPoint(corner, actual);
+                    AssertPoint(MapPoint(step, corner), MapPoint(saved, actual));
+                }
+                saved = reopened.ToStepString();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_OnlyRequiresAnInvertibleContextPlacementWhenWritingProducts(bool hasProduct)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        if (!hasProduct) Assert.Single(model.Storeys).Elements.Clear();
+        string step = WithWorldFrame(model.ToStepString(), "Tilted")
+            .Replace("(100.,30.,5.)", "(1.3E308,1.3E308,0.)", StringComparison.Ordinal)
+            .Replace("#9003=IFCDIRECTION((0.,1.,0.));", "#9003=IFCDIRECTION((1.,1.,0.));", StringComparison.Ordinal)
+            .Replace("#9004=IFCDIRECTION((1.,0.,0.));", "#9004=IFCDIRECTION((1.,-1.,0.));", StringComparison.Ordinal);
+        var imported = Open(step);
+        if (hasProduct)
+        {
+            using var destination = new StringWriter();
+            destination.Write("unchanged");
+            var error = Assert.Throws<InvalidDataException>(() => imported.Save(destination));
+            Assert.Contains("placement", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("unchanged", destination.ToString());
+        }
+        else
+        {
+            string saved = imported.ToStepString();
+            Assert.DoesNotContain("Infinity", saved, StringComparison.Ordinal);
+            Assert.DoesNotContain("NaN", saved, StringComparison.Ordinal);
+            var original = imported.MapConversion!.SourceFrame!.Value;
+            var actual = Open(saved).MapConversion!.SourceFrame!.Value;
+            Assert.Equal(original.Origin, actual.Origin);
+            AssertPoint(original.XAxis, actual.XAxis);
+            AssertPoint(original.YAxis, actual.YAxis);
+            AssertPoint(original.ZAxis, actual.ZAxis);
+        }
+    }
+
+    [Theory]
+    [InlineData("Translated")]
     [InlineData("Rotated")]
     [InlineData("Tilted")]
     public void Save_UsesModelCoordinatesForAReplacementMapConversion(string placement)
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
         model.LengthUnit = IfcLengthUnit.Metre;
-        var imported = Open(WithWorldFrame(model.ToStepString(), placement));
+        string step = WithSpatialPlacements(WithWorldFrame(model.ToStepString(), placement));
+        var imported = Open(step);
         var corner = Bounds(imported).Max;
         imported.MapConversion = new IfcMapConversion
         {
@@ -336,8 +402,11 @@ public class GeoreferenceTests
             AssertPoint(corner, Bounds(imported).Max);
             AssertPoint(expected, MapPoint(saved, Bounds(imported).Max));
             AssertPoint(expected, ApplyPublicMapValues(imported.MapConversion!, corner));
+            var originalFile = Read(step);
+            var originalContext = ReadFrame(originalFile, originalFile.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single().GetRef(4));
             foreach (string type in new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" })
-                AssertPoint(new IfcVector3(500100, 5000030, 5), SpatialDatum(saved, type));
+                AssertPoint(new IfcVector3(500000, 5000000, 0) + originalContext.Apply(PlacementOrigin(originalFile, type)),
+                    SpatialDatum(saved, type));
         }
     }
 
@@ -371,11 +440,17 @@ public class GeoreferenceTests
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
         model.LengthUnit = IfcLengthUnit.Metre;
-        Assert.Single(model.AllElements).Solid!.Position = new(20000, 3000, 1500);
-        string step = WithWorldFrame(model.ToStepString(), placement);
+        var wall = Assert.Single(model.AllElements);
+        wall.Solid!.Position = new(20000, 13000, 1500);
+        IfcModel.AddDistributionPort(wall, "Placed port", position: wall.Solid.Position);
+        IfcModel.AddDistributionPort(wall, "Unplaced port").HasPlacement = false;
+        string step = WithSpatialPlacements(WithWorldFrame(model.ToStepString(), placement));
         var imported = Open(step);
         var corner = WallVertices(imported)[0];
         var projected = MapPoint(step, corner);
+        var portBefore = imported.AllPorts.Single(port => port.Name == "Placed port").Position;
+        string[] anchorTypes = ["IFCDISTRIBUTIONPORT", "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
+        var projectedAnchors = anchorTypes.ToDictionary(type => type, type => SpatialDatum(step, type));
         double oldHeight = imported.MapConversion!.OrthogonalHeight;
 
         Assert.True(imported.ResetCoordinates(out var offset));
@@ -394,6 +469,10 @@ public class GeoreferenceTests
             var vertex = WallVertices(imported).MinBy(v => (v - shifted).Length);
             AssertPoint(shifted, vertex);
             AssertPoint(projected, MapPoint(saved, vertex));
+            foreach (var (type, expected) in projectedAnchors)
+                AssertPoint(expected, SpatialDatum(saved, type));
+            AssertPoint(portBefore + offset, imported.AllPorts.Single(port => port.Name == "Placed port").Position);
+            Assert.False(imported.AllPorts.Single(port => port.Name == "Unplaced port").HasPlacement);
         }
     }
 
@@ -443,11 +522,27 @@ public class GeoreferenceTests
         args[4] = "#9001";
         return Append(ReplaceEntity(step, context, args), placement switch
         {
-            "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));",
-            "Oblique" => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,#9003);\n#9003=IFCDIRECTION((3.,4.,0.));",
-            "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,$);\n#9003=IFCDIRECTION((0.,1.,0.));",
+            "Rotated" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9004,#9003);\n#9003=IFCDIRECTION((0.,1.,0.));\n#9004=IFCDIRECTION((0.,0.,1.));",
+            "Oblique" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9004,#9003);\n#9003=IFCDIRECTION((3.,4.,0.));\n#9004=IFCDIRECTION((0.,0.,1.));",
+            "Tilted" => "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,#9004);\n#9003=IFCDIRECTION((0.,1.,0.));\n#9004=IFCDIRECTION((1.,0.,0.));",
             _ => "#9001=IFCAXIS2PLACEMENT3D(#9002,$,$);",
         } + "\n#9002=IFCCARTESIANPOINT((100.,30.,5.));");
+    }
+
+    private static string WithSpatialPlacements(string step)
+    {
+        var file = Read(step);
+        var types = new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" };
+        var origins = new[] { "25.,7.,3.", "12.,-2.,1.", "-5.,14.,17." };
+        for (int i = 0; i < types.Length; i++)
+        {
+            var placement = file.Find(file.OfType(types[i]).Single().GetRef(5))!;
+            int axis = 9010 + 2 * i;
+            step = ReplaceEntity(step, placement, [placement.Arguments[0], $"#{axis}"]);
+            step = Append(step, $"#{axis}=IFCAXIS2PLACEMENT3D(#{axis + 1},{(i == 1 ? "#9021,#9020" : "$,$")});\n"
+                + $"#{axis + 1}=IFCCARTESIANPOINT(({origins[i]}));");
+        }
+        return Append(step, "#9020=IFCDIRECTION((0.,1.,0.));\n#9021=IFCDIRECTION((0.,0.,1.));");
     }
 
     private static IfcVector3 ApplyPublicMapValues(IfcMapConversion map, IfcVector3 point)
@@ -677,7 +772,12 @@ public class GeoreferenceTests
     private static IfcVector3 SpatialDatum(string step, string type)
     {
         var file = Read(step);
-        var spatial = Assert.Single(file.OfType(type));
+        return ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), PlacementOrigin(file, type));
+    }
+
+    private static IfcVector3 PlacementOrigin(StepFile file, string type)
+    {
+        var spatial = Assert.Single(file.OfType(type), entity => entity.GetString(2) != "Unplaced port");
         var point = IfcVector3.Zero;
         for (int? id = spatial.GetRef(5); id.HasValue;)
         {
@@ -686,7 +786,7 @@ public class GeoreferenceTests
             point = frame.Origin + frame.X * point.X + frame.Y * point.Y + frame.Z * point.Z;
             id = placement.GetRef(0);
         }
-        return ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), point);
+        return point;
     }
 
     private static IfcTransform ReadFrame(StepFile file, int? id)

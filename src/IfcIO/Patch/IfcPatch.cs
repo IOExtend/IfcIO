@@ -101,6 +101,20 @@ public static class IfcPatch
         }
 
         var mapOffsets = preserveMapPositions ? model.MapOffsetsAfterRecentering(offset) : null;
+        var spatialOffset = model.MapSpatialOffset;
+        List<(IfcDistributionPort Port, IfcVector3 Position)>? movedPorts = null;
+        if (mapOffsets.HasValue)
+        {
+            spatialOffset += offset;
+            if (!IsFinite(spatialOffset)) throw new InvalidDataException("Cannot recenter the mapped spatial placements: the shift overflows.");
+            foreach (var port in model.AllPorts.Distinct())
+            {
+                if (!port.HasPlacement) continue;
+                var position = port.Position + offset;
+                if (!IsFinite(position)) throw new InvalidDataException($"Cannot recenter port '{port.Name}': its position overflows.");
+                (movedPorts ??= []).Add((port, position));
+            }
+        }
         var translation = IfcTransform.Translation(offset);
         var bodies = new List<(IfcElement Element, IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid,
             IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean, IfcBooleanMeshFallback Fallback,
@@ -192,7 +206,13 @@ public static class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = fallback;
         }
-        if (mapOffsets is { } offsets) model.MapConversion!.Offsets = offsets;
+        if (mapOffsets is { } offsets)
+        {
+            if (movedPorts is not null)
+                foreach (var (port, position) in movedPorts) port.Position = position;
+            model.MapSpatialOffset = spatialOffset;
+            model.MapConversion!.Offsets = offsets;
+        }
 
         static InvalidDataException CannotMoveBoolean(IfcElement element) =>
             new($"Element '{element.Name}' has a Boolean body that cannot be moved without losing geometry.");
@@ -216,7 +236,8 @@ public static class IfcPatch
     /// Detects large absolute coordinate offsets (e.g. Revit/Civil UTM coordinates exceeding <paramref name="thresholdDistance"/> meters)
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
-    /// An IFC4 map conversion is adjusted to keep the moved bodies at the same projected positions.
+    /// With an IFC4 map conversion, placed ports and retained spatial datums follow the shift, and their
+    /// projected positions and those of the bodies stay unchanged.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -348,6 +369,7 @@ public static class IfcPatch
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
                 ElevationOmitted = srcStorey.ElevationOmitted,
+                ImportedMapPlacement = srcStorey.ImportedMapPlacement,
             };
 
             foreach (var elem in matchedElements)
@@ -514,6 +536,7 @@ public static class IfcPatch
                         Name = storey.Name,
                         Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
+                        ImportedMapPlacement = merged.MapStoreyPlacementFrom(model, storey),
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };

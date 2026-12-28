@@ -32,6 +32,9 @@ offsets and scale to keep the same projected positions. An operation on another 
 context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
 `SaveWarnings`. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
 omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
+For georeferenced IFC4 saves, supported local placements keep the site, building and storey datums in the
+written context. Products with baked world geometry compensate for the spatial parent and context instead.
+Saving refuses a required placement that cannot be represented with finite values.
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
@@ -99,8 +102,9 @@ displays when it moves them. It translates a Boolean mesh known to match the cur
 remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
 updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
-`ResetCoordinates` (`ifcio patch --reset-coords`) adjusts the IFC4 map conversion so the moved bodies keep
-their projected positions. It refuses a reset that would overflow the map offsets. `OffsetCoordinates`
+`ResetCoordinates` (`ifcio patch --reset-coords`) adjusts the IFC4 map conversion and translates placed ports
+and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
+It refuses a reset that would overflow the map offsets. `OffsetCoordinates`
 (`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted

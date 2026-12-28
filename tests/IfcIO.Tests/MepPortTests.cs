@@ -363,7 +363,11 @@ public sealed class MepPortTests
     [Theory]
     [InlineData("$", "DUCT", "VENTILATION", null)]
     [InlineData("'Lab Ventilation A'", "USERDEFINED", "USERDEFINED", "Lab Ventilation A")]
-    public void SaveAndOpen_KeepsNativeIfc4PortObjectTypeAndEnums(string objectType, string predefinedType, string systemType, string? objectTypeText)
+    [InlineData("$", "DUCT", "VENTILATION", null, true)]
+    [InlineData(@"\N\$\F\", "DUCT", "VENTILATION", null)]
+    [InlineData(@"\N\'Lab ''A'''\F\", "USERDEFINED", "USERDEFINED", "Lab 'A'")]
+    public void SaveAndOpen_KeepsNativeIfc4PortObjectTypeAndEnums(string objectType, string predefinedType, string systemType,
+        string? objectTypeText, bool decorateEnums = false)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -382,7 +386,9 @@ public sealed class MepPortTests
         }
 
         // GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, FlowDirection, PredefinedType, SystemType
-        string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,{objectType},#{placementId},$,.SOURCE.,.{predefinedType}.,.{systemType}.);";
+        string typeToken = decorateEnums ? $@"\N\.{predefinedType}." : $".{predefinedType}.";
+        string systemToken = decorateEnums ? $@".{systemType}.\F\" : $".{systemType}.";
+        string handWritten = $"#{portId}=IFCDISTRIBUTIONPORT('{guid}',#{ownerId},'End',$,{objectType},#{placementId},$,.SOURCE.,{typeToken},{systemToken});";
         string original = System.Text.RegularExpressions.Regex.Match(saved, $@"#{portId}=IFCDISTRIBUTIONPORT\([^\n]*\);").Value;
         Assert.NotEmpty(original);
         string edited = saved.Replace(original, handWritten, StringComparison.Ordinal);
@@ -538,6 +544,56 @@ public sealed class MepPortTests
         }
         using var resaved = new StringReader(imported.ToStepString());
         Assert.Equal("End", Assert.Single(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host").Ports).Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_KeepsNestedPortsWithPrintSeparators(bool removeBody)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(duct, "In", IfcFlowDirection.Sink);
+        IfcModel.AddDistributionPort(duct, "Out", IfcFlowDirection.Source);
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var step = StepReader.Read(stepReader);
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
+        var nestedIds = nesting.GetRefList(5);
+        Assert.Equal(2, nestedIds.Count);
+        var args = nesting.Arguments.ToArray();
+        args[5] = $@"(\N\#{nestedIds[0]},#{nestedIds[1]})";
+        if (removeBody)
+        {
+            // A tank without a Body is only kept if host discovery sees its port relationship.
+            var occurrence = Assert.Single(step.OfType("IFCDUCTSEGMENT"));
+            var tank = occurrence.Arguments.ToArray();
+            tank[6] = "$";
+            source = source.Replace($"#{occurrence.Id}=IFCDUCTSEGMENT({occurrence.RawArgs});",
+                $"#{occurrence.Id}=IFCTANK({string.Join(',', tank)});", StringComparison.Ordinal);
+            args[4] = $@"\F\{args[4]}\N\";
+            args[5] = $@"\N\(\N\#{nestedIds[0]},#{nestedIds[1]}\F\)\F\";
+        }
+        source = source.Replace($"#{nesting.Id}=IFCRELNESTS({nesting.RawArgs});",
+            $"#{nesting.Id}=IFCRELNESTS({string.Join(',', args)});", StringComparison.Ordinal);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal(removeBody ? "IFCTANK" : "IFCDUCTSEGMENT", host.IfcType);
+        AssertPorts(host);
+        using var resaved = new StringReader(imported.ToStepString());
+        AssertPorts(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host"));
+
+        static void AssertPorts(IfcElement host)
+        {
+            Assert.Equal(["In", "Out"], host.Ports.Select(p => p.Name));
+            Assert.All(host.Ports, p =>
+            {
+                Assert.Same(host, p.HostElement);
+                Assert.Equal(IfcPortAttachment.Nested, p.Attachment);
+            });
+        }
     }
 
     [Theory]

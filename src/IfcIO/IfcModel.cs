@@ -2638,9 +2638,10 @@ public sealed partial class IfcModel
             // Earlier IfcIO IFC4 output used the eight-field IFC2x3 layout with a system label in ObjectType.
             bool hasNativeTypes = model.Schema == IfcSchema.Ifc4x3 ||
                 (model.Schema == IfcSchema.Ifc4 && portEnt.Arguments.Count != 8);
-            string? objectType = portEnt.GetString(4);
-            string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetRaw(9)) : objectType;
-            string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetRaw(8)) : null;
+            var objectTypeToken = portEnt.GetToken(4);
+            string? objectType = objectTypeToken.IsEmpty ? null : StepEntity.DecodeString(objectTypeToken, portEnt.Revision);
+            string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(9)) : objectType;
+            string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(8)) : null;
             if (ResolveObjectPlacement(geometry, portEnt.GetRef(5)) is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
@@ -2690,8 +2691,8 @@ public sealed partial class IfcModel
         // IFC4 nests ports in their element instead; a port that is already on an element stays there
         foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
         {
-            if (nesting.GetRef(4) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem)) continue;
-            foreach (int portId in nesting.GetRefList(5))
+            if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem)) continue;
+            foreach (int portId in nesting.GetRefList(5, trimSeparators: true))
             {
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
                 port.HostElement = hostElem;
@@ -5026,8 +5027,11 @@ public sealed partial class IfcModel
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTTOELEMENT"))
             AddHost(relation.GetRef(5), relation.GetRef(4));
         foreach (var relation in step.IndexedOfType("IFCRELNESTS"))
-            foreach (int partId in relation.GetRefList(5))
-                AddHost(relation.GetRef(4), partId);
+        {
+            if (StepEntity.ParseRef(relation.GetToken(4)) is not int hostId) continue;
+            foreach (int partId in relation.GetRefList(5, trimSeparators: true))
+                AddHost(hostId, partId);
+        }
         return hosts;
     }
 

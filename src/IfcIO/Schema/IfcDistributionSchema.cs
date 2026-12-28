@@ -42,11 +42,8 @@ internal static class IfcDistributionSchema
     public static string EnumOrUnset(string? name) => name is null ? "$" : "." + name + ".";
 
     /// <summary>Returns the name inside a STEP enumeration literal such as .DUCT., or null when the argument is not one.</summary>
-    public static string? EnumName(string? raw)
-    {
-        string? text = raw?.Trim();
-        return text is { Length: >= 3 } && text[0] == '.' && text[^1] == '.' ? text[1..^1] : null;
-    }
+    public static string? EnumName(ReadOnlySpan<char> token) =>
+        token.Length >= 3 && token[0] == '.' && token[^1] == '.' ? token[1..^1].ToString() : null;
 
     private static string? Member(string? value, FrozenSet<string> members)
     {

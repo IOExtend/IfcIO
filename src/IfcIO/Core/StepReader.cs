@@ -66,15 +66,23 @@ public sealed class StepEntity
     internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;
 
-    public List<int> GetRefList(int index)
+    public List<int> GetRefList(int index) => GetRefList(index, trimSeparators: false);
+
+    internal List<int> GetRefList(int index, bool trimSeparators)
     {
         var result = new List<int>();
-        if (!TryGetArgument(index, out var arg) || arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
+        if (!TryGetArgument(index, out var arg)) return result;
+        if (trimSeparators) arg = StepWriter.TrimSeparators(arg);
+        if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
 
         var inner = arg[1..^1];
         var scanner = new ArgumentScanner(inner);
         while (scanner.Next(out var range))
-            if (ParseRef(inner[range]) is int reference) result.Add(reference);
+        {
+            var token = inner[range];
+            if (trimSeparators) token = StepWriter.TrimSeparators(token);
+            if (ParseRef(token) is int reference) result.Add(reference);
+        }
         return result;
     }
 

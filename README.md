@@ -147,6 +147,10 @@ Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordin
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
+IFC4 import retains nested ports in their saved order, including on hosts without a Body. STEP print-control
+separators (`\N\` and `\F\`) around nesting references, port type enumerations or the port's `ObjectType` label
+do not change the imported values.
+
 ## Supported geometry representations
 
 Import turns the selected geometry representation of each product (its `Body`, or a complete `Body-FallBack` when

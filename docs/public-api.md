@@ -256,8 +256,9 @@ it reports touching or crossing triangles, not a positive gap between nearly cop
 
 BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
 BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy
-`snapshot.png` can be retained even when another viewpoint links to a different image. The fallback
-uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
+`snapshot.png` can be retained even when another viewpoint links to a different image. The exact name
+takes precedence over case variants; without an exact match, only a unique case variant is accepted.
+The fallback uses `viewpoint.bcfv`, the first camera referenced in markup if that member is absent, or the only
 camera when markup does not identify one. If no linked image can be read, the fallback still applies
 even when the legacy camera declares its own image; it also replaces that camera's own image when the archive
 has the image but it is damaged. An unreadable or truncated snapshot is skipped without discarding

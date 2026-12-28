@@ -198,7 +198,11 @@ public class BcfSchemaValidationTests
     [InlineData(true, false, null)]
     [InlineData(true, false, "viewpoint.bcfv")]
     [InlineData(true, false, "primary.bcfv")]
-    public void OpenAndSave_PreserveAnUnclaimedLegacySnapshot(bool keepSecondReference, bool leaveBrokenReference, string? movePrimaryCameraToEnd)
+    [InlineData(true, false, null, "Snapshot.PNG")]
+    [InlineData(true, false, null, "snapshot.png", "Snapshot.PNG")]
+    [InlineData(true, false, null, "Snapshot.PNG", "SNAPSHOT.png")]
+    public void OpenAndSave_PreserveAnUnclaimedLegacySnapshot(bool keepSecondReference, bool leaveBrokenReference,
+        string? movePrimaryCameraToEnd, string snapshotName = "snapshot.png", string? competingName = null)
     {
         var topic = Topic(true, false, false, false, true);
         using var stream = new MemoryStream();
@@ -214,6 +218,17 @@ public class BcfSchemaValidationTests
             if (leaveBrokenReference) references[0].Element("Snapshot")!.Value = "missing.png";
             else references[0].Element("Snapshot")!.Remove();
             if (!keepSecondReference) references[1].Element("Snapshot")!.Remove();
+            if (snapshotName != "snapshot.png")
+            {
+                zip.GetEntry($"{topic.TopicGuid:D}/snapshot.png")!.Delete();
+                using var replacement = zip.CreateEntry($"{topic.TopicGuid:D}/{snapshotName}").Open();
+                replacement.Write(topic.Viewpoints[0].SnapshotData!);
+            }
+            if (competingName is not null)
+            {
+                using var competing = zip.CreateEntry($"{topic.TopicGuid:D}/{competingName}").Open();
+                competing.Write(topic.Viewpoints[1].SnapshotData!);
+            }
             if (movePrimaryCameraToEnd is not null)
             {
                 string cameraName = $"{topic.TopicGuid:D}/viewpoint.bcfv";
@@ -231,17 +246,19 @@ public class BcfSchemaValidationTests
         }
         stream.Position = 0;
 
-        if (movePrimaryCameraToEnd is not null)
+        if (movePrimaryCameraToEnd is not null || snapshotName != "snapshot.png" || competingName is not null)
         {
             using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-            Assert.Equal(movePrimaryCameraToEnd, zip.Entries.Last(e => e.Name.EndsWith(".bcfv", StringComparison.Ordinal)).Name);
+            if (movePrimaryCameraToEnd is not null)
+                Assert.Equal(movePrimaryCameraToEnd, zip.Entries.Last(e => e.Name.EndsWith(".bcfv", StringComparison.Ordinal)).Name);
             Assert.Empty(Validate(zip));
         }
         stream.Position = 0;
 
         var reopened = BcfArchive.Open(stream);
         var loaded = Assert.Single(reopened.Topics);
-        if (keepSecondReference && leaveBrokenReference) topic.Viewpoints[0].SnapshotData = null;
+        if ((keepSecondReference && leaveBrokenReference) || (snapshotName != "snapshot.png" && competingName is not null))
+            topic.Viewpoints[0].SnapshotData = null;
         if (!keepSecondReference) topic.Viewpoints[1].SnapshotData = null;
         foreach (var expected in topic.Viewpoints)
             Assert.Equal(expected.SnapshotData, Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid).SnapshotData);

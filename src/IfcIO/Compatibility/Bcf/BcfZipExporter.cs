@@ -304,6 +304,10 @@ public static class BcfZipExporter
             // Viewpoint files
             var viewpointMembers = new Dictionary<string, BcfViewpoint>(StringComparer.Ordinal);
             var withoutGuid = new HashSet<BcfViewpoint>();
+            string compatibilitySnapshotName = $"{folder}/snapshot.png";
+            var compatibilitySnapshot = archive.GetEntry(compatibilitySnapshotName);
+            ZipArchiveEntry? caseInsensitiveSnapshot = null;
+            bool ambiguousSnapshot = false;
             foreach (var entry in archive.Entries)
             {
                 if (entry.FullName.StartsWith($"{folder}/", StringComparison.OrdinalIgnoreCase) &&
@@ -319,9 +323,16 @@ public static class BcfZipExporter
                         if (!Guid.TryParse((string?)vpDoc.Root!.Attribute("Guid"), out _)) withoutGuid.Add(vp);
                     }
                 }
+                else if (compatibilitySnapshot is null && !ambiguousSnapshot &&
+                    entry.FullName.Equals(compatibilitySnapshotName, StringComparison.OrdinalIgnoreCase))
+                {
+                    ambiguousSnapshot = caseInsensitiveSnapshot is not null;
+                    caseInsensitiveSnapshot = ambiguousSnapshot ? null : entry;
+                }
             }
 
-            ReadSnapshots(archive, folder, doc.Root!, topic.Viewpoints, viewpointMembers, withoutGuid);
+            ReadSnapshots(archive, folder, doc.Root!, topic.Viewpoints, viewpointMembers, withoutGuid,
+                compatibilitySnapshot ?? caseInsensitiveSnapshot);
 
             result.Add(topic);
         }
@@ -383,7 +394,7 @@ public static class BcfZipExporter
     }
 
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints,
-        Dictionary<string, BcfViewpoint> viewpointMembers, HashSet<BcfViewpoint> withoutGuid)
+        Dictionary<string, BcfViewpoint> viewpointMembers, HashSet<BcfViewpoint> withoutGuid, ZipArchiveEntry? fallback)
     {
         var references = markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase));
         var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
@@ -453,10 +464,14 @@ public static class BcfZipExporter
 
         // An unclaimed topic snapshot belongs to the compatibility viewpoint unless it declares its own image.
         // When no links resolve, retain the older fallback for archives with missing or broken references.
-        var fallback = archive.GetEntry($"{folder}/snapshot.png");
         if (!readLinkedSnapshot)
         {
-            fallback ??= archive.Entries.FirstOrDefault(e => e.FullName.StartsWith($"{folder}/snapshot", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+            string snapshotPrefix = $"{folder}/snapshot";
+            string compatibilityName = $"{snapshotPrefix}.png";
+            fallback ??= archive.Entries.FirstOrDefault(e =>
+                e.FullName.StartsWith(snapshotPrefix, StringComparison.OrdinalIgnoreCase) &&
+                e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase) &&
+                !e.FullName.Equals(compatibilityName, StringComparison.OrdinalIgnoreCase));
         }
         else if (legacyViewpointHasSnapshotReference || (fallback is not null && snapshots.ContainsValue(fallback)))
         {

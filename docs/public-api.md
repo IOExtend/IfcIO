@@ -55,8 +55,9 @@ and extents to the first model's length unit without changing the source models.
 values cannot be converted.
 Layer thickness and usage offsets follow the output length unit. An omitted layer material stays omitted until
 assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
-Unknown and omitted layer ventilation values are retained until `IsVentilated` is set. IFC2x3 requires strictly
-positive layer thicknesses; saving a set containing an IFC4 zero-thickness membrane to IFC2x3 is refused.
+Unknown and omitted layer ventilation values are retained until `IsVentilated` is set. IFC4 also retains a layer's
+`Category` and `Priority`. IFC2x3 requires strictly positive layer thicknesses, so zero-thickness membranes are left out
+of a set saved to IFC2x3, with an entry in `SaveWarnings`; a set of membranes only is replaced by its materials.
 A source layer set with unsupported or missing
 members is omitted as a whole;
 type and occurrence omissions are reported in `TypeProductWriteWarnings` and `SaveWarnings`, respectively.
@@ -369,8 +370,11 @@ has the image but it is damaged. An unreadable or truncated snapshot is skipped 
 the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 
-BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
-inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` greater than 0 and less than
+180 degrees (60 when omitted), as in BCF 3.0. The BCF 2.1 schema limits the angle to 45 to 60 degrees, but its
+documentation tells programs to expect other values, and other programs write them. IfcIO keeps such a value as it
+is, so a strict check against the 2.1 schema reports it. Component IDs written for selection and visibility
+exceptions must be
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
 Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit

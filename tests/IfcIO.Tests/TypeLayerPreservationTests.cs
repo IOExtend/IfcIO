@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -9,7 +10,7 @@ namespace IfcIO.Tests;
 public class TypeLayerPreservationTests
 {
     [Fact]
-    public void Save_RefusesAnIfc4MembraneInIfc2x3WithoutOverwritingTheDestination()
+    public void Save_OmitsAnIfc4MembraneInIfc2x3()
     {
         var source = IfcModel.Create("Typed membrane", IfcSchema.Ifc4);
         var layer = new IfcMaterialLayer(new IfcMaterial { Name = "Membrane" }, 0);
@@ -20,18 +21,82 @@ public class TypeLayerPreservationTests
         var imported = IfcModel.Open(new StringReader(source.ToStepString()));
         Assert.Equal(0, Assert.Single(imported.TypeProducts).MaterialLayerSet!.Layers[0].LayerThickness);
         imported.Schema = IfcSchema.Ifc2x3;
-        string path = Path.GetTempFileName();
-        try
+        string saved = imported.ToStepString();
+        Assert.Contains(imported.SaveWarnings, warning => warning.Contains("Membrane set", StringComparison.Ordinal) && warning.Contains("1 zero-thickness", StringComparison.Ordinal));
+        var kept = Assert.Single(Assert.Single(IfcModel.Open(new StringReader(saved)).TypeProducts).MaterialLayerSet!.Layers);
+        Assert.Equal(("Brick", 200), (kept.Material.Name, kept.LayerThickness));
+    }
+
+    [Fact]
+    public void Save_RefusesANegativeLayerThicknessInIfc2x3WithoutOverwritingTheDestination()
+    {
+        var model = IfcModel.Create("Negative layer", IfcSchema.Ifc2x3);
+        model.AddMaterialLayerSet("Bad set", [new(new IfcMaterial { Name = "Brick" }, -1)]);
+        using var destination = new StringWriter();
+        destination.Write("existing destination");
+        Assert.Contains("Bad set", Assert.Throws<InvalidDataException>(() => model.Save(destination)).Message, StringComparison.Ordinal);
+        Assert.Equal("existing destination", destination.ToString());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Save_AssociatesTheMaterialsOfASetOfMembranesInIfc2x3(int count)
+    {
+        var source = IfcModel.Create("Membranes", IfcSchema.Ifc4);
+        var set = new IfcMaterialLayerSet("Membrane set",
+            Enumerable.Range(1, count).Select(i => new IfcMaterialLayer(new IfcMaterial { Name = $"Membrane {i}" }, 0)));
+        var type = new IfcTypeProduct { Name = "Wall type", IfcType = "IFCWALLTYPE", MaterialLayerSet = set };
+        source.TypeProducts.Add(type);
+        var wall = source.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL");
+        wall.TypeProduct = type;
+        source.AssignMaterialLayerSet(wall, set);
+        var imported = IfcModel.Open(new StringReader(source.ToStepString()));
+        imported.Schema = IfcSchema.Ifc2x3;
+
+        using var reader = new StringReader(imported.ToStepString());
+        var file = StepReader.Read(reader);
+        Assert.Empty(file.OfType("IFCMATERIALLAYER"));
+        Assert.Empty(file.OfType("IFCMATERIALLAYERSETUSAGE"));
+        Assert.Equal(count, file.OfType("IFCMATERIAL").Count());
+        var relations = file.OfType("IFCRELASSOCIATESMATERIAL").ToArray();
+        Assert.Equal(2, relations.Length);
+        Assert.All(relations, relation => Assert.Equal(count == 1 ? "IFCMATERIAL" : "IFCMATERIALLIST", file.Find(relation.GetRef(5))!.Type));
+        Assert.Contains(imported.SaveWarnings, warning => warning.Contains("Membrane set", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Save_WarnsAboutAProfileSetWithoutMaterialInIfc2x3()
+    {
+        var model = IfcModel.Create("Profile set", IfcSchema.Ifc2x3);
+        var beam = model.AddExtrudedRectangle("Beam", 100, 200, 3000, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(
+            new IfcMaterialProfileSet("Bare profiles", [new IfcMaterialProfile(new IfcRectangleProfileDef(100, 200))]));
+        Assert.DoesNotContain("IFCRELASSOCIATESMATERIAL", model.ToStepString(), StringComparison.Ordinal);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("Bare profiles", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OpenSaveAndMerge_KeepLayerCategoryAndPriorityAndABareSet()
+    {
+        var source = IfcModel.Create("Layers", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var set = new IfcMaterialLayerSet("Set",
+            [new(new IfcMaterial { Name = "Brick" }, 0.2) { Category = "LoadBearing", Priority = 90 }]);
+        source.MaterialLayerSets.Add(set);
+        source.AddExtrudedRectangle("Wall", 1, 0.2, 3, ifcType: "IFCWALL").MaterialLayerSet =
+            new IfcMaterialLayerSetUsage(set) { IsInventoryOnly = true };
+        var millimetres = IfcModel.Create("Base", IfcSchema.Ifc4);
+        var imported = IfcModel.Open(new StringReader(source.ToStepString()));
+
+        string merged = IfcPatch.Merge([millimetres, imported]).ToStepString();
+        Assert.DoesNotContain("IFCMATERIALLAYERSETUSAGE", merged, StringComparison.Ordinal);
+        foreach (string step in new[] { imported.ToStepString(), merged })
         {
-            File.WriteAllText(path, "existing destination");
-            Assert.Contains("Membrane set", Assert.Throws<InvalidDataException>(() => imported.Save(path)).Message);
-            Assert.Equal("existing destination", File.ReadAllText(path));
-            foreach (var set in imported.MaterialLayerSets) set.Layers[0].LayerThickness = 0.1;
-            imported.Save(path);
-            var written = IfcModel.Open(path);
-            Assert.Equal(0.1, Assert.Single(written.TypeProducts).MaterialLayerSet!.Layers[0].LayerThickness);
+            var usage = Assert.Single(IfcModel.Open(new StringReader(step)).AllElements).MaterialLayerSet!;
+            var layer = Assert.Single(usage.ForLayerSet.Layers);
+            Assert.Equal(("LoadBearing", 90), (layer.Category, layer.Priority));
         }
-        finally { File.Delete(path); }
     }
 
     [Theory]

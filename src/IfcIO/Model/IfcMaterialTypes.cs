@@ -26,6 +26,10 @@ public sealed class IfcMaterialLayer
     internal string VentilationToken { get; set; } = ".F.";
     public string? Name { get; set; }
     public string? Description { get; set; }
+    /// <summary>What the layer is for, such as load bearing or insulation. IFC4 only.</summary>
+    public string? Category { get; set; }
+    /// <summary>Which layer continues where layer sets meet; the higher value does. IFC4 only.</summary>
+    public int? Priority { get; set; }
 
     public IfcMaterialLayer() { }
 
@@ -80,6 +84,8 @@ public sealed class IfcMaterialLayerSetUsage
     public string LayerSetDirection { get; set; } = ".AXIS2.";
     public string DirectionSense { get; set; } = ".POSITIVE.";
     public double OffsetFromReferenceLine { get; set; }
+    // A bare IfcMaterialLayerSet uses the same public inventory object without implying placement.
+    internal bool IsInventoryOnly { get; init; }
 
     public IfcMaterialLayerSetUsage() { }
 

@@ -8,8 +8,16 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IEnumerable<IfcMaterial> ProfileSetMaterials(IfcMaterialProfileSet profiles) =>
-        profiles.MaterialProfiles.Select(profile => profile.Material).OfType<IfcMaterial>().Distinct();
+    private static IfcMaterial[] ProfileSetMaterials(IfcMaterialProfileSet profiles) =>
+        [.. profiles.MaterialProfiles.Select(profile => profile.Material).OfType<IfcMaterial>().Distinct()];
+
+    private static IfcMaterial[] LayerSetMaterials(IfcMaterialLayerSet layers) =>
+        [.. layers.Layers.Where(layer => !layer.MaterialOmitted).Select(layer => layer.Material).Distinct()];
+
+    // IFC2X3 requires a positive thickness, so it cannot hold the zero-thickness membranes of IFC4. They add nothing to
+    // the build-up: the other layers and the usage offset stay correct without them.
+    private List<IfcMaterialLayer> WrittenLayers(IfcMaterialLayerSet set) =>
+        Schema == IfcSchema.Ifc2x3 ? set.Layers.FindAll(layer => layer.LayerThickness != 0) : set.Layers;
 
     // Scoped to a save. Compare the STEP values, not the object identities or the numbering of the source files.
     private sealed class TypeAssociationComparison(IfcModel model)
@@ -48,20 +56,20 @@ public sealed partial class IfcModel
         private string WriteMaterialValue(IfcTypeProduct type)
         {
             if (type.MaterialLayerSet is { } layers)
-                return $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(layers.Layers.Select(layer =>
+                return model.WrittenLayers(layers) is { Count: 0 } && layers.Layers.Count > 0 ? Materials(LayerSetMaterials(layers))
+                    : $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(model.WrittenLayers(layers).Select(layer =>
                     $"({model.MaterialLayerArgs(layer.MaterialOmitted ? null : 0, layer)},{Material(layer.MaterialOmitted ? null : layer.Material)})"))})";
             if (type.MaterialProfileSet is { } profiles)
             {
-                if (model.Schema == IfcSchema.Ifc2x3)
-                {
-                    var materials = ProfileSetMaterials(profiles).ToArray();
-                    return materials.Length switch { 0 => "$", 1 => Material(materials[0]), _ => MaterialList(materials) };
-                }
+                if (model.Schema == IfcSchema.Ifc2x3) return Materials(ProfileSetMaterials(profiles));
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
                     profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), Profile(profile))})"))})";
             }
             return type.Material is null && type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
         }
+
+        private string Materials(IfcMaterial[] materials) =>
+            materials.Length switch { 0 => "$", 1 => Material(materials[0]), _ => MaterialList(materials) };
 
         private string MaterialList(IEnumerable<IfcMaterial> materials) => "LIST" + StepWriter.List(materials.Select(Material));
 

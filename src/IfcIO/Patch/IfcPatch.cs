@@ -439,6 +439,8 @@ public static class IfcPatch
                     layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, source.LayerSetName), name: layer.Name)
                 {
                     Description = layer.Description,
+                    Category = layer.Category,
+                    Priority = layer.Priority,
                     MaterialOmitted = layer.MaterialOmitted,
                     VentilationToken = layer.VentilationToken,
                 })) { Description = source.Description };
@@ -565,7 +567,8 @@ public static class IfcPatch
                         if (elem.TypeProduct is { } type) clone.TypeProduct = ConvertType(type);
                         if (elem.MaterialLayerSet is { } usage)
                             clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
-                                ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense);
+                                ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense)
+                            { IsInventoryOnly = usage.IsInventoryOnly };
                         if (elem.MaterialProfileSet is { } profileUsage)
                             clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet))
                             {
@@ -1007,12 +1010,34 @@ public static class IfcPatch
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
+            DiscardImportedOccurrenceDimensions(element);
+            if (scaleFactor < 0)
+                element.LocalAxesMirrored = !element.LocalAxesMirrored;
             element.SetBooleanDisplay(boolean, mesh, current: true, warning);
             element.Solid = solid;
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+    }
+
+    // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.
+    private static void DiscardImportedOccurrenceDimensions(IfcElement element)
+    {
+        if (element.ImportedTail is not { } tail || element.ImportedSchema is not { } schema ||
+            element.ImportedEntity is not { } entity || IfcOccurrenceAttributes.Marks(schema, entity) is not { } marks)
+            return;
+        if (marks.AsSpan().IndexOfAny('l', 'a') >= 0)
+        {
+            element.ImportedTail = null;
+        }
+        else if (marks.AsSpan().IndexOfAny('L', 'A') >= 0)
+        {
+            var attributes = StepEntity.ParseArguments(tail[1..]);
+            for (int i = 0; i < marks.Length; i++)
+                if (marks[i] is 'L' or 'A') attributes[i] = StepWriter.Null;
+            element.ImportedTail = "," + string.Join(",", attributes);
+        }
     }
 
     /// <summary>

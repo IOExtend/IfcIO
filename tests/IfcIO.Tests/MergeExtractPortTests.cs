@@ -333,6 +333,8 @@ public class MergeExtractPortTests
         input = Replace(input, rolledPlacement, rolledPlacement.Type, $"\\N\\#{hostPlacement.Id},#{rolledAxes.Id}\\F\\");
         var unplaced = ports["Not placed"];
         input = Replace(input, unplaced, unplaced.Type, string.Join(',', unplaced.Arguments.Select((arg, i) => i == 5 ? "\\N\\$" : arg)));
+        // The old local placement would have no PlacesObject inverse, which IFC2x3 does not allow.
+        input = input.Replace(Record(step.Find(unplaced.GetRef(5))!), "", StringComparison.Ordinal);
         if (schema == IfcSchema.Ifc4)
             foreach (var relation in step.OfType("IFCRELCONNECTSPORTTOELEMENT"))
                 input = Replace(input, relation, "IFCRELNESTS", $"{string.Join(',', relation.Arguments.Take(4))},#{host.Id},(#{relation.GetRef(4)})");

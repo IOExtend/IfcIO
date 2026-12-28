@@ -1898,12 +1898,7 @@ public sealed partial class IfcModel
         {
             if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
             reduced = new IfcMaterialConstituentSet { Name = profiles.Name, Description = profiles.Description };
-            foreach (var (material, name, category) in profiles.MaterialProfiles
-                .Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials))
-            {
-                if (material is not null)
-                    reduced.Constituents.Add(new IfcMaterialConstituent { Name = name, Material = material, Category = category });
-            }
+            reduced.Constituents.AddRange(ReadProfileInventory(profiles));
             string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
                 : profiles.HasUnsupportedCompositeProfile ? "its composite profile cannot be retained"
                 : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";
@@ -1924,7 +1919,12 @@ public sealed partial class IfcModel
                 if (set.Constituents.Count == 0) continue;
             }
             else if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) continue;
-            else set = element.GetActiveMaterialConstituentSet(Schema);
+            else
+            {
+                set = element.GetActiveMaterialConstituentSet(Schema);
+                if (element.MaterialConstituentSet is { FromTaperedProfileUsage: true })
+                    saveWarnings.Add($"The tapered material profile usage of '{element.Name}' cannot be written; only its material inventory is retained.");
+            }
             int matId;
             if (set is not null)
             {
@@ -3972,6 +3972,21 @@ public sealed partial class IfcModel
                     set.Constituents.Add(new IfcMaterialConstituent { Material = material });
             constituentSetMap[listEnt.Id] = set;
         }
+        foreach (var taper in step.IndexedOfType("IFCMATERIALPROFILESETUSAGETAPERING"))
+        {
+            int? startId = StepEntity.ParseRef(taper.GetToken(0));
+            int? endId = StepEntity.ParseRef(taper.GetToken(3));
+            var inventory = new IfcMaterialConstituentSet { FromTaperedProfileUsage = true };
+            if (startId is int start && profileSetMap.TryGetValue(start, out var startSet))
+            {
+                inventory.Name = startSet.Name;
+                inventory.Description = startSet.Description;
+                inventory.Constituents.AddRange(ReadProfileInventory(startSet));
+            }
+            if (endId is int end && endId != startId && profileSetMap.TryGetValue(end, out var endSet))
+                inventory.Constituents.AddRange(ReadProfileInventory(endSet));
+            constituentSetMap[taper.Id] = inventory;
+        }
 
         var typeRelations = step.IndexedOfType("IFCRELDEFINESBYTYPE");
         bool inheritsMaterials = typeRelations.Any();
@@ -4318,6 +4333,16 @@ public sealed partial class IfcModel
         }
 
         return 0;
+    }
+
+    private static IEnumerable<IfcMaterialConstituent> ReadProfileInventory(IfcMaterialProfileSet profiles)
+    {
+        foreach (var (material, name, category) in profiles.MaterialProfiles
+            .Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials))
+        {
+            if (material is not null)
+                yield return new IfcMaterialConstituent { Name = name, Material = material, Category = category };
+        }
     }
 
     // Material profiles can be used without a Body, so mesh validation cannot check their STEP measures.

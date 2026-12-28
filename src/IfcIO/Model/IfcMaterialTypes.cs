@@ -276,6 +276,7 @@ public sealed class IfcMaterialConstituent
 /// </summary>
 public sealed class IfcMaterialConstituentSet
 {
+    internal bool FromTaperedProfileUsage { get; init; }
     public string? Name { get; set; }
     public string? Description { get; set; }
     public List<IfcMaterialConstituent> Constituents { get; } = [];

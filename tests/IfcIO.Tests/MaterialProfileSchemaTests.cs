@@ -298,6 +298,94 @@ public sealed class MaterialProfileSchemaTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_TaperedProfileUsageKeepsTheMaterialsFromBothEnds(bool taper)
+    {
+        var seed = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        seed.AddExtrudedRectangle("Beam", 4, 2, 3, ifcType: "IFCBEAM");
+        string source = seed.ToStepString();
+        var input = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(input.OfType("IFCEXTRUDEDAREASOLID"));
+        var beam = Assert.Single(input.OfType("IFCBEAM"));
+        if (taper)
+            source = source.Replace($"IFCEXTRUDEDAREASOLID({sweep.RawArgs});",
+                $"IFCEXTRUDEDAREASOLIDTAPERED({sweep.RawArgs},#900001);", StringComparison.Ordinal)
+                .Replace("'Body','SweptSolid'", "'Body','AdvancedSweptSolid'", StringComparison.Ordinal);
+        string usage = taper
+            ? @"IFCMATERIALPROFILESETUSAGETAPERING(#900006,5,3.,\N\#900007,5)"
+            : "IFCMATERIALPROFILESETUSAGE(#900006,5,3.)";
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCRECTANGLEPROFILEDEF(.AREA.,'End',$,2.,1.);
+            #900002=IFCMATERIAL('Steel',$,$);
+            #900003=IFCMATERIAL('Aluminium',$,$);
+            #900004=IFCMATERIALPROFILE('Start web',$,#900002,#{sweep.GetRef(0)},$,'Start');
+            #900005=IFCMATERIALPROFILE('End web',$,#900003,#900001,$,'End');
+            #900006=IFCMATERIALPROFILESET('Start section',$,(#900004),$);
+            #900007=IFCMATERIALPROFILESET('End section',$,(#900005),$);
+            #900008={usage};
+            #900009=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{beam.Id}),#900008);
+
+            """);
+        var model = IfcModel.Open(new StringReader(source));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        Assert.Empty(model.RepresentationImportWarnings);
+        foreach (var candidate in new[] { model, IfcPatch.Extract(model, _ => true), IfcPatch.Merge([target, model]) })
+        {
+            CheckProhibition(candidate, "Steel", expectedFailure: true);
+            CheckProhibition(candidate, "Aluminium", expectedFailure: taper);
+            string saved = candidate.ToStepString();
+            var written = StepReader.Read(new StringReader(saved));
+            var association = ReadMaterialAssociation(written);
+            if (taper)
+            {
+                Assert.Contains("tapered material profile", Assert.Single(candidate.SaveWarnings), StringComparison.OrdinalIgnoreCase);
+                Assert.Equal("IFCMATERIALCONSTITUENTSET", association.Type);
+                Assert.Equal<(string?, string?, string?)>([("Steel", "Start web", "Start"), ("Aluminium", "End web", "End")],
+                    association.GetRefList(2).Select(id => written.Find(id)!).Select(member =>
+                        (written.Find(member.GetRef(2))!.GetString(0), member.GetString(0), member.GetString(4))));
+            }
+            else
+            {
+                Assert.Empty(candidate.SaveWarnings);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", association.Type);
+            }
+            var reopened = IfcModel.Open(new StringReader(saved));
+            CheckProhibition(reopened, "Steel", expectedFailure: true);
+            CheckProhibition(reopened, "Aluminium", expectedFailure: taper);
+            reopened.ToStepString();
+            Assert.Empty(reopened.SaveWarnings);
+        }
+        if (taper)
+        {
+            model.Schema = IfcSchema.Ifc2x3;
+            var written = StepReader.Read(new StringReader(model.ToStepString()));
+            var association = ReadMaterialAssociation(written);
+            Assert.Equal("IFCMATERIALLIST", association.Type);
+            Assert.Equal(["Steel", "Aluminium"], association.GetRefList(0).Select(id => written.Find(id)!.GetString(0)));
+            Assert.Contains(model.SaveWarnings, warning => warning.Contains("tapered material profile", StringComparison.OrdinalIgnoreCase));
+        }
+
+        static void CheckProhibition(IfcModel candidate, string material, bool expectedFailure)
+        {
+            var ids = System.Xml.Linq.XDocument.Parse($"""
+                <ids xmlns="http://standards.buildingsmart.org/IDS"><specifications><specification name="Material">
+                  <applicability minOccurs="0" maxOccurs="unbounded">
+                    <entity><name><simpleValue>IFCBEAM</simpleValue></name></entity>
+                  </applicability>
+                  <requirements><material cardinality="prohibited"><value><simpleValue>{material}</simpleValue></value></material></requirements>
+                </specification></specifications></ids>
+                """);
+            var report = candidate.ValidateIds(ids);
+            Assert.Equal(1, report.TotalApplicableElements);
+            if (expectedFailure) Assert.Equal("Beam", Assert.Single(report.Failures).ElementName);
+            else Assert.Empty(report.Failures);
+        }
+    }
+
     private static StepEntity ReadMaterialAssociation(StepFile file)
     {
         var occurrence = Assert.Single(file.OfType("IFCBEAM"));

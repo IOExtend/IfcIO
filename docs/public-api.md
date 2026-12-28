@@ -350,6 +350,8 @@ with the members' materials, names and categories. IFC2x3 has no material profil
 profile set becomes an `IfcMaterialList`. Members without a material are left out, and a set without any material
 leaves no association. IDS checks the imported material, member name and category before and after an IFC4 save.
 An authored profile set without profiles is still refused in IFC4.
+For an IFC4 tapered profile usage, IDS sees the material inventory of both end sets. Export keeps that
+inventory as constituents (or an IFC2x3 material list) and warns that the tapered profile placement was lost.
 
 IFC4 saves retain imported layer edge offsets and usage reference extents, except an extent that is not
 positive, which is omitted with a warning in `SaveWarnings`. IFC2x3 cannot represent

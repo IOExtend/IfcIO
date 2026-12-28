@@ -140,6 +140,8 @@ public sealed partial class IfcModel
     internal void CopyInheritedContainment(IfcModel target,
         IReadOnlyDictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)> copies)
     {
+        if (_inheritedContainers.Count == 0) return;
+
         var hosts = new Dictionary<IfcElement, IfcElement>();
         foreach (var (child, parent, _) in ActiveContainmentLinks())
         {

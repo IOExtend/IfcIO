@@ -631,6 +631,31 @@ public class SpatialContainerTests
         }
     }
 
+    [Fact]
+    public void Extract_SingleOccurrenceDoesNotAllocateWithTheSizeOfAFlatModel()
+    {
+        static long AllocatedByExtracting(int count)
+        {
+            var source = IfcModel.Create("Flat model");
+            var storey = Assert.Single(source.Storeys);
+            for (int i = 1; i <= count; i++)
+                storey.Elements.Add(new IfcElement { Id = i, Name = "Proxy" });
+            var selected = storey.Elements[0];
+            Func<IfcElement, bool> keep = element => ReferenceEquals(element, selected);
+            IfcPatch.Extract(source, keep);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var extracted = IfcPatch.Extract(source, keep);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(selected.Name, Assert.Single(extracted.AllElements).Name);
+            return bytes;
+        }
+
+        long small = AllocatedByExtracting(1_000);
+        long large = AllocatedByExtracting(150_000);
+        Assert.True(large <= small + 64 * 1024, $"Extraction allocated {small:N0} bytes on the small model and {large:N0} on the large model.");
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

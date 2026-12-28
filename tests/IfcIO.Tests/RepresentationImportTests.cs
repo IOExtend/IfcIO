@@ -1,3 +1,7 @@
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Patch;
+using IfcIO.Schema;
 using IfcIO.Validation;
 using Xunit;
 
@@ -5,6 +9,45 @@ namespace IfcIO.Tests;
 
 public class RepresentationImportTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_RetainsUnevaluatedBooleanBodyAheadOfFallback(bool mapped)
+    {
+        var body = new StepBody();
+        int host = Extrude("10000.", "2.", 0, 2);
+        int cutter = Extrude("0.0005", "4.", -1, 4);
+        int item = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{host},#{cutter})");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{Extrude("1.", "1.", 0, 1)}))");
+        if (mapped)
+        {
+            int representation = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{item}))");
+            int source = body.Add($"IFCREPRESENTATIONMAP(#6,#{representation})");
+            int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)");
+            item = body.Add($"IFCMAPPEDITEM(#{source},#{target})");
+        }
+        var model = GeometryItemFile.OpenWithFallback("IFC4", body, mapped ? "MappedRepresentation" : "CSG", fallback, item);
+        var element = Assert.Single(model.AllElements);
+        Assert.Equal(40_000, GeometryItemFile.SignedVolume(Assert.IsType<IfcMesh>(element.Mesh)), 6);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Contains("not evaluated", Assert.Single(model.BooleanImportWarnings));
+        var saved = StepReader.Read(new StringReader(model.ToStepString()));
+        if (mapped) Assert.Empty(saved.OfType("IFCBOOLEANRESULT")); // The map was already flattened by import.
+        else
+        {
+            Assert.NotNull(element.BooleanResult);
+            Assert.Single(saved.OfType("IFCBOOLEANRESULT"));
+        }
+        Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), model]));
+
+        int Extrude(string x, string y, int z, int height)
+        {
+            int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{x},{y})");
+            int placement = body.Axis(new(0, 0, z), IfcVector3.UnitZ);
+            return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{body.Direction(0, 0, 1)},{height}.)");
+        }
+    }
+
     private static IfcModel Read(string bodyItems, string additional = "", string representations = "#10", string? sourceName = null) =>
         IfcModel.Open(new StringReader($$"""
             ISO-10303-21;

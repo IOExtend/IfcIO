@@ -83,6 +83,7 @@ ifcio view Building.ifc -o viewer.html --grids grids.xml
 ```
 
 Warnings and errors go to standard error. Reports and normal progress go to standard output.
+`ifcio patch --scale` accepts finite, nonzero factors. Negative factors mirror the geometry.
 Grid XML options are available for `clash` and `view`, not `info`. Run `ifcio --help` for the full list of options.
 
 ## Library

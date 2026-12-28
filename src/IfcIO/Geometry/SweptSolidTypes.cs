@@ -847,7 +847,8 @@ public sealed class IfcRevolvedAreaSolid
     private static bool IsStationary(IfcVector3 ratios, IfcVector3 offset) =>
         IfcVector3.Cross(ratios, offset) == IfcVector3.Zero;
 
-    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcRevolvedAreaSolid reopened, double factor)
+    internal bool PreservesRevolutionPlacement(IfcRevolvedAreaSolid converted, IfcRevolvedAreaSolid reopened, double factor,
+        IfcVector3 offset = default)
     {
         // Use the profile resolution used when STEP sweeps are reopened. Winding and closure
         // duplicates do not affect the classification of individual vertices.
@@ -875,8 +876,9 @@ public sealed class IfcRevolvedAreaSolid
             var next = Place(placement, points[(i + 1) % points.Count]);
             var previous = Place(placement, points[(i + points.Count - 1) % points.Count]);
             double edgeScale = Math.Max(MaxComponent(next - p), MaxComponent(previous - p)) * factor;
-            if (!(MaxComponent(q - p * factor) <= edgeScale * 1e-6 &&
-                  MaxComponent(r - p * factor) <= edgeScale * 1e-6)) return false;
+            var expected = p * factor + offset;
+            if (!(MaxComponent(q - expected) <= edgeScale * 1e-6 &&
+                  MaxComponent(r - expected) <= edgeScale * 1e-6)) return false;
         }
         return true;
 

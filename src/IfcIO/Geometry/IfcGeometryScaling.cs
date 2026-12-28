@@ -7,6 +7,8 @@ namespace IfcIO.Geometry;
 internal static class IfcGeometryScaling
 {
     internal const int ConvertedSweepSegments = 64;
+    internal const int BaseProfileSegments = 16;
+    internal const int BaseRevolutionSegments = 24;
 
     /// <summary>The extrusion with its lengths scaled, or null when its profile type cannot be scaled.</summary>
     internal static IfcExtrudedAreaSolid? Scale(IfcExtrudedAreaSolid solid, double factor) =>
@@ -16,12 +18,34 @@ internal static class IfcGeometryScaling
 
     // Scaling parameters and then adding the sweep offsets can round differently from
     // scaling the original vertices. In particular, a short sweep can lose both caps' separation.
-    internal static bool PreservesExtrusionMesh(IfcExtrudedAreaSolid converted, IfcMesh scaledMesh)
+    internal static bool PreservesExtrusionMesh(IfcExtrudedAreaSolid converted, IfcMesh expected, int segments = ConvertedSweepSegments) =>
+        PreservesMesh(ReopenExtrusionMesh(converted, segments), expected);
+
+    internal static bool PreservesTranslatedExtrusion(IfcExtrudedAreaSolid source, IfcExtrudedAreaSolid moved,
+        IfcTransform translation, int segments, out IfcMesh expected)
     {
-        var reopened = new IfcExtrudedAreaSolid(ReopenSectionAnchor(converted.Profile), converted.Depth,
-            converted.Position, converted.Direction);
-        return PreservesMesh(reopened.ToMesh(ConvertedSweepSegments), scaledMesh);
+        var original = source.ToMesh(segments);
+        expected = translation.ApplyTo(original);
+        if (original.TriangleCount == 0) return true;
+        var reopened = ReopenExtrusionMesh(moved, segments);
+        if (!PreservesMesh(reopened, expected)) return false;
+
+        for (int i = 0; i < original.Vertices.Count; i++)
+        {
+            var before = original.Vertices[i];
+            var written = reopened.Vertices[i];
+            var target = expected.Vertices[i];
+            // A resolved translation must not disappear entirely, even below the edge-relative tolerance.
+            if (Lost(before.X, written.X, target.X) || Lost(before.Y, written.Y, target.Y) || Lost(before.Z, written.Z, target.Z))
+                return false;
+        }
+        return true;
+
+        static bool Lost(double before, double written, double target) => written == before && target != before;
     }
+
+    private static IfcMesh ReopenExtrusionMesh(IfcExtrudedAreaSolid solid, int segments) =>
+        new IfcExtrudedAreaSolid(ReopenSectionAnchor(solid.Profile), solid.Depth, solid.Position, solid.Direction).ToMesh(segments);
 
     private static bool PreservesMesh(IfcMesh rebuilt, IfcMesh scaledMesh) =>
         rebuilt.Indices.Count > 0 && rebuilt.Vertices.Count == scaledMesh.Vertices.Count &&
@@ -31,19 +55,25 @@ internal static class IfcGeometryScaling
             i => scaledMesh.Vertices[i], origin: IfcVector3.Zero);
 
     /// <summary>The scaled revolution, or null if its profile or geometry around the axis cannot be preserved.</summary>
-    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor, IfcMesh? scaledMesh = null)
+    internal static IfcRevolvedAreaSolid? Scale(IfcRevolvedAreaSolid solid, double factor, IfcMesh? scaledMesh = null,
+        int profileSegments = ConvertedSweepSegments, int radialSegments = ConvertedSweepSegments)
     {
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
-        var reopened = new IfcRevolvedAreaSolid(ReopenSectionAnchor(profile), converted.Angle, converted.Position,
-            new IfcAxis1Placement((converted.Axis.Location - converted.Position) + converted.Position,
-                converted.Axis.Axis, converted.Axis.DirectionRatios));
+        var reopened = ReopenRevolution(converted);
         if (!solid.PreservesRevolutionPlacement(converted, reopened, factor)) return null;
-        if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(ConvertedSweepSegments, ConvertedSweepSegments), scaledMesh))
+        if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(profileSegments, radialSegments), scaledMesh))
             return null;
         return converted;
     }
+
+    internal static bool PreservesTranslatedRevolution(IfcRevolvedAreaSolid source, IfcRevolvedAreaSolid translated, IfcVector3 offset) =>
+        source.PreservesRevolutionPlacement(translated, ReopenRevolution(translated), 1, offset);
+
+    private static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
+        ReopenSectionAnchor(solid.Profile), solid.Angle, solid.Position,
+        new IfcAxis1Placement((solid.Axis.Location - solid.Position) + solid.Position, solid.Axis.Axis, solid.Axis.DirectionRatios));
 
     // These sections write bounding-box centres, not the anchors used to construct their vertices.
     private static IfcProfileDef ReopenSectionAnchor(IfcProfileDef profile)

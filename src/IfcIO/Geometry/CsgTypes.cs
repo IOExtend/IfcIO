@@ -74,10 +74,9 @@ public sealed class IfcHalfSpaceSolid
 /// Represents a Constructive Solid Geometry (CSG) boolean result or clipping result
 /// between solid operands, conforming to buildingSMART IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT.
 /// </summary>
-public sealed class IfcBooleanResult
+public sealed partial class IfcBooleanResult
 {
     private const int ConversionSweepSegments = 64;
-    private const int MaxCylinderCutSegments = 512;
 
     public IfcBooleanOperator Operator { get; set; } = IfcBooleanOperator.Difference;
 
@@ -99,6 +98,9 @@ public sealed class IfcBooleanResult
     // operands separately so that export and later public mutations remain supported.
     internal IfcMesh? FirstEvaluationMesh { get; set; }
     internal IfcMesh? SecondEvaluationMesh { get; set; }
+    // An approximation of a curved sweep is not an operand authored as planar faces.
+    internal IfcMesh? FirstBakedSweep { get; set; }
+    internal IfcMesh? SecondBakedSweep { get; set; }
     // An operand could not be read, so the tree does not describe the whole body.
     internal bool LostOperandsOnImport { get; set; }
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
@@ -155,12 +157,15 @@ public sealed class IfcBooleanResult
     }
 
     // A moved copy of the whole tree: merged models share the operands of their sources.
-    internal IfcBooleanResult Translated(IfcVector3 offset)
+    // A null result means a retained sweep cannot be written reliably at the new position.
+    internal IfcBooleanResult? Translated(IfcVector3 offset)
     {
         var translation = IfcTransform.Translation(offset);
         var moved = (IfcBooleanResult)MemberwiseClone();
         moved.FirstMesh = Move(FirstMesh);
         moved.SecondMesh = Move(SecondMesh);
+        moved.FirstBakedSweep = ReferenceEquals(FirstBakedSweep, FirstMesh) ? moved.FirstMesh : null;
+        moved.SecondBakedSweep = ReferenceEquals(SecondBakedSweep, SecondMesh) ? moved.SecondMesh : null;
         moved.FirstEvaluationMesh = Move(FirstEvaluationMesh);
         moved.SecondEvaluationMesh = Move(SecondEvaluationMesh);
         moved.FirstSolid = FirstSolid?.Translated(offset);
@@ -169,6 +174,13 @@ public sealed class IfcBooleanResult
         moved.SecondRevolved = SecondRevolved?.Translated(offset);
         moved.FirstBoolean = FirstBoolean?.Translated(offset);
         moved.SecondBoolean = SecondBoolean?.Translated(offset);
+        if ((FirstBoolean is not null && moved.FirstBoolean is null) ||
+            (SecondBoolean is not null && moved.SecondBoolean is null) ||
+            !PreservesSweep(FirstSolid, moved.FirstSolid, FirstRevolved, moved.FirstRevolved) ||
+            (SecondHalfSpace is null && SecondBoundedHalfSpace is null &&
+             !PreservesSweep(SecondSolid, moved.SecondSolid, SecondRevolved, moved.SecondRevolved)))
+            return null;
+
         if (SecondHalfSpace is { } halfSpace)
             moved.SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane
             {
@@ -182,7 +194,17 @@ public sealed class IfcBooleanResult
         return moved;
 
         IfcMesh? Move(IfcMesh? mesh) => mesh is null ? null : translation.ApplyTo(mesh);
+
+        bool PreservesSweep(IfcExtrudedAreaSolid? solid, IfcExtrudedAreaSolid? movedSolid,
+            IfcRevolvedAreaSolid? revolution, IfcRevolvedAreaSolid? movedRevolution) =>
+            solid is not null
+                ? IfcGeometryScaling.PreservesTranslatedExtrusion(solid, movedSolid!, translation, IfcGeometryScaling.BaseProfileSegments, out _)
+                : revolution is null || !IfcModel.CanWriteRevolution(revolution) ||
+                    IfcGeometryScaling.PreservesTranslatedRevolution(revolution, movedRevolution!, offset);
     }
+
+    internal IfcMesh EvaluateForOffset(string meshName, Action<string> reportUnevaluated) =>
+        Evaluate(meshName, null, reportUnevaluated, null, consumeEvaluationMeshes: false);
 
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
@@ -197,16 +219,32 @@ public sealed class IfcBooleanResult
     /// <param name="meshName">The name of the resulting mesh.</param>
     /// <param name="chargeVertices">Called with the number of vertices each step creates.</param>
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
-    /// <param name="preferWritableSweeps">Use retained writable sweeps before their display meshes, as IFC export does,
-    /// starting with 64 segments around a full turn.</param>
-    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
-        bool preferWritableSweeps = false)
+    internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated) =>
+        Evaluate(meshName, chargeVertices, reportUnevaluated, null);
+
+    internal IfcMesh ToConversionMesh(string meshName, Action<string> reportUnevaluated)
+    {
+        var plan = new SweepConversion();
+        if (plan.Prepare(this) is { } reason)
+        {
+            reportUnevaluated(reason);
+            return IfcMesh.Create(0, meshName, [], []);
+        }
+        return Evaluate(meshName, null, reportUnevaluated, plan);
+    }
+
+    private IfcMesh Evaluate(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        SweepConversion? plan, bool consumeEvaluationMeshes = true)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
-        FirstEvaluationMesh = null;
-        SecondEvaluationMesh = null;
-        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection)
+        if (consumeEvaluationMeshes)
+        {
+            FirstEvaluationMesh = null;
+            SecondEvaluationMesh = null;
+        }
+        bool separated = SeparatedAfterPlacementRejection || plan?.Separated.Contains(this) == true;
+        if (separated && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
         var baseMesh = OperandMesh(firstEvaluation, FirstMesh, FirstSolid, FirstRevolved, FirstBoolean);
         if (baseMesh is null)
@@ -214,7 +252,7 @@ public sealed class IfcBooleanResult
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
         }
 
-        if (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Difference)
+        if (separated && Operator == IfcBooleanOperator.Difference)
             return baseMesh;
         string label = SourceId is int id ? $"Boolean #{id}" : "Boolean";
         var halfSpace = SecondHalfSpace ?? SecondBoundedHalfSpace?.HalfSpace;
@@ -233,6 +271,11 @@ public sealed class IfcBooleanResult
             {
                 return Charged(clipped);
             }
+            if (plan is not null && baseMesh.TriangleCount > 0 && HasCurvedOperand)
+            {
+                reportUnevaluated?.Invoke($"{label}: the curved half-space cut did not produce a closed mesh for conversion.");
+                return baseMesh;
+            }
             if (SecondBoundedHalfSpace is null)
             {
                 return ClipMeshByHalfSpace(baseMesh, halfSpace, Operator == IfcBooleanOperator.Intersection, meshName, chargeVertices);
@@ -250,13 +293,6 @@ public sealed class IfcBooleanResult
             return baseMesh;
         }
 
-        if (preferWritableSweeps && Operator == IfcBooleanOperator.Difference &&
-            FirstSolid is { Profile: IfcCircleProfileDef circle } cylinder && second.TriangleCount > 0)
-        {
-            if (CutCylinder(cylinder, circle, baseMesh, second) is { } cut) return Charged(cut);
-            reportUnevaluated?.Invoke($"{label}: the cylinder tessellation cannot resolve the cut within the evaluation or refinement limit.");
-            return baseMesh;
-        }
         if (IfcMeshBoolean.Combine(baseMesh, second, Operator) is { } combined)
         {
             return Charged(combined);
@@ -269,14 +305,20 @@ public sealed class IfcBooleanResult
         IfcMesh? OperandMesh(IfcMesh? evaluation, IfcMesh? mesh, IfcExtrudedAreaSolid? solid,
             IfcRevolvedAreaSolid? revolution, IfcBooleanResult? nested)
         {
-            if (preferWritableSweeps)
+            if (plan is not null)
             {
-                if (solid is not null) return solid.ToMesh(ConversionSweepSegments);
+                if (solid is not null)
+                {
+                    var converted = plan.Mesh(solid);
+                    if (converted.TriangleCount == 0)
+                        reportUnevaluated?.Invoke("A swept Boolean operand did not produce a solid mesh for conversion.");
+                    return converted;
+                }
                 if (revolution is not null && IfcModel.CanWriteRevolution(revolution))
                     return revolution.ToMesh(ConversionSweepSegments, ConversionSweepSegments);
             }
             return evaluation ?? mesh ?? solid?.ToMesh() ?? revolution?.ToMesh()
-                ?? nested?.ToMesh(meshName, chargeVertices, reportUnevaluated, preferWritableSweeps);
+                ?? nested?.Evaluate(meshName, chargeVertices, reportUnevaluated, plan, consumeEvaluationMeshes);
         }
 
         IfcMesh Charged(IfcMesh mesh)
@@ -284,61 +326,6 @@ public sealed class IfcBooleanResult
             chargeVertices?.Invoke(mesh.Vertices.Count);
             return IfcMesh.Create(0, meshName, mesh.Vertices, mesh.Indices);
         }
-    }
-
-    private static IfcMesh? CutCylinder(IfcExtrudedAreaSolid cylinder, IfcCircleProfileDef circle,
-        IfcMesh host, IfcMesh cutter)
-    {
-        double radius = circle.Radius;
-        if (!(radius > 0) || !double.IsFinite(radius) || host.TriangleCount == 0) return null;
-        var frame = cylinder.GetProfileFrame();
-        var centre = frame.Apply(new(circle.Position.X, circle.Position.Y, 0));
-        var bounds = IfcBoundingBox.Empty;
-        double farthest = 0;
-        foreach (var vertex in cutter.Vertices)
-        {
-            var offset = vertex - centre;
-            var point = new IfcVector3(IfcVector3.Dot(offset, frame.X), IfcVector3.Dot(offset, frame.Y),
-                IfcVector3.Dot(offset, frame.Z));
-            if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z)) return null;
-            var (min, max) = bounds;
-            bounds = new(new(Math.Min(min.X, point.X), Math.Min(min.Y, point.Y), Math.Min(min.Z, point.Z)),
-                new(Math.Max(max.X, point.X), Math.Max(max.Y, point.Y), Math.Max(max.Z, point.Z)));
-            farthest = Math.Max(farthest, double.Hypot(point.X, point.Y));
-        }
-
-        double margin = Math.ScaleB(Math.Max(radius, farthest), -45);
-        static double NearAxis(double min, double max) => min > 0 ? min : max < 0 ? -max : 0;
-        // A gap to the analytic cylinder is a true no-op, unlike a gap only to its chords.
-        if (bounds.Max.Z < -margin || bounds.Min.Z > cylinder.Depth + margin ||
-            double.Hypot(NearAxis(bounds.Min.X, bounds.Max.X), NearAxis(bounds.Min.Y, bounds.Max.Y)) > radius + margin)
-            return host;
-
-        bool inside = farthest < radius - margin;
-        if (!inside)
-        {
-            // The projected box can overlap the circle when an oblique cutter is wholly
-            // outside it. Try a separating radial plane using the cutter's actual vertices.
-            var middle = bounds.Center;
-            double radial = double.Hypot(middle.X, middle.Y);
-            if (radial > radius)
-            {
-                var normal = frame.X * (middle.X / radial) + frame.Y * (middle.Y / radial);
-                if (cutter.Vertices.All(p => IfcVector3.Dot(p - centre, normal) > radius + margin)) return host;
-            }
-        }
-        for (int segments = ConversionSweepSegments; segments <= MaxCylinderCutSegments; segments *= 2)
-        {
-            // An internal cutter must stay inside the polygon, or the cut can disappear or
-            // open to the outside. Its inradius gives a bound independent of angular phase.
-            if (inside && farthest >= radius * Math.Cos(Math.PI / segments) - margin) continue;
-            var candidate = segments == ConversionSweepSegments ? host : cylinder.ToMesh(segments);
-            // For a cutter across the boundary, require actual overlap rather than letting
-            // an empty mesh intersection turn the difference silently into a no-op.
-            if (inside || IfcMeshBoolean.Combine(candidate, cutter, IfcBooleanOperator.Intersection) is { TriangleCount: > 0 })
-                return IfcMeshBoolean.Combine(candidate, cutter, IfcBooleanOperator.Difference);
-        }
-        return null;
     }
 
     private static IfcMesh ClipMeshByHalfSpace(

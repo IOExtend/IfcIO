@@ -2847,10 +2847,10 @@ public sealed partial class IfcModel
         var elementToStoreyMap = new Dictionary<int, IfcBuildingStorey>();
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            int? structId = relSpatial.GetRef(5);
+            int? structId = StepEntity.ParseRef(relSpatial.GetToken(5));
             if (structId.HasValue && storeyMap.TryGetValue(structId.Value, out var targetStorey))
             {
-                var elemIds = relSpatial.GetRefList(4);
+                var elemIds = relSpatial.GetTokenRefList(4);
                 foreach (int eId in elemIds)
                 {
                     elementToStoreyMap[eId] = targetStorey;
@@ -2866,7 +2866,7 @@ public sealed partial class IfcModel
         var elementToContainer = new Dictionary<int, (ImportedSpatialContainer Container, bool IsWritten)>();
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
-            var containerEntity = step.Find(relSpatial.GetRef(5));
+            var containerEntity = step.Find(StepEntity.ParseRef(relSpatial.GetToken(5)));
             var container = containerEntity?.Type switch
             {
                 "IFCSITE" => ImportedSpatialContainer.Site,
@@ -2876,7 +2876,7 @@ public sealed partial class IfcModel
             if (container == ImportedSpatialContainer.None || containerEntity is null) continue;
             int? writtenId = container == ImportedSpatialContainer.Site ? siteEntity?.Id : buildingEntity?.Id;
             bool isWritten = containerEntity.Id == writtenId;
-            foreach (int eId in relSpatial.GetRefList(4))
+            foreach (int eId in relSpatial.GetTokenRefList(4))
                 if (!elementToStoreyMap.ContainsKey(eId)) elementToContainer.TryAdd(eId, (container, isWritten));
         }
 

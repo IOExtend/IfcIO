@@ -112,6 +112,26 @@ public class SpatialContainerTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Save_PreservesContainmentWithStepPrintSeparators(IfcSchema schema, bool wrapElements)
+    {
+        const string container = "IFCSITE";
+        string step = Source(schema, container);
+        var file = Read(step);
+        var site = Assert.Single(file.OfType(container));
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRef(5) == site.Id);
+        string original = $"#{relation.Id}={relation.Type}({relation.RawArgs});";
+        string decorated = wrapElements
+            ? original.Replace($"{relation.GetRaw(4)},", $@"\N\{relation.GetRaw(4)}\F\,", StringComparison.Ordinal)
+            : original.Replace($"#{site.Id});", $@"\N\#{site.Id}\F\);", StringComparison.Ordinal);
+        Assert.NotEqual(original, decorated);
+        Assert.Equal(container, ContainerOf(Open(step.Replace(original, decorated, StringComparison.Ordinal)).ToStepString(), "Terrain"));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_DoesNotContainAnElementOfASecondBuildingInTheFirst(IfcSchema schema)

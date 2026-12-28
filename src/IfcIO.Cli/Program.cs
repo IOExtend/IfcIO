@@ -890,7 +890,12 @@ Examples:
         Console.WriteLine($"IDS Specification: \"{report.Title}\" (v{report.IdsVersion ?? "1.0"})");
         Console.WriteLine($"Total specifications: {report.TotalSpecifications}, Applicable elements: {report.TotalApplicableElements:N0}");
         Console.WriteLine($"Passed: {report.PassedSpecifications}, Failed: {report.FailedSpecifications}");
+        if (report.UnsupportedSpecifications.Count > 0)
+            Console.WriteLine($"Not evaluated: {report.UnsupportedSpecifications.Count}");
         Console.WriteLine();
+
+        foreach (string diagnostic in report.UnsupportedSpecifications)
+            Console.Error.WriteLine($"  [UNSUPPORTED] {diagnostic}");
 
         foreach (var failure in report.Failures.Take(50))
         {
@@ -919,6 +924,11 @@ Examples:
             Console.WriteLine($"IDS Validation PASSED (100% compliant) in {sw.ElapsedMilliseconds} ms.");
             Console.ResetColor();
             return 0;
+        }
+        else if (report.UnsupportedSpecifications.Count > 0 && report.FailedSpecifications == 0)
+        {
+            Console.WriteLine("IDS Validation INCOMPLETE: unsupported specifications were not evaluated.");
+            return 1;
         }
         else
         {

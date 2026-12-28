@@ -338,6 +338,48 @@ public class MaterialConstituentTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void Ids_MatchesMaterialEnumerationsInApplicabilityAndRequirements(IfcSchema schema)
+    {
+        var model = WindowModel(schema, out _);
+        model.AddExtrudedRectangle("No match", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY").Material =
+            new IfcMaterial { Name = "glass" };
+        model.AddExtrudedRectangle("Unassigned", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        const string value = """
+            <value xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+              <xsd:restriction base="xsd:string"><xsd:enumeration value="Glass"/><xsd:enumeration value="Steel"/></xsd:restriction>
+            </value>
+            """;
+        Assert.Equal(2, reopened.ValidateIds(MaterialIds($"<material>{value}</material>", "")).TotalApplicableElements);
+        Assert.Equal(["No match", "Unassigned"], reopened.ValidateIds(MaterialIds("", $"<material>{value}</material>"))
+            .Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
+        Assert.Equal("No match", Assert.Single(reopened.ValidateIds(MaterialIds("", $"<material cardinality='optional'>{value}</material>")).Failures).ElementName);
+        Assert.Equal(["Window A", "Window B"], reopened.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{value}</material>"))
+            .Failures.Select(f => f.ElementName).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Ids_DoesNotGiveAComplianceVerdictForUnsupportedMaterialRestrictions(bool applicability)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out _);
+        const string facet = """
+            <material><value xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:restriction base="xs:string"><xs:enumeration value="Glass"/><xs:pattern value="Steel"/></xs:restriction>
+            </value></material>
+            """;
+        var report = model.ValidateIds(MaterialIds(applicability ? facet : "", applicability ? "" : facet));
+        Assert.False(report.IsCompliant);
+        Assert.Equal(0, report.PassedSpecifications);
+        Assert.Equal(0, report.FailedSpecifications);
+        Assert.Empty(report.Failures);
+        Assert.Contains(applicability ? "applicability" : "requirements", Assert.Single(report.UnsupportedSpecifications), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("Glass", "Window A,Window B")]
     [InlineData("Foam Glass", "Foam")]
     [InlineData("Glazing", "Window A,Window B")]

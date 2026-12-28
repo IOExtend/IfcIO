@@ -155,6 +155,7 @@ Ports nested inside another port (for example connector pins) are not imported. 
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
 hierarchy and its connections from the exported file. A merged or extracted model is saved without those ports.
 IFC4 export nests a dynamically attached port when its host is not written as a duct, pipe or flow segment.
+Nested product occurrences inherit their parent's storey unless explicitly contained in a storey.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 
 ## Supported geometry representations

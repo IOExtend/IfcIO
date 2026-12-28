@@ -1945,7 +1945,8 @@ public sealed partial class IfcModel
                 }
             }
         }
-        InheritAggregateStoreys(step, storeyMap, elementToStoreyMap);
+        var productTypes = GetProductImportTypes(step, schema);
+        InheritDecompositionStoreys(step, storeyMap, elementToStoreyMap, productTypes);
 
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectEntity is null ? null : step.Find(StepEntity.ParseRef(projectEntity.GetToken(8)));
@@ -2100,7 +2101,6 @@ public sealed partial class IfcModel
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();
-        var productTypes = GetProductImportTypes(step, schema);
         var hostsWithoutBody = FindVoidHosts(step, productTypes);
         hostsWithoutBody.UnionWith(FindPortHosts(step, productTypes));
 
@@ -5051,8 +5051,8 @@ public sealed partial class IfcModel
 
     private readonly record struct ProductImportInfo(int TagIndex, bool IsOpening, bool NeedsBody);
 
-    private static void InheritAggregateStoreys(
-        StepFile step, Dictionary<int, IfcBuildingStorey> storeys, Dictionary<int, IfcBuildingStorey> assignments)
+    private static void InheritDecompositionStoreys(StepFile step, Dictionary<int, IfcBuildingStorey> storeys,
+        Dictionary<int, IfcBuildingStorey> assignments, Dictionary<string, ProductImportInfo> productTypes)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var rel in step.IndexedOfType("IFCRELAGGREGATES"))
@@ -5060,6 +5060,17 @@ public sealed partial class IfcModel
             if (rel.GetRef(4) is not int parent) continue;
             if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
             group.AddRange(rel.GetRefList(5));
+        }
+        foreach (var rel in step.IndexedOfType("IFCRELNESTS"))
+        {
+            // Port, task, and cost-item nesting is handled separately. Only product occurrences inherit a storey here.
+            if (step.Find(StepEntity.ParseRef(rel.GetToken(4))) is not { } parent || !productTypes.ContainsKey(parent.Type)) continue;
+            foreach (int id in rel.GetRefList(5, trimSeparators: true))
+            {
+                if (step.Find(id) is not { } child || !productTypes.ContainsKey(child.Type)) continue;
+                if (!children.TryGetValue(parent.Id, out var group)) children[parent.Id] = group = [];
+                group.Add(id);
+            }
         }
         if (children.Count == 0) return;
 

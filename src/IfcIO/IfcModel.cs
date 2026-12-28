@@ -5024,7 +5024,7 @@ public sealed partial class IfcModel
         void AddHost(int? hostId, int? portId)
         {
             if (step.Find(hostId) is { } host
-                && productTypes.TryGetValue(host.Type, out var hostType) && hostType.TagIndex == 7
+                && productTypes.ContainsKey(host.Type)
                 && step.Find(portId) is { } port && port.Type.Equals("IFCDISTRIBUTIONPORT", StringComparison.OrdinalIgnoreCase))
                 hosts.Add(host.Id);
         }

@@ -742,6 +742,42 @@ public sealed class MepPortTests
         Assert.Contains("IFCTANK", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void SaveAndOpen_KeepsNestedPortOnAProxy(bool genericProxy, bool hasBody)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var proxy = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        proxy.Tag = "Proxy tag";
+        if (!hasBody) proxy.Solid = null;
+        IfcModel.AddDistributionPort(proxy, "End", IfcFlowDirection.Source);
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var occurrence = Assert.Single(StepReader.Read(stepReader).OfType("IFCBUILDINGELEMENTPROXY"));
+        var args = occurrence.Arguments.ToArray();
+        if (genericProxy) (args[7], args[8]) = (".PRODUCT.", args[7]);
+        string sourceType = genericProxy ? "IFCPROXY" : "IFCBUILDINGELEMENTPROXY";
+
+        using var reader = new StringReader(ReplaceEntity(source, occurrence, sourceType, args));
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal(sourceType, host.IfcType);
+        Assert.Equal(hasBody, host.GetEffectiveMesh() is not null);
+        AssertProxyPort(host);
+        using var resaved = new StringReader(imported.ToStepString());
+        AssertProxyPort(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host"));
+
+        static void AssertProxyPort(IfcElement host)
+        {
+            Assert.Equal("Proxy tag", host.Tag);
+            var port = Assert.Single(host.Ports);
+            Assert.Equal("End", port.Name);
+            Assert.Equal(IfcPortAttachment.Nested, port.Attachment);
+        }
+    }
+
     private static string WithDecoratedConnection(string source, int slot)
     {
         using var reader = new StringReader(source);

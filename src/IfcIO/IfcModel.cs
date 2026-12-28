@@ -6212,7 +6212,11 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
-            return new IfcArbitraryClosedProfileDef(ParsePolylinePoints(step, curveId), pName);
+            int remaining = IfcFaceTriangulator.MaxFaceVertices;
+            if (ReadClosedProfilePolyline(step, curveId, ref remaining) is not { } boundary)
+                return null;
+            boundary.Add(boundary[0]);
+            return new IfcArbitraryClosedProfileDef(boundary, pName);
         }
 
         if (profEnt.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
@@ -6506,29 +6510,6 @@ public sealed partial class IfcModel
         return NormalizeDirection(directionRatios) is { } dir
             ? new IfcAxis1Placement(loc, dir, directionRatios)
             : new IfcAxis1Placement(loc, IfcVector3.UnitZ);
-    }
-
-    private static List<IfcVector3> ParsePolylinePoints(StepFile step, int? curveId)
-    {
-        var result = new List<IfcVector3>();
-        if (!curveId.HasValue) return result;
-        var curveEnt = step.Find(curveId.Value);
-        if (curveEnt is null) return result;
-
-        var ptIds = curveEnt.GetRefList(0);
-        foreach (int ptId in ptIds)
-        {
-            var ptEnt = step.Find(ptId);
-            if (ptEnt is null) continue;
-            string coordStr = ptEnt.GetRaw(0) ?? string.Empty;
-            var coords = StepEntity.ParseArguments(coordStr.Trim('(', ')'));
-            double x = 0.0, y = 0.0, z = 0.0;
-            if (coords.Count > 0 && double.TryParse(coords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double cx)) x = cx;
-            if (coords.Count > 1 && double.TryParse(coords[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double cy)) y = cy;
-            if (coords.Count > 2 && double.TryParse(coords[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double cz)) z = cz;
-            result.Add(new IfcVector3(x, y, z));
-        }
-        return result;
     }
 
     private static string ExtractNominalValue(string? rawVal, Iso8859Revision revision = Iso8859Revision.Current)

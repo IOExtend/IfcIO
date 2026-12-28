@@ -219,6 +219,85 @@ public sealed class MaterialProfileSchemaTests
         }
     }
 
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("coordinate separator", true)]
+    [InlineData("reference separator", true)]
+    [InlineData("missing point", false)]
+    [InlineData("missing coordinate", false)]
+    public void Save_OnlyKeepsCompleteMaterialProfilePolylines(string spelling, bool complete)
+    {
+        var seed = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        seed.AddExtrudedRectangle("Beam", 4, 2, 3, ifcType: "IFCBEAM");
+        string source = seed.ToStepString();
+        var input = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(input.OfType("IFCEXTRUDEDAREASOLID"));
+        var beam = Assert.Single(input.OfType("IFCBEAM"));
+        string firstX = spelling switch
+        {
+            "coordinate separator" => @"\N\2.",
+            "missing coordinate" => "$",
+            _ => "2.",
+        };
+        string secondPoint = spelling switch
+        {
+            "reference separator" => @"\N\#900002",
+            "missing point" => "#900099",
+            _ => "#900002",
+        };
+        source = source.Replace($"IFCEXTRUDEDAREASOLID({sweep.RawArgs});",
+            $"IFCEXTRUDEDAREASOLID(#900006,{string.Join(',', sweep.Arguments.Skip(1))});", StringComparison.Ordinal);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCCARTESIANPOINT(({firstX},1.));
+            #900002=IFCCARTESIANPOINT((6.,1.));
+            #900003=IFCCARTESIANPOINT((6.,3.));
+            #900004=IFCCARTESIANPOINT((2.,3.));
+            #900005=IFCPOLYLINE((#900001,{secondPoint},#900003,#900004,#900001));
+            #900006=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Outline',#900005);
+            #900007=IFCMATERIAL('Steel',$,$);
+            #900008=IFCMATERIALPROFILE('Web',$,#900007,#900006,$,'Load');
+            #900009=IFCMATERIALPROFILESET('Section',$,(#900008),$);
+            #900010=IFCMATERIALPROFILESETUSAGE(#900009,$,$);
+            #900011=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{beam.Id}),#900010);
+
+            """);
+        var opened = IfcModel.Open(new StringReader(source));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var (model, scale) in new[] { (opened, 1.0), (IfcPatch.Merge([target, opened]), 1000.0) })
+        {
+            string saved = model.ToStepString();
+            var written = StepReader.Read(new StringReader(saved));
+            var assignment = ReadMaterialAssociation(written);
+            if (complete)
+            {
+                Assert.Empty(model.SaveWarnings);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", assignment.Type);
+                var set = written.Find(assignment.GetRef(0))!;
+                var member = written.Find(Assert.Single(set.GetRefList(2)))!;
+                var definition = written.Find(member.GetRef(3))!;
+                var ring = written.Find(definition.GetRef(2))!.GetRefList(0)
+                    .Select(id => StepEntity.ParseArguments(written.Find(id)!.GetRaw(0)![1..^1])
+                        .Select(value => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray()).ToArray();
+                Assert.Equal<double[][]>([[2 * scale, scale], [6 * scale, scale], [6 * scale, 3 * scale],
+                    [2 * scale, 3 * scale], [2 * scale, scale]], ring);
+                var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+                var mesh = Assert.IsType<IfcMesh>(reopened.GetEffectiveMesh());
+                Assert.Equal(24, IfcQuantityCalculator.ComputeMeshVolume(mesh) / (scale * scale * scale), 8);
+            }
+            else
+            {
+                Assert.Contains("'Section'", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+                Assert.Equal("IFCMATERIALCONSTITUENTSET", assignment.Type);
+                var member = written.Find(Assert.Single(assignment.GetRefList(2)))!;
+                Assert.Equal(("Steel", "Web", "Load"),
+                    (written.Find(member.GetRef(2))!.GetString(0), member.GetString(0), member.GetString(4)));
+                Assert.Empty(written.OfType("IFCEXTRUDEDAREASOLID"));
+            }
+        }
+    }
+
     private static StepEntity ReadMaterialAssociation(StepFile file)
     {
         var occurrence = Assert.Single(file.OfType("IFCBEAM"));

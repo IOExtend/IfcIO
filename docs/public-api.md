@@ -337,6 +337,8 @@ even though the getter returns the default `5`.
 IFC4 saves retain the reference extent of an imported profile usage, including omission. An extent that is
 not positive is omitted with a warning in `IfcModel.SaveWarnings`.
 The 2D placement of a supported material profile is preserved on save.
+Polyline boundaries are read as complete 2D point lists, including STEP print separators. A missing point
+or coordinate makes the boundary unsupported; the reader does not drop vertices or substitute zero.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.

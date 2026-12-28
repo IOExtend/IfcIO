@@ -87,9 +87,11 @@ public sealed partial class IfcModel
 
     private static List<int>? ReadCompleteRefs(StepEntity record, int index)
     {
-        var refs = record.GetRefList(index);
-        if (record.GetRaw(index) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')' ||
-            StepEntity.ParseArguments(raw[1..^1]).Count != refs.Count)
+        var token = record.GetToken(index);
+        if (token.Length < 2 || token[0] != '(' || token[^1] != ')') return null;
+        var inner = StepWriter.TrimSeparators(token[1..^1]);
+        var refs = record.GetTokenRefList(index);
+        if ((!inner.IsEmpty && inner[^1] == ',') || StepEntity.ParseArguments(inner.ToString()).Count != refs.Count)
             return null;
         return refs;
     }

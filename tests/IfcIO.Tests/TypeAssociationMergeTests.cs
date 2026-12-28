@@ -1,0 +1,101 @@
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Patch;
+using IfcIO.Schema;
+using Xunit;
+
+namespace IfcIO.Tests;
+
+public class TypeAssociationMergeTests
+{
+    [Theory]
+    [InlineData("none", false)]
+    [InlineData("classification", false)]
+    [InlineData("classification source", true)]
+    [InlineData("classification parent", true)]
+    [InlineData("material", false)]
+    [InlineData("material name", true)]
+    [InlineData("material appearance", true)]
+    [InlineData("layers", false)]
+    [InlineData("layer thickness", true)]
+    [InlineData("profiles", false)]
+    [InlineData("profile placement", true)]
+    [InlineData("list", false)]
+    [InlineData("list order", true)]
+    public void Merge_UsesWrittenTypeAssociationValues(string association, bool different)
+    {
+        var schema = association.StartsWith("list", StringComparison.Ordinal) ? IfcSchema.Ifc2x3 : IfcSchema.Ifc4;
+        bool beam = association is "profiles" or "profile placement" or "list" or "list order";
+        var model = IfcModel.Create("Type association", schema);
+        string entity = beam ? "IFCBEAM" : "IFCWALL";
+        var material = new IfcMaterial { Name = "Concrete" };
+        var type = new IfcTypeProduct { Name = "Section", IfcType = entity + "TYPE", GlobalId = IfcGuid.NewGuid() };
+        var occurrence = model.AddExtrudedRectangle("Member", 1000, 200, 3000, ifcType: entity);
+        occurrence.TypeProduct = type;
+        model.TypeProducts.Add(type);
+        if (association.StartsWith("classification", StringComparison.Ordinal))
+        {
+            var system = new IfcClassification { Name = "System", Source = "Publisher", Edition = "2026" };
+            system.ReferenceTokens.AddRange(["A,", "'B"]);
+            type.Classifications.Add(new IfcClassificationReference { Identification = "Child",
+                ParentReference = new IfcClassificationReference { Identification = "Parent", Classification = system } });
+            type.Classifications.Add(new IfcClassificationReference { Identification = "Independent" });
+        }
+        else if (association.StartsWith("material", StringComparison.Ordinal)) type.Material = material;
+        else if (association is "layers" or "layer thickness")
+        {
+            type.MaterialLayerSet = new IfcMaterialLayerSet("Layers", [new IfcMaterialLayer(material, 200)]);
+            occurrence.MaterialLayerSet = new IfcMaterialLayerSetUsage(type.MaterialLayerSet);
+        }
+        else if (beam)
+        {
+            type.MaterialProfileSet = new IfcMaterialProfileSet("Profiles",
+                [new IfcMaterialProfile(new IfcRectangleProfileDef(200, 100), material)]);
+            if (schema == IfcSchema.Ifc2x3)
+                type.MaterialProfileSet.AddProfile(new IfcRectangleProfileDef(100, 50), new IfcMaterial { Name = "Steel" });
+        }
+
+        string input = model.ToStepString();
+        var first = IfcModel.Open(new StringReader(input));
+        var second = IfcModel.Open(new StringReader(input));
+        var changedType = Assert.Single(second.TypeProducts);
+        var child = changedType.Classifications.SingleOrDefault(x => x.Identification == "Child");
+        switch (association)
+        {
+            case "classification": changedType.Classifications.Reverse(); break;
+            case "classification source": child!.Classification!.Source = "Another publisher"; break;
+            case "classification parent": child!.ParentReference!.Identification = "Other parent"; break;
+            case "material name": changedType.Material!.Name = "Steel"; break;
+            case "material appearance": changedType.Material!.R = 0.4; break;
+            case "layer thickness": changedType.MaterialLayerSet!.Layers[0].LayerThickness = 201; break;
+            case "profile placement": Assert.IsType<IfcRectangleProfileDef>(changedType.MaterialProfileSet!.MaterialProfiles[0].Profile)
+                .Position = new IfcVector3(10, 0, 0); break;
+            case "list order": changedType.RetainedMaterialList = changedType.RetainedMaterialList!.Reverse().ToArray(); break;
+        }
+        Assert.Single(second.AllElements).Name = "Second member";
+
+        var merged = IfcPatch.Merge([first, second]);
+        string saved = merged.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var types = step.OfType(entity + "TYPE").ToArray();
+        Assert.Equal(different ? 2 : 1, types.Length);
+        Assert.Equal(types.Length, types.Select(t => t.GetString(0)).Distinct().Count());
+        Assert.Equal(type.GlobalId, types[0].GetString(0));
+        var assignment = step.OfType("IFCRELDEFINESBYTYPE").ToArray();
+        Assert.Equal(types.Length, assignment.Length);
+        Assert.Equal(step.OfType(entity).Select(e => e.Id).Order(), assignment.SelectMany(r => r.GetRefList(4)).Order());
+        if (association == "classification")
+            Assert.Equal(2, step.OfType("IFCRELASSOCIATESCLASSIFICATION").Count(r => r.GetRefList(4).Contains(types[0].Id)));
+        if (association is "layers" or "layer thickness")
+        {
+            StepEntity Target(int id) => step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"),
+                r => r.GetRefList(4).Contains(id)).GetRef(5))!;
+            foreach (var relation in assignment)
+            {
+                int set = Target(relation.GetRef(5)!.Value).Id;
+                Assert.All(relation.GetRefList(4), id => Assert.Equal(set, Target(id).GetRef(0)));
+            }
+        }
+    }
+}

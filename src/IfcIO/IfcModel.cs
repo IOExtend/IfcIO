@@ -926,6 +926,7 @@ public sealed partial class IfcModel
         var typeWriteWarnings = new List<string>();
         var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity, string Tail)>();
         var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, IEnumerable<IfcPropertySet> Sets, List<string> Warnings)>>(StringComparer.Ordinal);
+        TypeAssociationComparison? typeAssociations = null;
         void WriteType(IfcTypeProduct type)
         {
             if (typeIdMap.ContainsKey(type)) return;
@@ -941,7 +942,8 @@ public sealed partial class IfcModel
                 {
                     var written = typeIdMap[previous];
                     if (entity != written.Entity || tail != written.Tail
-                        || !TypeDefinitionsAgree(previous, previousSets, type, sets, projectOtherUnitTypes)) continue;
+                        || !TypeDefinitionsAgree(previous, previousSets, type, sets, projectOtherUnitTypes,
+                            typeAssociations ??= new TypeAssociationComparison(this))) continue;
                     typeWriteWarnings.AddRange(warnings.Except(reported));
                     typeIdMap[type] = written;
                     return;
@@ -960,6 +962,8 @@ public sealed partial class IfcModel
             typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId, sets, projectOtherUnitTypes), entity, tail);
         }
         foreach (var type in typesToWrite) WriteType(type);
+        var writtenTypes = new Dictionary<int, IfcTypeProduct>();
+        foreach (var (type, written) in typeIdMap) writtenTypes.TryAdd(written.Id, type);
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<int, List<int>>();
@@ -1226,7 +1230,7 @@ public sealed partial class IfcModel
 
         WriteClassifications(w,
             elementEntityMap.Concat(classifiedOpenings).Select(e => (e.Key.Classifications, e.Value))
-                .Concat(typeIdMap.Select(t => (t.Key.Classifications, t.Value.Id))),
+                .Concat(writtenTypes.Select(t => (t.Value.Classifications, t.Key))),
             ownerHistoryId);
 
         if (storeyIds.Count > 0)
@@ -1983,7 +1987,12 @@ public sealed partial class IfcModel
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
-                int lsId = LayerSetId(usage.ForLayerSet);
+                var layerSet = usage.ForLayerSet;
+                // A coalesced type has just one material definition. Do not change an independent override.
+                if (elem.TypeProduct is { } type && ReferenceEquals(type.MaterialLayerSet, layerSet)
+                    && writtenTypes[typeIdMap[type].Id].MaterialLayerSet is { } writtenSet)
+                    layerSet = writtenSet;
+                int lsId = LayerSetId(layerSet);
 
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
                     $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
@@ -2017,8 +2026,7 @@ public sealed partial class IfcModel
         int? ProfileSetMaterialId(IfcMaterialProfileSet ps)
         {
             if (profileMaterialMap.TryGetValue(ps, out int? existing)) return existing;
-            var materialIds = ps.MaterialProfiles.Select(mp => mp.Material).OfType<IfcMaterial>().Distinct()
-                .Select(WriteMaterial).ToList();
+            var materialIds = ProfileSetMaterials(ps).Select(WriteMaterial).ToList();
             int? id = materialIds.Count switch
             {
                 0 => null,
@@ -2053,7 +2061,7 @@ public sealed partial class IfcModel
         // A type's material: IFC associates a material layer or profile set with the type, and its usage with each
         // occurrence
         // Types that share a GlobalId and agree on their material are written as one entity, associated once
-        foreach (var (typeId, type) in typeIdMap.GroupBy(pair => pair.Value.Id).Select(group => (group.Key, group.First().Key)))
+        foreach (var (typeId, type) in writtenTypes)
         {
             int? definition = type.MaterialLayerSet is { } typeLayers ? LayerSetId(typeLayers)
                 : type.MaterialProfileSet is { } typeProfiles
@@ -2501,13 +2509,12 @@ public sealed partial class IfcModel
     private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
 
     private bool TypeDefinitionsAgree(IfcTypeProduct first, IEnumerable<IfcPropertySet> firstSets,
-        IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets, HashSet<string> projectOtherUnitTypes)
+        IfcTypeProduct second, IEnumerable<IfcPropertySet> secondSets, HashSet<string> projectOtherUnitTypes,
+        TypeAssociationComparison associations)
     {
         if (first.Name != second.Name || first.Description != second.Description ||
             first.ApplicableOccurrence != second.ApplicableOccurrence || WrittenTypeTag(first) != WrittenTypeTag(second)
-            || !first.Classifications.ToHashSet().SetEquals(second.Classifications)
-            || first.MaterialLayerSet != second.MaterialLayerSet || first.MaterialProfileSet != second.MaterialProfileSet
-            || first.Material != second.Material) return false;
+            || !associations.Agree(first, second)) return false;
 
         // HasPropertySets and HasProperties are unordered sets. Compare written values and their effective units,
         // not generated references.
@@ -2696,15 +2703,21 @@ public sealed partial class IfcModel
             }
         }
 
-        bool ifc4 = Schema == IfcSchema.Ifc4;
-        var systems = new Dictionary<IfcClassification, int>();
-        var items = new Dictionary<IfcClassificationReference, int>();
+        var writeTarget = ClassificationTargetWriter(w.Add, () => w.HasFullSchemaClassification = true);
         foreach (var (reference, ids) in related)
         {
-            int referenceId = WriteTarget(reference);
+            int referenceId = writeTarget(reference);
             w.Add("IFCRELASSOCIATESCLASSIFICATION",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(ids.Select(StepWriter.Ref))},{StepWriter.Ref(referenceId)}");
         }
+    }
+
+    private Func<IfcClassificationReference, int> ClassificationTargetWriter(Func<string, string, int> add, Action requireFullSchema)
+    {
+        bool ifc4 = Schema == IfcSchema.Ifc4;
+        var systems = new Dictionary<IfcClassification, int>();
+        var items = new Dictionary<IfcClassificationReference, int>();
+        return WriteTarget;
 
         int WriteTarget(IfcClassificationReference reference)
         {
@@ -2721,9 +2734,9 @@ public sealed partial class IfcModel
             {
                 if (ifc4) throw new InvalidOperationException("IFC4 cannot represent an IFC2x3 classification notation.");
                 if (facets.Count == 0) throw new InvalidOperationException("A classification notation requires at least one facet.");
-                w.HasFullSchemaClassification = true;
-                return w.Add("IFCCLASSIFICATIONNOTATION", StepWriter.List(facets.Select(facet =>
-                    StepWriter.Ref(w.Add("IFCCLASSIFICATIONNOTATIONFACET", StepWriter.Str(facet))))));
+                requireFullSchema();
+                return add("IFCCLASSIFICATIONNOTATION", StepWriter.List(facets.Select(facet =>
+                    StepWriter.Ref(add("IFCCLASSIFICATIONNOTATIONFACET", StepWriter.Str(facet))))));
             }
             if (items.TryGetValue(reference, out int id)) return id;
 
@@ -2750,7 +2763,7 @@ public sealed partial class IfcModel
             {
                 item = pending[i];
                 string common = $"{StepWriter.Str(item.Location)},{StepWriter.Str(item.Identification)},{StepWriter.Str(item.Name)},{source}";
-                id = w.Add("IFCCLASSIFICATIONREFERENCE", ifc4 ? $"{common},{StepWriter.Str(item.Description)},{StepWriter.Str(item.Sort)}" : common);
+                id = add("IFCCLASSIFICATIONREFERENCE", ifc4 ? $"{common},{StepWriter.Str(item.Description)},{StepWriter.Str(item.Sort)}" : common);
                 items.Add(item, id);
                 source = StepWriter.Ref(id);
             }
@@ -2760,12 +2773,12 @@ public sealed partial class IfcModel
         int WriteSystem(IfcClassification system)
         {
             if (systems.TryGetValue(system, out int id)) return id;
-            string date = ifc4 ? StepWriter.Str(system.EditionDate) : WriteClassificationCalendarDate(w, system.EditionDate);
+            string date = ifc4 ? StepWriter.Str(system.EditionDate) : WriteClassificationCalendarDate(add, requireFullSchema, system.EditionDate);
             string tokens = system.ReferenceTokens.Count == 0 ? "$" : StepWriter.List(system.ReferenceTokens.Select(StepWriter.Str));
             // IFC2x3 requires both source and edition.
             id = ifc4
-                ? w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source)},{StepWriter.Str(system.Edition)},{date},{StepWriter.Str(system.Name)},{StepWriter.Str(system.Description)},{StepWriter.Str(system.Location)},{tokens}")
-                : w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source ?? string.Empty)},{StepWriter.Str(system.Edition ?? string.Empty)},{date},{StepWriter.Str(system.Name)}");
+                ? add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source)},{StepWriter.Str(system.Edition)},{date},{StepWriter.Str(system.Name)},{StepWriter.Str(system.Description)},{StepWriter.Str(system.Location)},{tokens}")
+                : add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source ?? string.Empty)},{StepWriter.Str(system.Edition ?? string.Empty)},{date},{StepWriter.Str(system.Name)}");
             systems.Add(system, id);
             return id;
         }
@@ -2886,7 +2899,7 @@ public sealed partial class IfcModel
         return FormattableString.Invariant($"{year:D4}-{month:D2}-{day:D2}");
     }
 
-    private static string WriteClassificationCalendarDate(StepWriter w, string? date)
+    private static string WriteClassificationCalendarDate(Func<string, string, int> add, Action requireFullSchema, string? date)
     {
         if (date is null) return "$";
         var text = date.AsSpan();
@@ -2896,8 +2909,8 @@ public sealed partial class IfcModel
             || !int.TryParse(text[^2..], NumberStyles.None, CultureInfo.InvariantCulture, out int day)
             || !IsClassificationCalendarDate(year, month, day))
             throw new InvalidOperationException("The classification edition date cannot be written as an IFC2x3 calendar date.");
-        w.HasFullSchemaClassification = true;
-        return StepWriter.Ref(w.Add("IFCCALENDARDATE", FormattableString.Invariant($"{day},{month},{year}")));
+        requireFullSchema();
+        return StepWriter.Ref(add("IFCCALENDARDATE", FormattableString.Invariant($"{day},{month},{year}")));
     }
 
     private static bool IsClassificationCalendarDate(int year, int month, int day) =>

@@ -1,0 +1,93 @@
+using System.Text;
+using IfcIO.Core;
+using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Schema;
+
+namespace IfcIO;
+
+public sealed partial class IfcModel
+{
+    private static IEnumerable<IfcMaterial> ProfileSetMaterials(IfcMaterialProfileSet profiles) =>
+        profiles.MaterialProfiles.Select(profile => profile.Material).OfType<IfcMaterial>().Distinct();
+
+    // Scoped to a save. Compare the STEP values, not the object identities or the numbering of the source files.
+    private sealed class TypeAssociationComparison(IfcModel model)
+    {
+        private readonly Dictionary<(string Type, string Arguments), int> _classificationValues = [];
+        private readonly Dictionary<IfcTypeProduct, string> _materialValues = [];
+        private readonly Dictionary<IfcProfileDef, string> _profileValues = [];
+        private Func<IfcClassificationReference, int>? _classificationTarget;
+
+        internal bool Agree(IfcTypeProduct first, IfcTypeProduct second)
+        {
+            if (MaterialValue(first) != MaterialValue(second)) return false;
+            if (first.Classifications.Count == 0 || second.Classifications.Count == 0)
+                return first.Classifications.Count == second.Classifications.Count;
+
+            // Use the writer's iterative traversal with interned references. This preserves the entire parent/source
+            // chain without concatenating a growing copy of it for each classification reference.
+            var target = _classificationTarget ??= model.ClassificationTargetWriter(InternClassification, static () => { });
+            return first.Classifications.Select(target).ToHashSet().SetEquals(second.Classifications.Select(target));
+        }
+
+        private int InternClassification(string type, string arguments)
+        {
+            if (!_classificationValues.TryGetValue((type, arguments), out int id))
+                _classificationValues.Add((type, arguments), id = _classificationValues.Count + 1);
+            return id;
+        }
+
+        private string MaterialValue(IfcTypeProduct type)
+        {
+            if (!_materialValues.TryGetValue(type, out string? value))
+                _materialValues.Add(type, value = WriteMaterialValue(type));
+            return value;
+        }
+
+        private string WriteMaterialValue(IfcTypeProduct type)
+        {
+            if (type.MaterialLayerSet is { } layers)
+                return $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(layers.Layers.Select(layer =>
+                    $"({model.MaterialLayerArgs(0, layer)},{Material(layer.Material)})"))})";
+            if (type.MaterialProfileSet is { } profiles)
+            {
+                if (model.Schema == IfcSchema.Ifc2x3)
+                {
+                    var materials = ProfileSetMaterials(profiles).ToArray();
+                    return materials.Length switch { 0 => "$", 1 => Material(materials[0]), _ => MaterialList(materials) };
+                }
+                return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
+                    profiles.MaterialProfiles.Select(profile => $"({StepWriter.Str(profile.Name)},{Material(profile.Material)},{Profile(profile.Profile)})"))})";
+            }
+            return type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
+        }
+
+        private static string MaterialList(IEnumerable<IfcMaterial> materials) => "LIST" + StepWriter.List(materials.Select(Material));
+
+        private static string Material(IfcMaterial? material)
+        {
+            if (material is null) return "$";
+            string name = StepWriter.Str(material.Name);
+            if ((material.R, material.G, material.B, material.Alpha) == (0.8, 0.8, 0.8, 1.0)) return $"MATERIAL({name})";
+            return $"MATERIAL({name},{StepWriter.Real(material.R)},{StepWriter.Real(material.G)},{StepWriter.Real(material.B)}," +
+                (material.Alpha == 1.0 ? "$)" : $"{StepWriter.Real(1.0 - material.Alpha)})");
+        }
+
+        private string Profile(IfcProfileDef profile)
+        {
+            if (_profileValues.TryGetValue(profile, out string? value)) return value;
+            // A material profile's shape is emitted as a self-contained subtree. Number it locally from 1.
+            var step = new StepWriter(8);
+            model.WriteProfileDef(step, profile);
+            var records = new StringBuilder();
+            for (int i = 0; i < step.EntityCount; i++)
+            {
+                var (_, type, arguments) = step.EntityAt(i);
+                records.Append(type).Append('(').Append(arguments).Append(");");
+            }
+            _profileValues.Add(profile, value = records.ToString());
+            return value;
+        }
+    }
+}

@@ -88,10 +88,9 @@ public static class IfcIdsValidator
             }
 
             // 1. Identify applicable elements
-            var applicableElements = FindApplicableElements(allElements, applicabilityElem);
-            report.TotalApplicableElements += applicableElements.Count;
-
             int failureCountBefore = report.Failures.Count;
+            var applicableElements = FindApplicableElements(allElements, applicabilityElem, specName, report.Failures);
+            report.TotalApplicableElements += applicableElements.Count;
 
             if (occurrence == IdsCardinality.Prohibited)
             {
@@ -104,7 +103,7 @@ public static class IfcIdsValidator
             }
             else if (applicableElements.Count == 0)
             {
-                if (occurrence == IdsCardinality.Required)
+                if (occurrence == IdsCardinality.Required && report.Failures.Count == failureCountBefore)
                 {
                     report.Failures.Add(new IfcIdsFailure
                     {
@@ -138,7 +137,8 @@ public static class IfcIdsValidator
         return report;
     }
 
-    private static List<IfcElement> FindApplicableElements(List<IfcElement> elements, XElement? applicabilityElem)
+    private static List<IfcElement> FindApplicableElements(List<IfcElement> elements, XElement? applicabilityElem,
+        string specName, List<IfcIdsFailure> failures)
     {
         if (applicabilityElem is null) return elements;
 
@@ -170,17 +170,21 @@ public static class IfcIdsValidator
 
             // If property filters specified, element must match all property filters
             bool matchesProps = true;
+            string? unknownProperty = null;
             foreach (var pe in propElems)
             {
                 string? pset = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
                 string? baseName = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
                 string? expectedVal = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
 
-                if (!HasProperty(elem, pset, baseName, expectedVal, DataType(pe)))
+                if (HasProperty(elem, pset, baseName, expectedVal, DataType(pe), out _, out bool unconvertible)) continue;
+                if (unconvertible)
                 {
-                    matchesProps = false;
-                    break;
+                    unknownProperty ??= PropertyLabel(pset, baseName);
+                    continue;
                 }
+                matchesProps = false;
+                break;
             }
             if (!matchesProps) continue;
 
@@ -200,7 +204,11 @@ public static class IfcIdsValidator
                 if (!matchesMat) continue;
             }
 
-            result.Add(elem);
+            if (unknownProperty is not null)
+                failures.Add(CreateFailure(elem, specName, "Applicability",
+                    $"Cannot determine applicability: property '{unknownProperty}' has a value that cannot be converted to SI"));
+            else
+                result.Add(elem);
         }
 
         return result;
@@ -218,7 +226,7 @@ public static class IfcIdsValidator
 
             if (string.IsNullOrEmpty(baseName)) continue;
 
-            string label = $"{(!string.IsNullOrEmpty(pset) ? pset + "." : "")}{baseName}";
+            string label = PropertyLabel(pset, baseName);
             string? dataType = DataType(pr);
             bool matches = HasProperty(elem, pset, baseName, expectedVal, dataType, out var property, out bool unconvertible);
             string? msg = ReadCardinality(pr) switch
@@ -363,8 +371,8 @@ public static class IfcIdsValidator
         .SelectMany(e => e.Elements().Where(v => v.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)))
         .Any(v => v.Elements().Any(r => r.Name.LocalName.Equals("restriction", StringComparison.OrdinalIgnoreCase)));
 
-    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType) =>
-        HasProperty(elem, pset, baseName, expectedVal, dataType, out _, out _);
+    private static string PropertyLabel(string? pset, string? baseName) =>
+        string.IsNullOrEmpty(pset) ? baseName ?? string.Empty : $"{pset}.{baseName}";
 
     private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType,
         out IfcProperty? property, out bool unconvertible)

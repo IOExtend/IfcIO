@@ -252,6 +252,47 @@ public class IdsPropertyKindTests
     }
 
     [Theory]
+    [InlineData(9025, "", 0, "cannot be converted to SI")]
+    [InlineData(9013, "", 1, "prohibited specification")]
+    [InlineData(9025, "<material><value><simpleValue>Steel</simpleValue></value></material>", 0, null)]
+    [InlineData(9025, "<property><propertySet><simpleValue>Pset_Test</simpleValue></propertySet><baseName><simpleValue>Missing</simpleValue></baseName></property>", 0, null)]
+    public void ProhibitedSpecification_ReportsIndeterminateApplicabilityOnlyWithoutAnotherMismatch(
+        int unit, string otherFilter, int applicable, string? diagnostic)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCTHERMODYNAMICTEMPERATUREMEASURE(68.),#{unit});\n", 9101);
+        var document = XDocument.Parse($"""
+            <ids xmlns="http://standards.buildingsmart.org/IDS">
+              <specifications><specification name="No matching walls" ifcVersion="IFC4">
+                <applicability minOccurs="0" maxOccurs="0">
+                  <entity><name><simpleValue>IFCWALL</simpleValue></name></entity>
+                  <property dataType="IFCTHERMODYNAMICTEMPERATUREMEASURE">
+                    <propertySet><simpleValue>Pset_Test</simpleValue></propertySet>
+                    <baseName><simpleValue>Value</simpleValue></baseName>
+                    <value><simpleValue>68</simpleValue></value>
+                  </property>
+                  {otherFilter}
+                </applicability>
+              </specification></specifications>
+            </ids>
+            """);
+
+        var report = model.ValidateIds(document);
+        Assert.Equal(applicable, report.TotalApplicableElements);
+        if (diagnostic is null)
+        {
+            Assert.Empty(report.Failures);
+            Assert.Equal(1, report.PassedSpecifications);
+        }
+        else
+        {
+            var failure = Assert.Single(report.Failures);
+            Assert.Equal(model.AllElements.Single().GlobalId, failure.ElementGuid);
+            Assert.Contains(diagnostic, failure.Message);
+            Assert.Equal(1, report.FailedSpecifications);
+        }
+    }
+
+    [Theory]
     [InlineData("9007199254740993", 9035, "9007199254740993", "9007199254740992")]
     [InlineData("500", 9036, "0.5", "500")]
     [InlineData("1000", 9036, "1.0", "1000")]

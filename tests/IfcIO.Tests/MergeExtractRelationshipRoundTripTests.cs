@@ -9,6 +9,33 @@ namespace IfcIO.Tests;
 public class MergeExtractRelationshipRoundTripTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopiesKeepOneRoomWithItsBoundaryAndPortPerInput(bool listedTwice)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var wall = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var room = source.AddSpace("Room");
+        room.Boundaries.Add(new() { Name = "Partition", RelatedBuildingElement = wall });
+        IfcModel.AddDistributionPort(room, "Inlet", IfcFlowDirection.Sink);
+        var input = Open(source.ToStepString());
+        if (listedTwice) Assert.Single(input.Storeys).Spaces.Add(Assert.Single(input.AllSpaces));
+
+        foreach (var (model, count) in new[] { (input.Extract(_ => true), 1), (IfcModel.Merge([input, input]), 2) })
+        {
+            Assert.Equal(count, model.AllSpaces.Count());
+            var reopened = Open(model.ToStepString());
+            Assert.Equal(count, reopened.AllSpaces.Count());
+            Assert.Equal(count, reopened.AllSpaces.Select(s => s.GlobalId).Distinct().Count());
+            Assert.All(reopened.AllSpaces, copy =>
+            {
+                Assert.Equal("Partition", Assert.Single(copy.Boundaries).RelatedBuildingElement!.Name);
+                Assert.Equal("Inlet", Assert.Single(copy.Ports).Name);
+            });
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void SpaceMaterialAssociationIsWrittenOnlyInIfc2x3(IfcSchema schema)

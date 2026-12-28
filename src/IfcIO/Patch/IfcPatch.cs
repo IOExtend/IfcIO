@@ -335,7 +335,7 @@ public static partial class IfcPatch
         foreach (var srcStorey in source.Storeys)
         {
             var matchedElements = srcStorey.Elements.Where(predicate).ToList();
-            var matchedSpaces = srcStorey.Spaces.Where(predicate).ToList();
+            var matchedSpaces = srcStorey.Spaces.Where(predicate).Distinct().Where(space => !copy.Elements.ContainsKey(space)).ToList();
             if (matchedElements.Count == 0 && matchedSpaces.Count == 0) continue;
 
             var targetStorey = new IfcBuildingStorey
@@ -502,7 +502,8 @@ public static partial class IfcPatch
                 }
 
                 foreach (var elem in storey.Elements) merged.AddElement(copy.Copy(elem), targetStorey);
-                foreach (var space in storey.Spaces) targetStorey.AddExistingSpace((IfcSpace)copy.Copy(space));
+                foreach (var space in storey.Spaces)
+                    if (!copy.Elements.ContainsKey(space)) targetStorey.AddExistingSpace((IfcSpace)copy.Copy(space));
             }
         }
 

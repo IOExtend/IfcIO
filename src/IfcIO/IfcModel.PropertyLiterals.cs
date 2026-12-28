@@ -31,21 +31,30 @@ public sealed partial class IfcModel
             "IFCBOOLEAN" => literal is ".T." or ".F.",
             "IFCLOGICAL" => literal is ".T." or ".F." or ".U.",
             "IFCINTEGER" or "IFCTIMESTAMP" => IsPropertyInteger(literal),
-            "IFCPOSITIVEINTEGER" => ifc4 && IsPropertyInteger(literal)
-                && literal[0] != '-' && UnsignedPropertyNumber(literal).IndexOfAnyExcept('0') >= 0,
+            "IFCPOSITIVEINTEGER" => ifc4 && IsPositivePropertyInteger(literal),
             "IFCCOUNTMEASURE" or "IFCNUMERICMEASURE" => IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _),
             "IFCCOMPLEXNUMBER" => TryReadPropertyComplexNumber(literal, out canonical),
             "IFCREAL" or "IFCPARAMETERVALUE" or "IFCRATIOMEASURE" => TryReadPropertyReal(literal, out _),
-            "IFCPOSITIVERATIOMEASURE" => TryReadPropertyReal(literal, out double positive) && positive > 0,
-            "IFCNORMALISEDRATIOMEASURE" => TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1
-                && (ratio < 1 || IsPropertyRealAtMostOne(literal)),
-            _ => PropertyUnitType(type) is not null && IsPropertyMeasure(literal, type, schema),
+            "IFCPOSITIVERATIOMEASURE" => IsPositivePropertyRatio(literal),
+            "IFCNORMALISEDRATIOMEASURE" => IsNormalisedPropertyRatio(literal),
+            _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
+                : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
         };
         if (!valid) return null;
         // A string is written again from its decoded value, so that the file holds only the escapes the writer uses: a
         // raw non-ASCII character or a legacy surrogate pair in \X2\ is not kept as it was read
         return isString ? $"{type}({StepWriter.Str(value)})" : $"{type}({canonical})";
     }
+
+    private static bool IsPositivePropertyInteger(ReadOnlySpan<char> literal) => IsPropertyInteger(literal)
+        && literal[0] != '-' && UnsignedPropertyNumber(literal).IndexOfAnyExcept('0') >= 0;
+
+    private static bool IsPositivePropertyRatio(ReadOnlySpan<char> literal) =>
+        TryReadPropertyReal(literal, out double positive) && positive > 0;
+
+    private static bool IsNormalisedPropertyRatio(ReadOnlySpan<char> literal) =>
+        TryReadPropertyReal(literal, out double ratio) && ratio is >= 0 and <= 1
+            && (ratio < 1 || IsPropertyRealAtMostOne(literal));
 
     // The caller has already checked the syntax. Locate the first nonzero digit relative to the
     // shifted decimal point, and check the remaining digits only if that digit is in the ones place.

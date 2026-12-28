@@ -49,14 +49,14 @@ public sealed partial class IfcModel
     }
 
     // The Units list of an IfcUnitAssignment: a parenthesised list of references
-    private static bool TryReadUnitReferences(string list, out List<int> ids)
+    private static bool TryReadUnitReferences(string list, out List<int> ids, bool digitsOnly = false)
     {
         ids = [];
         if (list.Length < 2 || list[0] != '(' || list[^1] != ')' || !TryReadStepMembers(list[1..^1], out var members))
             return false;
         foreach (string member in members)
         {
-            if (StepEntity.ParseRef(member) is not int id) return false;
+            if ((digitsOnly ? ParseCopiedUnitRef(member) : StepEntity.ParseRef(member)) is not int id) return false;
             ids.Add(id);
         }
         return true;

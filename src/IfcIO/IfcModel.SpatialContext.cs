@@ -85,6 +85,8 @@ public sealed partial class IfcModel
     internal bool ModelTrueNorthUnavailable { get; set; }
     internal bool HasModelMapConversion { get; set; }
     internal bool BuildingDatumAtZero { get; set; } = true;
+    // The opened file has a site and a building, and no site is above the building.
+    internal bool BuildingOutsideSite { get; set; }
 
     // The terrain read from an IfcSite with a body has the site's GlobalId until one of the two is changed.
     private bool IsSiteTerrain(IfcElement element) =>
@@ -132,7 +134,8 @@ public sealed partial class IfcModel
                 model.ModelTrueNorthUnavailable = true;
         }
         var building = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
-        var site = FindSpatialSite(step, building);
+        var (site, buildingOutsideSite) = FindSpatialSite(step, building);
+        model.BuildingOutsideSite = buildingOutsideSite;
         if (site is not null)
         {
             var scaled = worldOrigin * geometryScale + ReadSiteOrigin(step, site) * geometryScale;
@@ -161,10 +164,10 @@ public sealed partial class IfcModel
     }
 
     // The first site, unless the first building belongs to another one: then the outermost site above that building.
-    private static StepEntity? FindSpatialSite(StepFile step, StepEntity? building)
+    private static (StepEntity? Site, bool BuildingOutsideSite) FindSpatialSite(StepFile step, StepEntity? building)
     {
         var sites = step.IndexedOfType("IFCSITE").ToList();
-        if (sites.Count < 2 || building is null) return sites.FirstOrDefault();
+        if (sites.Count == 0 || building is null) return (sites.FirstOrDefault(), false);
 
         var parents = new Dictionary<int, int>();
         foreach (var relation in step.IndexedOfType("IFCRELAGGREGATES"))
@@ -176,10 +179,10 @@ public sealed partial class IfcModel
         // Each step removes its link, so a cycle ends.
         for (int id = building.Id; parents.Remove(id, out int parentId); id = parentId)
         {
-            if (parentId == sites[0].Id) return sites[0];
+            if (parentId == sites[0].Id) return (sites[0], false);
             if (sites.Find(candidate => candidate.Id == parentId) is { } site) outermost = site;
         }
-        return outermost ?? sites[0];
+        return (outermost ?? sites[0], outermost is null);
     }
 
     private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site)

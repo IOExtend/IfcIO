@@ -914,7 +914,10 @@ public sealed partial class IfcModel
         int siteId = w.Add("IFCSITE",
             $"{StepWriter.Str(spatialGuids.Site)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(sitePlacementId)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
 
-        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
+        // A building that the source keeps beside its site stays there, placed from the world origin
+        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", BuildingOutsideSite
+            ? $"$,{StepWriter.Ref(worldPlacement3dId)}"
+            : $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
         string buildingRefHeight = WriteOptionalLength(BuildingElevationOfRefHeight);
         if (!BuildingDatumAtZero && buildingRefHeight != "$")
         {
@@ -925,9 +928,10 @@ public sealed partial class IfcModel
             $"{StepWriter.Str(spatialGuids.Building)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},{StepWriter.Str(BuildingDescription)},$,{StepWriter.Ref(buildingPlacementId)},$,{StepWriter.Str(BuildingLongName)},.ELEMENT.,{buildingRefHeight},{WriteOptionalLength(BuildingElevationOfTerrain)},$");
 
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
-        w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)}{(BuildingOutsideSite ? $",{StepWriter.Ref(buildingId)}" : string.Empty)})");
+        if (!BuildingOutsideSite)
+            w.Add("IFCRELAGGREGATES",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
 
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();

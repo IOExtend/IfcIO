@@ -327,6 +327,45 @@ public class SpatialContextTests
         Assert.Equal(expected, model.SiteName);
         Assert.Equal(expected == "Second" ? [1, 2, 3] : [44, 48, 20, 0], model.SiteRefLatitude);
         Assert.Equal(BuildingGuid, model.BuildingGlobalId);
+        Assert.Equal(second == "none" ? "IFCPROJECT" : "IFCSITE", WholeOf(Read(model.ToStepString()), BuildingGuid).Type);
+    }
+
+    // The object that the one with this GlobalId decomposes
+    private static StepEntity WholeOf(StepFile file, string guid)
+    {
+        int part = Assert.Single(file.Entities.Values, entity => entity.GetString(0) == guid).Id;
+        var relation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRefList(5).Contains(part));
+        return file.Find(relation.GetRef(4))!;
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void SaveExtractAndMerge_DoNotPutABuildingIntoASiteThatDoesNotHoldIt(IfcSchema schema, bool inProject)
+    {
+        string step = Described(schema).ToStepString();
+        var file = Read(step);
+        int project = Assert.Single(file.OfType("IFCPROJECT")).Id;
+        int site = Assert.Single(file.OfType("IFCSITE")).Id;
+        var relation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == site);
+        step = inProject
+            ? ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(4).Append($"#{project}").Append(relation.Arguments[5])))
+            : step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", "", StringComparison.Ordinal);
+        var source = Open(step);
+
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = copy.ToStepString();
+            foreach (var written in new[] { Read(saved), Read(Open(saved).ToStepString()) })
+            {
+                Assert.Equal("IFCPROJECT", WholeOf(written, SiteGuid).Type);
+                Assert.Equal("IFCPROJECT", WholeOf(written, BuildingGuid).Type);
+                var building = Assert.Single(written.OfType("IFCBUILDING"));
+                Assert.Equal((0, 0, 0), PlacementOrigin(written, building.GetRef(5)));
+                Assert.Null(written.Find(building.GetRef(5))!.GetRef(0));
+            }
+        }
     }
 
     [Theory]

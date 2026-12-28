@@ -397,6 +397,7 @@ public static class IfcPatch
         target.BuildingLongName = source.BuildingLongName;
         target.HasModelMapConversion = source.HasModelMapConversion;
         target.BuildingDatumAtZero = source.BuildingDatumAtZero;
+        target.BuildingOutsideSite = source.BuildingOutsideSite;
         target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
         target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
     }

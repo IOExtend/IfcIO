@@ -23,7 +23,8 @@ saving omits the site's latitude, longitude and reference elevation and reports
 the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapConversion` or use its informational
 `TrueNorth` as a replacement. It warns about the lost coordinate operation even when no site reference was supplied.
 In a file with several sites, the kept site is the first one, or the outermost site above the first
-building when that building does not belong to the first site.
+building when that building does not belong to the first site. A building that no site of the file holds is
+written beside the site, directly under the project, rather than inside it.
 The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving keeps that
 GlobalId on the `IfcSite`, writes the terrain as a separate `IfcBuildingElementProxy` with a GlobalId derived
 from it, and reports this in `SaveWarnings`.

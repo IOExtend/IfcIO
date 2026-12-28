@@ -557,6 +557,45 @@ public class GeoreferenceTests
         Assert.Equal(offsets, model.MapConversion.Offsets);
     }
 
+    [Theory]
+    [InlineData(20000, "IFCSITE", false)]
+    [InlineData(1e12, "IFCSITE", true)]
+    [InlineData(1e12, "IFCBUILDING", true)]
+    [InlineData(1e12, "IFCBUILDINGSTOREY", true)]
+    public void ResetCoordinates_ChecksEachProjectedSpatialDatumBeforeMovingBodies(double wallX, string datumType, bool refuses)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Eastings = 458000;
+        model.MapConversion.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        var wall = Assert.Single(model.AllElements);
+        wall.Solid!.Position = new(wallX, 0, 0);
+        IfcModel.AddDistributionPort(wall, "Placed port", position: wall.Solid.Position);
+        string step = MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), datumType, 0.00004));
+        var imported = Open(step);
+        var expected = SpatialDatum(step, datumType);
+        Assert.Equal(458000.00004, expected.X, 8);
+        if (refuses)
+        {
+            var vertices = WallVertices(imported).ToArray();
+            var portBefore = Assert.Single(imported.AllPorts).Position;
+            var offsets = imported.MapConversion!.Offsets;
+            var error = Assert.Throws<InvalidDataException>(() => imported.ResetCoordinates(out _));
+            Assert.Contains("datum", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(vertices, WallVertices(imported));
+            Assert.Equal(portBefore, Assert.Single(imported.AllPorts).Position);
+            Assert.Equal(offsets, imported.MapConversion.Offsets);
+            Assert.Equal(expected, SpatialDatum(imported.ToStepString(), datumType));
+        }
+        else
+        {
+            Assert.True(imported.ResetCoordinates(out _));
+            string saved = imported.ToStepString();
+            AssertPoint(expected, SpatialDatum(saved, datumType));
+            AssertPoint(expected, SpatialDatum(Open(saved).ToStepString(), datumType));
+        }
+    }
+
     private static IReadOnlyList<IfcVector3> WallVertices(IfcModel model) =>
         Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices;
 

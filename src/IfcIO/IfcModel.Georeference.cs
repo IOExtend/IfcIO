@@ -134,15 +134,54 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
-    internal IfcVector3? MapOffsetsAfterRecentering(IfcVector3 offset)
+    internal IfcVector3? MapOffsetsAfterRecentering(IfcVector3 offset, out IfcVector3 spatialOffset)
     {
+        spatialOffset = MapSpatialOffset;
         if (Schema != IfcSchema.Ifc4 || MapConversion is not { } conversion || MapConversionWriteProblem(conversion) is not null)
             return null;
         // The point moved by +offset. Move its image back by the same vector expressed in map axes and units.
         var offsets = conversion.Offsets - conversion.ToMapVector(offset);
         if (!double.IsFinite(offsets.X) || !double.IsFinite(offsets.Y) || !double.IsFinite(offsets.Z))
             throw new InvalidDataException("Cannot recenter the model without overflowing the map conversion offsets.");
+        spatialOffset += offset;
+        if (!IsFiniteMapVector(spatialOffset))
+            throw new InvalidDataException("Cannot recenter the mapped spatial placements: the shift overflows.");
+        var moved = conversion.Copy();
+        moved.Offsets = offsets;
+        CheckRecenteredMapDatums(conversion, moved, spatialOffset);
         return offsets;
+    }
+
+    private void CheckRecenteredMapDatums(IfcMapConversion before, IfcMapConversion after, IfcVector3 spatialOffset)
+    {
+        var oldContext = GetWrittenMapFrame(before, out var oldMap);
+        var newContext = GetWrittenMapFrame(after, out var newMap);
+        var oldRoot = MapSpatialRootPlacements(oldContext, MapSpatialOffset);
+        var newRoot = MapSpatialRootPlacements(newContext, spatialOffset);
+        var oldSite = MapPlacementAsWritten(oldRoot.Site);
+        var newSite = MapPlacementAsWritten(newRoot.Site);
+        var oldBuilding = oldSite.Multiply(MapPlacementAsWritten(oldRoot.Building));
+        var newBuilding = newSite.Multiply(MapPlacementAsWritten(newRoot.Building));
+        double tolerance = 1e-8 / (after.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit();
+
+        // The placements already resolve in the source context's coordinates, without its WCS.
+        var oldProjection = oldMap!.Copy();
+        var newProjection = newMap!.Copy();
+        oldProjection.Frame = newProjection.Frame = IfcTransform.Identity;
+        void Check(string datum, IfcVector3 oldOrigin, IfcVector3 newOrigin)
+        {
+            if (!MapVectorsMatch(oldProjection.ToMapCoordinates(oldOrigin), newProjection.ToMapCoordinates(newOrigin), tolerance))
+                throw new InvalidDataException($"Cannot recenter without moving the projected {datum} datum.");
+        }
+
+        Check("site", oldSite.Origin, newSite.Origin);
+        Check("building", oldBuilding.Origin, newBuilding.Origin);
+        foreach (var storey in Storeys)
+        {
+            var oldLocal = MapStoreyLocalPlacement(storey, oldRoot.UnshiftedBuilding, oldContext);
+            var newLocal = MapStoreyLocalPlacement(storey, newRoot.UnshiftedBuilding, newContext);
+            Check($"storey '{storey.Name}'", oldBuilding.Apply(oldLocal.Origin), newBuilding.Apply(newLocal.Origin));
+        }
     }
 
     // Spatial placements are composed without the WCS so a small local datum is not rounded away by a large WCS origin.
@@ -167,6 +206,20 @@ public sealed partial class IfcModel
         foreach (var (id, storey) in storeys)
             storey.ImportedMapPlacement = Placement(step.Find(id));
     }
+
+    private (IfcTransform Site, IfcTransform Building, IfcTransform UnshiftedBuilding) MapSpatialRootPlacements(
+        IfcTransform context, IfcVector3 spatialOffset)
+    {
+        var site = MapSpatialPlacement(_mapSitePlacement, IfcTransform.Identity, context);
+        var building = MapSpatialPlacement(_mapBuildingPlacement, site, context);
+        var shiftInContext = MapPlacementRelativeTo(context with { Origin = IfcVector3.Zero },
+            IfcTransform.Translation(spatialOffset)).Origin;
+        // Shift the root datum once; each child follows through its local placement.
+        return (site with { Origin = site.Origin + shiftInContext }, MapPlacementRelativeTo(site, building), building);
+    }
+
+    private IfcTransform MapStoreyLocalPlacement(IfcBuildingStorey storey, IfcTransform building, IfcTransform context) =>
+        MapPlacementRelativeTo(building, MapSpatialPlacement(storey.ImportedMapPlacement, building, context));
 
     private IfcTransform MapSpatialPlacement(IfcTransform? placement, IfcTransform fallback, IfcTransform context)
     {
@@ -219,9 +272,9 @@ public sealed partial class IfcModel
     }
 
     // Shapes are already in model coordinates. Cancel the written context and spatial frames only on products.
-    private IfcTransform GetWrittenMapFrame(out IfcMapConversion? conversion)
+    private IfcTransform GetWrittenMapFrame(IfcMapConversion? map, out IfcMapConversion? conversion)
     {
-        conversion = MapConversion;
+        conversion = map;
         if (Schema != IfcSchema.Ifc4 || conversion is null)
             return IfcTransform.Identity;
 

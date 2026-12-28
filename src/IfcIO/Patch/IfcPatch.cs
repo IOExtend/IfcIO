@@ -100,13 +100,11 @@ public static class IfcPatch
             return;
         }
 
-        var mapOffsets = preserveMapPositions ? model.MapOffsetsAfterRecentering(offset) : null;
         var spatialOffset = model.MapSpatialOffset;
+        var mapOffsets = preserveMapPositions ? model.MapOffsetsAfterRecentering(offset, out spatialOffset) : null;
         List<(IfcDistributionPort Port, IfcVector3 Position)>? movedPorts = null;
         if (mapOffsets.HasValue)
         {
-            spatialOffset += offset;
-            if (!IsFinite(spatialOffset)) throw new InvalidDataException("Cannot recenter the mapped spatial placements: the shift overflows.");
             foreach (var port in model.AllPorts.Distinct())
             {
                 if (!port.HasPlacement) continue;

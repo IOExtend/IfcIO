@@ -889,7 +889,7 @@ public sealed partial class IfcModel
         int axisXId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(1), StepWriter.Real(0), StepWriter.Real(0)));
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
-        var contextFrame = GetWrittenMapFrame(out var writtenMapConversion);
+        var contextFrame = GetWrittenMapFrame(MapConversion, out var writtenMapConversion);
         int contextPlacementId = WriteMapPlacement(w, contextFrame, worldPlacement3dId);
         bool mapped = Schema == IfcSchema.Ifc4 && writtenMapConversion is not null;
 
@@ -903,17 +903,12 @@ public sealed partial class IfcModel
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        var siteFrame = mapped ? MapSpatialPlacement(_mapSitePlacement, IfcTransform.Identity, contextFrame) : IfcTransform.Identity;
-        var buildingFrame = mapped ? MapSpatialPlacement(_mapBuildingPlacement, siteFrame, contextFrame) : IfcTransform.Identity;
-        // Shift the root datum once; each child follows through its local placement.
-        var shiftInContext = MapPlacementRelativeTo(contextFrame with { Origin = IfcVector3.Zero },
-            IfcTransform.Translation(mapped ? MapSpatialOffset : IfcVector3.Zero)).Origin;
-        var shiftedSite = siteFrame with { Origin = siteFrame.Origin + shiftInContext };
+        var (shiftedSite, buildingLocalFrame, buildingFrame) = mapped ? MapSpatialRootPlacements(contextFrame, MapSpatialOffset)
+            : (IfcTransform.Identity, IfcTransform.Identity, IfcTransform.Identity);
         int sitePlacementId = PlaceSpatial(null, shiftedSite);
         int siteId = w.Add("IFCSITE",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
 
-        var buildingLocalFrame = MapPlacementRelativeTo(siteFrame, buildingFrame);
         int buildingPlacementId = PlaceSpatial(sitePlacementId, buildingLocalFrame);
         int buildingId = w.Add("IFCBUILDING",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
@@ -1026,8 +1021,7 @@ public sealed partial class IfcModel
         var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
-            var storeyFrame = mapped ? MapSpatialPlacement(Storeys[sIdx].ImportedMapPlacement, buildingFrame, contextFrame) : buildingFrame;
-            var storeyLocalFrame = MapPlacementRelativeTo(buildingFrame, storeyFrame);
+            var storeyLocalFrame = mapped ? MapStoreyLocalPlacement(Storeys[sIdx], buildingFrame, contextFrame) : IfcTransform.Identity;
             storeyPlacementIds[sIdx] = PlaceSpatial(buildingPlacementId, storeyLocalFrame);
             if (storeyWorldFrames is not null)
                 storeyWorldFrames[sIdx] = buildingWorldFrame.Multiply(MapPlacementAsWritten(storeyLocalFrame));

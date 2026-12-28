@@ -105,7 +105,8 @@ updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
 `ResetCoordinates` (`ifcio patch --reset-coords`) adjusts the IFC4 map conversion and translates placed ports
 and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
-It refuses a reset that would overflow the map offsets. `OffsetCoordinates`
+It refuses a reset before changing the model if the map offsets would overflow or the written spatial
+placements would move a projected datum. `OffsetCoordinates`
 (`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted

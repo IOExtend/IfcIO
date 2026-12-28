@@ -883,10 +883,52 @@ public sealed class MepPortTests
         var imported = IfcModel.Open(reader);
         var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
         Assert.Equal("IFCFLOWFITTING", host.IfcType);
-        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
+        Assert.Equal(IfcPortAttachment.Nested, Assert.Single(host.Ports).Attachment);
 
         IfcPatch.MigrateSchema(imported, IfcSchema.Ifc4);
         AssertPortsNestedInTheProxy(imported.ToStepString(), "End");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MigrateSchema_NestsLegacyFlowSegmentPortUnlessExplicitlySetDynamic(bool setDynamic)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc2x3);
+        var host = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCFLOWSEGMENT");
+        IfcModel.AddDistributionPort(host, "End", IfcFlowDirection.Source);
+        using var legacy = new StringReader(model.ToStepString());
+        var imported = IfcModel.Open(legacy);
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        Assert.Empty(ReadDynamicLinks(model));
+
+        IfcPatch.MigrateSchema(imported, IfcSchema.Ifc4);
+        if (setDynamic) Assert.Single(imported.AllPorts).Attachment = IfcPortAttachment.Connected;
+        var links = ReadDynamicLinks(imported);
+        if (setDynamic) Assert.Single(links);
+        else Assert.Empty(links);
+
+        static StepEntity[] ReadDynamicLinks(IfcModel model)
+        {
+            using var reader = new StringReader(model.ToStepString());
+            var step = StepReader.Read(reader);
+            var segment = Assert.Single(step.OfType("IFCFLOWSEGMENT"));
+            var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+            var dynamicLinks = step.OfType("IFCRELCONNECTSPORTTOELEMENT").ToArray();
+            if (dynamicLinks.Length == 0)
+            {
+                var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+                Assert.Equal(segment.Id, nest.GetRef(4));
+                Assert.Equal(port.Id, Assert.Single(nest.GetRefList(5)));
+            }
+            else
+            {
+                var link = Assert.Single(dynamicLinks);
+                Assert.Equal(port.Id, link.GetRef(4));
+                Assert.Equal(segment.Id, link.GetRef(5));
+            }
+            return dynamicLinks;
+        }
     }
 
     private static void AssertPortsNestedInTheProxy(string saved, params string[] ports)

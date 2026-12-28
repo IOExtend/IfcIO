@@ -215,6 +215,7 @@ Export may reverse a link created by `ConnectPorts` when both ports have the sam
 uses each endpoint role at most once. It keeps imported links and links with a direction determined by the port flows.
 The model keeps all links for tracing, but export refuses a port graph that cannot fit one link in each role.
 `AllPorts` includes ports attached to openings and to the elements that fill them.
+IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
 hierarchy and its connections from the exported file. A merged or extracted model is saved without those ports.

@@ -3331,7 +3331,8 @@ public sealed partial class IfcModel
                 allElementsMap.TryGetValue(elemId.Value, out var hostElem))
             {
                 port.HostElement = hostElem;
-                port.Attachment = IfcPortAttachment.Connected;
+                // In IFC2x3 this relation is ordinary containment, not evidence of dynamic attachment.
+                if (model.Schema != IfcSchema.Ifc2x3) port.Attachment = IfcPortAttachment.Connected;
                 if (!hostElem.Ports.Contains(port))
                 {
                     hostElem.Ports.Add(port);

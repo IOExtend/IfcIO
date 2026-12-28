@@ -92,11 +92,11 @@ public static class IfcPatch
     }
 
     // Reset rebuilds stale displays from the moved bodies, not from their former placement.
-    private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
+    private static bool MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
     {
         if (Math.Abs(offset.X) < 1e-9 && Math.Abs(offset.Y) < 1e-9 && Math.Abs(offset.Z) < 1e-9)
         {
-            return;
+            return false;
         }
 
         var translation = IfcTransform.Translation(offset);
@@ -190,6 +190,7 @@ public static class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = fallback;
         }
+        return true;
 
         static InvalidDataException CannotMoveBoolean(IfcElement element) =>
             new($"Element '{element.Name}' has a Boolean body that cannot be moved without losing geometry.");
@@ -213,6 +214,7 @@ public static class IfcPatch
     /// Detects large absolute coordinate offsets (e.g. Revit/Civil UTM coordinates exceeding <paramref name="thresholdDistance"/> meters)
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
+    /// Moves the retained site origin by the same horizontal offset, without changing its geographic reference values.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -259,7 +261,12 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        MoveBodies(model, offset, remeshRetainedBodies: true);
+        if (MoveBodies(model, offset, remeshRetainedBodies: true) && model.SiteOrigin is { } siteOrigin)
+        {
+            // This is a change of local coordinates, not a change to the real-world location.
+            var moved = siteOrigin + offset;
+            model.SiteOrigin = IsFinite(moved) ? moved : null;
+        }
         return true;
     }
 

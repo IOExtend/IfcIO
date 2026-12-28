@@ -771,6 +771,41 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ResetCoordinates_MovesSiteOriginWithTheBody(IfcSchema schema)
+    {
+        string input = TranslatedSite(schema).Replace("((32.,48.,6.))", "((20000.,48.,6.))", StringComparison.Ordinal);
+        var model = Open(input);
+        var wall = Assert.Single(model.AllElements);
+        // Isolate the mesh path from any change in the retained sweep writer.
+        wall.Solid = null;
+        wall.Mesh = IfcTransform.Translation(new IfcVector3(0.125, -0.25, 0)).ApplyTo(wall.Mesh!);
+        AssertReference(model.ToStepString(), IfcVector3.Zero);
+
+        Assert.True(model.ResetCoordinates(out var offset));
+        Assert.Equal(new IfcVector3(-20000.125, -47.75, 0), offset);
+        string saved = model.ToStepString();
+        AssertReference(saved, offset);
+        var reopened = Open(saved);
+        Assert.False(reopened.ResetCoordinates(out _));
+        AssertReference(reopened.ToStepString(), offset);
+
+        static void AssertReference(string step, IfcVector3 offset)
+        {
+            var file = Read(step);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var origin = PlacementOrigin(file, site.GetRef(5));
+            Assert.Equal((20000 + offset.X, 48 + offset.Y, 6d), origin);
+            Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
+            var mesh = Assert.Single(Open(step).AllElements).GetEffectiveMesh()!;
+            Assert.Equal(-0.375, mesh.Vertices.Min(v => v.X) - origin.X, 9);
+            Assert.Equal(-1.25, mesh.Vertices.Min(v => v.Y) - origin.Y, 9);
+            Assert.Equal(2d, mesh.Vertices.Min(v => v.Z) - origin.Z, 9);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

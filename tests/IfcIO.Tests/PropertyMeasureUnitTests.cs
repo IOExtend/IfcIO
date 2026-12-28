@@ -214,6 +214,21 @@ public class PropertyMeasureUnitTests
             "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.),-2)),.MODULUSOFELASTICITYUNIT.,$)");
     }
 
+    // A monetary measure takes an IfcMonetaryUnit, which has no UnitType that a user-defined physical unit could share
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ".EUR.")]
+    [InlineData(IfcSchema.Ifc4, "'EUR'")]
+    public void Save_RequiresAnIfcMonetaryUnitForAnExplicitMonetaryOverride(IfcSchema schema, string currency)
+    {
+        const string nominal = "IFCMONETARYMEASURE(99.5)";
+        string records =
+            "#9050=IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0);\n" +
+            "#9051=IFCCONTEXTDEPENDENTUNIT(#9050,.USERDEFINED.,'crates');\n" +
+            $"#9052=IFCMONETARYUNIT({currency});\n";
+        AssertKeeps(Opened(schema, nominal, "#9051", records: records), "IFCTEXT('99.5')", null);
+        AssertKeeps(Opened(schema, nominal, "#9052", records: records), nominal, $"IFCMONETARYUNIT({currency})");
+    }
+
     // A reader that keeps numbers as doubles gets zero or infinity from these, so the value is not the same measure
     [Theory]
     [InlineData("IFCHEATINGVALUEMEASURE", "1.E-400", false)]

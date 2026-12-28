@@ -160,7 +160,9 @@ public sealed partial class IfcModel
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
     private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
     {
-        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is null) return null;
+        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
+        // Only an IfcMonetaryUnit can be the unit of a monetary measure; a user-defined physical unit is not a currency.
+        if (unitType == MonetaryUnitType && kind != MonetaryUnitType) return null;
         var copy = new PropertyUnitCopy(step, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
         // The unit's own dimensions decide, not its label or kind: an explicit override may name another unit of the

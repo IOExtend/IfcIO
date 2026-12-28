@@ -79,25 +79,29 @@ public class TypeProductRoundTripTests
         Assert.Equal("Loose", Assert.Single(reopened.AllElements).TypeProduct?.Name);
     }
 
-    // The predefined type and other attributes IfcIO does not model are kept when the type is saved again in its
-    // file's schema and entity; in another schema the type gets the schema's defaults
-    [Fact]
-    public void Save_KeepsAnImportedTypesOwnAttributesInItsSchema()
+    // Compatible type attributes also survive a change of schema.
+    [Theory]
+    [InlineData(".STANDARD.", ".STANDARD.")]
+    [InlineData(".SOLIDWALL.", ".NOTDEFINED.")]
+    public void Save_KeepsAnImportedTypesOwnAttributesInItsSchema(string predefined, string convertedPredefined)
     {
         var model = IfcModel.Open(new StringReader(Fixture(
-            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22),$,'W #200','Element #1',.SOLIDWALL.);")));
+            $"#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22),$,'W #200','Element #1',{predefined});")));
         Assert.Equal("Solid 200", Assert.Single(model.TypeProducts).Name);
         Assert.Equal("Solid 200", Assert.Single(model.AllElements).TypeProduct?.Name);
         Assert.Equal("EI60", Assert.Single(model.TypeProducts[0].PropertySets).GetValue("FireRating"));
 
         string saved = model.ToStepString();
         var type = Assert.Single(StepReader.Read(new StringReader(saved)).Entities.Values, e => e.Type == "IFCWALLTYPE");
-        Assert.Equal(("W #200", "Element #1", ".SOLIDWALL."), (type.GetString(7), type.GetString(8), type.Arguments[9]));
+        Assert.Equal(("W #200", "Element #1", predefined), (type.GetString(7), type.GetString(8), type.Arguments[9]));
 
         model.Schema = IfcSchema.Ifc2x3;
         var converted = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).Entities.Values, e => e.Type == "IFCWALLTYPE");
         Assert.Equal(10, converted.Arguments.Count);
-        Assert.Equal(".NOTDEFINED.", converted.Arguments[9]);
+        Assert.Equal(("Element #1", convertedPredefined), (converted.GetString(8), converted.Arguments[9]));
+        // SOLIDWALL is IFC4-only; the IFC2X3 TC1 wall enum cannot encode it.
+        if (predefined == convertedPredefined) Assert.Empty(model.TypeProductWriteWarnings);
+        else Assert.Contains("PredefinedType", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
     }
 
     // IFC4 forbids relating a property set to a type (NoRelatedTypeObject). The reader accepts it, and the set is saved
@@ -424,13 +428,19 @@ public class TypeProductRoundTripTests
     }
 
     [Fact]
-    public void Save_KeepsAnUnassignedIfc4DoorStyle()
+    public void Save_ConvertsAProjectDeclaredIfc4DoorStyle()
     {
         var model = IfcModel.Open(new StringReader(Fixture(
-            "#20=IFCDOORSTYLE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue door',$,$,$,$,$,.REVOLVING.,.WOOD.,.F.,.T.);", relatedObjects: null)));
-        var style = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCDOORSTYLE"));
-        Assert.Equal([".REVOLVING.", ".WOOD.", ".F.", ".T."], style.Arguments.Skip(8));
-        Assert.Empty(model.TypeProductWriteWarnings);
+            "#20=IFCDOORSTYLE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue door',$,$,$,$,$,.REVOLVING.,.WOOD.,.F.,.T.);",
+            "#40=IFCRELDECLARES('3O2Fr$t4X7Zf8NOew3FLOH',$,$,$,#1,(#20));", relatedObjects: null)));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Empty(step.OfType("IFCDOORSTYLE"));
+        var type = Assert.Single(step.OfType("IFCDOORTYPE"));
+        Assert.Equal(["$", ".NOTDEFINED.", ".REVOLVING.", ".F.", "$"], type.Arguments.Skip(8));
+        Assert.Equal(type.Id, Assert.Single(Assert.Single(step.OfType("IFCRELDECLARES")).GetRefList(5)));
+        Assert.Collection(model.TypeProductWriteWarnings,
+            warning => Assert.Contains("ConstructionType", warning, StringComparison.Ordinal),
+            warning => Assert.Contains("Sizeable", warning, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -463,6 +473,37 @@ public class TypeProductRoundTripTests
         var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCWALLTYPE"));
         Assert.Equal(("2O2Fr$t4X7Zf8NOew3FLOH", "Solid 200", "Description", null, "W-200", "Müller's #1"),
             (type.GetString(0), type.GetString(2), type.GetString(3), type.GetString(4), type.GetString(7), type.GetString(8)));
+    }
+
+    [Theory]
+    [InlineData("IFCDOORTYPE", ".DOOR.,.SINGLE_SWING_LEFT.,.T.,$", "IFCDOORSTYLE", ".SINGLE_SWING_LEFT.,.NOTDEFINED.,.T.,.F.")]
+    [InlineData("IFCWINDOWTYPE", ".WINDOW.,.DOUBLE_PANEL_VERTICAL.,.T.,$", "IFCWINDOWSTYLE", ".NOTDEFINED.,.DOUBLE_PANEL_VERTICAL.,.T.,.F.")]
+    [InlineData("IFCDOORTYPE", ".DOOR.,.SWING_FIXED_LEFT.,.T.,$", "IFCDOORSTYLE", ".NOTDEFINED.,.NOTDEFINED.,.T.,.F.")]
+    public void MigrateSchema_WritesCompatibleDoorAndWindowTypeAttributes(string entity, string fields, string style, string expected)
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            $"#20={entity}('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue unit',$,$,$,$,$,'Custom unit',{fields});", relatedObjects: null)));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Equal(expected, string.Join(',', Assert.Single(step.OfType(style)).Arguments.Skip(8)));
+        Assert.Contains(model.TypeProductWriteWarnings, warning => warning.Contains("ElementType", StringComparison.Ordinal));
+        Assert.Contains(model.TypeProductWriteWarnings, warning => warning.Contains("PredefinedType", StringComparison.Ordinal));
+        Assert.Equal(fields.Contains("SWING_FIXED", StringComparison.Ordinal),
+            model.TypeProductWriteWarnings.Any(warning => warning.Contains("OperationType", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void MigrateSchema_ReportsTheUnrepresentableClassAndFieldsOfAProxyType()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCFOOTINGTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue footing',$,$,$,$,$,'Pad footing',.PAD_FOOTING.);",
+            relatedObjects: null)));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        var type = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCBUILDINGELEMENTPROXYTYPE"));
+        Assert.Equal(("Pad footing", ".NOTDEFINED."), (type.GetString(8), type.GetRaw(9)));
+        Assert.Collection(model.TypeProductWriteWarnings,
+            warning => Assert.Contains("written as IFCBUILDINGELEMENTPROXYTYPE", warning, StringComparison.Ordinal),
+            warning => Assert.Contains("PredefinedType", warning, StringComparison.Ordinal));
     }
 
     [Theory]

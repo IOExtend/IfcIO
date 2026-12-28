@@ -35,8 +35,11 @@ type data left out of the file or changed in it; the CLI prints these warnings (
 after it saves IFC. Type property sets keep supported single values and their descriptions; no empty property set is
 written. IFC4 type dimensions use the written project units when conversion is supported.
 
-IFC4 does not let a door or window use an `IfcDoorStyle` or `IfcWindowStyle`, so an IFC4 file gets an `IfcDoorType` or
-`IfcWindowType` instead, with the style's operation. Only a style read from an IFC4 file that no element uses stays a style.
+IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
+even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and
+`ParameterTakesPrecedence`. Other product types keep attributes and enumeration values supported by the target schema.
+Unsupported populated attributes (for example, `SOLIDWALL` on a wall type saved to IFC2x3) and fallback type classes
+are reported in `TypeProductWriteWarnings`.
 
 Types with the same explicit `GlobalId`, as in merged models, are written once if what is written of them agrees.
 If it differs, each later definition is written with a new `GlobalId` and keeps its elements, and a warning names it.

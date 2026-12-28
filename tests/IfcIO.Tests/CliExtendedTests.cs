@@ -241,8 +241,9 @@ public class CliExtendedTests
             File.Delete(target);
         }
         var lines = error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Assert.Equal(100, lines.Count(line => line.Contains("omitted ConstructionType", StringComparison.Ordinal)));
-        Assert.Contains("Warning: 2 more element type warnings are not listed.", lines);
+        Assert.Equal(50, lines.Count(line => line.Contains("omitted ConstructionType", StringComparison.Ordinal)));
+        Assert.Equal(50, lines.Count(line => line.Contains("omitted Sizeable", StringComparison.Ordinal)));
+        Assert.Contains("Warning: 104 more element type warnings are not listed.", lines);
     }
 
     [Fact]

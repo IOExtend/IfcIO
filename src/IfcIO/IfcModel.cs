@@ -859,11 +859,11 @@ public sealed partial class IfcModel
         var typeWriteWarnings = new List<string>();
         var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity, string Tail)>();
         var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, List<string> Warnings)>>(StringComparer.Ordinal);
-        void WriteType(IfcTypeProduct type, bool assigned)
+        void WriteType(IfcTypeProduct type)
         {
             if (typeIdMap.ContainsKey(type)) return;
             var warnings = new List<string>();
-            var (entity, tail) = GetTypeProductAttributes(type, assigned, warnings);
+            var (entity, tail) = GetTypeProductAttributes(type, warnings);
             AddTypeDefinitionWarnings(type, warnings);
             string guid = type.GlobalId ?? IfcGuid.NewGuid();
             if (type.GlobalId is not null)
@@ -890,7 +890,7 @@ public sealed partial class IfcModel
         var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
                 e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
             .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
-        foreach (var type in TypeProducts.Concat(assignedTypes)) WriteType(type, assignedTypes.Contains(type));
+        foreach (var type in TypeProducts.Concat(assignedTypes)) WriteType(type);
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<int, List<int>>();
@@ -1933,50 +1933,57 @@ public sealed partial class IfcModel
         _ => type == occurrence + "TYPE",
     };
 
-    // A type the target schema lacks is written as its IFC2X3 style or as a building element proxy type, and a style
-    // that IFC4 lets no occurrence use as its door or window type.
-    private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, bool assigned, List<string> warnings)
+    private (string Entity, string Tail) GetTypeProductAttributes(IfcTypeProduct type, List<string> warnings)
     {
         string entity = type.IfcType.ToUpperInvariant();
-        // IFC4 still declares the styles, but no occurrence may have one: only an unused style of an IFC4 file stays one
-        if (Schema == IfcSchema.Ifc4 && entity is "IFCDOORSTYLE" or "IFCWINDOWSTYLE" &&
-            (assigned || type.ImportedSchema != IfcSchema.Ifc4))
-            return GetTypeOfStyle(type, entity, warnings);
-        if (!IfcTypeAttributes.TryGetTail(Schema, entity, out string tail))
+        // IFC4 ADD2 TC1 permits importing the deprecated styles, but not exporting them, even as catalogue entries.
+        entity = (Schema, entity) switch
         {
-            entity = (Schema, entity) switch
-            {
-                (IfcSchema.Ifc2x3, "IFCDOORTYPE") => "IFCDOORSTYLE",
-                (IfcSchema.Ifc2x3, "IFCWINDOWTYPE") => "IFCWINDOWSTYLE",
-                _ => "IFCBUILDINGELEMENTPROXYTYPE",
-            };
-            IfcTypeAttributes.TryGetTail(Schema, entity, out tail);
+            (IfcSchema.Ifc2x3, "IFCDOORTYPE") => "IFCDOORSTYLE",
+            (IfcSchema.Ifc2x3, "IFCWINDOWTYPE") => "IFCWINDOWSTYLE",
+            (IfcSchema.Ifc4, "IFCDOORSTYLE") => "IFCDOORTYPE",
+            (IfcSchema.Ifc4, "IFCWINDOWSTYLE") => "IFCWINDOWTYPE",
+            _ => entity,
+        };
+        if (!IfcTypeAttributes.TryGetLayout(Schema, entity, out var target))
+        {
+            warnings.Add($"Type '{type.Name}' ({entity}): written as IFCBUILDINGELEMENTPROXYTYPE because {Schema} has no such type.");
+            entity = "IFCBUILDINGELEMENTPROXYTYPE";
+            IfcTypeAttributes.TryGetLayout(Schema, entity, out target);
         }
-        if (type.ImportedTail is { } imported && type.ImportedSchema == Schema &&
-            string.Equals(type.ImportedEntity, entity, StringComparison.OrdinalIgnoreCase))
-            tail = WriteImportedTypeTail(type, entity, imported, warnings);
-        else if (type.ImportedSchema == IfcSchema.Ifc4 && type.ImportedEntity is { } source && type.ImportedTail is { } oldTail)
-            foreach (var (index, name, _) in TypeProductMeasures(source))
-                if (oldTail[index] != StepWriter.Null)
-                    warnings.Add($"Type '{type.Name}' ({source}): omitted {name} when writing {entity} in {Schema}.");
-        return (entity, tail);
-    }
+        if (type.ImportedTail is not { } imported || type.ImportedEntity is not { } source || type.ImportedSchema is not { } sourceSchema)
+            return (entity, target.Defaults);
+        if (sourceSchema == Schema && source == entity)
+            return (entity, WriteImportedTypeTail(type, entity, imported, warnings));
 
-    private static (string Entity, string Tail) GetTypeOfStyle(IfcTypeProduct type, string style, List<string> warnings)
-    {
-        string entity = style == "IFCDOORSTYLE" ? "IFCDOORTYPE" : "IFCWINDOWTYPE";
-        if (type.ImportedTail is not { } imported || type.ImportedEntity != style)
+        IfcTypeAttributes.TryGetLayout(sourceSchema, source, out var original);
+        if (imported.Length == 0) return (entity, target.Defaults);
+        string[] fields = target.Defaults.Split(',');
+        bool relatedClasses = source == entity || (source, entity) is
+            ("IFCDOORSTYLE", "IFCDOORTYPE") or ("IFCDOORTYPE", "IFCDOORSTYLE") or
+            ("IFCWINDOWSTYLE", "IFCWINDOWTYPE") or ("IFCWINDOWTYPE", "IFCWINDOWSTYLE");
+        for (int i = 0; i < imported.Length; i++)
         {
-            IfcTypeAttributes.TryGetTail(IfcSchema.Ifc4, entity, out string tail);
-            return (entity, tail);
+            string value = imported[i];
+            if (value == StepWriter.Null) continue;
+            string attribute = original.Attributes[i].Name;
+            string mappedAttribute = (source, entity, attribute) switch
+            {
+                ("IFCWINDOWSTYLE", "IFCWINDOWTYPE", "OperationType") => "PartitioningType",
+                ("IFCWINDOWTYPE", "IFCWINDOWSTYLE", "PartitioningType") => "OperationType",
+                _ => attribute,
+            };
+            // ElementType is inherited with the same meaning on the fallback proxy. Other same-named
+            // attributes (in particular PredefinedType) do not describe the same classification there.
+            int index = relatedClasses || attribute == "ElementType"
+                ? Array.FindIndex(target.Attributes, field => field.Name == mappedAttribute) : -1;
+            if (index >= 0 && target.Attributes[index].Tokens is { } tokens && (tokens == "string"
+                ? value.StartsWith('\'') : !value.Contains('|') && tokens.Contains($"|{value}|", StringComparison.OrdinalIgnoreCase)))
+                fields[index + 1] = tokens == "string" ? value : value.ToUpperInvariant();
+            else if (!value.Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase))
+                warnings.Add($"Type '{type.Name}' ({source}): omitted {attribute} when writing {entity} in {Schema}.");
         }
-        // A door style has its operation before its construction, a window style after it
-        var (operation, construction) = style == "IFCDOORSTYLE" ? (imported[0], imported[1]) : (imported[1], imported[0]);
-        if (construction is not (StepWriter.Null or ".NOTDEFINED."))
-            warnings.Add($"Type '{type.Name}' ({style}): omitted ConstructionType when writing {entity} in IFC4.");
-        if (imported[3] is not (StepWriter.Null or ".F."))
-            warnings.Add($"Type '{type.Name}' ({style}): omitted Sizeable when writing {entity} in IFC4.");
-        return (entity, $",$,.NOTDEFINED.,{(operation == StepWriter.Null ? ".NOTDEFINED." : operation)},{imported[2]},$");
+        return (entity, string.Join(',', fields));
     }
 
     private static string? WrittenTypeTag(IfcTypeProduct type) => type.Tag ?? (type.ImportedSchema is null ? type.Name : null);

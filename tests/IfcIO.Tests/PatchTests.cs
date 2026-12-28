@@ -1518,6 +1518,42 @@ public class PatchTests
         Assert.Equal(0.125, closest - face);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_ChecksContactBetweenAVoidAndItsSolidIsland(IfcSchema schema, bool keepGap)
+    {
+        const double cavityX = 1_000_000_000_000.0026;
+        double islandX = Math.BitIncrement(cavityX);
+        if (keepGap) islandX = Math.BitIncrement(islandX);
+        var body = Join(Box(new(cavityX - 4, 0, 0), new(cavityX + 10, 10, 10)),
+            Box(new(cavityX, 2, 2), new(cavityX + 6, 8, 8), inward: true),
+            Box(new(islandX, 4, 4), new(islandX + 2, 6, 6)));
+        var source = IfcModel.Create("Metres", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var element = new IfcElement { Id = 1, Name = "Island", IfcType = "IfcBuildingElementProxy", Mesh = body };
+        source.Storeys[0].Elements.Add(element);
+        var target = IfcModel.Create("Millimetres", schema);
+        Assert.Equal(keepGap ? 0.125 : 0, islandX * 1000 - cavityX * 1000);
+        if (!keepGap)
+        {
+            Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source]));
+            Assert.Same(body, element.Mesh);
+            return;
+        }
+
+        var saved = Assert.IsType<IfcMesh>(Assert.Single(Reopen(IfcPatch.Merge([target, source])).AllElements).Mesh);
+        var parts = IfcMeshTopology.GetParts(saved.Vertices.Count, saved.Indices);
+        Assert.Equal(3, parts.Count);
+        Assert.All(parts, p => Assert.True(p.Closed));
+        var byMinY = parts.OrderBy(p => p.Indices.Min(i => saved.Vertices[i].Y)).ToArray();
+        Assert.Equal(0.125, byMinY[2].Indices.Min(i => saved.Vertices[i].X) - byMinY[1].Indices.Min(i => saved.Vertices[i].X));
+        Assert.Equal(8e9, SignedVolume(IfcMesh.Create(0, "Island", saved.Vertices, byMinY[2].Indices),
+            new(islandX * 1000, 4000, 4000)), 5);
+    }
+
     [Fact]
     public void ToStepString_FindsTheOwnersOfManyVoids()
     {

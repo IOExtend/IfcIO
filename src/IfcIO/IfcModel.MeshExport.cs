@@ -69,28 +69,34 @@ public sealed partial class IfcModel
         var sourceBounds = parts.Select(part => Box(source.Vertices, part.Indices)).ToArray();
         var bounds = parts.Select(part => Box(vertices, part.Indices)).ToArray();
         if (ShellTree(i => volumes[i] > 0, sourceBounds) is not { } outward) return BooleanSeparation.Preserved;
-        var owners = new List<int>?[parts.Count];
+        var cavities = new bool[parts.Count];
         for (int i = 0; i < parts.Count; i++)
         {
             if (!(volumes[i] < 0)) continue;
-            var found = new List<int>();
             Visit(outward.Faces, outward.Root, sourceBounds[i], shell =>
             {
-                if (volumes[shell] > -volumes[i] && StrictlyContains(sourceBounds[shell], sourceBounds[i])) found.Add(shell);
+                if (volumes[shell] > -volumes[i] && StrictlyContains(sourceBounds[shell], sourceBounds[i])) cavities[i] = true;
             });
             if (budget < 0) return BooleanSeparation.BudgetExceeded;
-            if (found.Count > 0) owners[i] = found;
         }
 
-        if (ShellTree(i => owners[i] is not null, bounds) is not { } cavities) return BooleanSeparation.Preserved;
+        if (!cavities.Any(cavity => cavity) || ShellTree(i => volumes[i] > 0 || cavities[i], bounds) is not { } neighbours)
+            return BooleanSeparation.Preserved;
         var trees = new Dictionary<int, (BooleanFace[] Faces, BooleanFaceNode Root)>();
+        var candidates = new List<int>();
         for (int i = 0; i < parts.Count; i++)
         {
-            if (owners[i] is not { } others) continue;
+            if (!cavities[i]) continue;
+            candidates.Clear();
+            // A void must stay clear of outward islands as well as its possible owners and
+            // other voids. Check each pair of cavities only once.
+            Visit(neighbours.Faces, neighbours.Root, bounds[i], shell =>
+            {
+                if ((!cavities[shell] || shell > i) && !Disjoint(bounds[i], bounds[shell])) candidates.Add(shell);
+            });
+            if (budget < 0) return BooleanSeparation.BudgetExceeded;
             var (faces, root) = Tree(i);
-            // Besides its possible outer shells, a void must stay clear of the voids around it.
-            Visit(cavities.Faces, cavities.Root, bounds[i], cavity => { if (cavity > i) others.Add(cavity); });
-            foreach (int other in others)
+            foreach (int other in candidates)
             {
                 var (otherFaces, otherRoot) = Tree(other);
                 var result = Check(faces, root, otherFaces, otherRoot);

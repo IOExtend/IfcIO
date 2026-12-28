@@ -302,7 +302,7 @@ public static class BcfZipExporter
             }
 
             // Viewpoint files
-            var viewpointMembers = new Dictionary<string, BcfViewpoint>(StringComparer.OrdinalIgnoreCase);
+            var viewpointMembers = new Dictionary<string, BcfViewpoint>(StringComparer.Ordinal);
             var withoutGuid = new HashSet<BcfViewpoint>();
             foreach (var entry in archive.Entries)
             {
@@ -382,27 +382,47 @@ public static class BcfZipExporter
         // Leave Markup open for the caller to append the viewpoint references.
     }
 
+    // Exact member names first; a case-insensitive match is only used when it identifies one member.
+    private static BcfViewpoint? FindViewpointMember(Dictionary<string, BcfViewpoint> viewpointMembers, string name)
+    {
+        if (viewpointMembers.TryGetValue(name, out var exact)) return exact;
+        BcfViewpoint? match = null;
+        foreach (var (memberName, viewpoint) in viewpointMembers)
+        {
+            if (!string.Equals(memberName, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match is not null) return null;
+            match = viewpoint;
+        }
+        return match;
+    }
+
     private static void ReadSnapshots(ZipArchive archive, string folder, XElement markup, List<BcfViewpoint> viewpoints,
         Dictionary<string, BcfViewpoint> viewpointMembers, HashSet<BcfViewpoint> withoutGuid)
     {
         var references = markup.Elements().Where(e => e.Name.LocalName.Equals("Viewpoints", StringComparison.OrdinalIgnoreCase));
+        var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
         // BCF 2.0 declares no Guid on a viewpoint file, and some 2.1 files leave it out: the reference to the file gives it
-        foreach (var reference in references)
+        if (withoutGuid.Count > 0)
         {
-            if (viewpointMembers.GetValueOrDefault($"{folder}/{reference.ChildValue("Viewpoint")}") is { } named &&
-                Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) &&
-                viewpoints.All(v => v.ViewpointGuid != guid) && withoutGuid.Remove(named))
+            foreach (var reference in references)
             {
-                named.ViewpointGuid = guid;
+                if (FindViewpointMember(viewpointMembers, $"{folder}/{reference.ChildValue("Viewpoint")}") is { } named &&
+                    withoutGuid.Contains(named) &&
+                    Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) &&
+                    !parsed.Contains(guid))
+                {
+                    named.ViewpointGuid = guid;
+                    withoutGuid.Remove(named);
+                    parsed.Add(guid);
+                }
             }
         }
-        var legacyViewpoint = viewpointMembers.GetValueOrDefault($"{folder}/viewpoint.bcfv")
-            ?? references.Select(reference => viewpointMembers.GetValueOrDefault($"{folder}/{reference.ChildValue("Viewpoint")}"))
+        var legacyViewpoint = FindViewpointMember(viewpointMembers, $"{folder}/viewpoint.bcfv")
+            ?? references.Select(reference => FindViewpointMember(viewpointMembers, $"{folder}/{reference.ChildValue("Viewpoint")}"))
                 .FirstOrDefault(viewpoint => viewpoint is not null)
             ?? (viewpoints.Count == 1 ? viewpoints[0] : null);
         bool legacyViewpointHasSnapshotReference = false;
         var snapshots = new Dictionary<Guid, ZipArchiveEntry>();
-        var parsed = viewpoints.Select(v => v.ViewpointGuid).ToHashSet();
         foreach (var reference in references)
         {
             if (!Guid.TryParse((string?)reference.Attribute("Guid"), out var guid) ||

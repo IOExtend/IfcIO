@@ -371,6 +371,81 @@ public class BcfSchemaValidationTests
         }
     }
 
+    // BCF 2.0 leaves the Guid out of the viewpoint file, so case-differing member names must match their exact reference
+    [Fact]
+    public void OpenAndSave_MatchCaseDifferingViewpointFilesWithoutAGuidByTheirExactReference()
+    {
+        var topic = Topic(true, false, false, true, true);
+        var first = topic.Viewpoints[0];
+        var second = topic.Viewpoints[1];
+        second.CameraPosition = new IfcVector3(20, 6, 4);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        string folder = topic.TopicGuid.ToString("D");
+        string firstMember = $"{folder}/viewpoint.bcfv";
+        string secondMember = $"{folder}/Viewpoint.bcfv";
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            string secondOld = $"{folder}/viewpoint_{second.ViewpointGuid:D}.bcfv";
+            XDocument secondXml;
+            using (var member = zip.GetEntry(secondOld)!.Open()) secondXml = XDocument.Load(member);
+            secondXml.Root!.SetAttributeValue("Guid", null);
+            zip.GetEntry(secondOld)!.Delete();
+            using (var renamed = zip.CreateEntry(secondMember).Open()) secondXml.Save(renamed);
+            EditMember(zip, firstMember, view => view.Root!.SetAttributeValue("Guid", null));
+            EditMember(zip, $"{folder}/markup.bcf", markup => markup.Root!.Elements("Viewpoints")
+                .Single(v => v.Attribute("Guid")!.Value == second.ViewpointGuid.ToString("D"))
+                .Element("Viewpoint")!.Value = "Viewpoint.bcfv");
+        }
+        stream.Position = 0;
+
+        var reopened = BcfArchive.Open(stream);
+        var loaded = Assert.Single(reopened.Topics);
+        using var saved = new MemoryStream();
+        reopened.Save(saved);
+        saved.Position = 0;
+        foreach (var topicRead in new[] { loaded, Assert.Single(BcfArchive.Open(saved).Topics) })
+        {
+            Assert.Equal(2, topicRead.Viewpoints.Count);
+            foreach (var expected in topic.Viewpoints)
+            {
+                var actual = Assert.Single(topicRead.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid);
+                Assert.Equal(expected.CameraPosition, actual.CameraPosition);
+                Assert.Equal(expected.SnapshotData, actual.SnapshotData);
+            }
+        }
+    }
+
+    [Fact]
+    public void OpenAndSave_MatchAViewpointFileByAUniqueCaseInsensitiveReference()
+    {
+        var topic = Topic(true, false, false, true, false);
+        using var stream = new MemoryStream();
+        BcfZipExporter.Write(stream, [topic]);
+        stream.Position = 0;
+        string folder = topic.TopicGuid.ToString("D");
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            foreach (string member in zip.Entries.Select(e => e.FullName).Where(n => n.EndsWith(".bcfv", StringComparison.Ordinal)).ToArray())
+                EditMember(zip, member, view => view.Root!.SetAttributeValue("Guid", null));
+            EditMember(zip, $"{folder}/markup.bcf", markup =>
+            {
+                foreach (var reference in markup.Root!.Elements("Viewpoints"))
+                    reference.Element("Viewpoint")!.Value = reference.Element("Viewpoint")!.Value.ToUpperInvariant();
+            });
+        }
+        stream.Position = 0;
+
+        var loaded = Assert.Single(BcfArchive.Open(stream).Topics);
+        Assert.Equal(2, loaded.Viewpoints.Count);
+        foreach (var expected in topic.Viewpoints)
+        {
+            var actual = Assert.Single(loaded.Viewpoints, v => v.ViewpointGuid == expected.ViewpointGuid);
+            Assert.Equal(expected.CameraPosition, actual.CameraPosition);
+        }
+    }
+
     // Random bytes do not compress, so half of the member still decodes to a nonempty prefix
     private static byte[] LargeImage()
     {

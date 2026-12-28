@@ -354,7 +354,7 @@ public static class IfcPatch
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
-        CopyPorts([elementCopies], globalIds, ref nextId);
+        CopyPorts([(elementCopies, 1)], globalIds, ref nextId);
         return target;
     }
 
@@ -364,14 +364,13 @@ public static class IfcPatch
     /// </summary>
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
-    /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
+    /// it: their geometry, their ports' positions, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric when their geometry can be preserved and their profiles can be written in the merged schema; otherwise
     /// they become meshes with 64 segments around a full turn. A Boolean result keeps its converted operands. A complete
     /// mesh from a multi-item Boolean body can also be converted. A body that would lose operands or its shape, or a
-    /// conversion that produces a non-finite elevation or length quantity, is rejected.
+    /// conversion that produces a non-finite elevation, port position or length quantity, is rejected.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
-    /// Port hosts must use the first model's length unit; their geometry and port placements are not converted.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
@@ -393,15 +392,6 @@ public static class IfcPatch
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
 
         var baseModel = modelList[0];
-        foreach (var model in modelList)
-        {
-            if (model.LengthUnit != baseModel.LengthUnit &&
-                model.Storeys.Any(storey => storey.Elements.Any(element => element.Ports.Count > 0)))
-            {
-                throw new NotSupportedException($"Cannot merge port hosts from '{model.ProjectName}' in length unit " +
-                    $"{model.LengthUnit} into {baseModel.LengthUnit}: port placements are not converted.");
-            }
-        }
         var merged = new IfcModel
         {
             ProjectName = mergedProjectName,
@@ -432,14 +422,14 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
-        var elementCopiesByInput = new List<Dictionary<IfcElement, IfcElement>>();
+        var elementCopiesByInput = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
         foreach (var model in modelList)
         {
-            var elementCopies = new Dictionary<IfcElement, IfcElement>();
-            elementCopiesByInput.Add(elementCopies);
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            var elementCopies = new Dictionary<IfcElement, IfcElement>();
+            elementCopiesByInput.Add((elementCopies, scale));
             var elevations = model.Storeys.Select(storey =>
             {
                 double elevation = storey.Elevation * scale;
@@ -545,12 +535,12 @@ public static class IfcPatch
         }
     }
 
-    private static void CopyPorts(IReadOnlyList<Dictionary<IfcElement, IfcElement>> elementsByInput, HashSet<string> globalIds,
+    private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput, HashSet<string> globalIds,
         ref int nextId)
     {
         var ports = new Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>>();
-        foreach (var elements in elementsByInput)
-            CopyPortHosts(elements, globalIds, ref nextId, ports);
+        foreach (var (elements, scale) in elementsByInput)
+            CopyPortHosts(elements, scale, globalIds, ref nextId, ports);
 
         // Match the nth copy of an endpoint to the nth copy of its peer. In particular, supplying the same
         // input twice creates two independent networks; it must not link the second copy back to the first.
@@ -592,7 +582,7 @@ public static class IfcPatch
             host.AddUnimportedPortWarning($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
     }
 
-    private static void CopyPortHosts(Dictionary<IfcElement, IfcElement> elements, HashSet<string> globalIds,
+    private static void CopyPortHosts(Dictionary<IfcElement, IfcElement> elements, double scale, HashSet<string> globalIds,
         ref int nextId,
         Dictionary<IfcDistributionPort, List<(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input)>> ports)
     {
@@ -605,7 +595,10 @@ public static class IfcPatch
                 {
                     do { guid = IfcGuid.NewGuid(); } while (!globalIds.Add(guid));
                 }
-                var copy = new IfcDistributionPort(port.Name, port.FlowDirection, port.Position, port.Direction, port.SystemType)
+                var position = port.Position * scale;
+                if (scale != 1 && !(double.IsFinite(position.X) && double.IsFinite(position.Y) && double.IsFinite(position.Z)))
+                    throw new InvalidDataException($"Converting element '{source.Name}' produces a non-finite position of port '{port.Name}'.");
+                var copy = new IfcDistributionPort(port.Name, port.FlowDirection, position, port.Direction, port.SystemType)
                 {
                     Id = nextId++,
                     GlobalId = guid,

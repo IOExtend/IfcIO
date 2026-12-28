@@ -506,7 +506,7 @@ public sealed class MepPortTests
     }
 
     [Fact]
-    public void Merge_RejectsPortHostsInADifferentLengthUnit()
+    public void Merge_ConvertsPortsInADifferentLengthUnit()
     {
         var target = IfcModel.Create("Target", IfcSchema.Ifc4);
         target.LengthUnit = IfcLengthUnit.Metre;
@@ -515,25 +515,29 @@ public sealed class MepPortTests
         {
             var model = IfcModel.Create("Duct model", IfcSchema.Ifc4);
             model.LengthUnit = unit;
-            var duct = model.AddExtrudedRectangle("Duct", 1, 1, 2, ifcType: "IFCDUCTSEGMENT");
-            duct.Solid = null;
-            IfcModel.AddDistributionPort(duct, "Inlet", IfcFlowDirection.Sink, new IfcVector3(x, 0, 0));
+            var duct = model.AddExtrudedRectangle("Duct", x, x, 2 * x, ifcType: "IFCDUCTSEGMENT");
+            IfcModel.AddDistributionPort(duct, "Inlet", IfcFlowDirection.Sink, new IfcVector3(x, 0, 0), IfcVector3.UnitX);
             using var reader = new StringReader(model.ToStepString());
             return IfcModel.Open(reader);
         }
 
-        var control = IfcModel.Merge([target, DuctWithPort(IfcLengthUnit.Metre, 1)]);
-        using var output = new StringReader(control.ToStepString());
-        var reopened = IfcModel.Open(output);
-        Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
-        var port = Assert.Single(reopened.AllPorts);
-        Assert.Equal(new IfcVector3(1, 0, 0), port.Position);
-        Assert.Equal("Duct", port.HostElement!.Name);
+        foreach (var source in new[] { DuctWithPort(IfcLengthUnit.Metre, 1), DuctWithPort(IfcLengthUnit.Millimetre, 1000) })
+        {
+            using var output = new StringReader(IfcModel.Merge([target, source]).ToStepString());
+            var reopened = IfcModel.Open(output);
+            Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
+            var port = Assert.Single(reopened.AllPorts);
+            Assert.Equal(new IfcVector3(1, 0, 0), port.Position);
+            Assert.Equal(IfcVector3.UnitX, port.Direction);
+            Assert.Equal("Duct", port.HostElement!.Name);
+            Assert.Equal(2, port.HostElement.Mesh!.BoundingBox.Max.Z, 9);
+        }
 
-        var source = DuctWithPort(IfcLengthUnit.Millimetre, 1000);
-        Assert.Equal(1000, Assert.Single(source.AllPorts).Position.X);
-        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([target, source]));
-        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
+        var tooFar = DuctWithPort(IfcLengthUnit.Metre, 1);
+        Assert.Single(tooFar.AllPorts).Position = new IfcVector3(1e306, 0, 0);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var error = Assert.Throws<InvalidDataException>(() => IfcModel.Merge([target, tooFar]));
+        Assert.Contains("'Inlet'", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]

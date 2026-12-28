@@ -117,6 +117,7 @@ All notable changes to the `IfcIO` library are documented in this file.
   An element that fills an opening and also belongs to a storey is written once, placed relative to its opening, and
   a space boundary keeps its element when that element is on a later storey. Ports of a filling outside the storeys are written too.
   An element with ports is read even when it has no Body, so its ports are no longer lost.
+  `IfcPatch.Extract` and `Merge` copy the ports of the elements they keep, and `Merge` converts port positions with their hosts.
   Ports nested in an element type are not imported and are reported in `SaveWarnings`.
   The CLI now prints `SaveWarnings` on standard error after writing IFC or IFCZIP.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.

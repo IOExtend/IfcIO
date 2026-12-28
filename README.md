@@ -223,8 +223,7 @@ Extract and Merge copy ports on retained occurrences, and keep links between cop
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports
 links to omitted ports and ports on openings or opening-only fillings that the copy does not retain.
 Copies keep earlier port-omission warnings on the affected occurrences they retain.
-Merge rejects an input with retained port hosts in a different length unit from the first model rather than
-reinterpreting its host geometry and port placements in the output unit.
+Merge converts the ports of an input in a different length unit from the first model together with their hosts.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
 determined by the port flows.

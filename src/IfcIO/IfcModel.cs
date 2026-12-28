@@ -3426,7 +3426,7 @@ public sealed partial class IfcModel
         bool hasFallback = reps.Any(IsFallback);
         var candidates = reps.Where(IsBody).Concat(fallbacks);
         if (!bodyOnly) candidates = candidates.Concat(reps.Where(rep => !IsBody(rep) && !IsFallback(rep)));
-        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean)? selected = null, incompleteBody = null;
+        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool IncompleteBooleanBody)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
@@ -3442,13 +3442,14 @@ public sealed partial class IfcModel
             elementLog?.AddSkipped(repLog);
             if (mesh is null) continue;
 
+            bool incompleteBooleanBody = hasBoolean && incomplete;
             if (incomplete && hasFallback && (IsBody(rep) || IsFallback(rep)))
             {
                 if (incompleteBody is null) incompleteBodyLog = repLog;
-                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean);
+                incompleteBody ??= (mesh, repMaterial, parametric, incompleteBooleanBody);
                 continue;
             }
-            selected = (mesh, repMaterial, parametric, hasBoolean);
+            selected = (mesh, repMaterial, parametric, incompleteBooleanBody);
             selectedLog = repLog;
             break;
         }
@@ -3458,7 +3459,7 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
             ? completeBoolean : null;
-        unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
+        unwritableBooleanBody = chosen.IncompleteBooleanBody && booleanResult is null;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
@@ -3517,6 +3518,7 @@ public sealed partial class IfcModel
                 continue;
             }
 
+            hasBoolean |= IsBooleanEntity(itemEnt);
             IfcMaterial? itemMaterial;
             IfcMesh? mesh;
             ParametricBody? itemParametric = null;
@@ -3567,7 +3569,6 @@ public sealed partial class IfcModel
             // when its transformed mesh is consumed by the enclosing representation.
             if (!reusedStaticItem && itemParametric?.Boolean is null && !IsSweptDiskEntity(itemEnt))
                 ctx.ChargeVertices(mesh.Vertices.Count);
-            hasBoolean |= itemParametric is { Boolean: not null, WriteBooleanAsMesh: false };
             parametric = parts.Count == 0 ? itemParametric : null;
             parts.Add((mesh, placed));
             inWorldFrame |= placed;
@@ -3784,6 +3785,9 @@ public sealed partial class IfcModel
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+            // A retained tree can still be written or edited, but the fallback
+            // mesh is not the result of the operation when evaluation failed.
+            incomplete |= unevaluated;
             return placedBoolean;
         }
 

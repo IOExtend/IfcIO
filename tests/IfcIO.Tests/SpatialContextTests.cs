@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
@@ -246,6 +247,72 @@ public class SpatialContextTests
 
     private static string ReplaceEntity(string step, StepEntity entity, string arguments) =>
         step.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={entity.Type}({arguments});", StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_ReservesWallIdentityBeforeChoosingSiteIdentity(IfcSchema schema)
+    {
+        var other = IfcModel.Create("Other", schema);
+        other.AddExtrudedRectangle("Other wall", 300, 4000, 2700, ifcType: "IFCWALL").GlobalId = SiteGuid;
+        string first = Described(schema).ToStepString();
+        string second = other.ToStepString();
+        AssertUniqueRootIds(Read(first));
+        AssertUniqueRootIds(Read(second));
+
+        var merged = IfcPatch.Merge([Open(first), Open(second)]);
+        var written = Read(merged.ToStepString());
+        AssertUniqueRootIds(written);
+        Assert.Equal(SiteGuid, Assert.Single(written.OfType("IFCWALL"), wall => wall.GetString(2) == "Other wall").GetString(0));
+        string? writtenSiteId = Assert.Single(written.OfType("IFCSITE")).GetString(0);
+        Assert.NotEqual(SiteGuid, writtenSiteId);
+        Assert.Equal(BuildingGuid, Assert.Single(written.OfType("IFCBUILDING")).GetString(0));
+        Assert.Contains(merged.SaveWarnings, warning => warning.Contains("IfcSite", StringComparison.Ordinal) &&
+            warning.Contains(SiteGuid, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_KeepsTypeIdentityAndAssignmentWhenSiteHasTheSameId(IfcSchema schema, bool catalogue)
+    {
+        var model = Described(schema);
+        var wall = Assert.Single(model.AllElements);
+        var type = catalogue ? model.GetOrCreateType("Wall type", "IFCWALLTYPE")
+            : new IfcTypeProduct { Name = "Wall type", IfcType = "IFCWALLTYPE" };
+        type.GlobalId = SiteGuid;
+        wall.TypeProduct = type;
+        // The site's replacement must not lose the building's unrelated authored identity.
+        // A generated occurrence must also avoid this final spatial ID.
+        model.BuildingGlobalId = IfcGuid.FromElementId(wall.Id, "IfcIO");
+
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var occurrence = Assert.Single(file.OfType("IFCWALL"));
+        var definition = Assert.Single(file.OfType("IFCWALLTYPE"));
+        AssertUniqueRootIds(file);
+        Assert.Equal(SiteGuid, definition.GetString(0));
+        Assert.NotEqual(SiteGuid, site.GetString(0));
+        Assert.Equal(model.BuildingGlobalId, Assert.Single(file.OfType("IFCBUILDING")).GetString(0));
+        var assignment = Assert.Single(file.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(definition.Id, assignment.GetRef(5));
+        Assert.Equal(occurrence.Id, Assert.Single(assignment.GetRefList(4)));
+        Assert.Equal(SiteGuid, Assert.Single(Open(saved).AllElements).TypeProduct?.GlobalId);
+    }
+
+    private static void AssertUniqueRootIds(StepFile file)
+    {
+        // These fixtures contain only these root classes (and their relationships).
+        var ids = file.Entities.Values.Where(entity => entity.Type.StartsWith("IFCREL", StringComparison.Ordinal) ||
+            entity.Type is "IFCPROJECT" or "IFCSITE" or "IFCBUILDING" or "IFCBUILDINGSTOREY" or "IFCWALL" or "IFCWALLTYPE"
+                or "IFCPROPERTYSET" or "IFCELEMENTQUANTITY")
+            .Select(entity => entity.GetString(0)).ToArray();
+        Assert.All(ids, guid => Assert.NotNull(IfcGuid.Parse(guid!)));
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+    }
 
     [Fact]
     public void ExtractAndMerge_KeepTheSiteAndBuildingOfTheSource()

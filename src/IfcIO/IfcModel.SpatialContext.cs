@@ -183,13 +183,24 @@ public sealed partial class IfcModel
     private static string WriteOptionalLength(double? value) =>
         value is double length && double.IsFinite(length) ? StepWriter.RealRoundTrip(length) : "$";
 
-    // The GlobalIds of the project, site and building, each kept when it is a valid IFC GUID unlike the ones before it
-    private (string Project, string Site, string Building) SpatialContextGuids()
+    // Keep authored spatial IDs in hierarchy order, after all explicitly assigned non-spatial IDs.
+    private (string Project, string Site, string Building) SpatialContextGuids(
+        HashSet<string> used, HashSet<string> authoredTypes, List<string> saveWarnings)
     {
-        string Pick(string? kept, params string[] taken) =>
-            kept is not null && IfcGuid.Parse(kept) is not null && !taken.Contains(kept, StringComparer.Ordinal) ? kept : IfcGuid.NewGuid();
-        string project = Pick(ProjectGlobalId);
-        string site = Pick(SiteGlobalId, project);
-        return (project, site, Pick(BuildingGlobalId, project, site));
+        string Pick(string? authored, string entity)
+        {
+            if (authored is not null && IfcGuid.Parse(authored) is not null)
+            {
+                if (!authoredTypes.Contains(authored) && used.Add(authored)) return authored;
+                saveWarnings.Add($"{entity}: written with a new GlobalId because another object has '{authored}'.");
+            }
+            string generated;
+            do { generated = IfcGuid.NewGuid(); }
+            while (generated == ProjectGlobalId || generated == SiteGlobalId || generated == BuildingGlobalId ||
+                authoredTypes.Contains(generated) || !used.Add(generated));
+            return generated;
+        }
+
+        return (Pick(ProjectGlobalId, "IfcProject"), Pick(SiteGlobalId, "IfcSite"), Pick(BuildingGlobalId, "IfcBuilding"));
     }
 }

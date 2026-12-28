@@ -373,6 +373,7 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
             var elevations = model.Storeys.Select(storey =>
@@ -485,6 +486,8 @@ public static class IfcPatch
         {
             Id = newId,
             Name = source.Name,
+            Description = source.Description,
+            ObjectType = source.ObjectType,
             IfcType = source.IfcType,
             GlobalId = source.GlobalId,
             Tag = source.Tag,
@@ -507,12 +510,13 @@ public static class IfcPatch
 
         foreach (var pset in source.PropertySets)
         {
-            var psetClone = new IfcPropertySet(pset.Name);
+            var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
             foreach (var p in pset.Properties)
             {
                 psetClone.Properties.Add(new IfcPropertySingleValue
                 {
                     Name = p.Name,
+                    Description = p.Description,
                     Value = p.Value,
                     Type = p.Type,
                     ImportedNominalType = p.ImportedNominalType,

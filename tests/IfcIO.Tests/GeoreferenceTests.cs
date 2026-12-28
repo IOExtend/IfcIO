@@ -999,6 +999,110 @@ public class GeoreferenceTests
         Assert.Equal(2, IfcPatch.Merge([first, Open(first.ToStepString())]).AllElements.Count());
     }
 
+    [Theory]
+    [InlineData(null, null, 1.0, 0.0)]
+    [InlineData(1.0, 1.0, 0.70710678118654757, 0.70710678118654757)]
+    [InlineData(null, 2.0, 0.0, 1.0)]
+    public void Merge_AcceptsTheSameMapOperationWrittenDifferently(double? x, double? y, double otherX, double otherY)
+    {
+        var first = LocalModel();
+        (first.MapConversion!.XAxisAbscissa, first.MapConversion.XAxisOrdinate, first.MapConversion.Scale) = (x, y, null);
+        var second = LocalModel();
+        (second.MapConversion!.XAxisAbscissa, second.MapConversion.XAxisOrdinate, second.MapConversion.Scale) = (otherX, otherY, 1);
+        second.MapConversion.Eastings += 1e-9;
+        Assert.Equal(2, IfcPatch.Merge([first, second]).AllElements.Count());
+        Assert.Equal(2, IfcPatch.Merge([second, first]).AllElements.Count());
+
+        second.MapConversion.Eastings += 1e-4;
+        Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge([first, second]));
+    }
+
+    [Fact]
+    public void Merge_AFileWithoutStoreysJoinsAStoreyOfItsNameAndTakesItsPlacement()
+    {
+        var model = LocalModel();
+        string step = model.ToStepString();
+        IfcModel Storeyless(double siteX) => Open(WithoutStorey(MakeWallPlacementAbsolute(WithLocalDatum(step, "IFCSITE", siteX))));
+        Assert.Equal("Level 1", Assert.Single(Storeyless(25).Storeys).Name);
+        Assert.Single(model.Storeys).Name = "Level 1";
+        var real = Open(MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", 40)));
+
+        Assert.Single(IfcPatch.Merge([Storeyless(25), Storeyless(125)]).Storeys);
+        foreach (var merged in new[]
+        {
+            IfcPatch.Merge([Storeyless(25), Storeyless(125), real]),
+            IfcPatch.Merge([real, Storeyless(25), Storeyless(125)]),
+        })
+        {
+            Assert.Single(merged.Storeys);
+            string saved = merged.ToStepString();
+            Assert.Equal(458040, SpatialDatum(saved, "IFCBUILDINGSTOREY").X, 8);
+            Assert.All(Open(saved).AllElements, element => AssertPoint(Bounds(real).Max, element.GetEffectiveMesh()!.BoundingBox.Max));
+        }
+    }
+
+    [Fact]
+    public void Merge_AStoreylessFileDoesNotJoinStoreysOfDifferentPlacements()
+    {
+        var model = LocalModel();
+        var storeyless = Open(WithoutStorey(model.ToStepString()));
+        Assert.Single(model.Storeys).Name = "Level 1";
+        IfcModel Real(double x) => Open(MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", x)));
+
+        Assert.Equal(2, IfcPatch.Merge([storeyless, Real(40), Real(80)]).Storeys.Count);
+    }
+
+    [Fact]
+    public void Merge_CoalescesStoreysWhoseSameFrameIsSplitDifferently()
+    {
+        string step = LocalModel().ToStepString();
+        string split = WithLocalDatum(step, "IFCSITE", 0.1).Replace("#905", "#906", StringComparison.Ordinal);
+        var first = Open(MakeWallPlacementAbsolute(WithLocalDatum(split, "IFCBUILDINGSTOREY", 0.2)));
+        var second = Open(MakeWallPlacementAbsolute(WithLocalDatum(step, "IFCSITE", 0.3)));
+
+        Assert.Single(IfcPatch.Merge([first, second]).Storeys);
+        Assert.Single(IfcPatch.Merge([second, first]).Storeys);
+    }
+
+    [Fact]
+    public void Save_AcceptsARotatedSiteAtAZonePrefixedEasting()
+    {
+        var model = LocalModel();
+        model.MapConversion!.Eastings = model.MapConversion.Northings = model.MapConversion.OrthogonalHeight = 0;
+        string step = model.ToStepString();
+        for (int i = 0; i < 200; i++)
+        {
+            var imported = Open(MakeWallPlacementAbsolute(
+                WithLocalDatum(step, "IFCSITE", 32_500_000 + i * 1373.137, 5_500_000 + i * 731.773, yaw: true)));
+            var expected = Bounds(imported).Max;
+            var actual = Bounds(Open(imported.ToStepString())).Max;
+            Assert.True((expected - actual).Length < 1e-6, $"site {i} moved the wall from {expected} to {actual}");
+        }
+    }
+
+    private static IfcModel LocalModel()
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Eastings = 458000;
+        model.MapConversion.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        return model;
+    }
+
+    private static string WithoutStorey(string step)
+    {
+        var file = Read(step);
+        int storey = Assert.Single(file.OfType("IFCBUILDINGSTOREY")).Id;
+        foreach (var relation in file.OfType("IFCRELAGGREGATES").Where(rel => rel.GetRefList(5).Contains(storey))
+            .Concat(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE")).Concat(file.OfType("IFCBUILDINGSTOREY")).ToArray())
+        {
+            string line = $"#{relation.Id}={relation.Type}({relation.RawArgs});";
+            Assert.Contains(line, step, StringComparison.Ordinal);
+            step = step.Replace(line, "", StringComparison.Ordinal);
+        }
+        return step;
+    }
+
     private static string Append(string step, string records) =>
         step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
 

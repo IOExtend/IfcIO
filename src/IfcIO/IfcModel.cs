@@ -1073,10 +1073,10 @@ public sealed partial class IfcModel
                 var parent = storeyWorldFrames![storeyIndex];
                 var inverse = MapPlacementRelativeTo(parent, IfcTransform.Identity);
                 var reopened = parent.Multiply(MapPlacementAsWritten(inverse));
-                if (!MapVectorsMatch(reopened.Origin, IfcVector3.Zero, 1e-8 / LengthUnit.MetresPerUnit())
-                    || !MapVectorsMatch(reopened.X, IfcVector3.UnitX, 1e-12)
-                    || !MapVectorsMatch(reopened.Y, IfcVector3.UnitY, 1e-12)
-                    || !MapVectorsMatch(reopened.Z, IfcVector3.UnitZ, 1e-12))
+                if (!MapVectorsMatch(reopened.Origin, IfcVector3.Zero, MapToleranceMetres / LengthUnit.MetresPerUnit())
+                    || !MapVectorsMatch(reopened.X, IfcVector3.UnitX, MapAxisTolerance)
+                    || !MapVectorsMatch(reopened.Y, IfcVector3.UnitY, MapAxisTolerance)
+                    || !MapVectorsMatch(reopened.Z, IfcVector3.UnitZ, MapAxisTolerance))
                     throw new InvalidDataException($"Cannot write the georeferenced product placement on storey "
                         + $"'{Storeys[storeyIndex].Name}' without moving its geometry or ports.");
                 axis = WriteMapPlacement(w, inverse, worldPlacement3dId);

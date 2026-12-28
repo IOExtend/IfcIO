@@ -39,10 +39,14 @@ would move a spatial datum, or if cancelling the spatial placement would move th
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
-length units, and rejects mixing mapped and unmapped inputs. Omitted and explicit map axis components
-are compared separately. Storeys with different effective mapped placements remain separate even if
-their names or elevations agree. To merge using local coordinates only,
+length units, and rejects mixing mapped and unmapped inputs. Map operations are compared by what they do:
+an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre.
+Storeys with different effective mapped placements remain separate even if their names or elevations agree;
+origins within a micrometre count as equal. The storey given to a file without storeys has no placement of its
+own, so it joins a storey of its name or elevation. To merge using local coordinates only,
 explicitly clear the map conversion on every input first.
+`IfcPatch.ScaleModel` scales the bodies and storey elevations and leaves the map conversion and the placements
+read for the site, building and storeys as they are.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions

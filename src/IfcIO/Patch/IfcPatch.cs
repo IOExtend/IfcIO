@@ -474,7 +474,7 @@ public static class IfcPatch
                 : model.Storeys.Select(storey => merged.MapStoreyPlacementFrom(model, storey)).ToArray();
             // Compare frames in the merged context, with inherited placements and spatial offsets resolved.
             bool SamePlacement(int index, IfcBuildingStorey target) => mapPlacements is null
-                || mapPlacements[index] == target.ImportedMapPlacement;
+                || merged.IsSameMapPlacement(mapPlacements[index], target.ImportedMapPlacement);
 
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
@@ -489,6 +489,7 @@ public static class IfcPatch
                 targets[index] = target;
                 taken[target] = model.Storeys[index].Name;
                 storeyNames[target].Add(model.Storeys[index].Name);
+                target.ImportedMapPlacement ??= mapPlacements?[index];
             }
 
             // A merged storey of the same name and placement matches, whatever its elevation.
@@ -521,7 +522,7 @@ public static class IfcPatch
                 select (Index: i, Target: target);
             foreach (var (i, target) in nearby)
             {
-                if (targets[i] is null && Free(target, model.Storeys[i].Name))
+                if (targets[i] is null && Free(target, model.Storeys[i].Name) && SamePlacement(i, target))
                     Assign(i, target);
             }
 
@@ -539,11 +540,11 @@ public static class IfcPatch
                         Name = storey.Name,
                         Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
-                        ImportedMapPlacement = mapPlacements?[i],
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
+                targetStorey.ImportedMapPlacement ??= mapPlacements?[i];
 
                 foreach (var elem in storey.Elements)
                 {
@@ -948,7 +949,9 @@ public static class IfcPatch
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
     /// their operands, extrusions and revolutions stay parametric when their geometry can be preserved, and other bodies
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
-    /// without reversing the orientation of their shells relative to the material.
+    /// without reversing the orientation of their shells relative to the material. With an IFC4 map conversion, the
+    /// conversion and the placements read for the site, building and storeys keep their place; only the bodies and
+    /// storey elevations are scaled.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
     /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or scaling produces non-finite geometry or elevations. The model is left unchanged.</exception>

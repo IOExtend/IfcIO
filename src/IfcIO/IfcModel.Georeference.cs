@@ -14,6 +14,11 @@ public sealed partial class IfcModel
     /// </summary>
     public IfcMapConversion? MapConversion { get; set; }
 
+    // Doubles are 7.5e-9 m apart at an easting with a zone prefix (3.3e7 m and more), so cancelling a rotated placement
+    // there can miss by some 1e-8 m. A micrometre is above that and below anything a map position means.
+    private const double MapToleranceMetres = 1e-6;
+    private const double MapAxisTolerance = 1e-12;
+
     // Retain the original frame for the spatial placements, separately from the public map operation.
     private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
     private (IfcMapConversion Source, IfcMapConversion Model)? _importedMapParameters;
@@ -163,7 +168,7 @@ public sealed partial class IfcModel
         var newSite = MapPlacementAsWritten(newRoot.Site);
         var oldBuilding = oldSite.Multiply(MapPlacementAsWritten(oldRoot.Building));
         var newBuilding = newSite.Multiply(MapPlacementAsWritten(newRoot.Building));
-        double tolerance = 1e-8 / (after.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit();
+        double tolerance = MapToleranceMetres / (after.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit();
 
         // The placements already resolve in the source context's coordinates, without its WCS.
         var oldProjection = oldMap!.Copy();
@@ -275,12 +280,12 @@ public sealed partial class IfcModel
     {
         // Compare in context coordinates so a large projected offset cannot hide a lost local datum.
         var origin = intended.Origin + shift;
-        double tolerance = 1e-8 / (conversion.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit() / (conversion.Scale ?? 1);
+        double tolerance = MapToleranceMetres / (conversion.TargetCrs.MapUnit ?? LengthUnit).MetresPerUnit() / (conversion.Scale ?? 1);
         if (!IsFiniteMapVector(origin) || !IsFiniteMapVector(written.Origin)
             || !MapVectorsMatch(origin, written.Origin, tolerance)
-            || !MapVectorsMatch(intended.X, written.X, 1e-12)
-            || !MapVectorsMatch(intended.Y, written.Y, 1e-12)
-            || !MapVectorsMatch(intended.Z, written.Z, 1e-12))
+            || !MapVectorsMatch(intended.X, written.X, MapAxisTolerance)
+            || !MapVectorsMatch(intended.Y, written.Y, MapAxisTolerance)
+            || !MapVectorsMatch(intended.Z, written.Z, MapAxisTolerance))
             throw new InvalidDataException($"Cannot write the georeferenced {datum} placement without moving its datum or axes.");
     }
 
@@ -331,13 +336,21 @@ public sealed partial class IfcModel
 
     internal IfcTransform? MapStoreyPlacementFrom(IfcModel source, IfcBuildingStorey storey)
     {
-        if (MapConversion is null) return null;
+        // A storey that no file names or places, such as the one given to a file without storeys, has no datum of its own.
+        if (MapConversion is null || (storey.GlobalId is null && storey.ImportedMapPlacement is null)) return null;
         var frame = storey.ImportedMapPlacement ?? source._mapBuildingPlacement ?? source._mapSitePlacement ?? IfcTransform.Identity;
         // Merge has already checked that the source context axes and units match.
         var offset = MapPlacementRelativeTo(_mapConversionWorldFrame with { Origin = IfcVector3.Zero },
             IfcTransform.Translation(source.MapSpatialOffset - MapSpatialOffset)).Origin;
         return frame with { Origin = frame.Origin + offset };
     }
+
+    // A storey without a datum goes with any placement. Files can split one frame differently between the site, the
+    // building and the storey, which leaves rounding differences.
+    internal bool IsSameMapPlacement(IfcTransform? first, IfcTransform? second) =>
+        first is not { } a || second is not { } b
+        || (MapVectorsMatch(a.Origin, b.Origin, MapToleranceMetres / LengthUnit.MetresPerUnit())
+            && MapVectorsMatch(a.X, b.X, 1e-9) && MapVectorsMatch(a.Y, b.Y, 1e-9) && MapVectorsMatch(a.Z, b.Z, 1e-9));
 
     internal bool HasSameMapFrame(IfcModel other)
     {
@@ -349,7 +362,18 @@ public sealed partial class IfcModel
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
             && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
             && (crsA.MapUnit ?? LengthUnit) == (crsB.MapUnit ?? other.LengthUnit)
-            && SameMapParameters(a, b);
+            && IsSameMapOperation(a, b, MapToleranceMetres / (crsA.MapUnit ?? LengthUnit).MetresPerUnit());
+    }
+
+    // Compares what two operations do; SameMapParameters below also sees how they are written, to find an edit.
+    private static bool IsSameMapOperation(IfcMapConversion a, IfcMapConversion b, double tolerance)
+    {
+        var (ax, ay) = a.MapAxis;
+        var (bx, by) = b.MapAxis;
+        double scaleA = a.Scale ?? 1, scaleB = b.Scale ?? 1;
+        return a.Frame == b.Frame && MapVectorsMatch(a.Offsets, b.Offsets, tolerance)
+            && Math.Abs(ax - bx) <= MapAxisTolerance && Math.Abs(ay - by) <= MapAxisTolerance
+            && Math.Abs(scaleA - scaleB) <= Math.Abs(scaleA) * 1e-12;
     }
 
     private static bool SameMapParameters(IfcMapConversion a, IfcMapConversion b) =>

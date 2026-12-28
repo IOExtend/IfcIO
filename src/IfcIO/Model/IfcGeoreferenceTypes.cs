@@ -92,7 +92,7 @@ public sealed class IfcMapConversion
         set => (Eastings, Northings, OrthogonalHeight) = (value.X, value.Y, value.Z);
     }
 
-    private (double X, double Y) MapAxis
+    internal (double X, double Y) MapAxis
     {
         get
         {

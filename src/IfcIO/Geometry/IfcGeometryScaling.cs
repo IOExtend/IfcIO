@@ -36,14 +36,19 @@ internal static class IfcGeometryScaling
         if (Scale(solid.Profile, factor) is not { } profile) return null;
         var converted = new IfcRevolvedAreaSolid(profile, solid.Angle, solid.Position * factor,
             new IfcAxis1Placement(solid.Axis.Location * factor, solid.Axis.Axis, solid.Axis.DirectionRatios));
-        var reopened = new IfcRevolvedAreaSolid(ReopenSectionAnchor(profile), converted.Angle, converted.Position,
-            new IfcAxis1Placement((converted.Axis.Location - converted.Position) + converted.Position,
-                converted.Axis.Axis, converted.Axis.DirectionRatios));
+        var reopened = ReopenRevolution(converted);
         if (!solid.PreservesRevolutionPlacement(converted, reopened, factor)) return null;
         if (scaledMesh is not null && !PreservesMesh(reopened.ToMesh(ConvertedSweepSegments, ConvertedSweepSegments), scaledMesh))
             return null;
         return converted;
     }
+
+    internal static bool PreservesTranslatedRevolution(IfcRevolvedAreaSolid source, IfcRevolvedAreaSolid translated, IfcVector3 offset) =>
+        source.PreservesRevolutionPlacement(translated, ReopenRevolution(translated), 1, offset);
+
+    private static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
+        ReopenSectionAnchor(solid.Profile), solid.Angle, solid.Position,
+        new IfcAxis1Placement((solid.Axis.Location - solid.Position) + solid.Position, solid.Axis.Axis, solid.Axis.DirectionRatios));
 
     // These sections write bounding-box centres, not the anchors used to construct their vertices.
     private static IfcProfileDef ReopenSectionAnchor(IfcProfileDef profile)

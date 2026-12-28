@@ -468,6 +468,37 @@ public class PatchTests
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]
+    public void OffsetCoordinates_KeepsTheGeometryOfARevolutionTouchingAnObliqueAxis(IfcSchema schema, bool fractional)
+    {
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        var metres = IfcModel.Create("Metres", schema);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        metres.AddRevolvedSolid("Sector", new IfcArbitraryClosedProfileDef([
+            new(0.125, 0.375, 0), new(0.25, 0.75, 0), new(0.375, 0.75, 0), new(0.25, 0.375, 0),
+        ]), Math.PI, axis: new IfcAxis1Placement(IfcVector3.Zero, new IfcVector3(3, 9, 0)),
+            ifcType: "IfcBuildingElementProxy");
+
+        var model = Reopen(IfcPatch.Merge([millimetres, metres]));
+        var original = Assert.Single(model.AllElements);
+        Assert.NotNull(original.RevolvedSolid);
+        var mesh = Assert.IsType<IfcMesh>(original.Mesh);
+        AssertNondegenerate(mesh);
+        var offset = fractional ? new IfcVector3(370.0 / 123, -370.0 / 223, 0) : new IfcVector3(3, -2, 0);
+        model.OffsetCoordinates(offset);
+
+        var reopened = Assert.Single(Reopen(model).AllElements);
+        var saved = Assert.IsType<IfcMesh>(reopened.Mesh);
+        AssertNondegenerate(saved);
+        AssertSameBounds(IfcTransform.Translation(offset).ApplyTo(mesh), saved, reopened.Name);
+        Assert.InRange(SignedVolume(saved) / SignedVolume(mesh), 0.999999, 1.000001);
+        if (!fractional) Assert.NotNull(reopened.RevolvedSolid);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
     public void OffsetCoordinates_MovesEverySavedBody(IfcSchema schema, bool reopenFirst)
     {
         var model = CreateBodies(schema);

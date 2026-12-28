@@ -83,6 +83,7 @@ public static class IfcPatch
     /// Offsets the bodies of all elements, spaces, openings and their fillings by a specified translation vector:
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
     /// </summary>
+    /// <remarks>A standalone revolution that loses its axis contacts or changes its radial geometry is moved as a mesh.</remarks>
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -91,11 +92,27 @@ public static class IfcPatch
             return;
         }
 
+        var translation = IfcTransform.Translation(offset);
         foreach (var element in ElementsWithBodies(model))
         {
-            if (element.Mesh is { } mesh) element.Mesh = IfcTransform.Translation(offset).ApplyTo(mesh);
+            var mesh = element.Mesh;
+            if (element.RevolvedSolid is { } revolution)
+            {
+                var moved = revolution.Translated(offset);
+                if (element.Solid is null && IfcModel.CanWriteRevolution(revolution) &&
+                    !IfcGeometryScaling.PreservesTranslatedRevolution(revolution, moved, offset))
+                {
+                    const int segments = IfcGeometryScaling.ConvertedSweepSegments;
+                    mesh = element.TakesPartInCut ? revolution.ToMesh() : revolution.ToMesh(segments, segments);
+                    element.RevolvedSolid = null;
+                }
+                else
+                {
+                    element.RevolvedSolid = moved;
+                }
+            }
+            if (mesh is not null) element.Mesh = translation.ApplyTo(mesh);
             element.Solid = element.Solid?.Translated(offset);
-            element.RevolvedSolid = element.RevolvedSolid?.Translated(offset);
             element.BooleanResult = element.BooleanResult?.Translated(offset);
         }
     }

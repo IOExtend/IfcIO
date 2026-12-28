@@ -345,6 +345,7 @@ public sealed class IfcTypeProduct
     public string? GlobalId { get; set; }
     public string? Description { get; set; }
     public string? Tag { get; set; }
+    public string? ApplicableOccurrence { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
@@ -352,6 +353,7 @@ public sealed class IfcTypeProduct
     internal string? ImportedEntity { get; set; }
     internal IfcSchema? ImportedSchema { get; set; }
     internal string? ImportedTail { get; set; }
+    internal bool DeclaredInProject { get; set; }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {

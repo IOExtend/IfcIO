@@ -109,7 +109,69 @@ public class TypeProductRoundTripTests
         Assert.Equal("EI60", Assert.Single(Assert.Single(model.TypeProducts).PropertySets).GetValue("FireRating"));
     }
 
-    private static string Fixture(string type, string extra = "") => $"""
+    [Fact]
+    public void Open_KeepsAnUnassignedProjectDeclaredSlabType()
+    {
+        string source = Fixture("#20=IFCSLABTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue slab',$,$,(#22),$,$,'Slab family',.FLOOR.);",
+            "#40=IFCRELDECLARES('3O2Fr$t4X7Zf8NOew3FLOH',$,$,$,#1,(#20));", relatedObjects: null);
+        var model = IfcModel.Open(new StringReader(source));
+        var type = Assert.Single(model.TypeProducts);
+        Assert.Null(Assert.Single(model.AllElements).TypeProduct);
+        Assert.Equal("EI60", Assert.Single(type.PropertySets).GetValue("FireRating"));
+        var saved = StepReader.Read(new StringReader(model.ToStepString()));
+        var slab = Assert.Single(saved.OfType("IFCSLABTYPE"));
+        Assert.Contains(slab.Id, Assert.Single(saved.OfType("IFCRELDECLARES")).GetRefList(5));
+        Assert.Equal("Catalogue slab", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).TypeProducts).Name);
+    }
+
+    [Fact]
+    public void Open_KeepsAnUnassignedIfc2x3WallTypeBesideAnAssignedOne()
+    {
+        var model = IfcModel.Create("Types", IfcSchema.Ifc2x3);
+        model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL").TypeProduct =
+            model.GetOrCreateType("Used", "IFCWALLTYPE");
+        model.GetOrCreateType("Catalogue", "IFCWALLTYPE");
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Collection(reopened.TypeProducts.OrderBy(t => t.Name, StringComparer.Ordinal),
+            t => Assert.Equal("Catalogue", t.Name), t => Assert.Equal("Used", t.Name));
+        Assert.Equal("Used", Assert.Single(reopened.AllElements).TypeProduct?.Name);
+    }
+
+    [Fact]
+    public void Open_DoesNotClassifyProcessAndResourceTypesAsProductTypes()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCTASKTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Task type',$,$,$,$,$,$,.NOTDEFINED.,$);",
+            """
+            #40=IFCTASK('3O2Fr$t4X7Zf8NOew3FLOH',$,'Task',$,$,$,$,$,.F.,$,$,.NOTDEFINED.);
+            #41=IFCCONSTRUCTIONEQUIPMENTRESOURCETYPE('1O2Fr$t4X7Zf8NOew3FLOH',$,'Resource type',$,$,$,$,$,$,$,$,.NOTDEFINED.);
+            #42=IFCCONSTRUCTIONEQUIPMENTRESOURCE('0O2Fr$t4X7Zf8NOew3FLOH',$,'Resource',$,$,$,$,$,$,$,.NOTDEFINED.);
+            #43=IFCRELDEFINESBYTYPE('0YvctVUKr0kugbFTf53O9M',$,$,$,(#42),#41);
+            """, relatedObjects: "#40")));
+        Assert.Empty(model.TypeProducts);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Empty(step.OfType("IFCBUILDINGELEMENTPROXYTYPE"));
+    }
+
+    [Fact]
+    public void Save_PreservesTypeApplicabilityAndAnImportedOmittedTag()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCSLABTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Slab type',$,'IfcSlab/FLOOR',(#22),$,$,'Slab family',.FLOOR.);")
+            .Replace("=IFCWALL(", "=IFCSLAB(").Replace(".SOLIDWALL.", ".FLOOR.")));
+        model.GetOrCreateType("Authored", "IFCSLABTYPE");
+        for (int save = 0; save < 2; save++)
+        {
+            string text = model.ToStepString();
+            var types = StepReader.Read(new StringReader(text)).OfType("IFCSLABTYPE").ToList();
+            var imported = Assert.Single(types, t => t.GetString(2) == "Slab type");
+            Assert.Equal(("IfcSlab/FLOOR", "$", "Slab family"), (imported.GetString(4), imported.Arguments[7], imported.GetString(8)));
+            Assert.Equal("Authored", Assert.Single(types, t => t.GetString(2) == "Authored").GetString(7));
+            model = IfcModel.Open(new StringReader(text));
+        }
+    }
+
+    private static string Fixture(string type, string extra = "", string? relatedObjects = "#14") => $"""
         ISO-10303-21;
         HEADER;
         FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');
@@ -135,7 +197,7 @@ public class TypeProductRoundTripTests
         {type}
         #21=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('EI60'),$);
         #22=IFCPROPERTYSET('9YvctVUKr0kugbFTf53O9L',$,'Pset_WallCommon',$,(#21));
-        #23=IFCRELDEFINESBYTYPE('AYvctVUKr0kugbFTf53O9L',$,$,$,(#14),#20);
+        {(relatedObjects is null ? "" : $"#23=IFCRELDEFINESBYTYPE('AYvctVUKr0kugbFTf53O9L',$,$,$,({relatedObjects}),#20);")}
         {extra}
         ENDSEC;
         END-ISO-10303-21;

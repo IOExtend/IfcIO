@@ -818,6 +818,12 @@ public sealed partial class IfcModel
         {
             if (!typeIdMap.ContainsKey(type)) typeIdMap[type] = WriteTypeProduct(w, type, ownerHistoryId);
         }
+        if (Schema == IfcSchema.Ifc4)
+        {
+            var declared = typeIdMap.Where(pair => pair.Key.DeclaredInProject).Select(pair => pair.Value).Distinct().ToArray();
+            if (declared.Length > 0)
+                w.Add("IFCRELDECLARES", $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(declared.Select(StepWriter.Ref))}");
+        }
 
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
@@ -1613,8 +1619,9 @@ public sealed partial class IfcModel
 
         var psetIds = type.PropertySets.Select(pset => WritePropertySet(w, pset, ownerHistoryId)).ToList();
         string psets = psetIds.Count > 0 ? StepWriter.List(psetIds.Select(StepWriter.Ref)) : "$";
+        string? tag = type.Tag ?? (type.ImportedSchema is null ? type.Name : null);
         return w.Add(entity,
-            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},$,{psets},$,{StepWriter.Str(type.Tag ?? type.Name)}{tail}");
+            $"{StepWriter.Str(type.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(type.Name)},{StepWriter.Str(type.Description)},{StepWriter.Str(type.ApplicableOccurrence)},{psets},$,{StepWriter.Str(tag)}{tail}");
     }
 
     private int WritePropertySet(StepWriter w, IfcPropertySet pset, int ownerHistoryId)
@@ -2136,19 +2143,22 @@ public sealed partial class IfcModel
             }
         }
 
-        // Element types (IFCRELDEFINESBYTYPE) and their property sets, in their HasPropertySets or related to them
+        // The schema table describes concrete descendants of IfcTypeProduct, not process or resource types.
+        // For read-only IFC4X3, inspect the common IFC4 type classes as a subset.
+        var productTypeSchema = schema == IfcSchema.Ifc4x3 ? IfcSchema.Ifc4 : schema;
         var typeMap = new Dictionary<int, IfcTypeProduct>();
-        foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
+        foreach (string entityType in step.IndexedTypeNames)
         {
-            if (step.Find(relType.GetRef(5)) is not { } typeEnt) continue;
-            if (!typeMap.TryGetValue(typeEnt.Id, out var type))
+            if (!IfcTypeAttributes.TryGetTail(productTypeSchema, entityType, out _)) continue;
+            foreach (var typeEnt in step.IndexedOfType(entityType))
             {
-                type = new IfcTypeProduct
+                var type = new IfcTypeProduct
                 {
                     Name = typeEnt.GetString(2) ?? string.Empty,
                     IfcType = typeEnt.Type.ToUpperInvariant(),
                     GlobalId = typeEnt.GetString(0),
                     Description = typeEnt.GetString(3),
+                    ApplicableOccurrence = typeEnt.GetString(4),
                     Tag = typeEnt.GetString(7),
                     ImportedEntity = typeEnt.Type.ToUpperInvariant(),
                     ImportedSchema = schema,
@@ -2162,6 +2172,17 @@ public sealed partial class IfcModel
                 typeMap[typeEnt.Id] = type;
                 model.TypeProducts.Add(type);
             }
+        }
+        if (schema != IfcSchema.Ifc2x3 && projectEntity is not null)
+        {
+            foreach (var declaration in step.IndexedOfType("IFCRELDECLARES"))
+                if (declaration.GetRef(4) == projectEntity.Id)
+                    foreach (int id in declaration.GetRefList(5))
+                        if (typeMap.TryGetValue(id, out var declaredType)) declaredType.DeclaredInProject = true;
+        }
+        foreach (var relType in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
+        {
+            if (relType.GetRef(5) is not int id || !typeMap.TryGetValue(id, out var type)) continue;
             foreach (int objectId in relType.GetRefList(4))
                 if (allElementsMap.TryGetValue(objectId, out var typed) && typed.TypeProduct is null) typed.TypeProduct = type;
         }

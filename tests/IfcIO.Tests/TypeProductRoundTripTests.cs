@@ -171,6 +171,45 @@ public class TypeProductRoundTripTests
         }
     }
 
+    [Fact]
+    public void Save_OmitsAnIncompatibleCoveringTypeAssignmentButKeepsTheDefinition()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCCOVERINGTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Cladding type',$,$,$,$,$,$,.CLADDING.);")
+            .Replace("=IFCWALL(", "=IFCCOVERING(").Replace(".SOLIDWALL.", ".CLADDING.")));
+        Assert.Equal("IFCCOVERINGTYPE", Assert.Single(model.AllElements).TypeProduct?.IfcType);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        Assert.Single(step.OfType("IFCCOVERINGTYPE"));
+        Assert.DoesNotContain(step.OfType("IFCRELDEFINESBYTYPE"), rel =>
+            rel.GetRefList(4).Contains(product.Id) && step.Find(rel.GetRef(5))?.Type != "IFCBUILDINGELEMENTPROXYTYPE");
+        Assert.Contains("IFCCOVERINGTYPE", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_PreservesTheSpaceTypeRelationshipOnBothWrites()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCSPACETYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'External space type',$,$,$,$,$,$,.EXTERNAL.,$);")
+            .Replace("=IFCWALL(", "=IFCSPACE(").Replace("#7,$,$,.SOLIDWALL.", "#7,$,$,.ELEMENT.,.EXTERNAL.,$")
+            .Replace("IFCRELCONTAINEDINSPATIALSTRUCTURE('8YvctVUKr0kugbFTf53O9L',$,$,$,(#14),#10)",
+                "IFCRELAGGREGATES('8YvctVUKr0kugbFTf53O9L',$,$,$,#10,(#14))")));
+        for (int save = 0; save < 2; save++)
+        {
+            var space = Assert.Single(Assert.Single(model.Storeys).Spaces);
+            Assert.Same(Assert.Single(model.TypeProducts), space.TypeProduct);
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var entity = Assert.Single(step.OfType("IFCSPACE"));
+            var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(entity.Id, Assert.Single(assignment.GetRefList(4)));
+            Assert.Equal(Assert.Single(step.OfType("IFCSPACETYPE")).Id, assignment.GetRef(5));
+            Assert.Equal((".ELEMENT.", ".EXTERNAL."), (entity.Arguments[8], entity.Arguments[9]));
+            Assert.Empty(model.TypeProductWriteWarnings);
+            model = IfcModel.Open(new StringReader(saved));
+        }
+    }
+
     private static string Fixture(string type, string extra = "", string? relatedObjects = "#14") => $"""
         ISO-10303-21;
         HEADER;

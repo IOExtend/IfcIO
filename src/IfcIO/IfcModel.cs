@@ -68,6 +68,8 @@ public sealed partial class IfcModel
     public List<IfcMaterialLayerSet> MaterialLayerSets { get; } = [];
     public List<IfcMaterialProfileSet> MaterialProfileSets { get; } = [];
     public List<IfcTypeProduct> TypeProducts { get; } = [];
+    /// <summary>Product type data or assignments omitted by the last successful IFC serialization.</summary>
+    public IReadOnlyList<string> TypeProductWriteWarnings { get; private set; } = [];
     public List<IfcGroup> Groups { get; } = [];
     public List<IfcSystem> Systems { get; } = [];
     public List<IfcZone> Zones { get; } = [];
@@ -812,23 +814,36 @@ public sealed partial class IfcModel
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
 
-        // 5. Type Products: the model's types and those its elements use without having been added to it
-        var typeIdMap = new Dictionary<IfcTypeProduct, int>();
-        foreach (var type in TypeProducts.Concat(AllElements.Select(e => e.TypeProduct).OfType<IfcTypeProduct>()))
+        // 5. Type products: write catalogue entries even when no occurrence uses them.
+        var typeWriteWarnings = new List<string>();
+        var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity)>();
+        (int Id, string Entity) GetOrWriteType(IfcTypeProduct type)
         {
-            if (!typeIdMap.ContainsKey(type)) typeIdMap[type] = WriteTypeProduct(w, type, ownerHistoryId);
+            if (typeIdMap.TryGetValue(type, out var written)) return written;
+            int id = WriteTypeProduct(w, type, ownerHistoryId);
+            return typeIdMap[type] = (id, w.EntityAt(w.EntityCount - 1).Type);
         }
-        if (Schema == IfcSchema.Ifc4)
-        {
-            var declared = typeIdMap.Where(pair => pair.Key.DeclaredInProject).Select(pair => pair.Value).Distinct().ToArray();
-            if (declared.Length > 0)
-                w.Add("IFCRELDECLARES", $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(declared.Select(StepWriter.Ref))}");
-        }
+        foreach (var type in TypeProducts) GetOrWriteType(type);
 
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
-        var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
+        var typeToElementsMap = new Dictionary<int, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
+        // Call immediately after writing the occurrence: AddIfcProduct may have chosen a different STEP class.
+        void TrackTypeAssignment(IfcElement element, int occurrenceId)
+        {
+            if (element.TypeProduct is not { } type) return;
+            string occurrenceClass = w.EntityAt(w.EntityCount - 1).Type;
+            var (typeId, typeClass) = GetOrWriteType(type);
+            if (!CanAssignProductType(Schema, occurrenceClass, typeClass))
+            {
+                typeWriteWarnings.Add($"Omitted type assignment for '{element.Name}': written {occurrenceClass} cannot use {typeClass} '{type.Name}'.");
+                return;
+            }
+            if (!typeToElementsMap.TryGetValue(typeId, out var related))
+                typeToElementsMap[typeId] = related = [];
+            related.Add(occurrenceId);
+        }
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -873,6 +888,7 @@ public sealed partial class IfcModel
                     : ClassifyElement(element.Name, element.Material?.Name);
 
                 int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
+                TrackTypeAssignment(element, elemId);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
 
@@ -888,6 +904,7 @@ public sealed partial class IfcModel
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
                             openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
+                        TrackTypeAssignment(opening, openElemId);
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
@@ -905,6 +922,7 @@ public sealed partial class IfcModel
                                 : ClassifyElement(filling.Name, filling.Material?.Name);
 
                             int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
+                            TrackTypeAssignment(filling, fillElemId);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
 
@@ -912,17 +930,6 @@ public sealed partial class IfcModel
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
                         }
                     }
-                }
-
-                // Type relation tracking
-                if (element.TypeProduct is not null)
-                {
-                    if (!typeToElementsMap.TryGetValue(element.TypeProduct, out var list))
-                    {
-                        list = [];
-                        typeToElementsMap[element.TypeProduct] = list;
-                    }
-                    list.Add(elemId);
                 }
 
                 // Property sets & Quantity sets
@@ -947,7 +954,8 @@ public sealed partial class IfcModel
                 string intExt = space.InteriorOrExteriorSpace == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
 
                 int spaceId = w.Add("IFCSPACE",
-                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},{intExt},.ELEMENT.,{StepWriter.Real(storey.Elevation)}");
+                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},$,{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
+                TrackTypeAssignment(space, spaceId);
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -993,13 +1001,16 @@ public sealed partial class IfcModel
         }
 
         // 7. RelDefinesByType
-        foreach (var (typeProduct, elemIds) in typeToElementsMap)
+        foreach (var (typeEntityId, elemIds) in typeToElementsMap)
         {
-            if (typeIdMap.TryGetValue(typeProduct, out int typeEntityId) && elemIds.Count > 0)
-            {
-                w.Add("IFCRELDEFINESBYTYPE",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeEntityId)}");
-            }
+            w.Add("IFCRELDEFINESBYTYPE",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeEntityId)}");
+        }
+        if (Schema == IfcSchema.Ifc4)
+        {
+            var declared = typeIdMap.Where(pair => pair.Key.DeclaredInProject).Select(pair => pair.Value.Id).Distinct().ToArray();
+            if (declared.Length > 0)
+                w.Add("IFCRELDECLARES", $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},{StepWriter.List(declared.Select(StepWriter.Ref))}");
         }
 
         if (storeyIds.Count > 0)
@@ -1481,6 +1492,7 @@ public sealed partial class IfcModel
             }
         }
 
+        TypeProductWriteWarnings = typeWriteWarnings.AsReadOnly();
         return w;
     }
 
@@ -1597,6 +1609,17 @@ public sealed partial class IfcModel
         }
         return tail.ToString();
     }
+
+    // For the occurrence classes this writer emits, IFC4's CorrectTypeAssigned (or CorrectStyleAssigned for
+    // doors and windows) requires the matching type. IFC2X3 has styles and permits a generic IfcTypeProduct.
+    private static bool CanAssignProductType(IfcSchema schema, string occurrence, string type) => (schema, occurrence) switch
+    {
+        (IfcSchema.Ifc2x3, "IFCDOOR") => type is "IFCDOORSTYLE" or "IFCTYPEPRODUCT",
+        (IfcSchema.Ifc2x3, "IFCWINDOW") => type is "IFCWINDOWSTYLE" or "IFCTYPEPRODUCT",
+        (IfcSchema.Ifc2x3, "IFCDUCTSEGMENT" or "IFCPIPESEGMENT") => false, // not occurrence classes in IFC2X3
+        (_, "IFCOPENINGELEMENT") => type == "IFCTYPEPRODUCT",
+        _ => type == occurrence + "TYPE" || (schema == IfcSchema.Ifc2x3 && type == "IFCTYPEPRODUCT"),
+    };
 
     // A type with its property sets, as the schema's entity: an entity the schema lacks is written as its IFC2X3 style
     // or as a building element proxy type
@@ -2052,6 +2075,9 @@ public sealed partial class IfcModel
                     Name = name,
                     LongName = longName ?? name,
                     SpaceNumber = spaceNum,
+                    // Older IfcIO output transposed CompositionType and InteriorOrExteriorSpace.
+                    InteriorOrExteriorSpace = entity.GetRaw(9) == ".EXTERNAL." || entity.GetRaw(8) == ".EXTERNAL."
+                        ? IfcInternalOrExternal.External : IfcInternalOrExternal.Internal,
                     IfcType = entity.Type,
                     GlobalId = globalId,
                     Tag = spaceNum,

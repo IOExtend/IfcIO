@@ -526,12 +526,14 @@ public static partial class IfcPatch
                 repeatedGraphs.AddRange(copy.CopyRepeatedOpeningGraphs(target, listedCopies));
         }
         AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
-        CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.PortHosts),
+        CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.ReachableOccurrences),
             output.GlobalIds, ref output.NextId);
         // Only ports within a repeated host's graph can link to one another. External links keep the first copies.
         foreach (var graph in repeatedGraphs)
             CopyPorts([graph], [], output.GlobalIds, ref output.NextId);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
+        // Linking can make additional openings and fillings reachable without changing any storey list.
+        target.ReserveReachableElementIds();
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)

@@ -242,7 +242,8 @@ Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`,
 priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a
 direction determined by the port flows. If a port still exceeds IFC's limit of one link per role, all links are saved
 and `SaveWarnings` names the port once. Saving refuses a self-link without overwriting the destination.
-`AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
+`AllOpenings`, `AllPorts` and validation include openings and ports reached through fills, even when the filling
+is not listed in a storey. `AllPorts` also includes ports attached to spaces. IFC2x3 cannot attach ports
 to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained

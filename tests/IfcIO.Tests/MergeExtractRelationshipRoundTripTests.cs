@@ -8,6 +8,72 @@ namespace IfcIO.Tests;
 
 public class MergeExtractRelationshipRoundTripTests
 {
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CopyReservesNestedFillingIdsBeforeAddingElements(IfcSchema schema, bool listed)
+    {
+        var source = CreateNestedFilling(schema, listed);
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([source]) })
+        {
+            var opening = Assert.Single(Assert.Single(copy.AllElements, e => e.Name == "Host").Openings);
+            var panel = Assert.IsType<IfcElement>(opening.Filling);
+            var cut = Assert.Single(panel.Openings);
+            int first = copy.AddExtrudedRectangle("New A", 100, 300, 200).Id;
+            int second = copy.AddExtrudedRectangle("New B", 100, 300, 200).Id;
+            Assert.DoesNotContain(first, new[] { opening.Id, panel.Id, cut.Id });
+            Assert.DoesNotContain(second, new[] { opening.Id, panel.Id, cut.Id });
+            Assert.NotEqual(first, second);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CopyEnumeratesAndValidatesNestedOpeningPortsBeforeSaving(IfcSchema schema, bool listed)
+    {
+        var source = CreateNestedFilling(schema, listed);
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([source]) })
+        {
+            Assert.Equal(2, copy.AllOpenings.Count());
+            var ports = copy.AllPorts.ToDictionary(p => p.Name);
+            Assert.Equal(2, ports.Count);
+            Assert.Same(ports["Inner"], ports["Outer"].ConnectedPort);
+            var cut = Assert.Single(copy.AllOpenings, opening => opening.Name == "Panel cut");
+            string? guid = cut.GlobalId;
+            var host = Assert.Single(copy.AllElements, e => e.Name == "Host");
+            string? hostGuid = host.GlobalId;
+            cut.GlobalId = host.GlobalId = IfcGuid.NewGuid();
+            var issues = copy.Validate().Issues;
+            cut.GlobalId = guid;
+            host.GlobalId = hostGuid;
+            Assert.Contains("'Panel cut'", Assert.Single(issues, issue => issue.RuleId == "IFC_GLOBAL_ID_UNIQUE").Message,
+                StringComparison.Ordinal);
+            var warning = Assert.Single(issues, issue => issue.RuleId == "IFC_PORT_DIRECTION");
+            Assert.Contains("'Inner'", warning.Message, StringComparison.Ordinal);
+            string saved = copy.ToStepString();
+            Assert.Equal(2, Read(saved).OfType("IFCRELVOIDSELEMENT").Count());
+            Assert.Equal(2, Open(saved).AllPorts.Count());
+        }
+    }
+
+    private static IfcModel CreateNestedFilling(IfcSchema schema, bool listed)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var wall = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var panel = source.AddExtrudedRectangle("Panel", 80, 980, 2080, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var opening = source.AddOpening(wall, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: panel);
+        var cut = source.AddOpening(panel, "Panel cut", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80, 100), 150));
+        IfcModel.ConnectPorts(IfcModel.AddDistributionPort(opening, "Outer", IfcFlowDirection.Source),
+            IfcModel.AddDistributionPort(cut, "Inner", IfcFlowDirection.NotDefined));
+        if (!listed) Assert.Single(source.Storeys).Elements.Remove(panel);
+        return source;
+    }
+
     [Fact]
     public void CopiesReportOmittedBoundaryConnectionGeometry()
     {

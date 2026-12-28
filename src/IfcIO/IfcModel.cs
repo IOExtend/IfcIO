@@ -97,9 +97,38 @@ public sealed partial class IfcModel
 
     public IEnumerable<IfcElement> AllElements => Storeys.SelectMany(s => s.Elements);
     public IEnumerable<IfcSpace> AllSpaces => Storeys.SelectMany(s => s.Spaces);
-    public IEnumerable<IfcOpeningElement> AllOpenings => AllElements.SelectMany(e => e.Openings);
+    /// <summary>Openings reachable from model elements, including openings hosted by their fillings.</summary>
+    public IEnumerable<IfcOpeningElement> AllOpenings => ReachableOccurrences.OfType<IfcOpeningElement>();
     /// <summary>Distribution ports on model elements, their openings and the elements that fill those.</summary>
-    public IEnumerable<IfcDistributionPort> AllPorts => PortHosts.Distinct().SelectMany(e => e.Ports);
+    public IEnumerable<IfcDistributionPort> AllPorts => ReachableOccurrences.SelectMany(e => e.Ports);
+
+    internal IEnumerable<IfcElement> ReachableOccurrences
+    {
+        get
+        {
+            var seen = new HashSet<IfcElement>(ReferenceEqualityComparer.Instance);
+            var pending = new Queue<IfcElement>();
+            // Keep storey elements and spaces ahead of occurrences found through their openings.
+            foreach (var root in AllElements.Concat(AllSpaces))
+            {
+                if (!seen.Add(root)) continue;
+                yield return root;
+                EnqueueChildren(root);
+            }
+            while (pending.TryDequeue(out var element))
+            {
+                if (!seen.Add(element)) continue;
+                yield return element;
+                EnqueueChildren(element);
+            }
+
+            void EnqueueChildren(IfcElement element)
+            {
+                foreach (var opening in element.Openings) pending.Enqueue(opening);
+                if (element is IfcOpeningElement { Filling: { } filling }) pending.Enqueue(filling);
+            }
+        }
+    }
 
     private bool _hasCustomStorey;
     private readonly HashSet<int> _reservedElementIds = [];
@@ -135,6 +164,11 @@ public sealed partial class IfcModel
             if (opening.Filling is { } filling)
                 _reservedElementIds.Add(filling.Id);
         }
+    }
+
+    internal void ReserveReachableElementIds()
+    {
+        foreach (var element in ReachableOccurrences) _reservedElementIds.Add(element.Id);
     }
 
     private void AttachStorey(IfcBuildingStorey storey)
@@ -821,7 +855,7 @@ public sealed partial class IfcModel
         SaveWarnings = saveWarnings;
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
-            .Concat(PortHosts.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))
+            .Concat(ReachableOccurrences.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))
             .Distinct(StringComparer.Ordinal));
 
         // One IFC2X3 cost item is shared by all its owning schedules; its rate can name only one currency.
@@ -2364,7 +2398,7 @@ public sealed partial class IfcModel
         if (Schema is not (IfcSchema.Ifc2x3 or IfcSchema.Ifc4))
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
         if ((UnsupportedPortNestingId ??
-            PortHosts.Select(element => element.UnsupportedPortNestingId).FirstOrDefault(nest => nest.HasValue)) is int id)
+            ReachableOccurrences.Select(element => element.UnsupportedPortNestingId).FirstOrDefault(nest => nest.HasValue)) is int id)
             throw new NotSupportedException($"Cannot export IFC port-to-port nesting in source IfcRelNests #{id}: only ports attached to elements are supported.");
     }
 
@@ -4177,7 +4211,7 @@ public sealed partial class IfcModel
         void RecordPortPlacementWarning(int portId, IfcElement? host)
         {
             if (host is null || !portPlacementWarnings.TryGetValue(portId, out string? warning)) return;
-            if (!(portHosts ??= model.PortHosts.ToHashSet()).Contains(host)) return;
+            if (!(portHosts ??= model.ReachableOccurrences.ToHashSet()).Contains(host)) return;
             host.AddUnimportedPortWarning(warning);
             scopedPortPlacementWarnings.Add(portId);
         }

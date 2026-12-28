@@ -1553,6 +1553,10 @@ public sealed partial class IfcModel
                         }
                         typeArgs = $",{IfcDistributionSchema.EnumOrUnset(IfcDistributionSchema.PortTypeName(port.PredefinedType))},{IfcDistributionSchema.EnumOrUnset(systemType)}";
                     }
+                    else if (port.ObjectType is not null && IfcDistributionSchema.SystemTypeName(port.SystemType) == "USERDEFINED")
+                    {
+                        objectType = port.ObjectType;
+                    }
                     string portArgs = $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}{typeArgs}";
                     int portId = w.Add("IFCDISTRIBUTIONPORT", portArgs);
                     portEntityMap[port] = portId;

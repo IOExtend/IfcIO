@@ -45,7 +45,8 @@ public sealed class IfcDistributionPort
     /// <summary>
     /// IFC4 IfcDistributionSystemEnum name (for example VENTILATION), or a legacy system label. IFC4 writes a custom
     /// label as USERDEFINED with the label in <see cref="ObjectType"/> when no explicit ObjectType is set.
-    /// IFC2x3 writes the system label as free text in the ObjectType field.
+    /// IFC2x3 writes the system label as free text in the ObjectType field, using the IFC4 ObjectType label
+    /// when the system is USERDEFINED.
     /// </summary>
     public string? SystemType { get; set; }
 

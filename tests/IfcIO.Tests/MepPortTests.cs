@@ -445,6 +445,32 @@ public sealed class MepPortTests
         Assert.Equal(schema == IfcSchema.Ifc4 ? objectType : null, reopened.ObjectType);
     }
 
+    [Theory]
+    [InlineData("Lab Ventilation A", "USERDEFINED", "Lab Ventilation A")]
+    [InlineData("VENTILATION", "VENTILATION", null)]
+    public void SaveAndOpen_KeepsPortSystemLabelThroughIfc4Migration(string label, string ifc4System, string? ifc4ObjectType)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc2x3);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCFLOWSEGMENT");
+        var original = IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, systemType: label);
+        using var legacySource = new StringReader(model.ToStepString());
+        var migrated = IfcModel.Open(legacySource);
+        migrated.Schema = IfcSchema.Ifc4;
+        using var ifc4Source = new StringReader(migrated.ToStepString());
+        var reopened = IfcModel.Open(ifc4Source);
+        var port = Assert.Single(reopened.AllPorts);
+        Assert.Equal(original.GlobalId, port.GlobalId);
+        Assert.Equal(ifc4System, port.SystemType);
+        Assert.Equal(ifc4ObjectType, port.ObjectType);
+
+        reopened.Schema = IfcSchema.Ifc2x3;
+        string legacy = reopened.ToStepString();
+        using var stepReader = new StringReader(legacy);
+        Assert.Equal(label, Assert.Single(StepReader.Read(stepReader).OfType("IFCDISTRIBUTIONPORT")).GetString(4));
+        using var legacyReopened = new StringReader(legacy);
+        Assert.Equal(label, Assert.Single(IfcModel.Open(legacyReopened).AllPorts).SystemType);
+    }
+
     // A dynamically attached port stays IFCRELCONNECTSPORTTOELEMENT and a fixed port stays IFCRELNESTS, on the same
     // distribution element, through a save and a reopen
     [Theory]

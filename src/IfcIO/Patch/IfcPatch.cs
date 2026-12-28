@@ -398,6 +398,7 @@ public static class IfcPatch
     /// conversion that produces a non-finite elevation, port position or length quantity, is rejected.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// Mapped storeys with different effective placements are kept separate even if their names or elevations agree.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Inputs mix different map frames, or mix inputs with and without a map frame.</exception>
@@ -471,6 +472,12 @@ public static class IfcPatch
                     throw new InvalidDataException($"Converting storey '{storey.Name}' produces a non-finite elevation.");
                 return elevation;
             }).ToArray();
+            var mapPlacements = merged.MapConversion is null ? null
+                : model.Storeys.Select(storey => merged.MapStoreyPlacementFrom(model, storey)).ToArray();
+            // Compare frames in the merged context, with inherited placements and spatial offsets resolved.
+            bool SamePlacement(int index, IfcBuildingStorey target) => mapPlacements is null
+                || mapPlacements[index] == target.ImportedMapPlacement;
+
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -486,11 +493,11 @@ public static class IfcPatch
                 storeyNames[target].Add(model.Storeys[index].Name);
             }
 
-            // A merged storey of the same name always matches, whatever its elevation.
+            // A merged storey of the same name and placement matches, whatever its elevation.
             for (int i = 0; i < targets.Length; i++)
             {
                 var name = model.Storeys[i].Name;
-                if (merged.Storeys.Find(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
+                if (merged.Storeys.Find(s => SamePlacement(i, s) && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
                     Assign(i, named);
             }
 
@@ -499,7 +506,7 @@ public static class IfcPatch
             {
                 var name = model.Storeys[i].Name;
                 if (targets[i] is null &&
-                    merged.Storeys.Find(s => Free(s, name) && storeyNames[s].Contains(name)) is { } known)
+                    merged.Storeys.Find(s => SamePlacement(i, s) && Free(s, name) && storeyNames[s].Contains(name)) is { } known)
                     Assign(i, known);
             }
 
@@ -509,7 +516,7 @@ public static class IfcPatch
                 let storey = model.Storeys[i]
                 where targets[i] is null && !storey.ElevationOmitted
                 from target in merged.Storeys
-                where !target.ElevationOmitted
+                where !target.ElevationOmitted && SamePlacement(i, target)
                 let distance = Math.Abs(target.Elevation - elevations[i])
                 where distance < tolerance
                 orderby distance
@@ -525,7 +532,7 @@ public static class IfcPatch
                 var storey = model.Storeys[i];
                 // A namesake earlier in this input may just have created the storey.
                 var targetStorey = targets[i] ??
-                    merged.Storeys.Find(s => s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
+                    merged.Storeys.Find(s => SamePlacement(i, s) && s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
 
                 if (targetStorey is null)
                 {
@@ -534,7 +541,7 @@ public static class IfcPatch
                         Name = storey.Name,
                         Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
-                        ImportedMapPlacement = merged.MapStoreyPlacementFrom(model, storey),
+                        ImportedMapPlacement = mapPlacements?[i],
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };

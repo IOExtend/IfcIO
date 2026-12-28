@@ -40,7 +40,8 @@ spatial placement would move the baked geometry or ports.
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
 length units, and rejects mixing mapped and unmapped inputs. Omitted and explicit map axis components
-are compared separately. To merge using local coordinates only,
+are compared separately. Storeys with different effective mapped placements remain separate even if
+their names or elevations agree. To merge using local coordinates only,
 explicitly clear the map conversion on every input first.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including

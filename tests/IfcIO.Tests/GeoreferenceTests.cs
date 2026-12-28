@@ -832,6 +832,51 @@ public class GeoreferenceTests
         Assert.Equal(2, IfcPatch.Merge([first, second]).AllElements.Count());
     }
 
+    [Theory]
+    [InlineData(true, 25, false, 1)]
+    [InlineData(false, 25, false, 1)]
+    [InlineData(true, 125, false, 2)]
+    [InlineData(false, 125, false, 2)]
+    [InlineData(true, 25, true, 2)]
+    public void Merge_OnlyCoalescesStoreysWithTheSameMappedPlacement(bool sameName, double secondX, bool yaw, int count)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Eastings = 458000;
+        model.MapConversion.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        var wall = Assert.Single(model.AllElements);
+        IfcModel.AddDistributionPort(wall, "Placed port", position: IfcVector3.Zero);
+        var first = Open(MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", 25)));
+        wall.Name = "Second wall";
+        if (!sameName) Assert.Single(model.Storeys).Name = "Other level";
+        var second = Open(MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDINGSTOREY", secondX, yaw: yaw)));
+        var merged = IfcPatch.Merge([first, second]);
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = merged.ToStepString();
+            var file = Read(saved);
+            Assert.Equal(count, file.OfType("IFCBUILDINGSTOREY").Count());
+            var op = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+            var walls = file.OfType("IFCWALL").ToArray();
+            Assert.Equal(2, walls.Length);
+            foreach (var wallEntity in walls)
+            {
+                var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
+                    rel => rel.GetRefList(4).Contains(wallEntity.Id));
+                var storey = file.Find(relation.GetRef(5))!;
+                var isSecond = wallEntity.GetString(2) == "Second wall";
+                Assert.Equal(458000 + (isSecond ? secondX : 25), ApplyMap(op, PlacementOrigin(file, storey)).X, 8);
+                var placement = file.Find(storey.GetRef(5))!;
+                AssertPoint(isSecond && yaw ? new IfcVector3(0.6, 0.8, 0) : IfcVector3.UnitX,
+                    ReadFrame(file, placement.GetRef(1)).X);
+            }
+            merged = Open(saved);
+            Assert.Equal(2, merged.AllPorts.Count());
+            Assert.All(merged.AllPorts, port => AssertPoint(IfcVector3.Zero, port.Position));
+            Assert.All(merged.AllElements, element => AssertPoint(Bounds(first).Max, element.GetEffectiveMesh()!.BoundingBox.Max));
+        }
+    }
+
     [Fact]
     public void Merge_DoesNotEquateAPartialAxisWithAnExplicitDiagonal()
     {
@@ -878,9 +923,11 @@ public class GeoreferenceTests
         return ApplyMap(Assert.Single(file.OfType("IFCMAPCONVERSION")), PlacementOrigin(file, type));
     }
 
-    private static IfcVector3 PlacementOrigin(StepFile file, string type)
+    private static IfcVector3 PlacementOrigin(StepFile file, string type) =>
+        PlacementOrigin(file, Assert.Single(file.OfType(type), entity => entity.GetString(2) != "Unplaced port"));
+
+    private static IfcVector3 PlacementOrigin(StepFile file, StepEntity spatial)
     {
-        var spatial = Assert.Single(file.OfType(type), entity => entity.GetString(2) != "Unplaced port");
         var point = IfcVector3.Zero;
         for (int? id = spatial.GetRef(5); id.HasValue;)
         {

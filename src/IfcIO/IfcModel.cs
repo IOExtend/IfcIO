@@ -3840,7 +3840,7 @@ public sealed partial class IfcModel
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {
                         elem.MaterialLayerSet = lu;
-                        if (!KeepsLayerPlanes(geometry, step.Find(eId), LocalFrame(geometry, step.Find(eId)?.GetRef(5)), lu.LayerSetDirection))
+                        if (!KeepsLayerPlanes(geometry, step.Find(eId), step.Find(eId)?.GetRef(5), lu.LayerSetDirection))
                             elem.LayerUsageWithLostPlanes = lu;
                     }
                     else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
@@ -5338,9 +5338,9 @@ public sealed partial class IfcModel
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
-    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcTransform? localFrame, string direction)
+    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, int? placementId, string direction)
     {
-        if (localFrame is not { } frame) return false;
+        if (LocalFrame(ctx, placementId) is not { } frame) return false;
         var (axis, world) = direction switch
         {
             ".AXIS1." => (frame.X, IfcVector3.UnitX),
@@ -5351,9 +5351,10 @@ public sealed partial class IfcModel
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
         var axisPoints = ReadAxisCurvePoints(ctx, element?.GetRef(6), out bool hasAxis);
         if (!hasAxis) return true;
-        // Along the exact unit vector this is the point's local coordinate across the layers, so the tolerance does not
-        // grow with the distance along the wall.
-        return axisPoints is { Count: >= 2 } && axisPoints.All(point => Math.Abs(IfcVector3.Dot(point, world)) <= 1e-6);
+        if (axisPoints is not { Count: >= 2 }) return false;
+        // A rotation below the angular tolerance still moves a distant reference point off the written plane.
+        if (ResolveObjectPlacement(ctx, placementId) is not { } placement) return false;
+        return axisPoints.All(point => Math.Abs(IfcVector3.Dot(placement.Apply(point), world)) <= 1e-6);
     }
 
     // The most points an Axis is inspected with; a longer one stays unknown.

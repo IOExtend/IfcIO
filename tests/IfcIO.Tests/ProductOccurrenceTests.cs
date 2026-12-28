@@ -776,6 +776,40 @@ public class ProductOccurrenceTests
         Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
     }
 
+    // A rotation below the angular tolerance still moves a distant reference point off the written plane.
+    [Theory]
+    [InlineData("1.,0.,0.", 0)]
+    [InlineData("1.,5.E-10,0.", 1)]
+    public void Save_LayerUsageOfWallWithATinyAxisRotation_KeepsReferenceLine(string refDirection, int lost)
+    {
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#40,#14,$,.STANDARD.);
+            #21=IFCCARTESIANPOINT((6400000.,0.));
+            #22=IFCCARTESIANPOINT((6400020.,0.));
+            #23=IFCPOLYLINE((#21,#22));
+            #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#23));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-0.06,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            #40=IFCLOCALPLACEMENT(#6,#41);
+            #41=IFCAXIS2PLACEMENT3D(#42,#43,#44);
+            #42=IFCCARTESIANPOINT((0.,0.,0.));
+            #43=IFCDIRECTION((0.,0.,1.));
+            #44=IFCDIRECTION(({{refDirection}}));
+            """).Replace("$,$,(#13)", "$,$,(#29,#13)", StringComparison.Ordinal)
+            .Replace("IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)", "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        string saved = model.ToStepString();
+        if (lost == 0) Assert.Empty(model.SaveWarnings);
+        else Assert.Contains("'Wall' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(-0.06, reopened.MaterialLayerSet!.OffsetFromReferenceLine);
+        Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+    }
+
     // The Axis is read only to choose a warning: one too large to inspect stays unknown and does not fail the import.
     [Theory]
     [InlineData(true, 65_536, 1, 0, 0)]

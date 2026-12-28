@@ -199,6 +199,29 @@ public class MergeExtractModelDataTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Copies_KeepPortsOwnedByAnOpeningOnlyFilling(IfcSchema schema)
+    {
+        var source = Source(schema);
+        var filling = Assert.Single(source.AllOpenings).Filling!;
+        filling.IfcType = "IFCPIPESEGMENT";
+        var supply = IfcModel.AddDistributionPort(filling, "Filling port", IfcFlowDirection.Source);
+        var peer = source.AddExtrudedCircle("Peer", 50, 1000, ifcType: "IFCPIPESEGMENT");
+        IfcModel.ConnectPorts(supply, IfcModel.AddDistributionPort(peer, "Peer port", IfcFlowDirection.Sink));
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            var copiedPort = Assert.Single(Assert.Single(copy.AllOpenings).Filling!.Ports);
+            Assert.Equal("Peer port", copiedPort.ConnectedPort?.Name);
+            var reopened = Reopen(copy);
+            var writtenFilling = Assert.Single(reopened.AllOpenings).Filling!;
+            var writtenPort = Assert.Single(writtenFilling.Ports);
+            Assert.Same(writtenFilling, writtenPort.HostElement);
+            Assert.Same(Assert.Single(Assert.Single(reopened.AllElements, e => e.Name == "Peer").Ports), writtenPort.ConnectedPort);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Copies_WriteSpaceBoundariesToProductsOnLaterStoreys(IfcSchema schema)
     {
         var source = IfcModel.Create("Two levels", schema);

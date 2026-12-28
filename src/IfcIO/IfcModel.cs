@@ -1921,9 +1921,10 @@ public sealed partial class IfcModel
 
         // 10. MEP Distribution Ports & Network Connectivity
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
-        foreach (var elem in AllElements)
+        // The emitted products include fillings that are not listed in a storey.
+        foreach (var (elem, hostElemId) in elementEntityMap)
         {
-            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
+            if (elem is not IfcSpace && elem.Ports.Count > 0
                 && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
             {
                 foreach (var port in elem.Ports)
@@ -1983,21 +1984,16 @@ public sealed partial class IfcModel
         }
 
         var connectedPairs = new HashSet<(int, int)>();
-        foreach (var elem in AllElements)
+        foreach (var (port, portIdA) in portEntityMap)
         {
-            foreach (var port in elem.Ports)
+            if (port.ConnectedPort is not null && portEntityMap.TryGetValue(port.ConnectedPort, out int portIdB))
             {
-                if (port.ConnectedPort is not null &&
-                    portEntityMap.TryGetValue(port, out int portIdA) &&
-                    portEntityMap.TryGetValue(port.ConnectedPort, out int portIdB))
+                int min = Math.Min(portIdA, portIdB);
+                int max = Math.Max(portIdA, portIdB);
+                if (connectedPairs.Add((min, max)))
                 {
-                    int min = Math.Min(portIdA, portIdB);
-                    int max = Math.Max(portIdA, portIdB);
-                    if (connectedPairs.Add((min, max)))
-                    {
-                        w.Add("IFCRELCONNECTSPORTS",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portIdA)},{StepWriter.Ref(portIdB)},$");
-                    }
+                    w.Add("IFCRELCONNECTSPORTS",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portIdA)},{StepWriter.Ref(portIdB)},$");
                 }
             }
         }

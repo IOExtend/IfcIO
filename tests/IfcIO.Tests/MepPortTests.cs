@@ -442,7 +442,7 @@ public sealed class MepPortTests
     // distribution element, through a save and a reopen
     [Theory]
     [InlineData("IfcDuctSegment", "IFCDUCTSEGMENT", 9)]
-    [InlineData("IFCPIPESEGMENT", "IFCPIPESEGMENT", 9)]
+    [InlineData("IfcPipeSegment", "IFCPIPESEGMENT", 9)]
     [InlineData("IFCFLOWSEGMENT", "IFCFLOWSEGMENT", 8)]
     public void SaveAndOpen_KeepsDynamicAndFixedIfc4PortAttachmentsOnADistributionElement(string ifcType, string expectedType, int arity)
     {
@@ -469,7 +469,7 @@ public sealed class MepPortTests
     // IFC2X3 declares no duct or pipe segment occurrence, whatever the case of the model's class name
     [Theory]
     [InlineData("IfcDuctSegment")]
-    [InlineData("IFCPIPESEGMENT")]
+    [InlineData("IfcPipeSegment")]
     [InlineData("IfcFlowSegment")]
     public void SaveAndOpen_ConnectsIfc2x3PortsToAFlowSegment(string ifcType)
     {
@@ -488,6 +488,21 @@ public sealed class MepPortTests
         using var reopened = new StringReader(saved);
         var loaded = Assert.Single(IfcModel.Open(reopened).AllElements, e => e.Name == "Host");
         Assert.Equal("End", Assert.Single(loaded.Ports).Name);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IfcOpeningElement")]
+    [InlineData(IfcSchema.Ifc2x3, "IfcOpeningElement")]
+    [InlineData(IfcSchema.Ifc2x3, "IfcReinforcingBar")]
+    public void SaveAndOpen_KeepsUnrelatedMixedCaseOccurrenceAsProxy(IfcSchema schema, string ifcType)
+    {
+        var model = IfcModel.Create("Occurrences", schema);
+        model.AddExtrudedRectangle("Standalone", 250, 150, 2000, ifcType: ifcType);
+
+        using var reader = new StringReader(model.ToStepString());
+        var loaded = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Standalone");
+        Assert.Equal("IFCBUILDINGELEMENTPROXY", loaded.IfcType);
+        Assert.NotNull(loaded.GetEffectiveMesh());
     }
 
     // Other bodiless occurrences are not imported, but dropping this one would drop its port without a word

@@ -5141,10 +5141,15 @@ public sealed partial class IfcModel
         return styleId;
     }
 
-    private static string WrittenElementType(IfcElement element) =>
-        !string.IsNullOrEmpty(element.IfcType)
-            ? element.IfcType.ToUpperInvariant()
-            : ClassifyElement(element.Name, element.Material?.Name);
+    private static string WrittenElementType(IfcElement element)
+    {
+        string? type = element.IfcType;
+        if (string.IsNullOrEmpty(type)) return ClassifyElement(element.Name, element.Material?.Name);
+
+        // Only the supported distribution classes opt in to case-insensitive writer dispatch.
+        string upperType = type.ToUpperInvariant();
+        return IfcDistributionSchema.IsWrittenDistributionElement(upperType) ? upperType : type;
+    }
 
     // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
     // category and priority.

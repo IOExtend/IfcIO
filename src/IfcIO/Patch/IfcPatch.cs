@@ -491,7 +491,7 @@ public static class IfcPatch
             throw CannotConvert("the operation is missing operands.");
         // The public operands may have changed since open, so neither the imported mesh nor its warnings count.
         string? unevaluated = null;
-        var mesh = boolean.ToMesh(source.Name, null, reason => unevaluated ??= reason, preferWritableSweeps: true);
+        var mesh = boolean.ToConversionMesh(source.Name, reason => unevaluated ??= reason);
         return unevaluated is not null ? throw CannotConvert(unevaluated) : mesh;
     }
 

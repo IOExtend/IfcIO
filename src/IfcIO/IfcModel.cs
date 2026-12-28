@@ -3792,7 +3792,7 @@ public sealed partial class IfcModel
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
             // A preview does not make the Body incomplete for Open/Save. A mixed-unit
             // conversion must still check the current operands rather than trust it.
-            if (unevaluated && ctx.ItemLog is { } log)
+            if (ctx.ItemLog is { } log && (unevaluated || !parametric.Value.WriteBooleanAsMesh && boolRes.HasCurvedOperand))
                 log.HasBooleanPreview = true;
             return placedBoolean;
         }
@@ -4384,6 +4384,8 @@ public sealed partial class IfcModel
             {
                 (boolResult.FirstSolid, boolResult.FirstRevolved, boolResult.FirstMesh, boolResult.FirstEvaluationMesh, boolResult.FirstBounds) =
                     ReadBooleanOperand(ctx, firstEnt, placementPath, rebase, keepRevolvedMesh: false, ref incomplete);
+                if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is not null && IsBakedCurvedSweep(firstEnt))
+                    boolResult.FirstBakedSweep = boolResult.FirstMesh;
             }
             firstRejected = placementPath.PlacementRejections != rejectionsBefore;
         }
@@ -4412,6 +4414,8 @@ public sealed partial class IfcModel
             {
                 (boolResult.SecondSolid, boolResult.SecondRevolved, boolResult.SecondMesh, boolResult.SecondEvaluationMesh, boolResult.SecondBounds) =
                     ReadBooleanOperand(ctx, secondEnt, placementPath, rebase, keepRevolvedMesh: true, ref incomplete);
+                if (boolResult.SecondSolid is null && boolResult.SecondRevolved is null && boolResult.SecondMesh is not null && IsBakedCurvedSweep(secondEnt))
+                    boolResult.SecondBakedSweep = boolResult.SecondMesh;
             }
             secondRejected = placementPath.PlacementRejections != secondRejectionsBefore;
         }
@@ -4441,6 +4445,17 @@ public sealed partial class IfcModel
 
         active.Remove(itemEnt.Id);
         return boolResult;
+
+        bool IsBakedCurvedSweep(StepEntity operand) => IsSweptDiskEntity(operand) || IsTaperedRevolution(operand) ||
+            operand.Type.ToUpperInvariant() switch
+            {
+                "IFCREVOLVEDAREASOLID" => true,
+                "IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED" =>
+                    step.Find(operand.GetRef(0))?.Type.ToUpperInvariant() is not ("IFCRECTANGLEPROFILEDEF" or
+                        "IFCTRAPEZIUMPROFILEDEF" or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS" or
+                        "IFCCENTERLINEPROFILEDEF"),
+                _ => false,
+            };
 
         void WarnSkipped(string operand, int? id)
         {
@@ -4483,6 +4498,8 @@ public sealed partial class IfcModel
     private static void PlaceBooleanOperands(IfcBooleanResult result, IfcTransform placement)
     {
         // The exporter writes identity product placements, so both operands need the same world transform.
+        bool firstBaked = result.FirstBakedSweep is not null && result.FirstBakedSweep == result.FirstMesh;
+        bool secondBaked = result.SecondBakedSweep is not null && result.SecondBakedSweep == result.SecondMesh;
         if (placement.IsExactTranslation)
         {
             if (result.FirstSolid is { } first) first.Position += placement.Origin;
@@ -4500,6 +4517,8 @@ public sealed partial class IfcModel
         }
         else
         {
+            firstBaked |= result.FirstRevolved is not null || result.FirstSolid is { } first && !IfcBooleanResult.HasStraightProfile(first.Profile);
+            secondBaked |= result.SecondRevolved is not null || result.SecondSolid is { } second && !IfcBooleanResult.HasStraightProfile(second.Profile);
             result.FirstMesh ??= result.FirstSolid?.ToMesh() ?? result.FirstRevolved?.ToMesh();
             result.SecondMesh ??= result.SecondSolid?.ToMesh() ?? result.SecondRevolved?.ToMesh();
             result.FirstSolid = null;
@@ -4509,6 +4528,8 @@ public sealed partial class IfcModel
         }
         if (result.FirstMesh is { } firstMesh) result.FirstMesh = placement.ApplyTo(firstMesh);
         if (result.SecondMesh is { } secondMesh) result.SecondMesh = placement.ApplyTo(secondMesh);
+        if (firstBaked) result.FirstBakedSweep = result.FirstMesh;
+        if (secondBaked) result.SecondBakedSweep = result.SecondMesh;
 
         if (result.SecondHalfSpace?.BaseSurface is { } plane)
             result.SecondHalfSpace.BaseSurface = new IfcPlane(placement.Apply(plane.Location), placement.ApplyVector(plane.Normal));

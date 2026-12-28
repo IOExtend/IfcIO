@@ -2902,8 +2902,12 @@ public sealed partial class IfcModel
         {
             int? containerId = StepEntity.ParseRef(relSpatial.GetToken(5));
             if (step.Find(containerId) is not { } container) continue;
+            bool isStorey = storeyMap.ContainsKey(container.Id);
+            // An element of a space follows its host. A storey comes before a site or building that also lists the element.
+            if (!isStorey && container.Type is not ("IFCSITE" or "IFCBUILDING")) continue;
             foreach (int id in relSpatial.GetTokenRefList(4))
-                elementToContainer.TryAdd(id, container.Id);
+                if (isStorey) elementToContainer[id] = container.Id;
+                else elementToContainer.TryAdd(id, container.Id);
         }
         InheritContainers(step, storeyMap.Keys, elementToContainer);
 

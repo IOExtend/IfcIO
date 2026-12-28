@@ -268,6 +268,38 @@ public class SpatialContainerTests
         Assert.Equal(ownStorey ? "IFCBUILDINGSTOREY" : "IFCSITE", ContainerOf(saved, "Wall"));
     }
 
+    // Only a storey, site or building is a container here, and a storey comes first
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_AnElementOfAnUpperStoreyStaysThere(IfcSchema schema, bool alsoInBuilding)
+    {
+        var source = IfcModel.Create("Upper", schema);
+        source.AddExtrudedRectangle("Column", 1, 1, 3, ifcType: "IFCCOLUMN");
+        var upper = source.AddStorey("Upper", 3000);
+        source.AddExtrudedRectangle("Wall", 8, 4, 2, storey: upper, ifcType: "IFCWALL");
+        source.AddExtrudedRectangle("Terrain", 1, 1, 1, storey: upper, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddSpace("Room", storey: upper);
+        string step = source.ToStepString();
+        var file = Read(step);
+        int host = Assert.Single(file.OfType("IFCWALL")).Id;
+        int part = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(host));
+        string history = rel.GetRaw(1) ?? "$";
+        string Contain(int id, string guid, string elements, int container) => $"#{id}={rel.Type}({guid},{history},$,$,({elements}),#{container});\n";
+        string storey = Contain(rel.Id, rel.GetRaw(0)!, alsoInBuilding ? $"#{host},#{part}" : $"#{host}", rel.GetRef(5)!.Value);
+        string other = Contain(9001, "'3vB2YO$MX4xv5uCqZZG05x'", $"#{part}", Assert.Single(file.OfType(alsoInBuilding ? "IFCBUILDING" : "IFCSPACE")).Id);
+        string aggregate = $"#9002=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{host},(#{part}));";
+        var model = Open(step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});", other + storey + aggregate, StringComparison.Ordinal));
+
+        Assert.Contains(Assert.Single(model.Storeys, s => s.Name == "Upper").Elements, e => e.Name == "Terrain");
+        string saved = model.ToStepString();
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(saved, "Terrain"));
+        Assert.Contains(Assert.Single(Open(saved).Storeys, s => s.Name == "Upper").Elements, e => e.Name == "Terrain");
+    }
+
     // A door in a wall opening returns to the site or building like its host, and stays placed on the opening
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true, true)]

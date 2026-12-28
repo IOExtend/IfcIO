@@ -17,6 +17,7 @@ public sealed partial class IfcModel
     // Retain the original frame for the spatial placements, separately from the public map operation.
     private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
     private (IfcMapConversion Source, IfcMapConversion Model)? _importedMapParameters;
+    internal IReadOnlyList<string> OmittedMapOperations { get; set; } = [];
 
     private void SetImportedMapConversion(IfcMapConversion conversion, IfcTransform frame)
     {
@@ -34,11 +35,32 @@ public sealed partial class IfcModel
 
     // Only read the operation of the project's 3D geometry context. Map coordinates without a map unit are in
     // the project's length unit. Other map units are converted to a supported unit using the actual ratio.
-    private static IfcMapConversion? ReadMapConversion(StepFile step, int contextId, double geometryScale,
-        double? projectMetresPerUnit, IfcLengthUnit projectUnit, ICollection<string> warnings)
+    private IfcMapConversion? ReadMapConversion(StepFile step, int? contextId, double geometryScale,
+        double? projectMetresPerUnit, ICollection<string> warnings)
     {
-        var conversion = step.IndexedOfType("IFCMAPCONVERSION")
-            .FirstOrDefault(c => c.GetTokenRef(0) == contextId);
+        StepEntity? conversion = null;
+        List<string>? omissions = null;
+        foreach (var operation in step.IndexedOfType("IFCMAPCONVERSION"))
+        {
+            int? sourceId = operation.GetTokenRef(0);
+            if (contextId.HasValue && sourceId == contextId && conversion is null)
+            {
+                conversion = operation;
+                continue;
+            }
+            var source = step.Find(sourceId);
+            string sourceName = source?.Type == "IFCGEOMETRICREPRESENTATIONCONTEXT" ? source.GetTokenString(1) ?? source.Type
+                : source?.Type ?? "unknown";
+            string reference = sourceId is int id ? $" #{id}" : "";
+            string reason = contextId.HasValue && sourceId == contextId ? "only one operation can be kept for the Model context"
+                : "it is not the project's supported 3D geometry context";
+            (omissions ??= []).Add($"IfcMapConversion #{operation.Id} was omitted: source {sourceName}{reference}: {reason}.");
+        }
+        if (omissions is not null)
+        {
+            OmittedMapOperations = omissions;
+            foreach (string warning in omissions) warnings.Add(warning);
+        }
         if (conversion is null) return null;
         IfcMapConversion? Omit(string reason)
         {
@@ -59,7 +81,7 @@ public sealed partial class IfcModel
         {
             if (projectMetresPerUnit is not double metresPerUnit)
                 return Omit("the implicit map unit cannot be resolved from the project length unit");
-            mapNormalization = metresPerUnit / projectUnit.MetresPerUnit();
+            mapNormalization = metresPerUnit / LengthUnit.MetresPerUnit();
         }
         else
         {

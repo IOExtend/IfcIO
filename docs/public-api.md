@@ -28,9 +28,10 @@ without losing the map datum. In that case `SourceFrame` exposes the origin and 
 `ToMapCoordinates` accepts model points in either case. A newly constructed conversion always acts directly
 on model coordinates. IFC4 export writes the conversion relative to its written context; replacing a tilted
 conversion with a new one uses horizontal context axes. When import normalizes units, it adjusts the map
-offsets and scale to keep the same projected positions. A bound conversion that cannot be read is reported
-in `GeometryImportWarnings`; an invalid conversion on save, or one omitted because the output schema is
-IFC2x3, is reported in `SaveWarnings`.
+offsets and scale to keep the same projected positions. An operation on another source (such as a 2D Plan
+context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
+`SaveWarnings`. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
+omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project

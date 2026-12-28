@@ -821,6 +821,7 @@ public sealed partial class IfcModel
         var w = new StepWriter();
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;
+        saveWarnings.AddRange(OmittedMapOperations.Distinct(StringComparer.Ordinal));
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
             .Concat(OmittedSpacePortWarnings)
@@ -3324,10 +3325,10 @@ public sealed partial class IfcModel
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
-        if (schema == IfcSchema.Ifc4 && projectContext is not null)
+        if (schema == IfcSchema.Ifc4)
         {
-            var conversion = ReadMapConversion(step, projectContext.Id, geometryScale, fileMetresPerUnit,
-                model.LengthUnit, geometry.GeometryWarnings);
+            var conversion = model.ReadMapConversion(step, projectContext?.Id, geometryScale, fileMetresPerUnit,
+                geometry.GeometryWarnings);
             if (conversion is not null)
                 model.SetImportedMapConversion(conversion, worldFrame with { Origin = worldFrame.Origin * geometryScale });
         }

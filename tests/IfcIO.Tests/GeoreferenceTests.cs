@@ -488,8 +488,16 @@ public class GeoreferenceTests
         });
         var reopened = Open(step);
         Assert.Null(reopened.MapConversion);
-        Assert.Empty(reopened.GeometryImportWarnings);
-        Assert.Empty(Read(reopened.ToStepString()).OfType("IFCMAPCONVERSION"));
+        void AssertOmission(IEnumerable<string> warnings) => Assert.Contains(warnings, warning =>
+            warning.Contains($"IfcMapConversion #{operation.Id}", StringComparison.Ordinal)
+            && warning.Contains("#9001", StringComparison.Ordinal)
+            && (sourceKind != "Plan" || warning.Contains("Plan", StringComparison.Ordinal)));
+        AssertOmission(reopened.GeometryImportWarnings);
+        foreach (var model in new[] { reopened, IfcPatch.Extract(reopened, _ => true), IfcPatch.Merge([reopened, reopened]) })
+        {
+            Assert.Empty(Read(model.ToStepString()).OfType("IFCMAPCONVERSION"));
+            AssertOmission(model.SaveWarnings);
+        }
     }
 
     [Theory]

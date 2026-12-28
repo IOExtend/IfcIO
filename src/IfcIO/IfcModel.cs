@@ -2953,12 +2953,35 @@ public sealed partial class IfcModel
             return enumerations[entity.Id] = enumeration;
         }
 
-        // A property of any kind but a reference value. A complex property nests at most MaxComplexPropertyDepth deep
-        // and never contains itself
+        // Reuse the property for each STEP id, but do not follow back edges. Check the full depth even when the
+        // subtree was already read through a shallower path.
         var openComplexProperties = new HashSet<int>();
-        IfcProperty? ReadProperty(StepEntity? entity, int depth)
+        var readProperties = new Dictionary<int, (IfcProperty Property, int Height)>();
+        IfcProperty? ReadProperty(StepEntity? entity, int depth, out int height)
         {
-            if (entity is null) return null;
+            height = 0;
+            if (entity is null || openComplexProperties.Contains(entity.Id)) return null;
+            if (readProperties.TryGetValue(entity.Id, out var saved))
+            {
+                height = saved.Height;
+                CheckDepth(depth + height);
+                return saved.Property;
+            }
+            if (entity.Type.Equals("IFCCOMPLEXPROPERTY", StringComparison.OrdinalIgnoreCase)) CheckDepth(depth + 1);
+            var property = ReadPropertyRecord(entity, depth, out height);
+            if (property is not null) readProperties.Add(entity.Id, (property, height));
+            return property;
+
+            void CheckDepth(int total)
+            {
+                if (total > MaxComplexPropertyDepth)
+                    throw new InvalidDataException($"Cannot read property #{entity.Id}: complex property depth exceeds {MaxComplexPropertyDepth}.");
+            }
+        }
+
+        IfcProperty? ReadPropertyRecord(StepEntity entity, int depth, out int height)
+        {
+            height = 0;
             string name = entity.GetTokenString(0) ?? "Property";
             string? description = entity.GetTokenString(1);
             switch (entity.Type.ToUpperInvariant())
@@ -3015,11 +3038,14 @@ public sealed partial class IfcModel
                 }
                 case "IFCCOMPLEXPROPERTY":
                 {
-                    if (depth >= MaxComplexPropertyDepth || !openComplexProperties.Add(entity.Id)) return null;
+                    openComplexProperties.Add(entity.Id);
+                    height = 1;
                     var complex = new IfcComplexProperty { Name = name, Description = description, UsageName = entity.GetTokenString(2) ?? string.Empty };
                     foreach (int nestedId in entity.GetTokenRefList(3))
                     {
-                        if (ReadProperty(step.Find(nestedId), depth + 1) is { } nested) complex.Properties.Add(nested);
+                        if (ReadProperty(step.Find(nestedId), depth + 1, out int nestedHeight) is not { } nested) continue;
+                        complex.Properties.Add(nested);
+                        height = Math.Max(height, 1 + nestedHeight);
                     }
                     openComplexProperties.Remove(entity.Id);
                     return complex;
@@ -3037,7 +3063,7 @@ public sealed partial class IfcModel
             foreach (int pId in psetEnt.GetTokenRefList(4))
             {
                 var propertyEntity = step.Find(pId);
-                if (ReadProperty(propertyEntity, 0) is { } property) pset.Properties.Add(property);
+                if (ReadProperty(propertyEntity, 0, out _) is { } property) pset.Properties.Add(property);
                 else (pset.OmittedProperties ??= []).Add(propertyEntity is null
                     ? $"missing property #{pId}" : $"{propertyEntity.Type} '{propertyEntity.GetTokenString(0)}' (#{pId})");
             }

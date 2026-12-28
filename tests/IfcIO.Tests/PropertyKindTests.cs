@@ -586,6 +586,91 @@ public class PropertyKindTests
         Assert.Equal(["10.", "20."], table.DefinedValues.Select(v => v.Value));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ComplexProperties_RoundTripDeepChainsAndRefuseExcessiveDepth(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Nested", schema);
+        var set = NewSet(model);
+        IfcProperty root = IfcPropertySingleValue.FromInt("Leaf", 42);
+        for (int i = 0; i < 17; i++)
+            root = new IfcComplexProperty { Name = "Branch", UsageName = "Branch", Properties = { root } };
+        set.Properties.Add(root);
+        var reopened = Reopened(Reopened(model));
+        var branch = Assert.Single(Properties(reopened));
+        for (int i = 0; i < 17; i++) branch = Assert.Single(Assert.IsType<IfcComplexProperty>(branch).Properties);
+        Assert.Equal("42", Assert.IsType<IfcPropertySingleValue>(branch).Value);
+
+        for (int i = 17; i < 33; i++)
+            root = new IfcComplexProperty { Name = "Branch", UsageName = "Branch", Properties = { root } };
+        root.Name = "Deep branch";
+        // Write the shallow subtree first. An IFC4 writer must still enforce the limit at the deeper occurrence.
+        set.Properties.Add(root);
+        using var target = new StringWriter();
+        target.Write("unchanged");
+        Assert.Contains("depth", Assert.Throws<InvalidOperationException>(() => model.Save(target)).Message, StringComparison.Ordinal);
+        Assert.Equal("unchanged", target.ToString());
+
+        string records = "#9101=IFCCOMPLEXPROPERTY('Deep branch',$,'Branch',(#9102));\n"
+            + string.Concat(Enumerable.Range(9102, 32).Select(id => $"#{id}=IFCCOMPLEXPROPERTY('Branch',$,'Branch',(#{id + 1}));\n"))
+            + "#9134=IFCPROPERTYSINGLEVALUE('Leaf',$,IFCINTEGER(42),$);\n";
+        Assert.Contains("depth", Assert.Throws<InvalidDataException>(() => Opened(schema, records, 9101)).Message, StringComparison.Ordinal);
+        if (schema == IfcSchema.Ifc4)
+            Assert.Contains("depth", Assert.Throws<InvalidDataException>(() => Opened(schema, records, 9117, 9101)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComplexProperties_KeepSharedChildrenByReferenceAcrossSaves()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9101=IFCCOMPLEXPROPERTY('First',$,'Usage',(#9103,#9105));\n" +
+            "#9102=IFCCOMPLEXPROPERTY('Second',$,'Usage',(#9103,#9105));\n" +
+            "#9103=IFCCOMPLEXPROPERTY('Shared',$,'Usage',(#9104));\n" +
+            "#9104=IFCPROPERTYSINGLEVALUE('Leaf',$,IFCLABEL('Original'),$);\n" +
+            "#9105=IFCPROPERTYSINGLEVALUE('Direct',$,IFCLABEL('Original'),$);\n", 9101, 9102);
+        var first = Assert.IsType<IfcComplexProperty>(Properties(model)[0]);
+        var second = Assert.IsType<IfcComplexProperty>(Properties(model)[1]);
+        var shared = Assert.IsType<IfcComplexProperty>(first.Properties[0]);
+        Assert.Same(shared, second.Properties[0]);
+        Assert.Same(first.Properties[1], second.Properties[1]);
+        shared.Properties[0] = IfcPropertySingleValue.FromText("Leaf", "Edited");
+        Assert.IsType<IfcPropertySingleValue>(first.Properties[1]).Value = "Changed";
+        for (int i = 0; i < 2; i++)
+        {
+            var file = Read(model.ToStepString());
+            var complexes = file.OfType("IFCCOMPLEXPROPERTY").ToDictionary(e => e.GetString(0)!);
+            var direct = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"), e => e.GetString(0) == "Direct");
+            Assert.Equal(new[] { complexes["Shared"].Id, direct.Id }, complexes["First"].GetRefList(3));
+            Assert.Equal(complexes["First"].GetRefList(3), complexes["Second"].GetRefList(3));
+            Assert.Equal(2, file.OfType("IFCPROPERTYSINGLEVALUE").Count());
+            model = Reopened(model);
+            Assert.All(Properties(model), p => Assert.Equal("Shared: Leaf: Edited; Direct: Changed", p.ToString()));
+        }
+
+        model.Schema = IfcSchema.Ifc2x3;
+        var converted = Read(model.ToStepString()).OfType("IFCCOMPLEXPROPERTY").ToList();
+        Assert.Equal(2, converted.Count(e => e.GetString(0) == "Shared"));
+        var convertedFirst = Assert.Single(converted, e => e.GetString(0) == "First");
+        var convertedSecond = Assert.Single(converted, e => e.GetString(0) == "Second");
+        Assert.Empty(convertedFirst.GetRefList(3).Intersect(convertedSecond.GetRefList(3)));
+    }
+
+    [Fact]
+    public void Save_RefusesDuplicateComplexChildNames()
+    {
+        var model = IfcModel.Create("Glazing", IfcSchema.Ifc4);
+        var complex = new IfcComplexProperty
+        {
+            Name = "Glazing", UsageName = "Glazing",
+            Properties = { IfcPropertySingleValue.FromText("Gas", "Argon"), IfcPropertySingleValue.FromText("Gas", "Air") },
+        };
+        NewSet(model).Properties.Add(complex);
+        Assert.Contains("Gas", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
+        complex.Properties[1].Name = "Backup gas";
+        Assert.Equal(2, Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(Reopened(model)))).Properties.Count);
+    }
+
     // The property records of the file and the units they refer to, without entity numbers
     private static string OwnRecords(StepFile file) => string.Join("\n", PropertyTypes.SelectMany(file.OfType).Select(e => Describe(file, e.Id)));
 

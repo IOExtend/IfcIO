@@ -10,8 +10,8 @@ namespace IfcIO;
 // one value type, so they are written together. Compatible imported values keep their type and unit.
 public sealed partial class IfcModel
 {
-    // Complex properties nested deeper than this are not read
-    private const int MaxComplexPropertyDepth = 16;
+    // Count complex properties (not leaves) along a path, on both read and write.
+    private const int MaxComplexPropertyDepth = 32;
 
     private static readonly string[] CurveInterpolations = ["LINEAR", "LOG_LINEAR", "LOG_LOG", "NOTDEFINED"];
 
@@ -274,7 +274,37 @@ public sealed partial class IfcModel
     // enumerated value or table and no range without a bound, and a complex property needs at least one property
     private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
         HashSet<string> projectOtherUnitTypes)
+        => WriteProperty(w, property, openComplexProperties, projectOtherUnitTypes, 0, out _);
+
+    private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
+        HashSet<string> projectOtherUnitTypes, int depth, out int height)
     {
+        height = 0;
+        if (property is IfcComplexProperty complex && openComplexProperties.Contains(complex)) return null;
+        // IFC2X3 PartOfComplex permits at most one parent; emit separate copies in that schema.
+        bool reuse = Schema != IfcSchema.Ifc2x3;
+        if (reuse && w.WrittenProperties.TryGetValue(property, out var saved))
+        {
+            height = saved.Height;
+            CheckDepth(depth + height);
+            return saved.Id;
+        }
+        if (property is IfcComplexProperty) CheckDepth(depth + 1);
+        int? id = WritePropertyRecord(w, property, openComplexProperties, projectOtherUnitTypes, depth, out height);
+        if (reuse && id is int written) w.WrittenProperties.Add(property, (written, height));
+        return id;
+
+        void CheckDepth(int total)
+        {
+            if (total > MaxComplexPropertyDepth)
+                throw new InvalidOperationException($"Cannot write property '{property.Name}': complex property depth exceeds {MaxComplexPropertyDepth}.");
+        }
+    }
+
+    private int? WritePropertyRecord(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
+        HashSet<string> projectOtherUnitTypes, int depth, out int height)
+    {
+        height = 0;
         string head = $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)}";
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
         switch (property)
@@ -341,12 +371,18 @@ public sealed partial class IfcModel
             }
             case IfcComplexProperty complex:
             {
-                // A complex property never contains itself
-                if (!openComplexProperties.Add(complex)) return null;
+                openComplexProperties.Add(complex);
+                height = 1;
                 var ids = new List<int>();
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var nested in complex.Properties)
                 {
-                    if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes) is int id) ids.Add(id);
+                    if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes, depth + 1, out int nestedHeight) is not int id)
+                        continue;
+                    if (!names.Add(nested.Name))
+                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': child name '{nested.Name}' is not unique.");
+                    ids.Add(id);
+                    height = Math.Max(height, 1 + nestedHeight);
                 }
                 openComplexProperties.Remove(complex);
                 if (ids.Count == 0) return null;

@@ -301,7 +301,12 @@ Values sharing one slot are written as text when their types or units cannot be 
 compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
 that cannot be matched, or a table or enumeration whose distinct values would collapse to one written key. A table is
 written up to its shorter column and keeps the first pair for each genuinely equal defining value.
-Complex property traversal skips edges back to an ancestor.
+
+Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
+write; saving as IFC2X3 writes separate copies to respect its one-parent limit. Opening and saving support up to 32
+complex properties on a path and refuse deeper trees rather than truncating them. Saving also refuses duplicate child
+names within a complex property. Type comparison ignores the order of each complex property's children, not the order
+of list or table values.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
 `IfcPropertyReferenceValue` is not read.

@@ -971,6 +971,7 @@ public sealed partial class IfcModel
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
         var writtenPortHosts = new Dictionary<IfcElement, (int Id, string Type)>();
+        HashSet<IfcElement>? slabsWithWrittenBody = null;
         HashSet<IfcElement>? storeyElements = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         void TrackPortHost(IfcElement element, int occurrenceId) =>
@@ -997,6 +998,9 @@ public sealed partial class IfcModel
         {
             int id = AddIfcProduct(w, entity, guid, ownerHistoryId, element, placementId, shapeId, saveWarnings, WrittenType(element));
             TrackPortHost(element, id);
+            if (Schema == IfcSchema.Ifc4 && shapeId > 0 && element.MaterialLayerSet?.LayerSetDirection == ".AXIS3." &&
+                writtenPortHosts[element].Type == "IFCSLAB")
+                (slabsWithWrittenBody ??= []).Add(element);
             TrackTypeAssignment(element, id);
             return id;
         }
@@ -1999,7 +2003,12 @@ public sealed partial class IfcModel
                 if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
                     usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
                 {
-                    if ((ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || elem.LocalAxesMirrored) && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
+                    // For an IFC4 slab layered along AXIS3, the offset is measured from the swept profile,
+                    // not the product origin. WriteElementShape writes that plane only for a retained extrusion.
+                    bool lostPlanes = slabsWithWrittenBody?.Contains(elem) == true
+                        ? elem.Solid is null
+                        : ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || elem.LocalAxesMirrored;
+                    if (lostPlanes && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
                     materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
                         $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 }
@@ -2009,7 +2018,7 @@ public sealed partial class IfcModel
         }
 
         if (lostLayerPlanes > 0)
-            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file keeps neither the placement nor the Axis representation that its offset is measured from.");
+            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file does not preserve the placement, Axis representation or swept reference plane that its offset is measured from.");
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
         foreach (var ps in MaterialProfileSets)

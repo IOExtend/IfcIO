@@ -223,9 +223,9 @@ are retained independently of the converted measures. An occurrence's retained p
 when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
 reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
 against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
-it. Door and window width and height are kept. The material layer set usage of an element keeps its values, but its
-offset is measured from the element's placement and `Axis`, which are not kept; `SaveWarnings` reports the elements
-whose layers would lie elsewhere for that reason.
+it. Door and window width and height are kept. Material layer set usages keep their values. `SaveWarnings` reports
+when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
+a body but without the extrusion that defines its reference plane.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.

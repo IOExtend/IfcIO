@@ -962,7 +962,7 @@ public class ProductOccurrenceTests
 
     [Theory]
     [InlineData("0.", "6400000.", true, false)]
-    [InlineData("5.E-10", "0.", true, false)]
+    [InlineData("5.E-10", "0.", true, true)]
     [InlineData("5.E-10", "6400000.", true, true)]
     [InlineData("5.E-10", "0.", false, true)]
     public void Save_LayerUsageWithoutAxis_ReportsTiltAcrossTheBody(string tilt, string centerX, bool hasBody, bool lost)
@@ -986,10 +986,57 @@ public class ProductOccurrenceTests
         using var reopenReader = new StringReader(saved);
         var slab = Assert.Single(IfcModel.Open(reopenReader).AllElements);
         Assert.Equal((".AXIS3.", 0.0), (slab.MaterialLayerSet!.LayerSetDirection, slab.MaterialLayerSet.OffsetFromReferenceLine));
-        if (hasBody) Assert.Equal(lost ? -0.0032 : 0, slab.Mesh!.BoundingBox.Min.Z, 7);
+        if (hasBody) Assert.Equal(tilt != "0." && centerX != "0." ? -0.0032 : 0, slab.Mesh!.BoundingBox.Min.Z, 7);
         else Assert.Null(slab.Mesh);
         if (lost) Assert.Contains("'Slab' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
         else Assert.Empty(model.SaveWarnings);
+    }
+
+    [Theory]
+    [InlineData("0.24740395925452294", "0.9689124217106447", false, "Tessellation")]
+    [InlineData("0.24740395925452294", "0.9689124217106447", true, "Tessellation")]
+    [InlineData("0.", "1.", false, "SweptSolid")]
+    public void Save_Ifc4SlabLayerUsage_ReportsMissingSweptReferencePlane(string sin, string cos, bool tiltProduct, string bodyType)
+    {
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCSLAB('1YvctVUKr0kugbFTf53O9L',$,'Slab',$,$,{{(tiltProduct ? "#43" : "#6")}},#14,$,.FLOOR.);
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,100.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Slab layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS3.,.POSITIVE.,0.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            #40=IFCAXIS2PLACEMENT3D(#4,#41,#42);
+            #41=IFCDIRECTION(({{sin}},0.,{{cos}}));
+            #42=IFCDIRECTION(({{cos}},0.,-{{sin}}));
+            #43=IFCLOCALPLACEMENT($,#40);
+            """);
+        if (!tiltProduct)
+            ifc = ifc.Replace("#12=IFCEXTRUDEDAREASOLID(#10,#5", "#12=IFCEXTRUDEDAREASOLID(#10,#40", StringComparison.Ordinal);
+
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var slab = Assert.Single(step.OfType("IFCSLAB"));
+        var shape = step.Find(slab.GetRef(6))!;
+        var body = step.Find(Assert.Single(shape.GetRefList(2)))!;
+        Assert.Equal(bodyType, body.GetString(2));
+        var item = step.Find(Assert.Single(body.GetRefList(3)))!;
+        if (bodyType == "SweptSolid")
+        {
+            Assert.Equal("IFCEXTRUDEDAREASOLID", item.Type);
+            var position = step.Find(item.GetRef(1))!;
+            Assert.Null(position.GetRef(1)); // Default +Z reference plane normal.
+            Assert.Empty(model.SaveWarnings);
+        }
+        else
+            Assert.Contains("swept reference plane", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(".AXIS3.", reopened.MaterialLayerSet!.LayerSetDirection);
+        Assert.Equal(bodyType == "SweptSolid" ? 0 : -2.4740395925452294, original.Mesh!.BoundingBox.Min.Z, 10);
+        Assert.Equal(original.Mesh.BoundingBox.Min, reopened.Mesh!.BoundingBox.Min);
+        Assert.Equal(original.Mesh.BoundingBox.Max, reopened.Mesh.BoundingBox.Max);
     }
 
     // A layer set associated without a usage stays bare until its placement is edited

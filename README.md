@@ -150,6 +150,7 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 IFC4 import retains nested ports in their saved order, including on hosts without a Body such as `IfcProxy`.
 STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
+Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
 hierarchy and its connections from the exported file. A merged or extracted model is saved without those ports.

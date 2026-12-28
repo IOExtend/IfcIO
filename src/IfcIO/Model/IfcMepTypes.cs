@@ -33,6 +33,9 @@ public enum IfcPortAttachment
 /// </summary>
 public sealed class IfcDistributionPort
 {
+    private IfcDistributionPort? _connectedPort;
+    private List<(IfcDistributionPort Relating, IfcDistributionPort Related)>? _importedConnections;
+
     public int Id { get; set; }
     public string Name { get; set; } = "Port";
     public string? Description { get; set; }
@@ -65,8 +68,40 @@ public sealed class IfcDistributionPort
     /// <summary>Host MEP element to which this port belongs (IFCRELNESTS or IFCRELCONNECTSPORTTOELEMENT).</summary>
     public IfcElement? HostElement { get; set; }
 
-    /// <summary>Opposing connected port linking another MEP element (IFCRELCONNECTSPORTS).</summary>
-    public IfcDistributionPort? ConnectedPort { get; set; }
+    /// <summary>
+    /// A connected peer, or the last imported peer if the port has both an incoming and an outgoing link.
+    /// Setting this property replaces the imported connections incident on this port with a single peer reference.
+    /// </summary>
+    public IfcDistributionPort? ConnectedPort
+    {
+        get => _importedConnections is { Count: > 0 } links ? OppositeEnd(links[^1]) : _connectedPort;
+        set
+        {
+            if (_importedConnections is { } links)
+            {
+                foreach (var link in links)
+                {
+                    var other = OppositeEnd(link);
+                    if (!ReferenceEquals(this, other)) other._importedConnections!.Remove(link);
+                }
+                _importedConnections = null;
+            }
+            _connectedPort = value;
+        }
+    }
+
+    internal IReadOnlyList<(IfcDistributionPort Relating, IfcDistributionPort Related)> ImportedConnections =>
+        _importedConnections is { } links ? links : [];
+
+    internal void AddImportedConnection(IfcDistributionPort related)
+    {
+        var link = (this, related);
+        (_importedConnections ??= []).Add(link);
+        if (!ReferenceEquals(this, related)) (related._importedConnections ??= []).Add(link);
+    }
+
+    internal IfcDistributionPort OppositeEnd((IfcDistributionPort Relating, IfcDistributionPort Related) link) =>
+        ReferenceEquals(this, link.Relating) ? link.Related : link.Relating;
 
     public IfcDistributionPort() { }
 

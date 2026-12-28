@@ -1013,6 +1013,52 @@ public sealed class MepPortTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_PreservesDirectedPortLinks(bool chain)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var a = chain ? AddPort("A", IfcFlowDirection.Source) : null;
+        var c = AddPort("C", IfcFlowDirection.Sink);
+        a ??= AddPort("A", IfcFlowDirection.Source);
+        var b = chain ? AddPort("B", IfcFlowDirection.SourceAndSink) : null;
+        string source = model.ToStepString();
+        using var sourceReader = new StringReader(source);
+        var step = StepReader.Read(sourceReader);
+        int PortId(IfcDistributionPort port) => Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"), e => e.GetString(0) == port.GlobalId).Id;
+        int nextId = step.Entities.Keys.Max() + 1;
+        string Link(IfcDistributionPort from, IfcDistributionPort to) =>
+            $"#{nextId++}=IFCRELCONNECTSPORTS('{IfcGuid.NewGuid()}',$,$,$,#{PortId(from)},#{PortId(to)},$);\n";
+        string links = b is null ? Link(a, c) : Link(a, b) + Link(b, c);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), links);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var start = Assert.Single(imported.AllElements, e => e.Name == (chain ? "B" : "C"));
+        Assert.Equal(chain ? "A,B,C" : "A,C", string.Join(',',
+            IfcModel.TraceConnectedElements(start).Select(e => e.Name).Order(StringComparer.Ordinal)));
+
+        using var saved = new StringReader(imported.ToStepString());
+        var written = StepReader.Read(saved);
+        var relations = written.OfType("IFCRELCONNECTSPORTS").ToArray();
+        var endPoints = relations.Select(e => (From: written.Find(e.GetRef(4))!.GetString(0),
+            To: written.Find(e.GetRef(5))!.GetString(0))).ToArray();
+        Assert.Contains((a.GlobalId, b?.GlobalId ?? c.GlobalId), endPoints);
+        if (b is not null) Assert.Contains((b.GlobalId, c.GlobalId), endPoints);
+        Assert.Equal(chain ? 2 : 1, relations.Length);
+        Assert.All(endPoints.GroupBy(link => link.From), group => Assert.Single(group));
+        Assert.All(endPoints.GroupBy(link => link.To), group => Assert.Single(group));
+
+        // Editing the legacy peer property must not leave hidden imported links behind.
+        Assert.Single(start.Ports).ConnectedPort = null;
+        Assert.Single(IfcModel.TraceConnectedElements(start));
+        using var edited = new StringReader(imported.ToStepString());
+        Assert.Empty(StepReader.Read(edited).OfType("IFCRELCONNECTSPORTS"));
+    }
+
     private static string ReplaceEntity(string source, StepEntity entity, string type, string[] args) =>
         source.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={type}({string.Join(',', args)});", StringComparison.Ordinal);
 

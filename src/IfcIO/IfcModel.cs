@@ -583,15 +583,18 @@ public sealed partial class IfcModel
             var current = queue.Dequeue();
             foreach (var port in current.Ports)
             {
-                var targetPort = port.ConnectedPort;
-                if (targetPort?.HostElement is not null && visited.Add(targetPort.HostElement))
-                {
-                    queue.Enqueue(targetPort.HostElement);
-                }
+                var links = port.ImportedConnections;
+                if (links.Count == 0) Visit(port.ConnectedPort);
+                for (int i = 0; i < links.Count; i++) Visit(port.OppositeEnd(links[i]));
             }
         }
 
         return visited.ToList();
+
+        void Visit(IfcDistributionPort? port)
+        {
+            if (port?.HostElement is { } host && visited.Add(host)) queue.Enqueue(host);
+        }
     }
 
     /// <summary>
@@ -1566,24 +1569,33 @@ public sealed partial class IfcModel
             }
         }
 
+        var relatingPorts = new HashSet<int>();
+        var relatedPorts = new HashSet<int>();
         var connectedPairs = new HashSet<(int, int)>();
-        foreach (var elem in writtenElementTypes.Keys)
+        foreach (var (port, id) in portEntityMap)
         {
-            foreach (var port in elem.Ports)
+            var links = port.ImportedConnections;
+            for (int i = 0; i < links.Count; i++)
             {
-                if (port.ConnectedPort is not null &&
-                    portEntityMap.TryGetValue(port, out int portIdA) &&
-                    portEntityMap.TryGetValue(port.ConnectedPort, out int portIdB))
-                {
-                    int min = Math.Min(portIdA, portIdB);
-                    int max = Math.Max(portIdA, portIdB);
-                    if (connectedPairs.Add((min, max)))
-                    {
-                        w.Add("IFCRELCONNECTSPORTS",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(portIdA)},{StepWriter.Ref(portIdB)},$");
-                    }
-                }
+                var (relating, related) = links[i];
+                if (ReferenceEquals(relating, port) && portEntityMap.TryGetValue(related, out int relatedId))
+                    WritePortLink(id, relatedId, port.Name, related.Name);
             }
+        }
+        foreach (var (port, id) in portEntityMap)
+        {
+            if (port.ImportedConnections.Count != 0 || port.ConnectedPort is not { } peer ||
+                !portEntityMap.TryGetValue(peer, out int peerId)) continue;
+            if (connectedPairs.Add((Math.Min(id, peerId), Math.Max(id, peerId))))
+                WritePortLink(id, peerId, port.Name, peer.Name);
+        }
+
+        void WritePortLink(int relating, int related, string relatingName, string relatedName)
+        {
+            if (relating == related || !relatingPorts.Add(relating) || !relatedPorts.Add(related))
+                throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself or repeat an endpoint role.");
+            w.Add("IFCRELCONNECTSPORTS",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(relating)},{StepWriter.Ref(related)},$");
         }
 
         return w;
@@ -2771,8 +2783,7 @@ public sealed partial class IfcModel
                 portMap.TryGetValue(portId1.Value, out var portA) &&
                 portMap.TryGetValue(portId2.Value, out var portB))
             {
-                portA.ConnectedPort = portB;
-                portB.ConnectedPort = portA;
+                portA.AddImportedConnection(portB);
             }
         }
 

@@ -197,12 +197,25 @@ internal static class IfcGeometryScaling
             var a = mesh.Vertices[mesh.Indices[i]];
             var b = mesh.Vertices[mesh.Indices[i + 1]];
             var c = mesh.Vertices[mesh.Indices[i + 2]];
-            double longest = Math.Max(Largest(b - a), Math.Max(Largest(c - b), Largest(a - c)));
-            double coordinate = Math.Max(Largest(a), Math.Max(Largest(b), Largest(c)));
-            if (Largest(IfcVector3.Cross(b - a, c - a)) > longest * Spacing(coordinate) * 4)
+            var u = b - a;
+            var v = c - a;
+            double x = AxisSpacing(a.X, b.X, c.X);
+            double y = AxisSpacing(a.Y, b.Y, c.Y);
+            double z = AxisSpacing(a.Z, b.Z, c.Z);
+            // Bound the uncertainty of each projected area separately. A coarse X coordinate
+            // cannot hide area in YZ, and in XZ its error is multiplied by the Z span, not X.
+            if (HasArea(u.Y, u.Z, v.Y, v.Z, y, z) || HasArea(u.Z, u.X, v.Z, v.X, z, x) ||
+                HasArea(u.X, u.Y, v.X, v.Y, x, y))
                 faces.AddRange([mesh.Indices[i], mesh.Indices[i + 1], mesh.Indices[i + 2]]);
         }
         return faces;
+
+        static double AxisSpacing(double a, double b, double c) =>
+            Spacing(Math.Max(Math.Abs(a), Math.Max(Math.Abs(b), Math.Abs(c))));
+
+        static bool HasArea(double ux, double uy, double vx, double vy, double dx, double dy) =>
+            Math.Abs(ux * vy - uy * vx) >
+            2 * (dx * (Math.Abs(uy) + Math.Abs(vy)) + dy * (Math.Abs(ux) + Math.Abs(vx)) + 4 * dx * dy);
     }
 
     private static double Largest(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));

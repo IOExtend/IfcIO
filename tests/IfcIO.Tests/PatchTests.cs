@@ -554,6 +554,28 @@ public class PatchTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void OffsetCoordinates_PreservesThicknessIndependentlyOfTheOtherAxes(IfcSchema schema)
+    {
+        double far = Math.ScaleB(1, 49);
+        var model = IfcModel.Create("Plate", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var plate = model.AddExtrudedRectangle("Plate", 2, 2, 0.03125, position: new(far, 0, 0),
+            ifcType: "IfcBuildingElementProxy");
+        var solid = plate.Solid;
+
+        Assert.Throws<InvalidDataException>(() => model.OffsetCoordinates(new(0, 0, far)));
+        Assert.Same(solid, plate.Solid);
+
+        model.OffsetCoordinates(new(0, 0, 10));
+        var saved = Assert.IsType<IfcMesh>(Assert.Single(Reopen(model).AllElements).Mesh);
+        GeometryItemFile.AssertBox(saved, new(far - 1, -1, 10), new(far + 1, 1, 10.03125));
+        AssertNondegenerate(saved);
+        Assert.Equal(0.125, SignedVolume(saved, new(far, 0, 10)), 12);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void OffsetCoordinates_RejectsCollapsedRevolutionRings(IfcSchema schema)
     {
         var model = IfcModel.Create("Revolution", schema);

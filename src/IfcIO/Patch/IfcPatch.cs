@@ -204,7 +204,7 @@ public static class IfcPatch
 
         foreach (var element in ElementsWithBodies(model))
         {
-            var mesh = element.GetEffectiveMesh();
+            var mesh = MeshForReset(element);
             if (mesh is null) continue;
             foreach (var v in mesh.Vertices)
             {
@@ -235,6 +235,21 @@ public static class IfcPatch
         offset = new IfcVector3(-center.X, -center.Y, 0.0);
         OffsetCoordinates(model, offset);
         return true;
+    }
+
+    private static IfcMesh? MeshForReset(IfcElement element)
+    {
+        // Match WriteElementShape's precedence; the display mesh can predate edits to a retained body.
+        int segments = element.TakesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
+        if (element.Solid is { } solid) return IfcGeometryScaling.ReopenExtrusionMesh(solid, segments);
+        if (element.RevolvedSolid is { } revolution && IfcModel.CanWriteRevolution(revolution))
+        {
+            int radialSegments = element.TakesPartInCut ? IfcGeometryScaling.BaseRevolutionSegments : segments;
+            return IfcGeometryScaling.ReopenRevolution(revolution).ToMesh(segments, radialSegments);
+        }
+        if (element.BooleanResult is { } boolean)
+            return boolean.ToMesh(element.Name, null, null, consumeEvaluationMeshes: false, useWrittenOperands: true);
+        return element.Mesh ?? element.RevolvedSolid?.ToMesh();
     }
 
     /// <summary>

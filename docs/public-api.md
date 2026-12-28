@@ -76,6 +76,7 @@ detail as thin as the rounding of its coordinates. `IfcPatch.OffsetCoordinates`
 leaves the model unchanged if an extrusion, revolution or Boolean body cannot be moved safely. An overlapping
 curved Boolean is not replaced by a tessellated preview when its operands cannot be retained: the preview can
 miss a cut even when its mesh is closed.
+`IfcPatch.ResetCoordinates` measures retained bodies as they will be saved, not from stale display meshes.
 
 Older IfcIO exports declared degrees but stored revolved-solid angles in radians. Normal reads trust the IFC unit
 declaration. For a file known to have this legacy error, use

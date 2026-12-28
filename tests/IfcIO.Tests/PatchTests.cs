@@ -527,6 +527,75 @@ public class PatchTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void ResetCoordinates_IgnoresStaleDisplayBoundsAfterEditingAnExtrusion(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Wall", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        source.AddExtrudedRectangle("Wall", 4, 2, 3, position: new(20_000, 0, 5), ifcType: "IfcWall");
+
+        var edited = Reopen(source);
+        var wall = Assert.Single(edited.AllElements);
+        Assert.Equal(19_998, wall.Mesh!.BoundingBox.Min.X);
+        Assert.IsType<IfcExtrudedAreaSolid>(wall.Solid).Position = new(0, 0, 5);
+        Assert.False(edited.ResetCoordinates(out var editedOffset));
+        Assert.Equal(IfcVector3.Zero, editedOffset);
+        AssertAtOrigin(edited);
+
+        var unedited = Reopen(source);
+        Assert.True(unedited.ResetCoordinates(out var originalOffset));
+        Assert.Equal(new IfcVector3(-20_000, 0, 0), originalOffset);
+        AssertAtOrigin(unedited);
+
+        static void AssertAtOrigin(IfcModel model)
+        {
+            var saved = Assert.Single(Reopen(model).AllElements);
+            Assert.NotNull(saved.Solid);
+            GeometryItemFile.AssertBox(saved.Mesh!, new(-2, -1, 5), new(2, 1, 8));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ResetCoordinates_UsesTheRetainedRevolutionOrBooleanAfterEdits(IfcSchema schema, bool boolean)
+    {
+        var source = boolean ? CreateBooleanBox(schema, throughSlot: true) : IfcModel.Create("Revolution", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        if (!boolean)
+            source.AddRevolvedSolid("Ring", new IfcRectangleProfileDef(2, 1, new(3, 0, 0)), Math.Tau,
+                axis: new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+
+        var expected = Assert.Single(Reopen(source).AllElements).Mesh!;
+        var shift = new IfcVector3(20_000, 0, 0);
+        source.OffsetCoordinates(shift);
+        var edited = Reopen(source);
+        var item = Assert.Single(edited.AllElements);
+        Assert.True(item.Mesh!.BoundingBox.Min.X > 10_000);
+        if (boolean)
+        {
+            var cut = Assert.IsType<IfcBooleanResult>(item.BooleanResult);
+            cut.FirstSolid!.Position -= shift;
+            cut.SecondSolid!.Position -= shift;
+        }
+        else
+        {
+            var ring = Assert.IsType<IfcRevolvedAreaSolid>(item.RevolvedSolid);
+            ring.Position -= shift;
+            ring.Axis.Location -= shift;
+        }
+
+        Assert.False(edited.ResetCoordinates(out var offset));
+        Assert.Equal(IfcVector3.Zero, offset);
+        var saved = Assert.Single(Reopen(edited).AllElements);
+        Assert.True(boolean ? saved.BooleanResult is not null : saved.RevolvedSolid is not null);
+        AssertSameBounds(expected, saved.Mesh!, saved.Name);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void ResetCoordinates_MovesTheSavedSweepsOfAMergedModel(IfcSchema schema)
     {
         var first = IfcModel.Create("Metres", schema);

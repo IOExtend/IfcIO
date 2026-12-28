@@ -226,6 +226,11 @@ against them it also omits an operation or partitioning that is read along the p
 it. Door and window width and height are kept. Material layer set usages keep their values. `SaveWarnings` reports
 when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
 a body but without the extrusion that defines its reference plane.
+The layer alignment warning also applies after a mixed-unit merge. Saving rejects empty material layer and
+profile sets. IFC4 keeps the material set's composite profile when its child profiles can be written; composite
+sweep bodies are still written as meshes, and `SaveWarnings` reports the lost link to the body. An unchanged
+ordinary extrusion can share its original profile record with the material assignment. Saving as IFC2x3 refuses
+to drop a material-free profile override if doing so would make the occurrence inherit materials from its type.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.

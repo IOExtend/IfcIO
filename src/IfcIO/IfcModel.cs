@@ -935,6 +935,8 @@ public sealed partial class IfcModel
         void WriteType(IfcTypeProduct type)
         {
             if (typeIdMap.ContainsKey(type)) return;
+            // Reject invalid authored sets before IFC2x3 comparison reduces them to their materials.
+            if (type.MaterialProfileSet is { } profiles) RequireMaterialProfiles(profiles);
             var warnings = new List<string>();
             var (entity, tail) = GetTypeProductAttributes(type, warnings);
             AddTypeDefinitionWarnings(type, warnings, projectOtherUnitTypes);
@@ -1022,6 +1024,49 @@ public sealed partial class IfcModel
         }
 
         bool useTessellation = (Schema == IfcSchema.Ifc4 && UseTessellationInIfc4);
+        var materialProfileDefIds = new Dictionary<(IfcProfileDef Profile, IfcVector3? Reference), int>();
+        int MaterialProfileDefId(IfcMaterialProfile member)
+        {
+            var key = (member.Profile, member.PlacementReference);
+            if (!materialProfileDefIds.TryGetValue(key, out int id))
+                materialProfileDefIds.Add(key, id = WriteMaterialProfileDef(w, member));
+            return id;
+        }
+        IfcMaterialProfileSet? CanonicalProfileSet(IfcElement element, IfcMaterialProfileSet? set) =>
+            set is not null && ReferenceEquals(set, element.TypeProduct?.MaterialProfileSet) && WrittenType(element) is { } output
+                ? writtenTypes[output.Id].MaterialProfileSet ?? set : set;
+        int WriteShape(IfcElement element)
+        {
+            int? sharedProfile = null;
+            IfcMaterialProfileSet? set = null;
+            if (Schema == IfcSchema.Ifc4)
+            {
+                set = element.MaterialProfileSet?.ForProfileSet;
+                if (set is null && element.MaterialLayerSet is null && element.AssignedMaterial is null && element.RetainedMaterialList is null)
+                    set = element.TypeProduct?.MaterialProfileSet;
+                if (set?.MaterialProfiles is { Count: 1 } members && element.Solid is { } sweep)
+                {
+                    var original = members[0].Profile;
+                    if (ReferenceEquals(original, sweep.Profile) || original.SourceProfile is { } source && source == sweep.Profile.SourceProfile)
+                    {
+                        var written = CanonicalProfileSet(element, set)!.MaterialProfiles[0];
+                        if ((ReferenceEquals(sweep.Profile, written.Profile) && written.PlacementReference is null) ||
+                            (typeAssociations ??= new TypeAssociationComparison(this)).ProfileValuesAgree(sweep.Profile, written))
+                            sharedProfile = MaterialProfileDefId(written);
+                    }
+                }
+            }
+            int shape = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation, sharedProfile);
+            if (shape > 0 && sharedProfile is null && set is not null)
+            {
+                if (element.Solid is null && element.RevolvedSolid is null && element.BooleanResult is null && element.Mesh is not null)
+                    saveWarnings.Add($"Element '{element.Name}': the body is written as a mesh and cannot share {(set.CompositeProfile is null ? "a swept profile" : "the composite profile")} with material profile set '{set.Name}'.");
+                else
+                    saveWarnings.Add($"Element '{element.Name}': the body and material profile set '{set.Name}' are written without a shared swept profile.");
+            }
+            return shape;
+        }
+
 
         var storeyPlacementIds = new int[Storeys.Count];
         var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
@@ -1079,7 +1124,7 @@ public sealed partial class IfcModel
 
                 int prodPlacementId = PlaceElement(element, sIdx);
 
-                int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
+                int prodShapeId = WriteShape(element);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
                 string ifcType = ProductTypeForWrite(element);
@@ -1128,7 +1173,7 @@ public sealed partial class IfcModel
                             }
 
                             int fillPlacementId = Place(filling, openPlacementId);
-                            int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
+                            int fillShapeId = WriteShape(filling);
 
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
                             string fillType = ProductTypeForWrite(filling);
@@ -1994,6 +2039,8 @@ public sealed partial class IfcModel
         (int? Id, bool IsSet) LayerSetDefinition(IfcMaterialLayerSet ls)
         {
             if (layerSetMap.TryGetValue(ls, out var existing)) return existing;
+            if (ls.Layers.Count == 0)
+                throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': at least one layer is required.");
             var layers = WrittenLayers(ls);
             if (Schema == IfcSchema.Ifc2x3 && layers.Any(layer => !(layer.LayerThickness > 0) || !double.IsFinite(layer.LayerThickness)))
                 throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC2x3 requires positive finite layer thicknesses.");
@@ -2016,9 +2063,9 @@ public sealed partial class IfcModel
 
         int lostLayerPlanes = 0;
         string? lostLayerPlanesOf = null;
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.MaterialLayerSet is not null)
             {
                 var usage = elem.MaterialLayerSet;
                 var layerSet = usage.ForLayerSet;
@@ -2054,18 +2101,28 @@ public sealed partial class IfcModel
         int ProfileSetId(IfcMaterialProfileSet ps)
         {
             if (profileSetMap.TryGetValue(ps, out int existing)) return existing;
+            RequireMaterialProfiles(ps);
             var mpIds = new List<int>();
             foreach (var mp in ps.MaterialProfiles)
             {
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                int profDefId = WriteMaterialProfileDef(w, mp);
+                int profDefId = MaterialProfileDefId(mp);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
                     MaterialProfileArgs(mp, matRef, StepWriter.Ref(profDefId)));
                 mpIds.Add(mpId);
             }
+            string compositeRef = "$";
+            if (ps.CompositeProfile is { } composite && CompositeProfileMembers(ps) is { } members)
+            {
+                string children = StepWriter.List(composite.Profiles.Select(id => StepWriter.Ref(MaterialProfileDefId(members[id]))));
+                compositeRef = StepWriter.Ref(w.Add("IFCCOMPOSITEPROFILEDEF",
+                    $".AREA.,{StepWriter.Str(composite.Name)},{children},{StepWriter.Str(composite.Label)}"));
+            }
+            else if (ps.CompositeProfile is not null || ps.OmittedCompositeProfile)
+                saveWarnings.Add($"Material profile set '{ps.Name}': its composite profile does not match the writable material profiles and is omitted.");
             int psId = w.Add("IFCMATERIALPROFILESET",
-                $"{StepWriter.Str(ps.Name)},{StepWriter.Str(ps.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
+                $"{StepWriter.Str(ps.Name)},{StepWriter.Str(ps.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},{compositeRef}");
             profileSetMap[ps] = psId;
             return psId;
         }
@@ -2075,6 +2132,7 @@ public sealed partial class IfcModel
         int? ProfileSetMaterialId(IfcMaterialProfileSet ps)
         {
             if (profileMaterialMap.TryGetValue(ps, out int? existing)) return existing;
+            RequireMaterialProfiles(ps);
             int? id = WriteMaterials(ProfileSetMaterials(ps));
             if (id is null)
                 saveWarnings.Add($"Material profile set '{ps.Name}' has no material, so its associations are omitted: IFC2x3 has no profile sets.");
@@ -2084,15 +2142,12 @@ public sealed partial class IfcModel
         if (Schema == IfcSchema.Ifc4)
             foreach (var ps in MaterialProfileSets) ProfileSetId(ps);
 
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.MaterialProfileSet is not null)
             {
                 var usage = elem.MaterialProfileSet;
-                var profileSet = usage.ForProfileSet;
-                if (elem.TypeProduct is { } type && ReferenceEquals(type.MaterialProfileSet, profileSet)
-                    && writtenTypes[typeIdMap[type].Id].MaterialProfileSet is { } writtenSet)
-                    profileSet = writtenSet;
+                var profileSet = CanonicalProfileSet(elem, usage.ForProfileSet)!;
                 int? relatingId;
                 if (Schema == IfcSchema.Ifc4)
                 {
@@ -2110,7 +2165,21 @@ public sealed partial class IfcModel
                     relatingId = w.Add("IFCMATERIALPROFILESETUSAGE",
                         $"{StepWriter.Ref(psId)},{cardinal},{extent}");
                 }
-                else relatingId = ProfileSetMaterialId(profileSet);
+                else
+                {
+                    relatingId = ProfileSetMaterialId(profileSet);
+                    if (relatingId is null && WrittenType(elem) is { } typeOutput &&
+                        CanAssignProductType(Schema, writtenPortHosts[elem].Type, typeOutput.Entity))
+                    {
+                        var inherited = writtenTypes[typeOutput.Id];
+                        IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? LayerSetMaterials(layers)
+                            : inherited.MaterialProfileSet is { } profiles ? ProfileSetMaterials(profiles)
+                            : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? [];
+                        if (materials.Count > 0)
+                            throw new InvalidDataException($"Element '{elem.Name}': IFC2x3 cannot keep the material-free override '{profileSet.Name}'. " +
+                                $"Omitting it would inherit {string.Join(", ", materials.Select(material => $"'{material.Name}'"))} from type '{inherited.Name}'.");
+                    }
+                }
                 if (relatingId is int relating)
                     w.Add("IFCRELASSOCIATESMATERIAL",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(relating)}");
@@ -4068,8 +4137,8 @@ public sealed partial class IfcModel
             if (!double.IsFinite(thick) || (thick == 0 && sourceThickness != 0)) continue;
             string ventilation = layEnt.GetToken(2).ToString().ToUpperInvariant();
             if (ventilation is not (".T." or ".F." or ".U." or "$")) continue;
-            string? lName = layEnt.GetString(3);
-            string? lDesc = layEnt.GetString(4);
+            string? lName = layEnt.GetTokenString(3);
+            string? lDesc = layEnt.GetTokenString(4);
             layerMap[layEnt.Id] = new IfcMaterialLayer(mat ?? new IfcMaterial { Name = "DefaultMaterial" }, thick, name: lName)
             {
                 Description = lDesc,
@@ -4091,8 +4160,8 @@ public sealed partial class IfcModel
                 omittedLayerSets.Add(lsEnt.Id, lsEnt.Id);
                 continue;
             }
-            string lsName = lsEnt.GetString(1) ?? "Material Layer Set";
-            string? lsDesc = lsEnt.GetString(2);
+            string lsName = lsEnt.GetTokenString(1) ?? "Material Layer Set";
+            string? lsDesc = lsEnt.GetTokenString(2);
             var layers = layIds.Select(id => layerMap[id]);
             var ls = new IfcMaterialLayerSet(lsName, layers) { Description = lsDesc };
             layerSetMap[lsEnt.Id] = ls;
@@ -4121,6 +4190,7 @@ public sealed partial class IfcModel
 
         // 11. Parse Material Profile Sets (IFCMATERIALPROFILE, IFCMATERIALPROFILESET, IFCMATERIALPROFILESETUSAGE)
         var materialProfileMap = new Dictionary<int, IfcMaterialProfile>();
+        var materialProfileDefs = new Dictionary<int, (IfcProfileDef? Profile, IfcVector3? Reference)>();
         foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
         {
             string? mpName = mpEnt.GetTokenString(0);
@@ -4135,11 +4205,17 @@ public sealed partial class IfcModel
                 if (!int.TryParse(priorityToken, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value)) continue;
                 priority = value;
             }
-            if (ReadMaterialProfile(geometry, mpEnt.GetTokenRef(3), geometryScale, out var reference) is { } prof)
+            if (mpEnt.GetTokenRef(3) is not int profileId) continue;
+            if (!materialProfileDefs.TryGetValue(profileId, out var section))
+            {
+                var profile = ReadMaterialProfile(geometry, profileId, geometryScale, out var reference);
+                materialProfileDefs.Add(profileId, section = (profile, reference));
+            }
+            if (section.Profile is { } prof)
             {
                 materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName)
                 {
-                    PlacementReference = reference,
+                    PlacementReference = section.Reference,
                     Description = mpEnt.GetTokenString(1),
                     Category = mpEnt.GetTokenString(5),
                     Priority = priority,
@@ -4159,8 +4235,14 @@ public sealed partial class IfcModel
                 omittedProfileSets.Add(psEnt.Id, psEnt.Id);
                 continue;
             }
-            var profiles = mpIds.Select(id => materialProfileMap[id]);
-            var ps = new IfcMaterialProfileSet(psName, profiles) { Description = psDesc };
+            var profiles = mpIds.Select(id => materialProfileMap[id]).ToArray();
+            var composite = ReadMaterialCompositeProfile(geometry, psEnt, profiles);
+            var ps = new IfcMaterialProfileSet(psName, profiles)
+            {
+                Description = psDesc,
+                CompositeProfile = composite,
+                OmittedCompositeProfile = composite is null && !psEnt.GetToken(3).SequenceEqual("$"),
+            };
             profileSetMap[psEnt.Id] = ps;
             model.MaterialProfileSets.Add(ps);
         }
@@ -4530,7 +4612,8 @@ public sealed partial class IfcModel
         return identifier[..brace].TrimEnd(' ');
     }
 
-    private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
+    private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache,
+        bool useTessellation, int? sharedProfile = null)
     {
         if (element.BooleanMeshFallback is IfcBooleanMeshFallback.Complete or IfcBooleanMeshFallback.Incomplete && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
@@ -4544,7 +4627,7 @@ public sealed partial class IfcModel
 
         if (element.Solid is not null)
         {
-            int solidGeomId = WriteExtrudedAreaSolid(w, element.Solid);
+            int solidGeomId = WriteExtrudedAreaSolid(w, element.Solid, sharedProfile);
             if (styleId.HasValue)
             {
                 w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
@@ -4898,9 +4981,9 @@ public sealed partial class IfcModel
         return w.Add(entityType, $"{op},{StepWriter.Ref(firstId)},{StepWriter.Ref(secondId)}");
     }
 
-    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid)
+    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid, int? sharedProfile = null)
     {
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
+        int profileId = sharedProfile ?? WriteProfileDef(w, solid.Profile, preservePrecision: true);
         var frame = solid.GetProfileFrame();
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
             StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
@@ -5073,6 +5156,7 @@ public sealed partial class IfcModel
         IfcSchema schema, bool omitUnsupportedPlacements, bool keepParametric, bool legacyIfcIoLShapePositionIsCorner)
     {
         public StepFile Step { get; } = step;
+        public object ProfileSource { get; } = new();
         public Dictionary<int, IfcMaterial> GeomToMaterialMap { get; } = geomToMaterialMap;
 
         /// <summary>Unit scale applied after the world coordinate system of the model context.</summary>
@@ -5710,7 +5794,11 @@ public sealed partial class IfcModel
                 if ((frame.X - position.X).Length <= 1e-9 && (frame.Y - position.Y).Length <= 1e-9)
                 {
                     var mesh = CheckWrappedExtrusion(solid.ToMesh(segments, meshName, productFrame, reportPrecisionLoss));
-                    if (mesh is not null) extruded = solid;
+                    if (mesh is not null)
+                    {
+                        if (profileEntity is not null) profile.SourceProfile = (ctx.ProfileSource, profileEntity.Id);
+                        extruded = solid;
+                    }
                     return mesh;
                 }
             }

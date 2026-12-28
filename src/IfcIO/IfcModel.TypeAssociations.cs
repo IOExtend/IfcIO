@@ -62,8 +62,11 @@ public sealed partial class IfcModel
             if (type.MaterialProfileSet is { } profiles)
             {
                 if (model.Schema == IfcSchema.Ifc2x3) return Materials(ProfileSetMaterials(profiles));
+                string composite = profiles.CompositeProfile is { } section && CompositeProfileMembers(profiles) is not null
+                    ? $"({StepWriter.Str(section.Name)},{StepWriter.Str(section.Label)})"
+                    : profiles.CompositeProfile is not null || profiles.OmittedCompositeProfile ? "OMITTED" : "$";
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
-                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), Profile(profile))})"))})";
+                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), ProfileValue(profile.Profile, profile.PlacementReference))})"))},{composite})";
             }
             return type.Material is null && type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
         }
@@ -82,13 +85,16 @@ public sealed partial class IfcModel
                 (material.Alpha == 1.0 ? "$)" : $"{StepWriter.Real(1.0 - material.Alpha)})");
         }
 
-        private string Profile(IfcMaterialProfile member)
+        internal bool ProfileValuesAgree(IfcProfileDef sweep, IfcMaterialProfile member) =>
+            ProfileValue(sweep, null) == ProfileValue(member.Profile, member.PlacementReference);
+
+        private string ProfileValue(IfcProfileDef profile, IfcVector3? reference)
         {
-            var key = (member.Profile, member.PlacementReference);
+            var key = (profile, reference);
             if (_profileValues.TryGetValue(key, out string? value)) return value;
             // A material profile's shape is emitted as a self-contained subtree. Number it locally from 1.
             var step = new StepWriter(8);
-            model.WriteMaterialProfileDef(step, member);
+            model.WriteProfileDef(step, profile, preservePrecision: true, reference);
             var records = new StringBuilder();
             for (int i = 0; i < step.EntityCount; i++)
             {

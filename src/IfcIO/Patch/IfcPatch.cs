@@ -431,6 +431,7 @@ public static class IfcPatch
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
             var layerSets = new Dictionary<IfcMaterialLayerSet, IfcMaterialLayerSet>();
             var profileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialProfileSet>();
+            var materialProfileDefs = new Dictionary<IfcProfileDef, IfcProfileDef>(ReferenceEqualityComparer.Instance);
             var types = new Dictionary<IfcTypeProduct, IfcTypeProduct>();
             IfcMaterialLayerSet ConvertLayerSet(IfcMaterialLayerSet source)
             {
@@ -453,15 +454,19 @@ public static class IfcPatch
                 try
                 {
                     set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member => new IfcMaterialProfile(
-                        IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentable: true) ??
-                            throw new InvalidDataException($"Unsupported profile type {member.Profile.GetType().Name}."),
+                        ConvertMaterialProfile(member.Profile),
                         member.Material, member.Name)
                     {
                         Description = member.Description,
                         Category = member.Category,
                         Priority = member.Priority,
                         PlacementReference = member.PlacementReference,
-                    })) { Description = source.Description };
+                    }))
+                    {
+                        Description = source.Description,
+                        CompositeProfile = source.CompositeProfile,
+                        OmittedCompositeProfile = source.OmittedCompositeProfile,
+                    };
                 }
                 catch (InvalidDataException ex)
                 {
@@ -469,6 +474,16 @@ public static class IfcPatch
                 }
                 profileSets.Add(source, set);
                 return set;
+            }
+            IfcProfileDef ConvertMaterialProfile(IfcProfileDef source)
+            {
+                if (!materialProfileDefs.TryGetValue(source, out var profile))
+                {
+                    profile = IfcGeometryScaling.Scale(source, scale, requireRepresentable: true) ??
+                        throw new InvalidDataException($"Unsupported profile type {source.GetType().Name}.");
+                    materialProfileDefs.Add(source, profile);
+                }
+                return profile;
             }
             IfcTypeProduct ConvertType(IfcTypeProduct type)
             {
@@ -580,6 +595,10 @@ public static class IfcPatch
                                 ReferenceExtent = profileUsage.ReferenceExtent is double extent
                                     ? ScaleMaterialLength(extent, scale, elem.Name) : null,
                             };
+                        // An authored sweep and material member may start with the same object and no STEP identity.
+                        if (clone.Solid is { } sweep && elem.Solid is { } original &&
+                            materialProfileDefs.TryGetValue(original.Profile, out var section))
+                            sweep.Profile = section;
                     }
                     merged.AddElement(clone, targetStorey);
                     elementCopies.TryAdd(elem, clone);

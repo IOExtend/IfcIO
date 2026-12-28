@@ -10,6 +10,102 @@ namespace IfcIO.Tests;
 public class TypeProfilePreservationTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Save_SharesOnlyTheOriginalUnchangedSweptProfile(bool merge, bool shared)
+    {
+        string source = Source();
+        var step = Parse(source);
+        var sweep = Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID"));
+        var materialProfile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
+        var bodyProfile = step.Find(sweep.GetRef(0))!;
+        if (!shared)
+            source = Replace(source, bodyProfile, materialProfile.Type, materialProfile.RawArgs);
+        else
+        {
+            var member = Assert.Single(step.OfType("IFCMATERIALPROFILE"));
+            if (bodyProfile.Id != materialProfile.Id)
+            {
+                source = Replace(source, bodyProfile, materialProfile.Type, materialProfile.RawArgs);
+                source = Replace(source, member, member.Type, string.Join(",", member.Arguments.Select(
+                    (argument, index) => index == 3 ? $"#{bodyProfile.Id}" : argument)));
+            }
+        }
+        var model = Open(source);
+        IfcModel Candidate() => merge ? IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), model]) : model;
+        foreach (var output in Twice(Candidate()))
+        {
+            var section = AssignedProfile(output, Assert.Single(output.OfType("IFCBEAMTYPE")));
+            Assert.Equal(shared, section.Id == Assert.Single(output.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0));
+            CheckRectangle(output, Assert.Single(output.OfType("IFCBEAMTYPE")), merge ? 1000 : 1, rotated: false);
+        }
+        if (shared)
+        {
+            if (merge)
+            {
+                var repeated = IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), model, Open(source)]);
+                var output = Parse(repeated.ToStepString());
+                int profileId = AssignedProfile(output, Assert.Single(output.OfType("IFCBEAMTYPE"))).Id;
+                var sweeps = output.OfType("IFCEXTRUDEDAREASOLID").ToArray();
+                Assert.Equal(2, sweeps.Length);
+                Assert.All(sweeps, sweep => Assert.Equal(profileId, sweep.GetRef(0)));
+            }
+            Assert.IsType<IfcRectangleProfileDef>(Assert.Single(model.AllElements).Solid!.Profile).XDim = 0.25;
+            var resized = Candidate();
+            var saved = Parse(resized.ToStepString());
+            Assert.Contains(resized.SaveWarnings, warning => warning.Contains("without a shared swept profile"));
+            Assert.NotEqual(AssignedProfile(saved, Assert.Single(saved.OfType("IFCBEAMTYPE"))).Id,
+                Assert.Single(saved.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0));
+            Assert.Single(model.AllElements).Solid!.Profile = new IfcRectangleProfileDef(0.3, 0.1);
+            var edited = Parse(Candidate().ToStepString());
+            var writtenSweep = Assert.Single(edited.OfType("IFCEXTRUDEDAREASOLID"));
+            Assert.NotEqual(AssignedProfile(edited, Assert.Single(edited.OfType("IFCBEAMTYPE"))).Id, writtenSweep.GetRef(0));
+            Assert.Equal(merge ? 300 : 0.3, edited.Find(writtenSweep.GetRef(0))!.GetReal(3));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_KeepsCompositeTypeProfileMembersAndReportsTheMeshedBody(bool merge)
+    {
+        string input = Source(withSibling: true);
+        var step = Parse(input);
+        var type = Assert.Single(step.OfType("IFCBEAMTYPE"));
+        var set = Target(step, type);
+        var sweep = Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID"));
+        int id = step.Entities.Keys.Max() + 1;
+        var profiles = set.GetRefList(2).Select(member => step.Find(member)!.GetRef(3)).ToArray();
+        input = Replace(input, set, set.Type, $"{string.Join(",", set.Arguments.Take(3))},#{id}");
+        input = Replace(input, sweep, sweep.Type, $"#{id},{string.Join(",", sweep.Arguments.Skip(1))}");
+        input = Append(input, $"#{id}=IFCCOMPOSITEPROFILEDEF(.AREA.,'Twin section',(#{profiles[0]},#{profiles[1]}),'Twin');");
+
+        var source = Open(input);
+        var bounds = Assert.Single(source.AllElements).Mesh!.BoundingBox;
+        var model = merge ? IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), source]) : source;
+        double scale = merge ? 1000 : 1;
+        for (int save = 0; save < 2; save++)
+        {
+            string output = model.ToStepString();
+            var saved = Parse(output);
+            var writtenSet = Target(saved, Assert.Single(saved.OfType("IFCBEAMTYPE")));
+            var composite = saved.Find(writtenSet.GetRef(3));
+            Assert.NotNull(composite);
+            Assert.Equal("IFCCOMPOSITEPROFILEDEF", composite.Type);
+            Assert.Equal(("Twin section", "Twin"), (composite.GetString(1), composite.GetString(3)));
+            Assert.Equal(writtenSet.GetRefList(2).Select(member => saved.Find(member)!.GetRef(3)!.Value), composite.GetRefList(2));
+            Assert.Equal(writtenSet.Id, Target(saved, Assert.Single(saved.OfType("IFCBEAM"))).GetRef(0));
+            Assert.Contains(model.SaveWarnings, w => w.Contains("'Beam'") && w.Contains("composite profile") && w.Contains("mesh"));
+            model = Open(output);
+            var actual = Assert.Single(model.AllElements).Mesh!.BoundingBox;
+            Assert.Equal(bounds.Min * scale, actual.Min);
+            Assert.Equal(bounds.Max * scale, actual.Max);
+        }
+    }
+
+    [Theory]
     [InlineData("circle boundary")]
     [InlineData("zero width")]
     public void Save_OmitsAnIncompleteMaterialProfileSetIncludingItsWritableSibling(string defect)
@@ -169,7 +265,7 @@ public class TypeProfilePreservationTests
         var model = IfcModel.Create("Sections", IfcSchema.Ifc4);
         model.LengthUnit = IfcLengthUnit.Metre;
         var set = new IfcMaterialProfileSet("Cross section", [new(new IfcRectangleProfileDef(0.2, 0.1, new(0.025, -0.015, 0)), new() { Name = "Steel" }, "Section")]);
-        if (withSibling) set.AddProfile(new IfcRectangleProfileDef(0.05, 0.05, new(0.4, 0, 0)));
+        if (withSibling) set.AddProfile(new IfcRectangleProfileDef(0.05, 0.05, new(0.4, 0, 0)), new IfcMaterial { Name = "Wood" });
         var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", GlobalId = IfcGuid.NewGuid(), MaterialProfileSet = set };
         var beam = model.AddExtrudedRectangle("Beam", 0.2, 0.1, 1.5, ifcType: "IFCBEAM");
         model.TypeProducts.Add(type);

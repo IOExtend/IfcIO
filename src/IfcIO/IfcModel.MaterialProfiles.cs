@@ -18,6 +18,12 @@ public sealed partial class IfcModel
     private int WriteMaterialProfileDef(StepWriter w, IfcMaterialProfile member) =>
         WriteProfileDef(w, member.Profile, preservePrecision: true, member.PlacementReference);
 
+    private static void RequireMaterialProfiles(IfcMaterialProfileSet set)
+    {
+        if (set.MaterialProfiles.Count == 0)
+            throw new InvalidDataException($"Cannot write material profile set '{set.Name}': at least one profile is required.");
+    }
+
     private static IfcProfileDef? ReadMaterialProfile(GeometryReadContext ctx, int? id, double scale,
         out IfcVector3? reference)
     {
@@ -64,9 +70,37 @@ public sealed partial class IfcModel
             try { profile = IfcGeometryScaling.Scale(profile, scale, requireRepresentable: true); }
             catch (InvalidDataException) { return null; }
         }
-        return profile is not null && CanWriteMaterialProfile(profile) ? profile : null;
+        if (profile is null || !CanWriteMaterialProfile(profile)) return null;
+        profile.SourceProfile = (ctx.ProfileSource, source.Id);
+        return profile;
 
         bool Sharp(int index) => record.IsNullParameter(index) || record.GetReal(index) == 0;
+    }
+
+    private static IfcMaterialProfileSet.CompositeSection? ReadMaterialCompositeProfile(GeometryReadContext ctx,
+        StepEntity set, IReadOnlyList<IfcMaterialProfile> members)
+    {
+        if (ctx.Step.Find(set.GetTokenRef(3)) is not { Type: "IFCCOMPOSITEPROFILEDEF" } composite ||
+            !composite.GetToken(0).Equals(".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
+        var children = composite.GetTokenRefList(2, requireAll: true);
+        if (children.Count < 2 || children.Distinct().Count() != children.Count ||
+            !children.ToHashSet().SetEquals(members.Select(member => member.Profile.SourceProfile!.Value.Id))) return null;
+        return new(composite.GetTokenString(1), composite.GetTokenString(3),
+            children.Select(id => (ctx.ProfileSource, id)).ToArray());
+    }
+
+    private static Dictionary<(object Scope, int Id), IfcMaterialProfile>? CompositeProfileMembers(IfcMaterialProfileSet set)
+    {
+        if (set.CompositeProfile is not { } composite) return null;
+        var members = new Dictionary<(object Scope, int Id), IfcMaterialProfile>();
+        foreach (var member in set.MaterialProfiles)
+        {
+            if (member.Profile.SourceProfile is not { } identity) return null;
+            if (!members.TryAdd(identity, member) &&
+                (!ReferenceEquals(member.Profile, members[identity].Profile) || member.PlacementReference != members[identity].PlacementReference))
+                return null;
+        }
+        return members.Count == composite.Profiles.Length && composite.Profiles.All(members.ContainsKey) ? members : null;
     }
 
     private static bool CanWriteMaterialProfile(IfcProfileDef profile)

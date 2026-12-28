@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -8,6 +9,146 @@ namespace IfcIO.Tests;
 
 public class TypeMaterialOverrideTests
 {
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_RejectsEmptyTypeMaterialSets(IfcSchema schema, bool profiles)
+    {
+        var model = IfcModel.Create("Empty sets", schema);
+        var type = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE" };
+        if (profiles) type.MaterialProfileSet = new IfcMaterialProfileSet("Empty section");
+        else type.MaterialLayerSet = new IfcMaterialLayerSet("Empty build-up");
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+
+        string name = profiles ? "Empty section" : "Empty build-up";
+        Assert.Contains(name, Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
+        if (profiles) type.MaterialProfileSet!.AddProfile(new IfcRectangleProfileDef(200, 100));
+        else type.MaterialLayerSet!.AddLayer(new IfcMaterial { Name = "Core" }, 100);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var written = Assert.Single(step.OfType(profiles ? "IFCMATERIALPROFILESET" : "IFCMATERIALLAYERSET"));
+        Assert.Single(written.GetRefList(profiles ? 2 : 0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_RefusesAnEmptyIfc2x3ProfileSetBeforeCoalescingTypes(bool empty)
+    {
+        var model = IfcModel.Create("Repeated type", IfcSchema.Ifc2x3);
+        string guid = IfcGuid.NewGuid();
+        var first = new IfcTypeProduct { Name = "Beam type", IfcType = "IFCBEAMTYPE", GlobalId = guid };
+        var set = new IfcMaterialProfileSet("Material-free section");
+        if (!empty) set.AddProfile(new IfcRectangleProfileDef(200, 100));
+        var second = new IfcTypeProduct { Name = first.Name, IfcType = first.IfcType, GlobalId = guid, MaterialProfileSet = set };
+        model.AddExtrudedRectangle("First", 200, 100, 1500, ifcType: "IFCBEAM").TypeProduct = first;
+        model.AddExtrudedRectangle("Second", 200, 100, 1500, ifcType: "IFCBEAM").TypeProduct = second;
+        if (empty)
+            Assert.Contains(set.Name, Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
+        else
+            Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCBEAMTYPE"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_KeepsTheDirectMaterialOnTheExactFillingOccurrence(bool profiles)
+    {
+        var model = IfcModel.Create("Filling materials", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Host", 1000, 200, 3000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        string occurrenceClass = profiles ? "IFCBEAM" : "IFCDOOR";
+        var type = new IfcTypeProduct { Name = "Filling type", IfcType = occurrenceClass + "TYPE", Material = new() { Name = "Steel" } };
+        var timber = new IfcMaterial { Name = "Timber" };
+        var filling = new IfcElement
+        {
+            Id = 88, Name = "Filling", IfcType = occurrenceClass, TypeProduct = type,
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(190, 190), 980),
+        };
+        if (profiles)
+            filling.MaterialProfileSet = new(new IfcMaterialProfileSet("Timber section", [new(filling.Solid.Profile, timber)]));
+        else
+            filling.MaterialLayerSet = new(new IfcMaterialLayerSet("Timber build-up", [new(timber, 100)])) { IsInventoryOnly = true };
+        model.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 200), 1000), filling: filling);
+        Assert.DoesNotContain(filling, model.AllElements);
+        for (int save = 0; save < 2; save++)
+        {
+            string text = model.ToStepString();
+            var step = StepReader.Read(new StringReader(text));
+            int fillingId = Assert.Single(step.OfType(occurrenceClass)).Id;
+            Assert.Equal(fillingId, Assert.Single(step.OfType("IFCRELFILLSELEMENT")).GetRef(5));
+            var target = MaterialTarget(step, fillingId);
+            Assert.Equal(profiles ? "IFCMATERIALPROFILESETUSAGE" : "IFCMATERIALLAYERSET", target.Type);
+            var set = profiles ? step.Find(target.GetRef(0))! : target;
+            var member = step.Find(Assert.Single(set.GetRefList(profiles ? 2 : 0)))!;
+            Assert.Equal("Timber", step.Find(member.GetRef(profiles ? 2 : 0))!.GetString(0));
+            Assert.Equal("Steel", MaterialTarget(step, Assert.Single(step.OfType(type.IfcType)).Id).GetString(0));
+            model = IfcModel.Open(new StringReader(text));
+        }
+    }
+
+    private static StepEntity MaterialTarget(StepFile step, int target) =>
+        step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(target)).GetRef(5))!;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3RefusesToReplaceAMaterialFreeOverrideWithAnInheritedMaterial(bool fromList)
+    {
+        var model = IfcModel.Create("Type overrides", IfcSchema.Ifc4);
+        var steel = new IfcMaterial { Name = "Steel" };
+        var type = new IfcTypeProduct { Name = "Steel beam type", IfcType = "IFCBEAMTYPE" };
+        if (fromList) type.RetainedMaterialList = [steel, new IfcMaterial { Name = "Wood" }];
+        else type.Material = steel;
+        var beam = model.AddExtrudedRectangle("Unassigned beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        var set = new IfcMaterialProfileSet("Material-free section", [new(beam.Solid!.Profile)]);
+        beam.MaterialProfileSet = new(set);
+
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        model.Schema = IfcSchema.Ifc2x3;
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+        Assert.Contains("Unassigned beam", failure.Message);
+        Assert.Contains("Steel", failure.Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+
+        // With no assigned type material, there is no false inheritance to guard against.
+        var reopenedType = Assert.Single(model.TypeProducts);
+        reopenedType.Material = null;
+        reopenedType.RetainedMaterialList = null;
+        var saved = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Empty(saved.OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("Material-free section"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_DecodesTypeLayerAndSetLabelsAroundPrintSeparators(bool decorate)
+    {
+        var model = IfcModel.Create("Layer labels", IfcSchema.Ifc4);
+        var layer = new IfcMaterialLayer(new IfcMaterial { Name = "Core" }, 100, name: "Core layer")
+            { Description = "Layer's description", Category = "Core category" };
+        var set = new IfcMaterialLayerSet("Wall set", [layer]) { Description = "Set's description" };
+        model.TypeProducts.Add(new IfcTypeProduct { Name = "Wall type", IfcType = "IFCWALLTYPE", MaterialLayerSet = set });
+        string input = model.ToStepString();
+        if (decorate)
+            foreach (string token in new[] { "'Core layer'", "'Layer''s description'", "'Core category'", "'Wall set'", "'Set''s description'" })
+                input = input.Replace(token, $"\\N\\{token}\\F\\", StringComparison.Ordinal);
+        for (int save = 0; save < 2; save++)
+        {
+            var read = IfcModel.Open(new StringReader(input));
+            var writtenSet = Assert.Single(read.TypeProducts).MaterialLayerSet!;
+            Assert.Equal(("Wall set", "Set's description"), (writtenSet.LayerSetName, writtenSet.Description));
+            var writtenLayer = Assert.Single(writtenSet.Layers);
+            Assert.Equal(("Core layer", "Layer's description", "Core category"),
+                (writtenLayer.Name, writtenLayer.Description, writtenLayer.Category));
+            input = read.ToStepString();
+        }
+    }
+
     [Fact]
     public void Save_DiagnosesUnsupportedOccurrenceOverrideWithoutWarningOnInheritedOrDirectMaterial()
     {

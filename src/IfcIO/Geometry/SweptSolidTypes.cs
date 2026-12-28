@@ -9,6 +9,8 @@ public abstract class IfcProfileDef
 {
     public string? ProfileName { get; set; }
     public string ProfileType { get; set; } = "AREA";
+    // Identity, not equality of dimensions, establishes an original material/sweep link.
+    internal (object Scope, int Id)? SourceProfile { get; set; }
     internal virtual bool HasVoids => false;
 
     /// <summary>

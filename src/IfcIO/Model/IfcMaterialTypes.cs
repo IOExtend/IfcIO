@@ -143,6 +143,10 @@ public sealed class IfcMaterialProfileSet
     public string Name { get; set; } = "Material Profile Set";
     public string? Description { get; set; }
     public List<IfcMaterialProfile> MaterialProfiles { get; } = [];
+    internal CompositeSection? CompositeProfile { get; init; }
+    internal bool OmittedCompositeProfile { get; init; }
+
+    internal sealed record CompositeSection(string? Name, string? Label, (object Scope, int Id)[] Profiles);
 
     public IfcMaterialProfileSet() { }
 

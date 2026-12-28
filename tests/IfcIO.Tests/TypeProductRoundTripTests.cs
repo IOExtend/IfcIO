@@ -602,6 +602,41 @@ public class TypeProductRoundTripTests
     }
 
     [Fact]
+    public void Save_MergedTypesIgnoreNestedSetOrderButKeepListOrder()
+    {
+        IfcModel Model(string wallName, bool reverseChildren, bool reverseValues)
+        {
+            var model = IfcModel.Create("Nested type", IfcSchema.Ifc4);
+            var wall = model.AddExtrudedRectangle(wallName, 1000, 200, 3000, ifcType: "IFCWALL");
+            wall.GlobalId = IfcGuid.FromKey(wallName);
+            var type = model.GetOrCreateType("Shared wall type", "IFCWALLTYPE");
+            type.GlobalId = IfcGuid.FromKey("Shared nested type");
+            wall.TypeProduct = type;
+            var ordered = new IfcPropertyListValue { Name = "Ordered", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } };
+            if (reverseValues) ordered.Values.Reverse();
+            var inner = new IfcComplexProperty { Name = "Inner", UsageName = "Inner",
+                Properties = { ordered, IfcPropertySingleValue.FromText("Quoted (,#)", "Don't change") } };
+            var outer = new IfcComplexProperty { Name = "Outer", UsageName = "Outer",
+                Properties = { inner, IfcPropertySingleValue.FromText("Control", "Same") } };
+            if (reverseChildren)
+            {
+                inner.Properties.Reverse();
+                outer.Properties.Reverse();
+            }
+            type.GetOrCreatePropertySet("Pset_Nested").Properties.Add(outer);
+            return IfcModel.Open(new StringReader(model.ToStepString()));
+        }
+
+        var merged = IfcPatch.Merge([Model("A", false, false), Model("B", true, false), Model("C", true, true)]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        var types = reopened.AllElements.ToDictionary(e => e.Name, e => e.TypeProduct);
+        Assert.Equal(2, reopened.TypeProducts.Count);
+        Assert.NotNull(types["A"]);
+        Assert.Same(types["A"], types["B"]);
+        Assert.NotSame(types["A"], types["C"]);
+    }
+
+    [Fact]
     public void Save_MergedTypesWithDataThatIsNotWrittenShareOneType()
     {
         string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22),(#50),$,$,.SOLIDWALL.);",

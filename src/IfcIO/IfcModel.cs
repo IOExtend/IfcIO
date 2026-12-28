@@ -2347,26 +2347,23 @@ public sealed partial class IfcModel
     {
         var scratch = new StepWriter();
         if (WriteProperty(scratch, property, [], projectOtherUnitTypes) is not int id) return "";
+        return DescribePropertyRecord(scratch, id);
+    }
+
+    private static string DescribePropertyRecord(StepWriter scratch, int id)
+    {
         var entities = new Dictionary<int, (string Type, string Args)>();
         for (int i = 0; i < scratch.EntityCount; i++)
         {
             var (entityId, type, args) = scratch.EntityAt(i);
             entities[entityId] = (type, args);
         }
-        // A reference is replaced by what it refers to. The elements of a derived unit are a set, so they are sorted
+        // Replace references by their definitions. Sort only the SET attributes, never list or table values.
         string Describe(int entityId)
         {
             var (type, args) = entities[entityId];
             var text = new System.Text.StringBuilder(type).Append('(');
-            int i = 0;
-            if (type == "IFCDERIVEDUNIT" && args.Length > 0 && args[0] == '(' && args.IndexOf(')') is int close and > 0)
-            {
-                var elements = args[1..close].Split(',').Select(element => Describe(
-                    int.Parse(element.AsSpan().Trim()[1..], CultureInfo.InvariantCulture))).Order(StringComparer.Ordinal);
-                text.Append('(').AppendJoin(',', elements).Append(')');
-                i = close + 1;
-            }
-            for (; i < args.Length; i++)
+            for (int i = 0; i < args.Length; i++)
             {
                 char c = args[i];
                 if (c == '\'')
@@ -2377,6 +2374,14 @@ public sealed partial class IfcModel
                         end += args[end] == '\'' ? 2 : 1;
                     text.Append(args, i, end - i + 1);
                     i = end;
+                }
+                else if (c == '(' && (type == "IFCCOMPLEXPROPERTY" || (type == "IFCDERIVEDUNIT" && i == 0)))
+                {
+                    int close = args.IndexOf(')', i + 1);
+                    var members = args[(i + 1)..close].Split(',').Select(member => Describe(
+                        int.Parse(member.AsSpan(1), CultureInfo.InvariantCulture))).Order(StringComparer.Ordinal);
+                    text.Append('(').AppendJoin(',', members).Append(')');
+                    i = close;
                 }
                 else if (c == '#')
                 {

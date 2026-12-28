@@ -141,6 +141,7 @@ public static partial class IfcPatch
                 // An extract keeps a group only when it keeps one of its members; a merge keeps every group.
                 if (!keepEmpty && copy.Elements.Count == 0 && copy is not IfcZone { Spaces.Count: > 0 }) continue;
                 copy.PropertySets.AddRange(group.PropertySets.Select(ClonePropertySet));
+                copy.OmittedQuantitySetNames = group.OmittedQuantitySetNames;
                 string? id = group.GlobalId;
                 while (string.IsNullOrEmpty(id) || !output.GlobalIds.Add(id)) id = IfcGuid.NewGuid();
                 copy.GlobalId = id;

@@ -492,9 +492,10 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void GroupRetainsEveryDefinitionInAnIfc4PropertySetSelect(bool decorated)
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void GroupKeepsPropertySetsAndReportsOmittedQuantities(bool decorated, bool mixedSelect)
     {
         var source = IfcModel.Create("Source", IfcSchema.Ifc4);
         var product = source.AddExtrudedRectangle("Product", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
@@ -509,11 +510,16 @@ public class MergeExtractRelationshipRoundTripTests
         var a = relations[0];
         var b = relations[1];
         string select = decorated
-            ? $@"\N\IFCPROPERTYSETDEFINITIONSET\F\(\N\(#{a.GetRef(5)}\F\,\N\#{b.GetRef(5)})\F\)\N\"
-            : $"IFCPROPERTYSETDEFINITIONSET((#{a.GetRef(5)},#{b.GetRef(5)}))";
+            ? $@"\N\IFCPROPERTYSETDEFINITIONSET\F\(\N\(#{a.GetRef(5)}\F\,\N\#{b.GetRef(5)},#5002)\F\)\N\"
+            : $"IFCPROPERTYSETDEFINITIONSET((#{a.GetRef(5)},#{b.GetRef(5)}{(mixedSelect ? ",#5002" : "")}))";
         text = text.Replace($"#{a.Id}=IFCRELDEFINESBYPROPERTIES({a.RawArgs});",
                 $"#{a.Id}=IFCRELDEFINESBYPROPERTIES({string.Join(',', a.Arguments.Take(5))},{select});", StringComparison.Ordinal)
             .Replace($"#{b.Id}=IFCRELDEFINESBYPROPERTIES({b.RawArgs});", "", StringComparison.Ordinal);
+        text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #5001=IFCQUANTITYLENGTH('Width',$,$,4000.,$);
+            #5002=IFCELEMENTQUANTITY('{IfcGuid.NewGuid()}',#{a.GetRef(1)},'Envelope quantities',$,$,(#5001));
+
+            """ + (mixedSelect ? "" : $"#5003=IFCRELDEFINESBYPROPERTIES('{IfcGuid.NewGuid()}',#{a.GetRef(1)},$,$,({StepWriter.Ref(Assert.Single(a.GetRefList(4)))}),#5002);\n"));
 
         var input = Open(text);
         string[] expected = ["First", "Second"];
@@ -521,6 +527,9 @@ public class MergeExtractRelationshipRoundTripTests
         {
             AssertGroupSets(model);
             string saved = model.ToStepString();
+            string warning = Assert.Single(model.SaveWarnings);
+            Assert.Contains("'Envelope'", warning, StringComparison.Ordinal);
+            Assert.Contains("'Envelope quantities'", warning, StringComparison.Ordinal);
             step = Read(saved);
             int groupId = Assert.Single(step.OfType("IFCGROUP")).Id;
             var sets = step.OfType("IFCRELDEFINESBYPROPERTIES").Where(r => r.GetRefList(4).Contains(groupId))

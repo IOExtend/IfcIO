@@ -667,6 +667,7 @@ public class IfcGroup
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
+    internal IReadOnlyList<string>? OmittedQuantitySetNames { get; set; }
 
     public IfcGroup() { }
 

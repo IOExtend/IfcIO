@@ -231,7 +231,8 @@ reference an opening in IFC4; IFC2x3 export omits that reference and reports it 
 Export reports omitted boundary connection geometry in `SaveWarnings`, including after Extract or Merge.
 Copied products, including spaces, openings and fillings, keep their classification associations.
 Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
-IFC4 can assign several property definitions in one relationship; export writes them as individual assignments.
+IFC4 can assign several property definitions in one relationship; export writes supported definitions as individual
+assignments. Quantity sets on groups, systems and zones are omitted and reported in `SaveWarnings`.
 
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.

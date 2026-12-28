@@ -1308,13 +1308,21 @@ public sealed partial class IfcModel
         }
 
         // 8. Systems and Groups
+        void WriteGroupDefinitions(IfcGroup group, int id)
+        {
+            WriteOccurrencePropertySets(w, group.PropertySets, id, ownerHistoryId, projectOtherUnitTypes);
+            if (group.OmittedQuantitySetNames is { } names)
+                foreach (string name in names)
+                    saveWarnings.Add($"Group '{group.Name}': quantity set '{name}' is not written.");
+        }
+
         foreach (var sys in Systems)
         {
             string sysGuid = sys.GlobalId ?? IfcGuid.NewGuid();
             int sysId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCDISTRIBUTIONSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)},$,.NOTDEFINED.")
                 : w.Add("IFCSYSTEM", $"{StepWriter.Str(sysGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(sys.Name)},{StepWriter.Str(sys.Description)},{StepWriter.Str(sys.SystemType)}");
-            WriteOccurrencePropertySets(w, sys.PropertySets, sysId, ownerHistoryId, projectOtherUnitTypes);
+            WriteGroupDefinitions(sys, sysId);
 
             var memberIds = new List<int>();
             foreach (var elem in sys.Elements)
@@ -1337,7 +1345,7 @@ public sealed partial class IfcModel
             string grpGuid = grp.GlobalId ?? IfcGuid.NewGuid();
             int grpId = w.Add("IFCGROUP",
                 $"{StepWriter.Str(grpGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(grp.Name)},{StepWriter.Str(grp.Description)},$");
-            WriteOccurrencePropertySets(w, grp.PropertySets, grpId, ownerHistoryId, projectOtherUnitTypes);
+            WriteGroupDefinitions(grp, grpId);
 
             var memberIds = new List<int>();
             foreach (var elem in grp.Elements)
@@ -1361,7 +1369,7 @@ public sealed partial class IfcModel
             string zoneGuid = zone.GlobalId ?? IfcGuid.NewGuid();
             int zoneId = w.Add("IFCZONE",
                 $"{StepWriter.Str(zoneGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(zone.Name)},{StepWriter.Str(zone.Description)},{StepWriter.Str(zone.ZoneType)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
-            WriteOccurrencePropertySets(w, zone.PropertySets, zoneId, ownerHistoryId, projectOtherUnitTypes);
+            WriteGroupDefinitions(zone, zoneId);
 
             var spaceMemberIds = new List<int>();
             foreach (var space in zone.Spaces)
@@ -3797,7 +3805,11 @@ public sealed partial class IfcModel
         }
 
         foreach (var (groupId, group) in groupMap)
+        {
             if (elementPropertySets.TryGetValue(groupId, out var sets)) group.PropertySets.AddRange(sets);
+            if (elementQuantitySets.TryGetValue(groupId, out var quantities))
+                group.OmittedQuantitySetNames = quantities.Select(set => set.Name).Distinct(StringComparer.Ordinal).ToArray();
+        }
 
         foreach (var relGroup in step.IndexedOfType("IFCRELASSIGNSTOGROUP"))
         {

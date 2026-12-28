@@ -106,11 +106,12 @@ public class GeoreferenceTests
     }
 
     [Theory]
-    [InlineData(double.NaN, 0.99, 0.01, 1.0)]
-    [InlineData(458000.0, 0.0, 0.0, 1.0)]
-    [InlineData(458000.0, 0.99, 0.01, 0.0)]
-    [InlineData(458000.0, double.PositiveInfinity, 0.01, 1.0)]
-    public void Save_LeavesOutAMapConversionThatCannotBeWritten(double eastings, double abscissa, double ordinate, double scale)
+    [InlineData(double.NaN, 0.99, 0.01, 1.0, "offsets")]
+    [InlineData(458000.0, 0.0, 0.0, 1.0, "direction")]
+    [InlineData(458000.0, 0.99, 0.01, 0.0, "scale")]
+    [InlineData(458000.0, double.PositiveInfinity, 0.01, 1.0, "direction")]
+    public void Save_WarnsAboutAMapConversionThatCannotBeWritten(double eastings, double abscissa,
+        double ordinate, double scale, string reason)
     {
         var model = Georeferenced();
         model.MapConversion!.Eastings = eastings;
@@ -118,6 +119,57 @@ public class GeoreferenceTests
         model.MapConversion.XAxisOrdinate = ordinate;
         model.MapConversion.Scale = scale;
         Assert.DoesNotContain("IFCMAPCONVERSION", model.ToStepString(), StringComparison.Ordinal);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal)
+            && warning.Contains(reason, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Open_WarnsWhenTheBoundMapUnitHasNoConversionToMetres()
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        string step = model.ToStepString();
+        Assert.Empty(Open(step).GeometryImportWarnings);
+        var crs = Read(step).OfType("IFCPROJECTEDCRS").Single();
+        var args = crs.Arguments.ToArray();
+        args[6] = "#9002";
+        step = Append(ReplaceEntity(step, crs, args), "#9001=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n"
+            + "#9002=IFCCONTEXTDEPENDENTUNIT(#9001,.LENGTHUNIT.,'Local length');");
+        var imported = Open(step);
+        Assert.Null(imported.MapConversion);
+        Assert.Contains(imported.GeometryImportWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal)
+            && warning.Contains("map unit", StringComparison.Ordinal));
+        Assert.Empty(Read(imported.ToStepString()).OfType("IFCMAPCONVERSION"));
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.0000000009)]
+    public void OpenAndSave_PreserveMapCoordinatesForNearMetreUnits(double factor)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.Scale = null;
+        string step = model.ToStepString();
+        var file = Read(step);
+        int metre = file.OfType("IFCPROJECTEDCRS").Single().GetRef(6)!.Value;
+        var crs = file.OfType("IFCPROJECTEDCRS").Single();
+        var args = crs.Arguments.ToArray();
+        args[6] = "#9003";
+        step = Append(ReplaceEntity(step, crs, args), "#9001=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n"
+            + $"#9002=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({StepWriter.RealRoundTrip(factor)}),#{metre});\n"
+            + "#9003=IFCCONVERSIONBASEDUNIT(#9001,.LENGTHUNIT.,'Survey metre',#9002);");
+        var expectedOrigin = MapPoint(step, IfcVector3.Zero) * factor;
+        var expectedCorner = MapPoint(step, Bounds(Open(step)).Max) * factor;
+        var imported = Open(step);
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = imported.ToStepString();
+            imported = Open(saved);
+            Assert.Equal(IfcLengthUnit.Metre, imported.MapConversion!.TargetCrs.MapUnit);
+            Assert.Equal(factor == 1.0 ? (double?)null : factor, imported.MapConversion.Scale);
+            AssertPoint(expectedOrigin, MapPoint(saved, IfcVector3.Zero));
+            AssertPoint(expectedCorner, MapPoint(saved, Bounds(imported).Max));
+        }
     }
 
     // A map unit that IfcIO has no IfcLengthUnit for is converted to metres; map coordinates without a map unit are in the
@@ -224,6 +276,8 @@ public class GeoreferenceTests
         var source = Open(step);
         var world = Centre(source);
         var expectedMap = MapPoint(step, world);
+        var corner = Bounds(source).Max;
+        var mappedCorner = MapPoint(step, corner);
         string[] spatialTypes = ["IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
         var datums = spatialTypes.Select(type => SpatialDatum(step, type)).ToArray();
         if (placement != "Identity")
@@ -236,6 +290,8 @@ public class GeoreferenceTests
             source = Open(saved);
             AssertPoint(world, Centre(source));
             AssertPoint(expectedMap, MapPoint(saved, Centre(source)));
+            AssertPoint(corner, Bounds(source).Max);
+            AssertPoint(mappedCorner, MapPoint(saved, Bounds(source).Max));
             for (int j = 0; j < spatialTypes.Length; j++)
                 AssertPoint(datums[j], SpatialDatum(saved, spatialTypes[j]));
         }
@@ -270,6 +326,7 @@ public class GeoreferenceTests
         });
         var reopened = Open(step);
         Assert.Null(reopened.MapConversion);
+        Assert.Empty(reopened.GeometryImportWarnings);
         Assert.Empty(Read(reopened.ToStepString()).OfType("IFCMAPCONVERSION"));
     }
 

@@ -18,37 +18,57 @@ public sealed partial class IfcModel
     private IfcTransform _mapConversionWorldFrame = IfcTransform.Identity;
 
     // Only read the operation of the project's 3D geometry context. Map coordinates without a map unit are in
-    // the project's length unit and are converted as geometry is; a map unit that IfcIO has no IfcLengthUnit for is
-    // converted to metres. A conversion with an unreadable map unit or value is not read.
-    private static IfcMapConversion? ReadMapConversion(StepFile step, int contextId, double geometryScale)
+    // the project's length unit. Other map units are converted to a supported unit using the actual ratio.
+    private static IfcMapConversion? ReadMapConversion(StepFile step, int contextId, double geometryScale,
+        double? projectMetresPerUnit, IfcLengthUnit projectUnit, ICollection<string> warnings)
     {
         var conversion = step.IndexedOfType("IFCMAPCONVERSION")
-            .FirstOrDefault(c => StepEntity.ParseRef(c.GetToken(0)) == contextId);
+            .FirstOrDefault(c => c.GetTokenRef(0) == contextId);
         if (conversion is null) return null;
-
-        if (step.Find(StepEntity.ParseRef(conversion.GetToken(1))) is not { Type: "IFCPROJECTEDCRS" } crs
-            || crs.GetTokenString(0) is not { } name) return null;
-        if (ReadTokenReal(conversion, 2) is not double eastings || ReadTokenReal(conversion, 3) is not double northings
-            || ReadTokenReal(conversion, 4) is not double height) return null;
-
-        double mapNormalization = geometryScale;
-        IfcLengthUnit? mapUnit = null;
-        if (!crs.GetToken(6).SequenceEqual("$"))
+        IfcMapConversion? Omit(string reason)
         {
-            var sourceUnit = step.Find(StepEntity.ParseRef(crs.GetToken(6)));
-            if (PositiveUnitFactor(step, sourceUnit, ".LENGTHUNIT.") is not double metresPerMapUnit) return null;
-            var knownUnit = ToLengthUnit(metresPerMapUnit);
-            mapUnit = knownUnit ?? IfcLengthUnit.Metre;
-            mapNormalization = knownUnit is null ? metresPerMapUnit : 1.0;
+            warnings.Add($"IfcMapConversion #{conversion.Id} was omitted: {reason}.");
+            return null;
+        }
+
+        if (step.Find(conversion.GetTokenRef(1)) is not { Type: "IFCPROJECTEDCRS" } crs
+            || crs.GetTokenString(0) is not { Length: > 0 } name)
+            return Omit("the target must be a named IfcProjectedCRS");
+        if (ReadTokenReal(conversion, 2) is not double eastings || ReadTokenReal(conversion, 3) is not double northings
+            || ReadTokenReal(conversion, 4) is not double height)
+            return Omit("the map offsets must be finite numbers");
+
+        double mapNormalization;
+        IfcLengthUnit? mapUnit = null;
+        if (crs.GetToken(6).SequenceEqual("$"))
+        {
+            if (projectMetresPerUnit is not double metresPerUnit)
+                return Omit("the implicit map unit cannot be resolved from the project length unit");
+            mapNormalization = metresPerUnit / projectUnit.MetresPerUnit();
+        }
+        else
+        {
+            var sourceUnit = step.Find(crs.GetTokenRef(6));
+            if (PositiveUnitFactor(step, sourceUnit, ".LENGTHUNIT.") is not double metresPerMapUnit)
+                return Omit("the explicit map unit is not a length unit with a supported conversion to metres");
+            mapUnit = ToLengthUnit(metresPerMapUnit) ?? IfcLengthUnit.Metre;
+            mapNormalization = metresPerMapUnit / mapUnit.Value.MetresPerUnit();
         }
 
         double? x = ReadTokenReal(conversion, 5), y = ReadTokenReal(conversion, 6);
         double? storedScale = ReadTokenReal(conversion, 7);
         if ((x is null && !conversion.GetToken(5).SequenceEqual("$"))
-            || (y is null && !conversion.GetToken(6).SequenceEqual("$"))
-            || (storedScale is null && !conversion.GetToken(7).SequenceEqual("$"))) return null;
+            || (y is null && !conversion.GetToken(6).SequenceEqual("$")) || (x == 0 && y == 0))
+            return Omit("the map axis direction must be finite and nonzero");
+        if (storedScale is null && !conversion.GetToken(7).SequenceEqual("$"))
+            return Omit("the scale must be a finite number");
         double scale = (storedScale ?? 1.0) * (mapNormalization / geometryScale);
-        if (!double.IsFinite(scale) || scale <= 0) return null;
+        if (!double.IsFinite(scale) || scale <= 0) return Omit("the normalized scale must be finite and positive");
+        eastings *= mapNormalization;
+        northings *= mapNormalization;
+        height *= mapNormalization;
+        if (!double.IsFinite(eastings) || !double.IsFinite(northings) || !double.IsFinite(height))
+            return Omit("the normalized map offsets must be finite");
 
         return new IfcMapConversion
         {
@@ -62,9 +82,9 @@ public sealed partial class IfcModel
                 MapZone = crs.GetTokenString(5),
                 MapUnit = mapUnit,
             },
-            Eastings = eastings * mapNormalization,
-            Northings = northings * mapNormalization,
-            OrthogonalHeight = height * mapNormalization,
+            Eastings = eastings,
+            Northings = northings,
+            OrthogonalHeight = height,
             XAxisAbscissa = x,
             XAxisOrdinate = y,
             Scale = storedScale is null && scale == 1.0 ? null : scale,
@@ -129,18 +149,32 @@ public sealed partial class IfcModel
             warnings.Add("IfcMapConversion was omitted: IFC2x3 does not support projected map placement.");
             return;
         }
-        if (Schema != IfcSchema.Ifc4 || conversion.TargetCrs is not { } crs || string.IsNullOrEmpty(crs.Name)) return;
-        double?[] optional = [conversion.XAxisAbscissa, conversion.XAxisOrdinate, conversion.Scale];
-        if (!double.IsFinite(conversion.Eastings) || !double.IsFinite(conversion.Northings) || !double.IsFinite(conversion.OrthogonalHeight)
-            || optional.Any(value => value is double v && !double.IsFinite(v))) return;
-        if (conversion.XAxisAbscissa is double x && conversion.XAxisOrdinate is double y && x == 0 && y == 0) return;
-        if (conversion.Scale is double s && s <= 0) return;
+        if (Schema != IfcSchema.Ifc4) return;
+        if (MapConversionWriteProblem(conversion) is { } problem)
+        {
+            warnings.Add($"IfcMapConversion was omitted: {problem}.");
+            return;
+        }
 
+        var crs = conversion.TargetCrs;
         string mapUnit = crs.MapUnit is { } unit ? StepWriter.Ref(WriteLengthUnit(w, unit)) : "$";
         int crsId = w.Add("IFCPROJECTEDCRS",
             $"{StepWriter.Str(crs.Name)},{StepWriter.Str(crs.Description)},{StepWriter.Str(crs.GeodeticDatum)},{StepWriter.Str(crs.VerticalDatum)},{StepWriter.Str(crs.MapProjection)},{StepWriter.Str(crs.MapZone)},{mapUnit}");
         string Optional(double? value) => value is double v ? StepWriter.RealRoundTrip(v) : "$";
         w.Add("IFCMAPCONVERSION",
             $"{StepWriter.Ref(contextId)},{StepWriter.Ref(crsId)},{StepWriter.RealRoundTrip(conversion.Eastings)},{StepWriter.RealRoundTrip(conversion.Northings)},{StepWriter.RealRoundTrip(conversion.OrthogonalHeight)},{Optional(conversion.XAxisAbscissa)},{Optional(conversion.XAxisOrdinate)},{Optional(conversion.Scale)}");
+    }
+
+    private static string? MapConversionWriteProblem(IfcMapConversion conversion)
+    {
+        if (string.IsNullOrEmpty(conversion.TargetCrs?.Name)) return "the target must be a named IfcProjectedCRS";
+        if (conversion.TargetCrs.MapUnit is { } unit && !Enum.IsDefined(unit)) return "the map unit is not supported";
+        if (!double.IsFinite(conversion.Eastings) || !double.IsFinite(conversion.Northings) || !double.IsFinite(conversion.OrthogonalHeight))
+            return "the map offsets must be finite";
+        double? x = conversion.XAxisAbscissa, y = conversion.XAxisOrdinate;
+        if ((x is double a && !double.IsFinite(a)) || (y is double b && !double.IsFinite(b)) || (x == 0 && y == 0))
+            return "the map axis direction must be finite and nonzero";
+        double scale = conversion.Scale ?? 1;
+        return !double.IsFinite(scale) || scale <= 0 ? "the scale must be finite and positive" : null;
     }
 }

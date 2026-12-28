@@ -37,7 +37,7 @@ public sealed partial class IfcModel
     /// <summary>
     /// Items that were imported only approximately, or not at all, with the reason: faces of an
     /// <c>IfcAdvancedBrep</c> on surfaces that are tessellated as boundary polygons, and tapered extrusions
-    /// whose start and end profiles do not match.
+    /// whose start and end profiles do not match. Also includes map conversions that could not be read.
     /// </summary>
     public IReadOnlyList<string> GeometryImportWarnings { get; internal set; } = [];
 
@@ -2849,12 +2849,6 @@ public sealed partial class IfcModel
         var geometryContext = projectContext ?? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
         var worldFrame = geometryContext is null ? IfcTransform.Identity
             : ParseAxis2Placement(step, geometryContext.GetTokenRef(4));
-        if (schema == IfcSchema.Ifc4 && projectContext is not null)
-        {
-            model.MapConversion = ReadMapConversion(step, projectContext.Id, geometryScale);
-            if (model.MapConversion is not null)
-                model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
-        }
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -3117,6 +3111,13 @@ public sealed partial class IfcModel
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
+        if (schema == IfcSchema.Ifc4 && projectContext is not null)
+        {
+            model.MapConversion = ReadMapConversion(step, projectContext.Id, geometryScale, fileMetresPerUnit,
+                model.LengthUnit, geometry.GeometryWarnings);
+            if (model.MapConversion is not null)
+                model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
+        }
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();
         var productTypes = GetProductImportTypes(step, schema);

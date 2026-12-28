@@ -23,12 +23,15 @@ IFC output and schema migration are not supported for these models, including af
 Unknown, missing or multiple schema identifiers fail model import.
 
 `MapConversion` is read only from the project's 3D geometry context. IFC4 export preserves that context's
-world frame. When import normalizes project or map units, it adjusts the map scale to keep the same
-projected positions. Saving as IFC2x3 omits the map conversion and reports it in `SaveWarnings`.
+world frame without applying its inverse to the site, building or storey. When import normalizes units,
+it adjusts the map offsets and scale to keep the same projected positions. A bound conversion that cannot
+be read is reported in `GeometryImportWarnings`; an invalid conversion on save, or a conversion omitted
+because the output schema is IFC2x3, is reported in `SaveWarnings`.
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
-length units, and rejects mixing mapped and unmapped inputs. To merge using local coordinates only,
+length units, and rejects mixing mapped and unmapped inputs. Omitted and explicit map axis components
+are compared separately. To merge using local coordinates only,
 explicitly clear the map conversion on every input first.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including

@@ -555,16 +555,24 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Connects two distribution ports to model fluid, airflow, or electrical continuity between MEP elements.
-    /// Conforms to buildingSMART IFCRELCONNECTSPORTS.
+    /// A source is the relating port and a sink is the related port; when neither direction distinguishes the ports,
+    /// the first argument is the relating port. A port can have one connection in each role.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {
         ArgumentNullException.ThrowIfNull(portA);
         ArgumentNullException.ThrowIfNull(portB);
 
-        portA.ConnectedPort = portB;
-        portB.ConnectedPort = portA;
+        if (PortFlowOrder(portA) > PortFlowOrder(portB)) (portA, portB) = (portB, portA);
+        portA.AddConnection(portB, imported: false);
     }
+
+    private static int PortFlowOrder(IfcDistributionPort port) => port.FlowDirection switch
+    {
+        IfcFlowDirection.Source => -1,
+        IfcFlowDirection.Sink => 1,
+        _ => 0,
+    };
 
     /// <summary>
     /// Traverses the connected MEP distribution element network using Breadth-First Search (BFS) starting from the specified element.
@@ -583,7 +591,7 @@ public sealed partial class IfcModel
             var current = queue.Dequeue();
             foreach (var port in current.Ports)
             {
-                var links = port.ImportedConnections;
+                var links = port.Connections;
                 if (links.Count == 0) Visit(port.ConnectedPort);
                 for (int i = 0; i < links.Count; i++) Visit(port.OppositeEnd(links[i]));
             }
@@ -1579,7 +1587,7 @@ public sealed partial class IfcModel
         var connectedPairs = new HashSet<(int, int)>();
         foreach (var (port, id) in portEntityMap)
         {
-            var links = port.ImportedConnections;
+            var links = port.Connections;
             for (int i = 0; i < links.Count; i++)
             {
                 var (relating, related) = links[i];
@@ -1589,7 +1597,7 @@ public sealed partial class IfcModel
         }
         foreach (var (port, id) in portEntityMap)
         {
-            if (port.ImportedConnections.Count != 0 || port.ConnectedPort is not { } peer ||
+            if (port.Connections.Count != 0 || port.ConnectedPort is not { } peer ||
                 !portEntityMap.TryGetValue(peer, out int peerId)) continue;
             if (connectedPairs.Add((Math.Min(id, peerId), Math.Max(id, peerId))))
                 WritePortLink(id, peerId, port.Name, peer.Name);
@@ -2788,7 +2796,7 @@ public sealed partial class IfcModel
                 portMap.TryGetValue(portId1.Value, out var portA) &&
                 portMap.TryGetValue(portId2.Value, out var portB))
             {
-                portA.AddImportedConnection(portB);
+                portA.AddConnection(portB, imported: true);
             }
         }
 

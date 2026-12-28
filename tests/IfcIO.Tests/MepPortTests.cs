@@ -94,6 +94,55 @@ public sealed class MepPortTests
         Assert.Equal(portA, portB.ConnectedPort);
     }
 
+    [Theory]
+    [InlineData("ABC")]
+    [InlineData("ACB")]
+    [InlineData("CA")]
+    [InlineData("ACB", true)]
+    public void SaveAndOpen_DirectsApiPortLinksIndependentlyOfHostOrder(string hostOrder, bool reversibleEnds = false)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var ports = new Dictionary<char, IfcDistributionPort>();
+        foreach (char name in hostOrder)
+        {
+            var duct = model.AddExtrudedRectangle(name.ToString(), 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+            ports.Add(name, IfcModel.AddDistributionPort(duct, duct.Name, reversibleEnds ? IfcFlowDirection.SourceAndSink : name switch
+            {
+                'A' => IfcFlowDirection.Source,
+                'C' => IfcFlowDirection.Sink,
+                _ => IfcFlowDirection.SourceAndSink,
+            }));
+        }
+
+        (char From, char To)[] expected = ports.ContainsKey('B') ? [('A', 'B'), ('B', 'C')] : [('A', 'C')];
+        foreach (var (from, to) in expected)
+        {
+            if (hostOrder == "CA") IfcModel.ConnectPorts(ports[to], ports[from]);
+            else IfcModel.ConnectPorts(ports[from], ports[to]);
+            IfcModel.ConnectPorts(ports[from], ports[to]); // Connecting the same pair again is harmless.
+        }
+
+        var middleOrSink = ports[ports.ContainsKey('B') ? 'B' : 'C'];
+        string saved = model.ToStepString();
+        using var reader = new StringReader(saved);
+        var reopened = IfcModel.Open(reader);
+        Assert.Equal(hostOrder.Length, IfcModel.TraceConnectedElements(reopened.AllElements.Single(e => e.Name == middleOrSink.Name)).Count);
+        foreach (string output in new[] { saved, reopened.ToStepString() })
+        {
+            using var savedReader = new StringReader(output);
+            var step = StepReader.Read(savedReader);
+            var links = step.OfType("IFCRELCONNECTSPORTS").Select(rel =>
+                (step.Find(rel.GetRef(4))!.GetString(0), step.Find(rel.GetRef(5))!.GetString(0))).ToArray();
+            Assert.Equal(expected.Length, links.Length);
+            foreach (var (from, to) in expected)
+                Assert.Contains((ports[from].GlobalId, ports[to].GlobalId), links);
+        }
+        Assert.Equal(hostOrder.Length, IfcModel.TraceConnectedElements(middleOrSink.HostElement!).Count);
+        middleOrSink.ConnectedPort = null;
+        using var disconnected = new StringReader(model.ToStepString());
+        Assert.Empty(StepReader.Read(disconnected).OfType("IFCRELCONNECTSPORTS"));
+    }
+
     // A port's placement is relative to its host's placement, and its axis needs a reference direction beside it
     // (IfcAxis2Placement3D). Small and large nonzero scales must give the same unit axis as the written one
     [Theory]
@@ -1074,15 +1123,17 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SaveAndOpen_PreservesDirectedPortLinks(bool chain)
+    [InlineData(true, false)]
+    public void SaveAndOpen_PreservesDirectedPortLinks(bool chain, bool sinkBeforeMiddle = true)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
             model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
         var a = chain ? AddPort("A", IfcFlowDirection.Source) : null;
-        var c = AddPort("C", IfcFlowDirection.Sink);
+        var c = sinkBeforeMiddle ? AddPort("C", IfcFlowDirection.Sink) : null;
         a ??= AddPort("A", IfcFlowDirection.Source);
         var b = chain ? AddPort("B", IfcFlowDirection.SourceAndSink) : null;
+        c ??= AddPort("C", IfcFlowDirection.Sink);
         string source = model.ToStepString();
         using var sourceReader = new StringReader(source);
         var step = StepReader.Read(sourceReader);

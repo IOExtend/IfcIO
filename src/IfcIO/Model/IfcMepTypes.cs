@@ -34,7 +34,7 @@ public enum IfcPortAttachment
 public sealed class IfcDistributionPort
 {
     private IfcDistributionPort? _connectedPort;
-    private List<(IfcDistributionPort Relating, IfcDistributionPort Related)>? _importedConnections;
+    private List<(IfcDistributionPort Relating, IfcDistributionPort Related)>? _connections;
 
     public int Id { get; set; }
     public string Name { get; set; } = "Port";
@@ -70,35 +70,39 @@ public sealed class IfcDistributionPort
     public IfcElement? HostElement { get; set; }
 
     /// <summary>
-    /// A connected peer, or the last imported peer if the port has both an incoming and an outgoing link.
-    /// Setting this property replaces the imported connections incident on this port with a single peer reference.
+    /// A connected peer, or the last connected peer if the port has both an incoming and an outgoing link.
+    /// Setting this property replaces the directed connections incident on this port with a single peer reference.
     /// </summary>
     public IfcDistributionPort? ConnectedPort
     {
-        get => _importedConnections is { Count: > 0 } links ? OppositeEnd(links[^1]) : _connectedPort;
+        get => _connections is { Count: > 0 } links ? OppositeEnd(links[^1]) : _connectedPort;
         set
         {
-            if (_importedConnections is { } links)
+            if (_connections is { } links)
             {
                 foreach (var link in links)
                 {
                     var other = OppositeEnd(link);
-                    if (!ReferenceEquals(this, other)) other._importedConnections!.Remove(link);
+                    if (!ReferenceEquals(this, other)) other._connections!.Remove(link);
                 }
-                _importedConnections = null;
+                _connections = null;
             }
             _connectedPort = value;
         }
     }
 
-    internal IReadOnlyList<(IfcDistributionPort Relating, IfcDistributionPort Related)> ImportedConnections =>
-        _importedConnections is { } links ? links : [];
+    internal IReadOnlyList<(IfcDistributionPort Relating, IfcDistributionPort Related)> Connections =>
+        _connections is { } links ? links : [];
 
-    internal void AddImportedConnection(IfcDistributionPort related)
+    internal void AddConnection(IfcDistributionPort related, bool imported)
     {
+        if (!imported && _connections is { } links && links.Exists(link => ReferenceEquals(OppositeEnd(link), related)))
+            return;
+        _connectedPort = null;
+        related._connectedPort = null;
         var link = (this, related);
-        (_importedConnections ??= []).Add(link);
-        if (!ReferenceEquals(this, related)) (related._importedConnections ??= []).Add(link);
+        (_connections ??= []).Add(link);
+        if (!ReferenceEquals(this, related)) (related._connections ??= []).Add(link);
     }
 
     internal IfcDistributionPort OppositeEnd((IfcDistributionPort Relating, IfcDistributionPort Related) link) =>

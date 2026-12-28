@@ -913,8 +913,8 @@ public sealed partial class IfcModel
         var typesToWrite = TypeProducts.Concat(assignedTypes).Distinct().ToArray();
         var originalTypeGuids = typesToWrite.Select(type => type.GlobalId).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
-        // 3. Spatial Hierarchy: Project -> Site -> Building -> Storeys
-        var spatialGuids = SpatialContextGuids(productGuids, originalTypeGuids, saveWarnings);
+        // 3. Spatial Hierarchy: Project -> optional Site -> Building -> Storeys
+        var spatialGuids = SpatialContextGuids(productGuids, originalTypeGuids, saveWarnings, WritesSite);
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
@@ -935,14 +935,20 @@ public sealed partial class IfcModel
         string siteLatitude = keepSiteReference ? WriteSiteAngle(_siteLatitude, longitude: false, saveWarnings) : "$";
         string siteLongitude = keepSiteReference ? WriteSiteAngle(_siteLongitude, longitude: true, saveWarnings) : "$";
         string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";
-        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
-        int siteId = w.Add("IFCSITE",
-            $"{StepWriter.Str(spatialGuids.Site)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(sitePlacementId)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
+        int? sitePlacementId = null;
+        int? siteId = null;
+        if (spatialGuids.Site is { } siteGuid)
+        {
+            int placement = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
+            sitePlacementId = placement;
+            siteId = w.Add("IFCSITE",
+                $"{StepWriter.Str(siteGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(placement)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
+        }
 
-        // A building that the source keeps beside its site stays there, placed from the world origin
-        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", BuildingOutsideSite
-            ? $"$,{StepWriter.Ref(worldPlacement3dId)}"
-            : $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
+        // A building outside a site is placed from the world origin.
+        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", !BuildingOutsideSite && sitePlacementId is int parentPlacement
+            ? $"{StepWriter.Ref(parentPlacement)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}"
+            : $"$,{StepWriter.Ref(worldPlacement3dId)}");
         string buildingRefHeight = WriteOptionalLength(BuildingElevationOfRefHeight);
         if (!BuildingDatumAtZero && buildingRefHeight != "$")
         {
@@ -952,11 +958,13 @@ public sealed partial class IfcModel
         int buildingId = w.Add("IFCBUILDING",
             $"{StepWriter.Str(spatialGuids.Building)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},{StepWriter.Str(BuildingDescription)},$,{StepWriter.Ref(buildingPlacementId)},$,{StepWriter.Str(BuildingLongName)},.ELEMENT.,{buildingRefHeight},{WriteOptionalLength(BuildingElevationOfTerrain)},$");
 
+        string projectChildren = siteId is int projectSite ? StepWriter.Ref(projectSite) : StepWriter.Ref(buildingId);
+        if (siteId.HasValue && BuildingOutsideSite) projectChildren += $",{StepWriter.Ref(buildingId)}";
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)}{(BuildingOutsideSite ? $",{StepWriter.Ref(buildingId)}" : string.Empty)})");
-        if (!BuildingOutsideSite)
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({projectChildren})");
+        if (siteId is int buildingSite && !BuildingOutsideSite)
             w.Add("IFCRELAGGREGATES",
-                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingSite)},({StepWriter.Ref(buildingId)})");
 
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
@@ -1095,8 +1103,8 @@ public sealed partial class IfcModel
             }
             // After climbing, use the placement of the host's container rather than the filling's container.
             int placementId = elementPlacementMap.TryGetValue(element, out int existing) ? existing
-                : _siteContents?.Contains(element) == true
-                    ? Place(element, sitePlacementId, siteElementAxisId ??= TranslatedPlacement(-siteOrigin))
+                : sitePlacementId is int sitePlacement && _siteContents?.Contains(element) == true
+                    ? Place(element, sitePlacement, siteElementAxisId ??= TranslatedPlacement(-siteOrigin))
                     : Place(element, _buildingContents?.Contains(element) == true ? buildingPlacementId : storeyPlacementIds[storeyIndex]);
             while (climbed.TryPop(out var next))
                 placementId = Place(next.Filling, Place(next.Opening, placementId));
@@ -1250,9 +1258,9 @@ public sealed partial class IfcModel
             }
         }
 
-        if (siteElementIds.Count > 0)
+        if (siteElementIds.Count > 0 && siteId is int containingSite)
             w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
-                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(siteElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(siteId)}");
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(siteElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(containingSite)}");
         if (buildingElementIds.Count > 0)
             w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(buildingElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(buildingId)}");

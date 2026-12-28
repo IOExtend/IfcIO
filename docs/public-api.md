@@ -27,7 +27,8 @@ geometry. Ports without a placement stay unplaced, and the site's latitude, long
 still describe the same point on the site.
 In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site. A building that no site of the file holds is
-written beside the site, directly under the project, rather than inside it.
+written directly under the project, beside the site if there is one. If the input has a building but no site,
+saving does not add a site unless site metadata has been supplied.
 The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving writes the terrain
 as a separate `IfcBuildingElementProxy` in that site. If the site or another output object keeps the original GlobalId,
 the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Terrain from other merge inputs does

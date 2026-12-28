@@ -576,6 +576,7 @@ public static class IfcPatch
         target.IncompatibleMergedGeography = source.IncompatibleMergedGeography;
         target.BuildingDatumAtZero = source.BuildingDatumAtZero;
         target.BuildingOutsideSite = source.BuildingOutsideSite;
+        target.SiteOmitted = source.SiteOmitted;
         target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
         target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
     }

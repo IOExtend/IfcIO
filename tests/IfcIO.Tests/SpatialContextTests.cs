@@ -373,6 +373,50 @@ public class SpatialContextTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void SaveExtractAndMerge_KeepTheBuildingUnderTheProjectWithoutAddingASite(IfcSchema schema)
+    {
+        string step = Described(schema).ToStepString();
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var building = Assert.Single(file.OfType("IFCBUILDING"));
+        var siteRelation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRefList(5).Contains(site.Id));
+        var buildingRelation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRefList(5).Contains(building.Id));
+        var buildingPlacement = file.Find(building.GetRef(5))!;
+        step = ReplaceEntity(step, siteRelation, string.Join(',', siteRelation.Arguments.Take(5).Append($"(#{building.Id})")));
+        step = ReplaceEntity(step, buildingPlacement, $"$,{buildingPlacement.Arguments[1]}");
+        foreach (var removed in new[] { site, buildingRelation, file.Find(site.GetRef(5))! })
+            step = step.Replace($"#{removed.Id}={removed.Type}({removed.RawArgs});", "", StringComparison.Ordinal);
+        var source = Open(step);
+        var vertices = Assert.Single(source.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            var model = copy;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                Assert.Equal("IFCPROJECT", WholeOf(written, BuildingGuid).Type);
+                Assert.Empty(written.OfType("IFCSITE"));
+                int? placement = Assert.Single(written.OfType("IFCBUILDING")).GetRef(5);
+                Assert.Null(written.Find(placement)!.GetRef(0));
+                Assert.Equal((0d, 0d, 0d), PlacementOrigin(written, placement));
+                model = Open(saved);
+                Assert.Equal(vertices, Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+            }
+        }
+
+        source.SiteName = "Added site";
+        var withSite = Read(source.ToStepString());
+        var addedSite = Assert.Single(withSite.OfType("IFCSITE"));
+        Assert.Equal("Added site", addedSite.GetString(2));
+        Assert.Equal("IFCPROJECT", WholeOf(withSite, addedSite.GetString(0)!).Type);
+        Assert.Equal("IFCPROJECT", WholeOf(withSite, BuildingGuid).Type);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void SaveExtractAndMerge_KeepTheSiteGlobalIdOnASiteWithABody(IfcSchema schema)
     {
         string step = Described(schema).ToStepString();

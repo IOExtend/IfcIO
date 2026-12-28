@@ -20,8 +20,10 @@ public sealed partial class IfcModel
     /// <summary>IfcProject.Phase, the current phase of the project.</summary>
     public string? ProjectPhase { get; set; }
 
+    private const string DefaultSiteName = "Site";
+
     /// <summary>Name of the IfcSite.</summary>
-    public string SiteName { get; set; } = "Site";
+    public string SiteName { get; set; } = DefaultSiteName;
 
     /// <summary>GlobalId of the IfcSite, kept from the file that was opened; a new one is written when unset or invalid.</summary>
     public string? SiteGlobalId { get; set; }
@@ -86,14 +88,19 @@ public sealed partial class IfcModel
     internal bool HasModelMapConversion { get; set; }
     internal bool IncompatibleMergedGeography { get; set; }
     internal bool BuildingDatumAtZero { get; set; } = true;
-    // The opened file has a site and a building, and no site is above the building.
+    // No site is above the building in the opened file.
     internal bool BuildingOutsideSite { get; set; }
+    internal bool SiteOmitted { get; set; }
 
     private IfcElement? _siteTerrain;
     private HashSet<IfcElement>? _siteContents;
     private HashSet<IfcElement>? _buildingContents;
     // Only members with no direct container are linked to their host.
     private Dictionary<IfcElement, IfcElement>? _containmentParents;
+
+    private bool WritesSite => !SiteOmitted || SiteGlobalId is not null || SiteName != DefaultSiteName ||
+        SiteDescription is not null || SiteLongName is not null || SiteLandTitleNumber is not null ||
+        SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue || _siteContents is { Count: > 0 };
 
     private bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
         element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null;
@@ -237,6 +244,7 @@ public sealed partial class IfcModel
         var building = step.IndexedOfType("IFCBUILDING").FirstOrDefault();
         var (site, buildingOutsideSite) = FindSpatialSite(step, building);
         model.BuildingOutsideSite = buildingOutsideSite;
+        model.SiteOmitted = site is null && buildingOutsideSite;
         if (site is not null)
         {
             var scaled = worldOrigin is { } world ? ReadSiteOrigin(step, site, world, geometryScale) : null;
@@ -269,7 +277,8 @@ public sealed partial class IfcModel
     private static (StepEntity? Site, bool BuildingOutsideSite) FindSpatialSite(StepFile step, StepEntity? building)
     {
         var sites = step.IndexedOfType("IFCSITE").ToList();
-        if (sites.Count == 0 || building is null) return (sites.FirstOrDefault(), false);
+        if (building is null) return (sites.FirstOrDefault(), false);
+        if (sites.Count == 0) return (null, true);
 
         var parents = new Dictionary<int, int>();
         foreach (var relation in step.IndexedOfType("IFCRELAGGREGATES"))
@@ -452,8 +461,8 @@ public sealed partial class IfcModel
         value is double length && double.IsFinite(length) ? StepWriter.RealRoundTrip(length) : "$";
 
     // Keep authored spatial IDs in hierarchy order, after all explicitly assigned non-spatial IDs.
-    private (string Project, string Site, string Building) SpatialContextGuids(
-        HashSet<string> used, HashSet<string> authoredTypes, List<string> saveWarnings)
+    private (string Project, string? Site, string Building) SpatialContextGuids(
+        HashSet<string> used, HashSet<string> authoredTypes, List<string> saveWarnings, bool writeSite)
     {
         string Pick(string? authored, string entity)
         {
@@ -469,6 +478,6 @@ public sealed partial class IfcModel
             return generated;
         }
 
-        return (Pick(ProjectGlobalId, "IfcProject"), Pick(SiteGlobalId, "IfcSite"), Pick(BuildingGlobalId, "IfcBuilding"));
+        return (Pick(ProjectGlobalId, "IfcProject"), writeSite ? Pick(SiteGlobalId, "IfcSite") : null, Pick(BuildingGlobalId, "IfcBuilding"));
     }
 }

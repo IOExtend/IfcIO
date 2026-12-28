@@ -46,7 +46,8 @@ Site angle properties keep the components in the schema active when the value wa
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
 and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
 The writer places the building at world zero without shifting the geometry. If an imported building's placement is
-raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`.
+raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`. This also
+applies when the source heights cancel exactly but placement rounding moves the imported datum by more than 1 nm.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
 a new GlobalId and saving reports the collision in `SaveWarnings`.
 

@@ -1146,7 +1146,10 @@ public class SpatialContextTests
     [InlineData(IfcSchema.Ifc4, "0.1", "0.2", "-0.3", true)]
     [InlineData(IfcSchema.Ifc4, "0.125", "0.25", "-0.375", true)]
     [InlineData(IfcSchema.Ifc4, "0.1", "0.2", "-0.30000000000000004", false)]
-    public void Save_ChecksExactBuildingDatum(IfcSchema schema, string siteZ, string parentZ, string innerZ, bool atZero)
+    [InlineData(IfcSchema.Ifc4, "1.E16", "-1.E16", "-1.", false, "1.")]
+    [InlineData(IfcSchema.Ifc4, "1.E16", "-1.E16", "0.", true, "0.")]
+    public void Save_ChecksExactBuildingDatum(IfcSchema schema, string siteZ, string parentZ, string innerZ, bool atZero,
+        string? intermediateZ = null)
     {
         string step = TranslatedSite(schema).Replace("((32.,48.,6.))", $"((32.,48.,{siteZ}))", StringComparison.Ordinal)
             .Replace("((0.,0.,2.))", $"((0.,0.,{innerZ}))", StringComparison.Ordinal);
@@ -1157,8 +1160,19 @@ public class SpatialContextTests
         step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append("(#900013)")));
         step = ReplaceEntity(step, building, string.Join(',', building.Arguments.Take(8).Append(".PARTIAL.").Concat(building.Arguments.Skip(9))));
         step = ReplaceEntity(step, source.Find(building.GetRef(5))!, "#900010,#900004");
+        int? parentPlacement = site.GetRef(5);
+        if (intermediateZ is not null)
+        {
+            step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #900015=IFCLOCALPLACEMENT(#{parentPlacement},#900016);
+                #900016=IFCAXIS2PLACEMENT3D(#900017,$,$);
+                #900017=IFCCARTESIANPOINT((0.,0.,{intermediateZ}));
+
+                """);
+            parentPlacement = 900015;
+        }
         step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
-            #900010=IFCLOCALPLACEMENT(#{site.GetRef(5)},#900011);
+            #900010=IFCLOCALPLACEMENT(#{parentPlacement},#900011);
             #900011=IFCAXIS2PLACEMENT3D(#900012,$,$);
             #900012=IFCCARTESIANPOINT((0.,0.,{parentZ}));
             #900013=IFCBUILDING('{IfcGuid.NewGuid()}',{building.Arguments[1]},'Parent',$,$,#900010,$,$,.COMPLEX.,$,$,$);
@@ -1169,6 +1183,7 @@ public class SpatialContextTests
         var model = Open(step);
         var vertices = Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
         Assert.Equal(PlacementOrigin(Read(step), building.GetRef(5)).Z, vertices.Min(v => v.Z));
+        if (intermediateZ is not null) Assert.Equal(atZero ? 0 : -1, vertices.Min(v => v.Z));
         for (int pass = 0; pass < 2; pass++)
         {
             string saved = model.ToStepString();

@@ -262,7 +262,8 @@ public sealed partial class IfcModel
 
         if (building is not null)
         {
-            model.BuildingDatumAtZero = worldOrigin is { } world && HasDatumAtZero(step, building, worldAxis, world.Z, geometryScale);
+            model.BuildingDatumAtZero = worldOrigin is { } world &&
+                HasDatumAtZero(step, building, worldAxis, world.Z, geometryScale, model.LengthUnit.MetresPerUnit());
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -317,7 +318,8 @@ public sealed partial class IfcModel
         return frame.Origin;
     }
 
-    private static bool HasDatumAtZero(StepFile step, StepEntity building, int? worldAxis, double worldHeight, double geometryScale)
+    private static bool HasDatumAtZero(StepFile step, StepEntity building, int? worldAxis, double worldHeight,
+        double geometryScale, double metresPerUnit)
     {
         // In upright frames the vertical coordinates simply add. Use their STEP decimals:
         // binary64 can both leave a false residual and round away a real difference.
@@ -338,11 +340,12 @@ public sealed partial class IfcModel
         }
 
         if (!height.Significand.IsZero) return false;
-        // An exact zero still cannot be kept if the reader's parent-first calculation overflowed.
+        // Check where the reader actually placed the geometry. Allow sub-nanometre roundoff at zero,
+        // but do not scale the tolerance by offsets that may individually be enormous.
         double modelHeight = worldHeight * geometryScale;
         for (int i = offsets.Count - 1; i >= 0; i--)
             modelHeight += offsets[i] * geometryScale;
-        return double.IsFinite(modelHeight);
+        return Math.Abs(modelHeight * metresPerUnit) <= 1e-9;
     }
 
     private static PropertyDecimal? ExactPlacementHeight(StepFile step, int axisId)

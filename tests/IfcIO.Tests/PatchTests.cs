@@ -1991,6 +1991,65 @@ public class PatchTests
             .Where(x => x is -500 or 500 or 5999500 or 6000500).Distinct().Order().ToArray());
     }
 
+    [Theory]
+    [InlineData("IFC2X3", IfcSchema.Ifc2x3, false)]
+    [InlineData("IFC4", IfcSchema.Ifc4, false)]
+    [InlineData("IFC2X3", IfcSchema.Ifc2x3, true)]
+    [InlineData("IFC4", IfcSchema.Ifc4, true)]
+    public void Merge_RefusesAnUnretainedBooleanWithAnUnreadablePlanarCutter(string schemaName, IfcSchema schema, bool mapped)
+    {
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        var incomplete = OpenSource(unsupported: true);
+        Assert.Null(Assert.Single(incomplete.AllElements).BooleanResult);
+        Assert.Contains("IFCCSGSOLID", Assert.Single(incomplete.BooleanImportWarnings), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(mapped ? 64 : 112, SignedVolume(GeometryItemFile.Mesh(incomplete)!), 6);
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([millimetres, incomplete]));
+        Assert.Contains("cannot be converted without losing operands", error.Message);
+
+        var complete = OpenSource(unsupported: false);
+        Assert.Null(Assert.Single(complete.AllElements).BooleanResult);
+        Assert.Empty(complete.BooleanImportWarnings);
+        var saved = Reopen(IfcPatch.Merge([millimetres, complete]));
+        Assert.Equal(IfcLengthUnit.Millimetre, saved.LengthUnit);
+        Assert.Equal(mapped ? 48 : 96, SignedVolume(GeometryItemFile.Mesh(saved)!) / 1e9, 6);
+
+        IfcModel OpenSource(bool unsupported)
+        {
+            var body = new StepBody();
+            int profileAxis = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(0, 0)},$)");
+            int direction = body.Direction(0, 0, 1);
+            int Extrude(int x, int z, int width, int length, int depth)
+            {
+                int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{profileAxis},{width}.,{length}.)");
+                int placement = body.Axis(new(x, 0, z), IfcVector3.UnitZ);
+                return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{direction},{depth}.)");
+            }
+
+            int Difference(int x, bool useCsgSolid)
+            {
+                int host = Extrude(x, 0, 4, 4, 4);
+                int cutter;
+                if (useCsgSolid)
+                {
+                    int corner = body.Axis(new(x - 0.5, -3, -1), IfcVector3.UnitZ);
+                    int block = body.Add($"IFCBLOCK(#{corner},1.,6.,6.)");
+                    cutter = body.Add($"IFCCSGSOLID(#{block})");
+                }
+                else cutter = Extrude(x, -1, 1, 6, 6);
+                return body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{host},#{cutter})");
+            }
+
+            int cut = Difference(0, unsupported);
+            if (!mapped) return GeometryItemFile.Open(schemaName, body, "CSG", cut, Difference(10, false));
+
+            int representation = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','CSG',(#{cut}))");
+            int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{representation})");
+            int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)");
+            int item = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+            return GeometryItemFile.Open(schemaName, body, "MappedRepresentation", item);
+        }
+    }
+
     private static IfcModel CreateBooleanBox(IfcSchema schema, bool throughSlot)
     {
         var model = IfcModel.Create("Metres", schema);

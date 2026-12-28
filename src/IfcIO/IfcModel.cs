@@ -4974,9 +4974,10 @@ public sealed partial class IfcModel
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
-            // A preview does not make the Body incomplete for Open/Save. A mixed-unit
-            // conversion must still check the current operands rather than trust it.
-            if (ctx.ItemLog is { } log && (unevaluated || !parametric.Value.WriteBooleanAsMesh && boolRes.HasCurvedOperand))
+            // A missing operand can leave a preview without raising an evaluation warning.
+            // Keep that status even when a multi-item body or map drops the Boolean tree.
+            if (ctx.ItemLog is { } log && (incomplete || unevaluated || !boolRes.HasRequiredOperands() ||
+                !parametric.Value.WriteBooleanAsMesh && boolRes.HasCurvedOperand))
                 log.HasBooleanPreview = true;
             return placedBoolean;
         }

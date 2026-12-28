@@ -78,7 +78,8 @@ public sealed partial class IfcModel
     public IEnumerable<IfcElement> AllElements => Storeys.SelectMany(s => s.Elements);
     public IEnumerable<IfcSpace> AllSpaces => Storeys.SelectMany(s => s.Spaces);
     public IEnumerable<IfcOpeningElement> AllOpenings => AllElements.SelectMany(e => e.Openings);
-    public IEnumerable<IfcDistributionPort> AllPorts => AllElements.SelectMany(e => e.Ports);
+    /// <summary>Distribution ports on model elements and their openings.</summary>
+    public IEnumerable<IfcDistributionPort> AllPorts => AllElements.Concat(AllOpenings).SelectMany(e => e.Ports);
 
     private bool _hasCustomStorey;
     private readonly HashSet<int> _reservedElementIds = [];

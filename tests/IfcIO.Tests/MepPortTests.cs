@@ -877,6 +877,8 @@ public sealed class MepPortTests
             Assert.Equal(position, loadedInlet.Position);
             var loadedOutlet = Assert.Single(Assert.Single(loaded.AllElements, e => e.Name == "Duct").Ports);
             Assert.Equal(outlet.GlobalId, loadedOutlet.GlobalId);
+            Assert.Equal(new[] { inlet.GlobalId, outlet.GlobalId }.Order(), loaded.AllPorts.Select(p => p.GlobalId).Order());
+            Assert.Contains(loadedOpening, IfcModel.TraceConnectedElements(loadedOutlet.HostElement!));
             Assert.Same(loadedOutlet, loadedInlet.ConnectedPort);
             Assert.Same(loadedInlet, loadedOutlet.ConnectedPort);
         }

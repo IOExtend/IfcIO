@@ -167,6 +167,58 @@ public sealed class MaterialProfileSchemaTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "0.1", true)]
+    [InlineData(true, "0.1", true)]
+    [InlineData(false, @"\N\0.1", true)]
+    [InlineData(true, @"\F\0.1", true)]
+    [InlineData(false, "0.", false)]
+    [InlineData(true, "0.", false)]
+    [InlineData(false, "1.E+999", false)]
+    public void Save_ImportMaterialProfileDimensionsAsTokens(bool ellipse, string dimension, bool keepProfile)
+    {
+        var seed = IfcModel.Create("Source", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        var beam = seed.AddStorey("Level").AddBeam("Beam", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 2), 3).ToMesh());
+        IfcProfileDef profile = ellipse ? new IfcEllipseProfileDef(0.1, 0.2) : new IfcRectangleProfileDef(0.1, 0.2);
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Section",
+            [new(profile, new IfcMaterial { Name = "Steel" }, "Web") { Category = "Load" }]));
+        string source = seed.ToStepString();
+        string decorated = source.Replace(",0.1,0.2);", $",{dimension},0.2);", StringComparison.Ordinal);
+        if (dimension != "0.1") Assert.NotEqual(source, decorated);
+        var opened = IfcModel.Open(new StringReader(decorated));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+
+        CheckSave(opened, 0.1);
+        CheckSave(IfcPatch.Extract(opened, _ => true), 0.1);
+        CheckSave(IfcPatch.Merge([target, opened]), 100);
+
+        void CheckSave(IfcModel model, double expected)
+        {
+            var written = StepReader.Read(new StringReader(model.ToStepString()));
+            var assignment = ReadMaterialAssociation(written);
+            if (keepProfile)
+            {
+                Assert.Empty(model.SaveWarnings);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", assignment.Type);
+                var set = written.Find(assignment.GetRef(0))!;
+                var member = written.Find(Assert.Single(set.GetRefList(2)))!;
+                var definition = written.Find(member.GetRef(3))!;
+                Assert.Equal(ellipse ? "IFCELLIPSEPROFILEDEF" : "IFCRECTANGLEPROFILEDEF", definition.Type);
+                Assert.Equal(expected, definition.GetReal(3));
+            }
+            else
+            {
+                Assert.Contains("'Section'", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+                Assert.Equal("IFCMATERIALCONSTITUENTSET", assignment.Type);
+                var member = written.Find(Assert.Single(assignment.GetRefList(2)))!;
+                Assert.Equal(("Steel", "Web", "Load"),
+                    (written.Find(member.GetRef(2))!.GetString(0), member.GetString(0), member.GetString(4)));
+            }
+        }
+    }
+
     private static StepEntity ReadMaterialAssociation(StepFile file)
     {
         var occurrence = Assert.Single(file.OfType("IFCBEAM"));

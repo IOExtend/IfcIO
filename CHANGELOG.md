@@ -93,9 +93,13 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 - Avoid degenerate cap triangles when rotating T-sections in composite extrusions.
 
+- `IfcPatch.Merge` and `IfcModel.Merge` convert the elements of a model in another length unit to the merged model's: their geometry, their storeys' elevations and their length quantities. Boolean results keep their operands at the new scale, including edits made after opening the model, so cuts smaller than the facets of a curved body are saved too. A polygonal bounded half-space becomes a prism around the first operand, which can be written. Sweeps that cannot stay parametric become meshes with 64 segments around a full turn. Conversion reports the affected element when a Boolean lost operands, when only a mesh of a curved operand is left, when rounding at the new scale would flatten a closed shell or bring a void into contact with another shell, or when checking that exceeds its work limit. Complete evaluated meshes from planar multi-item Boolean bodies still convert as meshes. A retained Boolean that could not be evaluated for display does not cause `Open` to substitute `Body-FallBack`; ordinary IFC save can still write the retained tree. A faceted body writes its enclosed inward-wound shells as voids, not as separate solids. The writer refuses faceted output if it detects contact between a void and its outer shell or another void, or if its classification work limit is reached. An IFC2x3 file with faceted voids does not declare the Coordination View V2.0.
+- `IfcPatch.Merge` keeps converted extrusions and revolutions parametric for STEP export unless the destination schema cannot write the profile or rounding would alter the placed geometry. IFC2x3 and IFC4 write sweep parameters at round-trip precision and explicitly close arbitrary profile polylines. Standalone curved sweeps reopen with finer tessellation when the geometry budget allows it. Openings and elements with openings keep the base resolution.
+- `IfcPatch.OffsetCoordinates`, `ResetCoordinates` and `ScaleModel` also move or scale the extrusions, revolutions and Boolean operands that saving writes, and the bodies of spaces, openings and their fillings. `ScaleModel` converts bodies as `Merge` does and leaves the model unchanged when a body cannot be converted.
+- `ifcio patch --scale` rejects non-finite factors and refuses to write when scaling produces non-finite coordinates or storey elevations.
 - Triangulate C-channel composite extrusion caps before section placement to avoid degenerate cap triangles.
 
-- `IfcPatch.Merge` and `IfcModel.Merge` reconcile storeys of other names whose elevations are within 50 mm, when both elevations are in the same length unit. The tolerance was 0.05 of that unit, so in a millimetre model only elevations less than 0.05 mm apart were one storey. A storey with the same name still matches whatever its elevation. One input model never has two of its storey names brought together by elevation, and a name matched that way also finds the storey for later inputs. A storey without a recorded elevation is matched by name only, and is now saved without one instead of as 0.
+- `IfcPatch.Merge` and `IfcModel.Merge` reconcile differently named storeys whose recorded elevations are less than 50 mm apart after conversion to the merged model's length unit. A storey with the same name still matches whatever its elevation. One input model never has two of its storey names brought together by elevation, and a name matched that way also finds the storey for later inputs. A storey without a recorded elevation is matched by name only, and is saved without one instead of as 0.
 - Calculate elliptical profile perimeter from its parametric curve rather than a 32-sided polygon,
   preserving the surface quantities under rotation and large coordinate offsets. The arithmetic-geometric mean
   avoids rare quadrature error-estimate cancellations and reduces calculation time.
@@ -107,6 +111,19 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Preserve inner and outer corner fillets of rectangular hollow profiles in IFC2x3 and IFC4,
   including the opening, profile placement, analytic area and perimeter, and parameterized round trips.
 
+- In IFC4, nest a distribution port in its element with `IFCRELNESTS`, as IFC4 does for ports of any element, instead of `IFCRELCONNECTSPORTTOELEMENT`, which IFC4 allows only for a distribution element, so a port on a proxy or a wall broke the schema. A port dynamically attached to a distribution duct or pipe segment keeps `IFCRELCONNECTSPORTTOELEMENT`. IFC4 ports have their ten attributes, with `PredefinedType` and `SystemType` written as enumerations; the `IfcDistributionPort` model gains `Attachment` and `PredefinedType`. IFC2X3 keeps `IFCRELCONNECTSPORTTOELEMENT`. Opening a file reads ports from either relation, so ports nested by IfcOpenShell or recent exporters are no longer lost.
+  Native IFC4 port `ObjectType` labels are kept separately from those enumerations. Older eight-field IFC4 port
+  records recover their system label; a custom label becomes `ObjectType` with `SystemType` set to `USERDEFINED`.
+  IFC4 duct and pipe segments write the required `PredefinedType` slot, left unset when no value is written.
+  A generic IFC4 `IfcFlowSegment` also keeps its class and dynamic ports.
+  A dynamic port of a distribution element that is written as a proxy, such as a fitting or a tank, is nested in that proxy.
+  An element that fills an opening and also belongs to a storey is written once, placed relative to its opening, and
+  a space boundary keeps its element when that element is on a later storey. Ports of a filling outside the storeys are written too.
+  An element with ports is read even when it has no Body, so its ports are no longer lost.
+  `IfcPatch.Extract` and `Merge` copy the ports of the elements they keep, and `Merge` converts port positions with their hosts.
+  They do not copy spaces, and report the ports of spaces as omitted in `SaveWarnings`.
+  Ports nested in an element type are not imported and are reported in `SaveWarnings`.
+  The CLI now prints `SaveWarnings` on standard error after writing IFC or IFCZIP.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.

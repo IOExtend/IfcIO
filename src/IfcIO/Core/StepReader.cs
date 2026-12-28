@@ -123,6 +123,8 @@ public sealed class StepEntity
     internal ReadOnlySpan<char> GetToken(int index) =>
         TryGetArgument(index, out var arg) ? StepWriter.TrimSeparators(arg) : default;
 
+    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
+
     public static List<string> ParseArguments(string args)
     {
         var result = new List<string>();

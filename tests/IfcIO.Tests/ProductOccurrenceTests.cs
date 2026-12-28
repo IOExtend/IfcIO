@@ -292,6 +292,27 @@ public class ProductOccurrenceTests
         Assert.Equal(".ROOF.", SavedAttributes(IfcModel.Open(new StringReader(ifc)), "IFCSLAB"));
     }
 
+    [Fact]
+    public void Save_RetainedPredefinedType_YieldsToTheWrittenTypeOnlyOnTheAssignedElement()
+    {
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCSLAB('1YvctVUKr0kugbFTf53O9L',$,'Assigned slab',$,$,#6,#14,$,.ROOF.);
+            #21=IFCSLAB('2YvctVUKr0kugbFTf53O9L',$,'Unassigned slab',$,$,#6,#14,$,.ROOF.);
+            #22=IFCSLABTYPE('3YvctVUKr0kugbFTf53O9L',$,'Floor slab type',$,$,$,$,$,'Floor family',.FLOOR.);
+            #23=IFCRELDECLARES('4YvctVUKr0kugbFTf53O9L',$,$,$,#1,(#22));
+            """);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var slabs = model.AllElements.ToDictionary(element => element.Name);
+        slabs["Assigned slab"].TypeProduct = Assert.Single(model.TypeProducts);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var written = step.OfType("IFCSLAB").ToDictionary(slab => slab.GetString(2)!);
+        Assert.Equal("$", written["Assigned slab"].Arguments[8]);
+        Assert.Equal(".ROOF.", written["Unassigned slab"].Arguments[8]);
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(written["Assigned slab"].Id, Assert.Single(assignment.GetRefList(4)));
+        Assert.Equal(Assert.Single(step.OfType("IFCSLABTYPE")).Id, assignment.GetRef(5));
+    }
+
     [Theory]
     [InlineData("MILLI", "MAIN", 12, 1000)]
     [InlineData("MILLI", "USERDEFINED", 12, 1000)]

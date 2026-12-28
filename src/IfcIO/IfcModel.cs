@@ -6283,7 +6283,7 @@ public sealed partial class IfcModel
                 element.ImportedEntity is { } importedEntity &&
                 (importedEntity == entityName + "STANDARDCASE" || importedEntity == entityName + "ELEMENTEDCASE" ||
                     entityName == "IFCOPENINGELEMENT" && importedEntity == "IFCOPENINGSTANDARDCASE"));
-        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, saveWarnings) : null;
+        string? retainedTail = keepTail ? WrittenOccurrenceTail(element, saveWarnings, entityName, type) : null;
         if (retainedTail is null && !IfcOccurrenceAttributes.TryGetTail(Schema, entityName, out _))
         {
             if (entityName is "IFCELEMENTASSEMBLY" or "IFCSURFACEFEATURE")
@@ -6303,11 +6303,8 @@ public sealed partial class IfcModel
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(element.Name)},{StepWriter.Str(element.Description)},{StepWriter.Str(element.ObjectType)},{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
         if (retainedTail is not null) return w.Add(entityName, commonArgs + retainedTail);
 
-        // In IFC4 a type that sets the predefined type, the last attribute of the types below, sets it for its occurrences
-        string Predefined(string value) => ifc4 && type is { } written &&
-            written.Entity == entityName + "TYPE" &&
-            !written.Tail.EndsWith(",.NOTDEFINED.", StringComparison.OrdinalIgnoreCase) &&
-            !written.Tail.EndsWith(",$", StringComparison.Ordinal) ? StepWriter.Null : value;
+        // In IFC4 a type that sets the predefined type sets it for its occurrences.
+        string Predefined(string value) => WrittenTypeSuppliesPredefined(entityName, type) ? StepWriter.Null : value;
         return entityName switch
         {
             "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
@@ -6362,17 +6359,33 @@ public sealed partial class IfcModel
         entity.Equals("IFCREINFORCINGMESH", StringComparison.OrdinalIgnoreCase) ||
         entity.Equals("IFCTENDON", StringComparison.OrdinalIgnoreCase);
 
-    private string? WrittenOccurrenceTail(IfcElement element, List<string> saveWarnings)
+    private bool WrittenTypeSuppliesPredefined(string occurrenceEntity, (int Id, string Entity, string Tail)? type)
+    {
+        if (Schema != IfcSchema.Ifc4 || type is not { } written || written.Tail.Length == 0 ||
+            !CanAssignProductType(Schema, occurrenceEntity, written.Entity) ||
+            !IfcTypeAttributes.TryGetLayout(Schema, written.Entity, out var layout))
+            return false;
+        int predefined = Array.FindIndex(layout.Attributes, attribute => attribute.Name == "PredefinedType");
+        if (predefined < 0) return false;
+        var fields = StepEntity.ParseArguments(written.Tail[1..]);
+        return predefined < fields.Count && fields[predefined] != StepWriter.Null &&
+            !fields[predefined].Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string? WrittenOccurrenceTail(IfcElement element, List<string> saveWarnings, string entityName,
+        (int Id, string Entity, string Tail)? type)
     {
         string tail = element.ImportedTail!;
         bool convertLengths = element.ImportedTailLengthUnit != LengthUnit;
+        bool clearPredefined = WrittenTypeSuppliesPredefined(entityName, type);
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
-        if (!convertLengths && !missingLabel) return tail;
+        if (!convertLengths && !missingLabel && !clearPredefined) return tail;
         var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
         convertLengths &= marks.AsSpan().ContainsAny('L', 'l');
         missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
-        if (!convertLengths && !missingLabel) return tail;
+        clearPredefined &= marks.AsSpan().ContainsAny('P', 'p');
+        if (!convertLengths && !missingLabel && !clearPredefined) return tail;
 
         var fields = StepEntity.ParseArguments(tail[1..]);
         bool omittedLength = false;
@@ -6402,6 +6415,12 @@ public sealed partial class IfcModel
             for (int i = 0; i < marks.Length; i++)
                 if (marks[i] is 'P' or 'p' && fields[i].Equals(".USERDEFINED.", StringComparison.OrdinalIgnoreCase))
                     fields[i] = marks[i] == 'P' ? StepWriter.Null : ".NOTDEFINED.";
+        }
+        if (clearPredefined)
+        {
+            for (int i = 0; i < marks.Length; i++)
+                if (marks[i] is 'P' or 'p')
+                    fields[i] = StepWriter.Null;
         }
         return "," + string.Join(',', fields);
     }

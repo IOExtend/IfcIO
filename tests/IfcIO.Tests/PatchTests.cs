@@ -552,6 +552,33 @@ public class PatchTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void OffsetCoordinates_RejectsCollapsedRevolutionRings(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Revolution", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var control = model.AddExtrudedRectangle("Stock", 4, 2, 2, ifcType: "IfcBuildingElementProxy");
+        var stock = control.Solid;
+        var item = model.AddRevolvedSolid("Sector", new IfcRectangleProfileDef(2, 2, new(2, 0, 0)), 0.2,
+            axis: new IfcAxis1Placement(IfcVector3.Zero, IfcVector3.UnitY), ifcType: "IfcBuildingElementProxy");
+        var sweep = item.RevolvedSolid;
+
+        var exception = Assert.Throws<InvalidDataException>(() => model.OffsetCoordinates(new(0, 0, Math.ScaleB(1, 53))));
+        Assert.Contains("Sector", exception.Message, StringComparison.Ordinal);
+        Assert.Same(stock, control.Solid);
+        Assert.Same(sweep, item.RevolvedSolid);
+
+        model.OffsetCoordinates(new(0, 0, 10));
+        var reopened = Reopen(model).AllElements.Single(e => e.Name == "Sector");
+        Assert.NotNull(reopened.RevolvedSolid);
+        var mesh = Assert.IsType<IfcMesh>(reopened.Mesh);
+        AssertNondegenerate(mesh);
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.InRange(Math.Abs(SignedVolume(mesh, new(0, 0, 10))), 1.599, 1.601);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

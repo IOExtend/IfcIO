@@ -130,8 +130,29 @@ internal static class IfcGeometryScaling
         return converted;
     }
 
-    internal static bool PreservesTranslatedRevolution(IfcRevolvedAreaSolid source, IfcRevolvedAreaSolid translated, IfcVector3 offset) =>
-        source.PreservesRevolutionPlacement(translated, ReopenRevolution(translated), 1, offset);
+    internal static bool PreservesTranslatedRevolution(IfcRevolvedAreaSolid source, IfcRevolvedAreaSolid translated,
+        IfcVector3 offset, bool refineSweep = false)
+    {
+        var reopened = ReopenRevolution(translated);
+        if (!source.PreservesRevolutionPlacement(translated, reopened, 1, offset)) return false;
+        var translation = IfcTransform.Translation(offset);
+        // Standalone sweeps normally reopen at higher resolution, but can also use the base
+        // resolution when the geometry budget is tight. Both sets of rings must survive.
+        return PreservesRings(BaseProfileSegments, BaseRevolutionSegments) &&
+            (!refineSweep || PreservesRings(ConvertedSweepSegments, ConvertedSweepSegments));
+
+        bool PreservesRings(int profileSegments, int radialSegments)
+        {
+            var original = source.ToMesh(profileSegments, radialSegments);
+            var expected = translation.ApplyTo(original);
+            var actual = reopened.ToMesh(profileSegments, radialSegments);
+            return PreservesMesh(actual, expected) && PreservesTranslatedSolidMesh(original, actual, offset);
+        }
+    }
+
+    internal static bool PreservesTranslatedSolidMesh(IfcMesh original, IfcMesh translated, IfcVector3 offset) =>
+        IfcModel.IsNondegenerateSolidMesh(translated) &&
+        IfcExtrudedAreaSolid.TranslationPreservesEdges(translated.Vertices, original.Indices, i => original.Vertices[i], origin: offset);
 
     private static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
         ReopenSectionAnchor(solid.Profile), solid.Angle, solid.Position,

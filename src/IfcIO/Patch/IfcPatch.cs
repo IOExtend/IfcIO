@@ -84,7 +84,7 @@ public static class IfcPatch
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
     /// </summary>
     /// <remarks>When a sweep cannot retain its geometry after translation, its body is moved as a mesh.</remarks>
-    /// <exception cref="InvalidDataException">A Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">A revolution or Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -115,12 +115,16 @@ public static class IfcPatch
             }
             else if (element.RevolvedSolid is { } sweep && IfcModel.CanWriteRevolution(sweep))
             {
-                if (!IfcGeometryScaling.PreservesTranslatedRevolution(sweep, revolution!, offset))
+                bool refineSweep = !element.TakesPartInCut;
+                if (!IfcGeometryScaling.PreservesTranslatedRevolution(sweep, revolution!, offset, refineSweep))
                 {
                     const int segments = IfcGeometryScaling.ConvertedSweepSegments;
-                    mesh = element.TakesPartInCut ? sweep.ToMesh() : sweep.ToMesh(segments, segments);
-                    revolution = null;
-                    boolean = null;
+                    var original = refineSweep ? sweep.ToMesh(segments, segments) : sweep.ToMesh();
+                    var movedMesh = translation.ApplyTo(original);
+                    if (!IfcGeometryScaling.PreservesTranslatedSolidMesh(original, movedMesh, offset))
+                        throw new InvalidDataException($"Element '{element.Name}' has a revolution that cannot be moved without losing geometry.");
+                    bodies.Add((element, movedMesh, null, null, null, fallback));
+                    continue;
                 }
             }
             else if (element.BooleanResult is { } tree && boolean is null)

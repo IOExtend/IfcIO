@@ -720,6 +720,34 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData("0.", 0)]
+    [InlineData("500.", 1)]
+    public void Save_LayerUsageOfWallWithAxisRepresentation_KeepsReferenceLine(string axisY, int lost)
+    {
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCWALLSTANDARDCASE('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
+            #21=IFCCARTESIANPOINT((0.,{{axisY}}));
+            #22=IFCCARTESIANPOINT((20000.,{{axisY}}));
+            #23=IFCPOLYLINE((#21,#22));
+            #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#23));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,10.,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-60.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            """).Replace("$,$,(#13)", "$,$,(#29,#13)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(model.AllElements);
+        Assert.NotNull(original.MaterialLayerSet);
+        string saved = model.ToStepString();
+        if (lost == 0) Assert.Empty(model.SaveWarnings);
+        else Assert.Contains("'Wall' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
+        Assert.Equal(-60, reopened.MaterialLayerSet!.OffsetFromReferenceLine);
+        Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+    }
+
+    [Theory]
     [InlineData(".AXIS2.", "5000.,0.,0.", 0)]
     [InlineData(".AXIS2.", "0.,300.,0.", 2)]
     [InlineData(".AXIS3.", "0.,300.,0.", 0)]

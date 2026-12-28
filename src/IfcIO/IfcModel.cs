@@ -3840,7 +3840,7 @@ public sealed partial class IfcModel
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {
                         elem.MaterialLayerSet = lu;
-                        if (!KeepsLayerPlanes(LocalFrame(geometry, step.Find(eId)?.GetRef(5)), lu.LayerSetDirection))
+                        if (!KeepsLayerPlanes(geometry, step.Find(eId), LocalFrame(geometry, step.Find(eId)?.GetRef(5)), lu.LayerSetDirection))
                             elem.LayerUsageWithLostPlanes = lu;
                     }
                     else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
@@ -5338,7 +5338,7 @@ public sealed partial class IfcModel
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
-    private static bool KeepsLayerPlanes(IfcTransform? localFrame, string direction)
+    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcTransform? localFrame, string direction)
     {
         if (localFrame is not { } frame) return false;
         var (axis, world) = direction switch
@@ -5347,7 +5347,73 @@ public sealed partial class IfcModel
             ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
             _ => (frame.Y, IfcVector3.UnitY),
         };
-        return (axis - world).Length <= 1e-9 && Math.Abs(IfcVector3.Dot(frame.Origin, world)) <= 1e-6;
+        if ((axis - world).Length > 1e-9 || Math.Abs(IfcVector3.Dot(frame.Origin, world)) > 1e-6) return false;
+        // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
+        var axisPoints = ReadAxisCurvePoints(ctx, element?.GetRef(6), out bool hasAxis);
+        if (!hasAxis) return true;
+        if (axisPoints is not { Count: >= 2 }) return false;
+        double tolerance = 1e-6 * Math.Max(1.0, axisPoints.Max(point => point.Length));
+        return axisPoints.All(point => Math.Abs(IfcVector3.Dot(point, axis)) <= tolerance);
+    }
+
+    private static List<IfcVector3>? ReadAxisCurvePoints(GeometryReadContext ctx, int? shapeId, out bool hasAxis)
+    {
+        hasAxis = false;
+        if (ctx.Step.Find(shapeId) is not { } shape ||
+            !shape.Type.Equals("IFCPRODUCTDEFINITIONSHAPE", StringComparison.OrdinalIgnoreCase)) return null;
+        List<IfcVector3>? points = null;
+        foreach (int repId in shape.GetRefList(2))
+        {
+            if (ctx.Step.Find(repId) is not { } rep ||
+                !rep.Type.Equals("IFCSHAPEREPRESENTATION", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(rep.GetString(1), "Axis", StringComparison.OrdinalIgnoreCase)) continue;
+            hasAxis = true;
+            foreach (int itemId in rep.GetRefList(3))
+            {
+                if (ReadCurvePoints(ctx, ctx.Step.Find(itemId)) is not { Count: >= 2 } itemPoints) return null;
+                (points ??= []).AddRange(itemPoints);
+            }
+        }
+        return points;
+    }
+
+    private static List<IfcVector3>? ReadCurvePoints(GeometryReadContext ctx, StepEntity? curve)
+    {
+        if (curve is null) return null;
+        if (curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase))
+        {
+            if (ReadReferenceList(curve, 0) is not { Count: >= 2 } ids) return null;
+            var points = new List<IfcVector3>(ids.Count);
+            foreach (int id in ids)
+            {
+                if (!TryReadAxisPoint(ctx.Step.Find(id), out var point)) return null;
+                points.Add(point);
+            }
+            return points;
+        }
+        if (!curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) || ctx.Schema == IfcSchema.Ifc2x3 ||
+            ctx.Step.Find(curve.GetRef(0)) is not { } list) return null;
+        bool is2D = list.Type.Equals("IFCCARTESIANPOINTLIST2D", StringComparison.OrdinalIgnoreCase);
+        if (!is2D && !list.Type.Equals("IFCCARTESIANPOINTLIST3D", StringComparison.OrdinalIgnoreCase)) return null;
+        if (ReadCartesianPointList(ctx, list.Id, is2D) is not { Length: >= 2 and <= 65536 } coordinates ||
+            coordinates.Any(point => point is null)) return null;
+        if (curve.IsNullParameter(1)) return coordinates.Select(point => point!.Value).ToList();
+        return ReadIndexedLinearCurve(curve, coordinates, maxPoints: 65536);
+    }
+
+    private static bool TryReadAxisPoint(StepEntity? point, out IfcVector3 value)
+    {
+        value = default;
+        if (point is null || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase)) return false;
+        var coordinates = ParseStepList(point.GetRaw(0));
+        double x = 0, y = 0, z = 0;
+        if (coordinates.Count is not (2 or 3) || !TryCoordinate(coordinates[0], out x) || !TryCoordinate(coordinates[1], out y) ||
+            (coordinates.Count == 3 && !TryCoordinate(coordinates[2], out z))) return false;
+        value = new IfcVector3(x, y, z);
+        return true;
+
+        static bool TryCoordinate(string token, out double coordinate) =>
+            double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
     }
 
     // A product's local axes, without the import unit scale, and origin in the world. The chain is checked first: a

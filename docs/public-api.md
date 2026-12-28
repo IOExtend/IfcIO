@@ -299,7 +299,8 @@ keeps the type and unit when the edit is valid for that type. The legacy single-
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
 Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
 compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
-that cannot be matched, or a table or enumeration whose distinct values would collapse to one written key. A table is
+that cannot be matched or, without an enumeration reference, preserved in the written project units. It also refuses
+a table or enumeration whose distinct values would collapse to one written key. A table is
 written up to its shorter column and keeps the first pair for each genuinely equal defining value.
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and

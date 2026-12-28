@@ -548,6 +548,33 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_RefusesToDropADefaultUnitFromAReferenceFreeEnumeration(IfcSchema schema)
+    {
+        const string records = "#9101=IFCPROPERTYENUMERATEDVALUE('Rated',$,(IFCPOWERMEASURE(3.)),$);\n";
+        string source = Source(schema, records, [9101]);
+        var assignment = Assert.Single(Read(source).OfType("IFCUNITASSIGNMENT"));
+        using var reader = new StringReader(source.Replace($"IFCUNITASSIGNMENT({assignment.RawArgs});",
+            $"IFCUNITASSIGNMENT({assignment.RawArgs[..^1]},#9002));", StringComparison.Ordinal));
+        var model = IfcModel.Open(reader);
+        using var target = new StringWriter();
+        target.Write("unchanged");
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(target));
+        Assert.Contains("Rated", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unit", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("unchanged", target.ToString());
+
+        var unitless = Opened(schema, records, 9101);
+        Assert.Equal("'Rated',$,(IFCPOWERMEASURE(3.)),$",
+            Assert.Single(Read(unitless.ToStepString()).OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+        var length = Opened(schema, "#9101=IFCPROPERTYENUMERATEDVALUE('Span',$,(IFCLENGTHMEASURE(3.)),$);\n", 9101);
+        length.LengthUnit = IfcLengthUnit.Metre;
+        Assert.Equal("'Span',$,(IFCLENGTHMEASURE(0.003)),$",
+            Assert.Single(Read(length.ToStepString()).OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Save_MatchesEnumerationSelectionsByPhysicalMagnitude(IfcSchema schema)
     {
         var model = Opened(schema,

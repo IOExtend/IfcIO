@@ -22,7 +22,64 @@ public sealed partial class IfcModel
         return new IfcPolygonalBoundedHalfSpace(halfSpace, ParseAxis2Placement(step, position.Id), boundary)
         {
             HasClosed2DSource = closed2D,
+            HasValidPlacements = IsValidAxis2Placement3D(step, position.Id)
+                && HasValidBaseSurfacePlacement(step, entity.GetRef(0)),
         };
+    }
+
+    /// <summary>
+    /// Checks a stored IfcAxis2Placement3D strictly: the location and any present directions must resolve to finite
+    /// values, and a present RefDirection must not be parallel to Axis. Omitted optional directions use IFC defaults.
+    /// </summary>
+    private static bool IsValidAxis2Placement3D(StepFile step, int? placementId)
+    {
+        var ent = step.Find(placementId);
+        if (ent is null || !ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return false;
+        if (step.Find(ent.GetRef(0)) is not { } point
+            || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase)
+            || !TryReadVector(point.GetRaw(0), out _)) return false;
+
+        if (!TryReadPlacementDirection(step, ent, 1, out var axis)) return false;
+        if (!TryReadPlacementDirection(step, ent, 2, out var reference)) return false;
+        if (reference.HasValue)
+        {
+            var z = axis ?? IfcVector3.UnitZ;
+            if (!(IfcVector3.Cross(z, reference.Value).Length > 1e-9)) return false;
+        }
+        return true;
+    }
+
+    private static bool HasValidBaseSurfacePlacement(StepFile step, int? baseSurfaceId)
+    {
+        if (step.Find(baseSurfaceId) is not { } surface
+            || !surface.Type.Equals("IFCPLANE", StringComparison.OrdinalIgnoreCase)) return false;
+        return IsValidAxis2Placement3D(step, surface.GetRef(0));
+    }
+
+    private static bool TryReadPlacementDirection(StepFile step, StepEntity placement, int index, out IfcVector3? direction)
+    {
+        direction = null;
+        if (placement.GetRaw(index) is null) return true;
+        if (step.Find(placement.GetRef(index)) is not { } ent
+            || !ent.Type.Equals("IFCDIRECTION", StringComparison.OrdinalIgnoreCase)
+            || !TryReadVector(ent.GetRaw(0), out var values)) return false;
+        direction = NormalizeDirection(values);
+        return direction.HasValue;
+    }
+
+    private static bool TryReadVector(string? raw, out IfcVector3 vector)
+    {
+        vector = default;
+        var values = ParseStepList(raw);
+        if (values.Count is < 2 or > 3) return false;
+        if (!double.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x)
+            || !double.TryParse(values[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y)
+            || !double.IsFinite(x) || !double.IsFinite(y)) return false;
+        double z = 0;
+        if (values.Count == 3 && (!double.TryParse(values[2], NumberStyles.Float, CultureInfo.InvariantCulture, out z)
+            || !double.IsFinite(z))) return false;
+        vector = new IfcVector3(x, y, z);
+        return true;
     }
 
     /// <param name="closed2D">True when the curve is continuous, ends where it starts and has only 2D points.</param>

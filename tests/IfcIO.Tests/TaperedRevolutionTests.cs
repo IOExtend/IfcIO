@@ -1515,6 +1515,29 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(0.125, SignedVolume(mesh), 9);
     }
 
+    [Fact]
+    public void Open_EmptyBoundedClipAcceptsOmittedOptionalDirections()
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int placement = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, 0)},$,$)");
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20), p3 = body.Point(20, 20), p4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{placement},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+    }
+
     [Theory]
     [InlineData("perpendicular")]
     [InlineData("collinear")]
@@ -1527,14 +1550,42 @@ public sealed class TaperedRevolutionTests
     [InlineData("open duplicate closure")]
     [InlineData("empty line index")]
     [InlineData("single index line index")]
+    [InlineData("unresolved position location")]
+    [InlineData("malformed position location")]
+    [InlineData("parallel position directions")]
+    [InlineData("unresolved position axis")]
+    [InlineData("zero base surface axis")]
+    [InlineData("parallel base surface directions")]
+    [InlineData("malformed base surface location")]
     public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(string defect)
     {
         var body = new StepBody();
         int taper = Taper(body);
         int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
         int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
-        int plane = body.Add($"IFCPLANE(#{body.Axis(IfcVector3.Zero, IfcVector3.UnitY)})");
-        int position = body.Axis(IfcVector3.Zero, defect == "perpendicular" ? IfcVector3.UnitZ : IfcVector3.UnitY);
+        int point0 = body.Point(0, 0, 0);
+        int planePlacement = defect switch
+        {
+            "zero base surface axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 0, 0)},#{body.Direction(1, 0, 0)})"),
+            "parallel base surface directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 0, 1)},#{body.Direction(0, 0, 1)})"),
+            "malformed base surface location" => body.Add(
+                $"IFCAXIS2PLACEMENT3D(#{body.Add("IFCCARTESIANPOINT(('x',0.,0.))")},#{body.Direction(0, 0, 1)},#{body.Direction(1, 0, 0)})"),
+            "unresolved position axis" => body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int position = defect switch
+        {
+            "perpendicular" => body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            "unresolved position location" => body.Add($"IFCAXIS2PLACEMENT3D(#9999,#{body.Direction(0, 1, 0)},#{body.Direction(1, 0, 0)})"),
+            "malformed position location" => body.Add(
+                $"IFCAXIS2PLACEMENT3D(#{body.Add("IFCCARTESIANPOINT(('x',0.,0.))")},#{body.Direction(0, 1, 0)},#{body.Direction(1, 0, 0)})"),
+            "parallel position directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 1, 0)},#{body.Direction(0, 1, 0)})"),
+            "unresolved position axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#9999,#{body.Direction(1, 0, 0)})"),
+            "zero base surface axis" or "parallel base surface directions" or "malformed base surface location" =>
+                body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int plane = body.Add($"IFCPLANE(#{planePlacement})");
         int Polyline(params (double X, double Y)[] corners) => body.Add("IFCPOLYLINE((" + string.Join(",",
             corners.Select(c => "#" + (defect == "3D" ? body.Point(c.X, c.Y, 0) : body.Point(c.X, c.Y)))) + "))");
         int Indexed(string points, string segments) => body.Add(

@@ -189,7 +189,11 @@ public sealed partial class IfcBooleanResult
         }
         if (SecondBoundedHalfSpace is { } bounded)
         {
-            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary) { HasClosed2DSource = bounded.HasClosed2DSource };
+            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary)
+            {
+                HasClosed2DSource = bounded.HasClosed2DSource,
+                HasValidPlacements = bounded.HasValidPlacements,
+            };
             moved.SecondBoundedHalfSpace.Place(translation);
         }
         return moved;

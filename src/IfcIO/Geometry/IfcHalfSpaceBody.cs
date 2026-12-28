@@ -21,6 +21,12 @@ internal sealed class IfcPolygonalBoundedHalfSpace(IfcHalfSpaceSolid halfSpace, 
     /// </summary>
     public bool HasClosed2DSource { get; init; }
 
+    /// <summary>
+    /// True when the stored Position and BaseSurface placements are well formed: required references and values
+    /// resolve, and the optional directions are either omitted or valid and not parallel.
+    /// </summary>
+    public bool HasValidPlacements { get; init; }
+
     /// <summary>Moves the half-space and its boundary into the coordinate system the transform maps to.</summary>
     public void Place(IfcTransform placement)
     {
@@ -120,7 +126,7 @@ internal static class IfcHalfSpaceBody
     /// <summary>Validates the bounded cutter without using the first operand's dimensions.</summary>
     internal static bool IsValidBoundedCutter(IfcPolygonalBoundedHalfSpace bounds)
     {
-        if (!bounds.HasClosed2DSource) return false;
+        if (!bounds.HasClosed2DSource || !bounds.HasValidPlacements) return false;
         var plane = bounds.HalfSpace.BaseSurface;
         var normal = plane.Normal.Normalized();
         if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;

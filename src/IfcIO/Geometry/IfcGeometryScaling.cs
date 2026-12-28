@@ -59,12 +59,10 @@ internal static class IfcGeometryScaling
             var a = expected.Vertices[expected.Indices[i]];
             var b = expected.Vertices[expected.Indices[i % 3 == 2 ? i - 2 : i + 1]];
             double coordinate = Math.Max(Largest(a), Largest(b));
-            double tolerance = Math.Max(Largest(b - a) * 1e-6, (Math.BitIncrement(coordinate) - coordinate) * 8);
+            double tolerance = Math.Max(Largest(b - a) * 1e-6, Spacing(coordinate) * 8);
             if (!(Largest(rebuilt.Vertices[expected.Indices[i]] - a) <= tolerance)) return null;
         }
         return converted;
-
-        static double Largest(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
     }
 
     /// <summary>The extrusion mirrored in the origin, or null when its profile cannot be turned.</summary>
@@ -150,9 +148,34 @@ internal static class IfcGeometryScaling
         }
     }
 
-    internal static bool PreservesTranslatedSolidMesh(IfcMesh original, IfcMesh translated, IfcVector3 offset) =>
-        IfcModel.IsNondegenerateSolidMesh(translated) &&
-        IfcExtrudedAreaSolid.TranslationPreservesEdges(translated.Vertices, original.Indices, i => original.Vertices[i], origin: offset);
+    internal static bool PreservesTranslatedSolidMesh(IfcMesh original, IfcMesh translated, IfcVector3 offset)
+    {
+        var faces = FacesWithArea(original);
+        return IfcModel.IsNondegenerateSolidMesh(IfcMesh.Create(0, translated.Name, translated.Vertices, faces)) &&
+            IfcExtrudedAreaSolid.TranslationPreservesEdges(translated.Vertices, faces, i => original.Vertices[i], origin: offset);
+    }
+
+    // A move cannot damage a triangle that had no area to begin with: one that is flat within the rounding of its
+    // coordinates, such as the triangle closing a split edge.
+    private static List<int> FacesWithArea(IfcMesh mesh)
+    {
+        var faces = new List<int>(mesh.Indices.Count);
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            double longest = Math.Max(Largest(b - a), Math.Max(Largest(c - b), Largest(a - c)));
+            double coordinate = Math.Max(Largest(a), Math.Max(Largest(b), Largest(c)));
+            if (Largest(IfcVector3.Cross(b - a, c - a)) > longest * Spacing(coordinate) * 4)
+                faces.AddRange([mesh.Indices[i], mesh.Indices[i + 1], mesh.Indices[i + 2]]);
+        }
+        return faces;
+    }
+
+    private static double Largest(IfcVector3 v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+
+    private static double Spacing(double coordinate) => Math.BitIncrement(coordinate) - coordinate;
 
     private static IfcRevolvedAreaSolid ReopenRevolution(IfcRevolvedAreaSolid solid) => new(
         ReopenSectionAnchor(solid.Profile), solid.Angle, solid.Position,

@@ -1425,6 +1425,36 @@ public class PatchTests
         Assert.Equal(count, StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCFACETEDBREPWITHVOIDS").Count());
     }
 
+    // A split edge is often closed by a triangle without area; a move cannot damage what is already flat.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OffsetCoordinates_KeepsABooleanWhoseOperandHasAFlatTriangle(bool circle)
+    {
+        var box = Box(new(0, 0, 0), new(4, 4, 4));
+        // The triangle 0-2-1 is split at the middle of its edge 1-0, and the gap is closed without area.
+        int[] indices = [0, 2, 8, 8, 2, 1, 0, 8, 1, .. box.Indices.Skip(3)];
+        var split = IfcMesh.Create(0, "Split box", [.. box.Vertices, new IfcVector3(2, 0, 0)], indices);
+        IfcProfileDef profile = circle ? new IfcCircleProfileDef(0.5) : new IfcRectangleProfileDef(1, 1);
+        var model = IfcModel.Create("Split edge", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var element = model.AddExtrudedRectangle("Cut box", 1, 1, 1, ifcType: "IfcBuildingElementProxy");
+        element.Solid = null;
+        element.BooleanResult = new IfcBooleanResult { FirstMesh = split, SecondSolid = new(profile, 6, new(2, 2, -1)) };
+        var before = Reopen(model);
+        Assert.Empty(before.BooleanImportWarnings);
+        double volume = SignedVolume(Assert.IsType<IfcMesh>(Assert.Single(before.AllElements).Mesh));
+
+        model.OffsetCoordinates(new(10, 0, 0));
+
+        Assert.NotNull(element.BooleanResult?.FirstMesh);
+        var reopened = Reopen(model);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var moved = Assert.Single(reopened.AllElements);
+        Assert.NotNull(moved.BooleanResult?.SecondSolid);
+        Assert.Equal(volume, SignedVolume(Assert.IsType<IfcMesh>(moved.Mesh), new(10, 0, 0)), 9);
+    }
+
     private static IfcMesh Box(IfcVector3 min, IfcVector3 max, bool inward = false)
     {
         IfcVector3[] vertices =

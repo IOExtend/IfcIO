@@ -15,6 +15,10 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 | `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
+An opened site's geographic reference is kept at its original origin when its placement is a world-aligned
+translation. If the source frame cannot be preserved, saving omits the site's latitude, longitude and reference
+elevation and reports the omission in `SaveWarnings`.
+
 `IfcModel.SourceSchemaIdentifier` preserves the file's `FILE_SCHEMA` identifier, including any appended numeric
 object identifier. `IfcSchema.Ifc4x3` means subset import only: not every IFC4.3 entity is interpreted.
 Representations and ports with unsupported placements are omitted and counted in `UnsupportedPlacementCount`.

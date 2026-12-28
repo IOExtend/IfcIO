@@ -26,10 +26,11 @@ public class SpatialContextTests
         return IfcModel.Open(reader);
     }
 
-    private static IfcModel Described(IfcSchema schema)
+    private static IfcModel Described(IfcSchema schema, bool metres = false)
     {
         var model = IfcModel.Create("Proj", schema);
-        model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+        if (metres) model.LengthUnit = IfcLengthUnit.Metre;
+        model.AddExtrudedRectangle("Wall", metres ? 1 : 300, metres ? 2 : 4000, metres ? 3 : 2700, ifcType: "IFCWALL");
         model.ProjectGlobalId = ProjectGuid;
         model.ProjectDescription = "Project description";
         model.ProjectLongName = "Project long name";
@@ -131,6 +132,63 @@ public class SpatialContextTests
         Assert.Null(model.SiteRefLatitude);
         Assert.Null(model.SiteRefLongitude);
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsGeographicReferenceAtTheSiteOrigin(IfcSchema schema)
+    {
+        string step = Described(schema, metres: true).ToStepString();
+        var file = Read(step);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var placement = file.Find(site.GetRef(5))!;
+        var axis = file.Find(placement.GetRef(1))!;
+        step = ReplaceEntity(step, placement, "$,#900002");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900001=IFCCARTESIANPOINT((32.,48.,6.));\n#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#{axis.GetRef(2)});\n");
+
+        var opened = Open(step);
+        var originalMesh = Assert.Single(opened.AllElements).GetEffectiveMesh()!;
+        foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = model.ToStepString();
+            file = Read(saved);
+            site = Assert.Single(file.OfType("IFCSITE"));
+            Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117000."], Args(site, 9, 10, 11));
+            var wall = Assert.Single(file.OfType("IFCWALL"));
+            var siteOrigin = PlacementOrigin(file, site.GetRef(5));
+            var reopenedMesh = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
+            Assert.Equal((32d, 48d, 6d), siteOrigin);
+            Assert.Equal(originalMesh.Vertices.ToArray(), reopenedMesh.Vertices.ToArray());
+            Assert.Equal((-0.5, -1d, 0d), (reopenedMesh.Vertices.Min(v => v.X) - siteOrigin.X,
+                reopenedMesh.Vertices.Min(v => v.Y) - siteOrigin.Y, reopenedMesh.Vertices.Min(v => v.Z) - siteOrigin.Z));
+            Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, wall.GetRef(5)));
+        }
+
+        // A rotated site cannot be written by the translation-only preservation path.
+        string rotated = step.Replace($"#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#{axis.GetRef(2)});",
+            $"#900003=IFCDIRECTION((0.,1.,0.));\n#900002=IFCAXIS2PLACEMENT3D(#900001,#{axis.GetRef(1)},#900003);", StringComparison.Ordinal);
+        var unsupported = Open(rotated);
+        site = Assert.Single(Read(unsupported.ToStepString()).OfType("IFCSITE"));
+        Assert.Equal(["$", "$", "$"], Args(site, 9, 10, 11));
+        Assert.Contains(unsupported.SaveWarnings, warning => warning.Contains("site placement", StringComparison.Ordinal));
+    }
+
+    private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)
+    {
+        if (id is null) return default;
+        var placement = file.Find(id)!;
+        var axis = file.Find(placement.GetRef(1))!;
+        var point = file.Find(axis.GetRef(0))!;
+        var values = StepEntity.ParseArguments(point.Arguments[0][1..^1]);
+        var parent = PlacementOrigin(file, placement.GetRef(0));
+        return (parent.X + double.Parse(values[0], System.Globalization.CultureInfo.InvariantCulture),
+                parent.Y + double.Parse(values[1], System.Globalization.CultureInfo.InvariantCulture),
+                parent.Z + double.Parse(values[2], System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private static string ReplaceEntity(string step, StepEntity entity, string arguments) =>
+        step.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={entity.Type}({arguments});", StringComparison.Ordinal);
 
     [Fact]
     public void ExtractAndMerge_KeepTheSiteAndBuildingOfTheSource()

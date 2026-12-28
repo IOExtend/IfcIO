@@ -1,4 +1,6 @@
+using System.Globalization;
 using IfcIO.Core;
+using IfcIO.Geometry;
 
 namespace IfcIO;
 
@@ -58,6 +60,9 @@ public sealed partial class IfcModel
     /// <summary>IfcBuilding.ElevationOfTerrain, in <see cref="LengthUnit"/>.</summary>
     public double? BuildingElevationOfTerrain { get; set; }
 
+    // Null means the source site frame cannot be written without changing its geographic reference.
+    internal IfcVector3? SiteOrigin { get; set; } = IfcVector3.Zero;
+
     // Reads the first project, site and building of the file. Elevations are converted to the model's length unit as
     // storey elevations are.
     private static void ReadSpatialContext(IfcModel model, StepFile step, StepEntity? project, double geometryScale)
@@ -72,6 +77,7 @@ public sealed partial class IfcModel
 
         if (step.IndexedOfType("IFCSITE").FirstOrDefault() is { } site)
         {
+            model.SiteOrigin = ReadSiteOrigin(step, site, geometryScale);
             model.SiteGlobalId = site.GetString(0);
             model.SiteName = site.GetString(2) ?? model.SiteName;
             model.SiteDescription = site.GetString(3);
@@ -91,6 +97,42 @@ public sealed partial class IfcModel
             model.BuildingElevationOfTerrain = building.GetReal(10) * geometryScale;
         }
     }
+
+    private static IfcVector3? ReadSiteOrigin(StepFile step, StepEntity site, double geometryScale)
+    {
+        // The geometry writer uses a world-aligned frame. Preserve a translation by putting the
+        // inverse translation on the building, without moving any of the already placed bodies.
+        if (FindModelGeometricContext(step) is { } context && ReadTranslation(context.GetRef(4)) != IfcVector3.Zero)
+            return null;
+        if (site.GetToken(5).SequenceEqual("$")) return IfcVector3.Zero;
+        if (step.Find(site.GetRef(5)) is not { Type: "IFCLOCALPLACEMENT" } placement || !placement.GetToken(0).SequenceEqual("$"))
+            return null;
+        if (ReadTranslation(placement.GetRef(1)) is not { } translation) return null;
+        var origin = translation * geometryScale;
+        return double.IsFinite(origin.X) && double.IsFinite(origin.Y) && double.IsFinite(origin.Z) ? origin : null;
+
+        IfcVector3? ReadTranslation(int? axisId)
+        {
+            if (step.Find(axisId) is not { Type: "IFCAXIS2PLACEMENT3D" } axis ||
+                !HasDefaultDirection(axis, 1, IfcVector3.UnitZ) || !HasDefaultDirection(axis, 2, IfcVector3.UnitX)) return null;
+            return ReadTriple(axis.GetRef(0), "IFCCARTESIANPOINT");
+        }
+
+        bool HasDefaultDirection(StepEntity axis, int slot, IfcVector3 expected) => axis.GetToken(slot).SequenceEqual("$") ||
+            (ReadTriple(axis.GetRef(slot), "IFCDIRECTION") is { } direction && NormalizeDirection(direction) == expected);
+
+        IfcVector3? ReadTriple(int? id, string type)
+        {
+            if (step.Find(id) is not { } entity || entity.Type != type ||
+                entity.GetRaw(0) is not { Length: >= 2 } raw || raw[0] != '(' || raw[^1] != ')') return null;
+            var parts = StepEntity.ParseArguments(raw[1..^1]);
+            return parts.Count == 3 && TryFiniteReal(parts[0], out double x) && TryFiniteReal(parts[1], out double y) &&
+                TryFiniteReal(parts[2], out double z) ? new IfcVector3(x, y, z) : null;
+        }
+    }
+
+    private static bool TryFiniteReal(ReadOnlySpan<char> token, out double value) =>
+        double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
 
     private static System.Collections.ObjectModel.ReadOnlyCollection<int>? ReadCompoundPlaneAngle(string? raw)
     {

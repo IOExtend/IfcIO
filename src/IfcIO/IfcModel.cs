@@ -867,11 +867,26 @@ public sealed partial class IfcModel
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(worldPlacement3dId)}");
-        int siteId = w.Add("IFCSITE",
-            $"{StepWriter.Str(spatialGuids.Site)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(sitePlacementId)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{WriteCompoundPlaneAngle(SiteRefLatitude)},{WriteCompoundPlaneAngle(SiteRefLongitude)},{WriteOptionalLength(SiteRefElevation)},{StepWriter.Str(SiteLandTitleNumber)},$");
+        int TranslatedPlacement(IfcVector3 offset)
+        {
+            if (offset == IfcVector3.Zero) return worldPlacement3dId;
+            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(offset.X),
+                StepWriter.RealRoundTrip(offset.Y), StepWriter.RealRoundTrip(offset.Z)));
+            return w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(point)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
+        }
 
-        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+        var siteOrigin = SiteOrigin ?? IfcVector3.Zero;
+        bool keepSiteReference = SiteOrigin.HasValue;
+        if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
+            saveWarnings.Add("Omitted IfcSite latitude, longitude and elevation because the source site placement cannot be preserved.");
+        string siteLatitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLatitude) : "$";
+        string siteLongitude = keepSiteReference ? WriteCompoundPlaneAngle(SiteRefLongitude) : "$";
+        string siteElevation = keepSiteReference ? WriteOptionalLength(SiteRefElevation) : "$";
+        int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
+        int siteId = w.Add("IFCSITE",
+            $"{StepWriter.Str(spatialGuids.Site)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(sitePlacementId)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
+
+        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}");
         int buildingId = w.Add("IFCBUILDING",
             $"{StepWriter.Str(spatialGuids.Building)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(BuildingName)},{StepWriter.Str(BuildingDescription)},$,{StepWriter.Ref(buildingPlacementId)},$,{StepWriter.Str(BuildingLongName)},.ELEMENT.,{WriteOptionalLength(BuildingElevationOfRefHeight)},{WriteOptionalLength(BuildingElevationOfTerrain)},$");
 
@@ -4875,11 +4890,13 @@ public sealed partial class IfcModel
 
     /// <summary>WorldCoordinateSystem of the 3D 'Model' context: absolute placements are relative to it.</summary>
     private static IfcTransform ParseWorldCoordinateSystem(StepFile step)
+        => ParseAxis2Placement(step, FindModelGeometricContext(step)?.GetRef(4));
+
+    private static StepEntity? FindModelGeometricContext(StepFile step)
     {
         var contexts = step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
-        var model = contexts.FirstOrDefault(c => string.Equals(c.GetString(1), "Model", StringComparison.OrdinalIgnoreCase))
+        return contexts.FirstOrDefault(c => string.Equals(c.GetString(1), "Model", StringComparison.OrdinalIgnoreCase))
             ?? contexts.FirstOrDefault(c => c.GetInt(2) == 3);
-        return model is null ? IfcTransform.Identity : ParseAxis2Placement(step, model.GetRef(4));
     }
 
     /// <summary>IfcAxis2Placement3D / IfcAxis2Placement2D as a rigid transform (identity when absent).</summary>

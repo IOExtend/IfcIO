@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Patch;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -127,6 +128,29 @@ public class CsgImportTests
         Assert.Equal(20 * 10 * 75 - 5 * 5 * 25, BooleanOperandTests.Volume(mesh), 1e-6);
         Assert.True(BooleanOperandTests.IsClosed(mesh));
         Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    // The half-space becomes a prism, which can be written, and a curved beam stays an extrusion.
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(-2, false)]
+    [InlineData(2, true)]
+    public void ScaleModel_KeepsTheClipOfABoundedHalfSpace(double factor, bool curved)
+    {
+        string ifc = ClippedBeam(15, "IFCPOLYGONALBOUNDEDHALFSPACE(#18,.F.,#17,#24)", """
+            #24=IFCPOLYLINE((#5,#25,#26,#27,#5));
+            #25=IFCCARTESIANPOINT((5.,0.));
+            #26=IFCCARTESIANPOINT((5.,5.));
+            #27=IFCCARTESIANPOINT((0.,5.));
+            """);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var element = Assert.Single(model.AllElements);
+        if (curved) element.BooleanResult!.FirstBoolean!.FirstSolid!.Profile = new IfcCircleProfileDef(10);
+        double volume = BooleanOperandTests.Volume(element.BooleanResult!.ToMesh());
+        IfcPatch.ScaleModel(model, factor);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements);
+        Assert.Equal(volume * 8, BooleanOperandTests.Volume(reopened.Mesh!), 1e-5);
+        Assert.Equal(curved, reopened.BooleanResult!.FirstBoolean!.FirstSolid!.Profile is IfcCircleProfileDef);
     }
 
     [Fact]

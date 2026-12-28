@@ -1,4 +1,7 @@
+using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Model;
+using IfcIO.Schema;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
 
@@ -64,6 +67,128 @@ public sealed class BrepWithVoidsTests
         Assert.Equal(24, exported.TriangleCount);
         Assert.Equal(1000.0 - 64.0, Volume(exported), 9);
         AssertClosed(exported);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
+    public void FacetedExport_DeclaresOnlyAViewThatAllowsVoidShells(string schema)
+    {
+        var model = BoxWithCavity(schema, voidPointsIntoCavity: true);
+        model.UseTessellationInIfc4 = false;
+        var output = model.ToStepString();
+        Assert.Single(StepReader.Read(new StringReader(output)).OfType("IFCFACETEDBREPWITHVOIDS"));
+        if (schema == "IFC2X3")
+        {
+            Assert.Contains("FILE_SCHEMA(('IFC2X3'));", output);
+            Assert.DoesNotContain("ViewDefinition [CoordinationView_V2.0]", output);
+            var ordinary = MeshBoxes([(new(0, 0, 0), 10, true)]).ToStepString();
+            Assert.Contains("ViewDefinition [CoordinationView_V2.0]", ordinary);
+        }
+        else
+        {
+            Assert.Contains("ViewDefinition [DesignTransferView_V1.0]", output);
+        }
+        var mesh = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(output))));
+        Assert.Equal(-64.0, SignedVolume(mesh, p => p.X is >= 2 and <= 6 && p.Y is >= 2 and <= 6 && p.Z is >= 2 and <= 6), 9);
+    }
+
+    [Theory]
+    [InlineData("IFC2X3")]
+    [InlineData("IFC4")]
+    public void FacetedExport_AssignsVoidsToTheirOwnShells(string schema)
+    {
+        var body = new StepBody();
+        int outer = Shell(body, new(0, 0, 0), new(20, 20, 20), pointsOutwards: true);
+        int cavity = Shell(body, new(1, 1, 1), new(19, 19, 19), pointsOutwards: false);
+        int island = Shell(body, new(2, 2, 2), new(8, 8, 8), pointsOutwards: true);
+        int firstIslandVoid = Shell(body, new(3, 3, 3), new(4, 4, 4), pointsOutwards: false);
+        int secondIslandVoid = Shell(body, new(5, 5, 5), new(7, 7, 7), pointsOutwards: false);
+        int brep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{outer},(#{cavity}))");
+        int innerBrep = body.Add($"IFCFACETEDBREPWITHVOIDS(#{island},(#{firstIslandVoid},#{secondIslandVoid}))");
+        var model = Open(schema, body, "Brep", brep, innerBrep);
+        model.UseTessellationInIfc4 = false;
+
+        string output = model.ToStepString();
+        var step = StepReader.Read(new StringReader(output));
+        Assert.Empty(step.OfType("IFCFACETEDBREP"));
+        Assert.Collection(step.OfType("IFCFACETEDBREPWITHVOIDS"),
+            item => Assert.Single(item.GetRefList(1)),
+            item => Assert.Equal(2, item.GetRefList(1).Count));
+        var reopened = Mesh(IfcModel.Open(new StringReader(output)));
+        Assert.NotNull(reopened);
+        AssertClosed(reopened);
+        Assert.Equal(8000 - 5832 + 216 - 1 - 8, Volume(reopened), 8);
+    }
+
+    [Theory]
+    [InlineData(4, 4, 4)]
+    [InlineData(4, 4, 3)]
+    [InlineData(4, 3, 3)]
+    public void FacetedExport_RefusesTouchingVoids(double x, double y, double z)
+    {
+        var model = MeshBoxes([(new(0, 0, 0), 10, true), (new(2, 2, 2), 2, false), (new(x, y, z), 2, false)]);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        Assert.Contains("void", Assert.Throws<InvalidDataException>(() => model.Save(destination)).Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetedExport_UnrelatedSolidsDoNotSpendTheVoidBudget(bool staggerAlongX)
+    {
+        const int otherBoxes = 4100;
+        var boxes = new List<(IfcVector3, double, bool)> { (new(0, 0, 0), 10, true), (new(2, 2, 2), 2, false) };
+        for (int i = 0; i < otherBoxes; i++)
+            boxes.Add((new(staggerAlongX ? 20 + 2 * i : 0, 20 + 2 * i, 0), 1, true));
+        string output = MeshBoxes(boxes).ToStepString();
+        var step = StepReader.Read(new StringReader(output));
+        Assert.Equal(otherBoxes, step.OfType("IFCFACETEDBREP").Count());
+        var solid = Assert.Single(step.OfType("IFCFACETEDBREPWITHVOIDS"));
+        Assert.NotEqual(solid.GetRef(0), Assert.Single(solid.GetRefList(1)));
+        var mesh = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(output))));
+        Assert.Equal(-8, SignedVolume(mesh, p => p.X is >= 2 and <= 4 && p.Y is >= 2 and <= 4 && p.Z is >= 2 and <= 4), 8);
+        Assert.Equal(1000 - 8 + otherBoxes, SignedVolume(mesh), 6);
+    }
+
+    [Fact]
+    public void FacetedExport_ReportsWhenTheVoidCheckExceedsItsWorkLimit()
+    {
+        var boxes = new List<(IfcVector3, double, bool)> { (new(0, 0, 0), 9000, true) };
+        for (int i = 0; i < 4100; i++) boxes.Add((new(2, 2 + 2 * i, 2), 1, false));
+        var model = MeshBoxes(boxes);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        Assert.Contains("work limit", Assert.Throws<InvalidDataException>(() => model.Save(destination)).Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    private static IfcModel MeshBoxes(IEnumerable<(IfcVector3 Min, double Size, bool Outward)> boxes)
+    {
+        var vertices = new List<IfcVector3>();
+        var indices = new List<int>();
+        foreach (var (min, size, outward) in boxes) AddBox(min, size, outward);
+        var model = IfcModel.Create("Cavities", IfcSchema.Ifc2x3);
+        model.Storeys[0].Elements.Add(new IfcElement
+        {
+            Id = 1, Name = "Box", IfcType = "IfcBuildingElementProxy", Mesh = IfcMesh.Create(1, "Box", vertices, indices),
+        });
+
+        return model;
+
+        void AddBox(IfcVector3 min, double size, bool pointsOutwards)
+        {
+            int start = vertices.Count;
+            for (int i = 0; i < 8; i++)
+                vertices.Add(min + new IfcVector3((i & 1) != ((i >> 1) & 1) ? size : 0, (i & 2) != 0 ? size : 0, i >= 4 ? size : 0));
+            foreach (var face in OutwardFaces)
+            {
+                var loop = pointsOutwards ? face : face.Reverse().ToArray();
+                indices.AddRange([start + loop[0], start + loop[1], start + loop[2], start + loop[0], start + loop[2], start + loop[3]]);
+            }
+        }
     }
 
     [Fact]

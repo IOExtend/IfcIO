@@ -623,6 +623,20 @@ public class ProductOccurrenceTests
         }
     }
 
+    [Fact]
+    public void Save_AFillingScaledWithItsHost_LosesItsDimensions()
+    {
+        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4", """
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,#14,$,.STANDARD.);
+            #21=IFCOPENINGELEMENT('2YvctVUKr0kugbFTf53O9L',$,'Opening',$,$,#6,#14,$,.OPENING.);
+            #22=IFCDOOR('3YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);
+            #23=IFCRELVOIDSELEMENT('0XvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            #24=IFCRELFILLSELEMENT('1XvctVUKr0kugbFTf53O9L',$,$,$,#21,#22);
+            """)));
+        IfcIO.Patch.IfcPatch.ScaleModel(model, 2);
+        Assert.Equal("$,$,.DOOR.,.SINGLE_SWING_LEFT.,$", SavedAttributes(model, "IFCDOOR"));
+    }
+
     // The attributes after Tag of the only entity of the type in the saved file
     private static string SavedAttributes(IfcModel model, string type) =>
         string.Join(",", Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType(type)).Arguments.Skip(8));

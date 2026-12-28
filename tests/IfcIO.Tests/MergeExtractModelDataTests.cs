@@ -105,6 +105,29 @@ public class MergeExtractModelDataTests
         Assert.Contains(merged.AllElements, e => e.Name == "Column");
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Copies_RetainLinksToAnOpeningOnlyFilling(IfcSchema schema)
+    {
+        var source = Source(schema);
+        var door = Assert.Single(source.AllOpenings).Filling!;
+        Assert.DoesNotContain(door, source.AllElements);
+        source.AddGroup("Doors", elements: [door]);
+        Assert.Single(source.AllSpaces).Boundaries.Add(new IfcSpaceBoundary { Name = "DoorSide", RelatedBuildingElement = door });
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            var filling = Assert.Single(copy.AllOpenings).Filling;
+            Assert.Same(filling, Assert.Single(Assert.Single(copy.Groups, g => g.Name == "Doors").Elements));
+            var reopened = Reopen(copy);
+            var writtenDoor = Assert.Single(reopened.AllElements, e => e.Name == "Door");
+            Assert.Same(writtenDoor, Assert.Single(reopened.AllOpenings).Filling);
+            Assert.Same(writtenDoor, Assert.Single(Assert.Single(reopened.Groups, g => g.Name == "Doors").Elements));
+            Assert.Same(writtenDoor, Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries, b => b.Name == "DoorSide").RelatedBuildingElement);
+        }
+    }
+
     // A reopened door is a storey element and its opening's filling; the copies keep both roles in one copy
     [Fact]
     public void ExtractAndMerge_KeepAReopenedFillingOnce()

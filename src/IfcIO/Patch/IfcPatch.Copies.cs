@@ -50,6 +50,7 @@ public static partial class IfcPatch
         // Copies an element of a storey, or a space, with its openings and ports
         internal IfcElement Copy(IfcElement source)
         {
+            if (_elements.TryGetValue(source, out var existing)) return existing;
             var copy = CloneElement(source, ids.NextId++, ids.GlobalIds, ids.Replacements);
             _elements[source] = copy;
             foreach (var opening in source.Openings)
@@ -58,7 +59,7 @@ public static partial class IfcPatch
                 if (opening.Filling is { } filling)
                 {
                     if (_listed.Contains(filling)) _fillings.Add((openingCopy, filling));
-                    else openingCopy.Filling = CloneElement(filling, ids.NextId++, ids.GlobalIds, ids.Replacements);
+                    else openingCopy.Filling = Copy(filling);
                 }
                 copy.Openings.Add(openingCopy);
             }

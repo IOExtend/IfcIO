@@ -44,6 +44,8 @@ public sealed class IfcCostValue
     // The amount of UnitBasis an imported IFC4 value is priced for, written back as its unit basis
     internal double? Ifc4BasisQuantity { get; set; }
     internal bool Ifc4ContextCountBasis { get; set; }
+    internal bool Ifc4ListedQuoteRequired { get; set; }
+    internal IfcModel.ListedCostQuote? Ifc4ListedQuote { get; set; }
 
     // The dates an imported IFC4 value applies from and is fixed until, written back with it
     internal string? Ifc4ApplicableDate { get; set; }
@@ -118,7 +120,7 @@ public sealed class IfcCostItem
     internal (string Kind, string UnitType, string Name, string Dimensions)? Ifc4QuantityContextUnit { get; set; }
     internal IfcModel.SourceCostQuantities? Ifc4SourceQuantities { get; set; }
     internal bool Ifc4UnsupportedQuantityUnits { get; set; }
-    // The imported direct quantity extends roll-ups in its original numeric unit, not the canonical model unit.
+    // The imported direct quantity extends roll-ups and unbased local values in its original numeric unit.
     internal (double Raw, double Canonical)? Ifc4DirectRollupQuantity { get; set; }
 
     internal double? DirectRollupQuantity => Ifc4DirectRollupQuantity is { } source && Quantity is double quantity

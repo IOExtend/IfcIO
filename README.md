@@ -138,7 +138,8 @@ See the [public API](docs/public-api.md) for the supported surface and [getting 
 New IFC4 cost items with children are written as wildcard roll-ups; their local amounts are informational.
 Imported cost items preserve their individual roll-up categories, direct quantity multipliers, and billed
 local amounts. Roll-ups use the nested subtotal and warn if a cached amount disagrees. Rates use the explicit
-quantity unit, or the project unit when no override is given. Count-based
+quantity unit, or the project unit when no override is given. Local quotes on summaries retain their price and unit
+basis, and an imported rate can remain a standard cost value before a takeoff quantity is known. Count-based
 catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
 and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
 Quantities in context-dependent units with the same name, unit type and dimensions retain that unit and their

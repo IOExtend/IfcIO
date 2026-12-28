@@ -29,7 +29,9 @@ public sealed partial class IfcModel
         if (mixed)
             warnings.Add(string.Create(CultureInfo.InvariantCulture, $"IFCCOSTITEM #{entity.Id}: quantities of different kinds are summed for values without a unit basis."));
 
-        var values = new List<(StepEntity Entity, double Total, double? Rate, string Currency, (string Label, double Quantity, bool ContextCount)? Basis)>();
+        // A parent must keep the basis of a local quote: dropping it can make a categorized charge a roll-up.
+        bool keepListedQuotes = item.SubCostItems.Count > 0 && rawQuantity.HasValue;
+        var values = new List<(StepEntity Entity, double Amount, double Total, double? Rate, string Currency, (string Label, double Quantity, bool ContextCount)? Basis)>();
         foreach (int id in entity.GetRefList(7))
         {
             if (step.Find(id) is not { } value || !IsAppliedValue(value)) continue;
@@ -61,7 +63,7 @@ public sealed partial class IfcModel
                     problem = "its unit basis cannot be represented";
                 if (problem is null && double.IsFinite(total))
                 {
-                    values.Add((value, total, rate, valueCurrency, basis));
+                    values.Add((value, amount, total, rate, valueCurrency, basis));
                     continue;
                 }
             }
@@ -69,12 +71,14 @@ public sealed partial class IfcModel
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"IFCCOSTITEM #{entity.Id}: cost value #{value.Id} not imported, {problem ?? (valueCurrency is null ? "its value is not monetary" : "its extended value is not finite")}."));
         }
-        if (item.Ifc4Rollups.Count > 0 && rawQuantity is double direct && item.Quantity is double normalized)
+        if ((item.Ifc4Rollups.Count > 0 || keepListedQuotes && values.Exists(v => v.Entity.GetRaw(3) is not null)) &&
+            rawQuantity is double direct && item.Quantity is double normalized)
             item.Ifc4DirectRollupQuantity = (direct, normalized);
 
         // One unit rate times the quantity, as IfcIO writes it with that name and category, stays a unit rate.
         // Qualified values stay values so their restrictions can be written back.
         if (values.Count == 1 && values[0].Rate is double unitRate && double.IsFinite(unitRate) && IsIfcIOUnitRate(values[0].Entity) &&
+            !(keepListedQuotes && values[0].Entity.GetRaw(3) is not null) &&
             !HasCostValueQualifications(values[0].Entity))
         {
             item.UnitRate = unitRate;
@@ -93,9 +97,14 @@ public sealed partial class IfcModel
             item.Ifc4StandaloneQuote = (values[0].Total, rateBasis.Quantity, perUnit, rateBasis.Label, values[0].Entity.GetString(1));
             return;
         }
-        foreach (var (value, total, _, valueCurrency, basis) in values)
+        foreach (var (value, amount, total, _, valueCurrency, basis) in values)
         {
             item.AddCostValue(total, valueCurrency, value.GetString(6), value.GetString(0));
+            if (keepListedQuotes && value.GetRaw(3) is not null)
+            {
+                item.CostValues[^1].Ifc4ListedQuoteRequired = true;
+                item.CostValues[^1].Ifc4ListedQuote = ReadListedCostQuote(step, value, quantityUnits.Type!, item.UnitBasis, amount, total);
+            }
             if (basis is { } kept)
                 (item.CostValues[^1].UnitBasis, item.CostValues[^1].Ifc4BasisQuantity, item.CostValues[^1].Ifc4ContextCountBasis) = kept;
             (item.CostValues[^1].Ifc4ApplicableDate, item.CostValues[^1].Ifc4FixedUntilDate, item.CostValues[^1].Ifc4Condition) =
@@ -224,6 +233,44 @@ public sealed partial class IfcModel
         string Amount, SourceCostUnit Unit);
     internal sealed record SourceCostUnit(string Type, string Arguments, string? Dimensions = null,
         string? Measure = null, SourceCostUnit? BaseUnit = null);
+    internal sealed record ListedCostQuote(double Amount, double Total, string? QuantityUnit, string Measure, SourceCostUnit Unit,
+        PropertyDecimal CanonicalBasis);
+
+    private static ListedCostQuote? ReadListedCostQuote(StepFile step, StepEntity value, string type, string? quantityUnit,
+        double amount, double total)
+    {
+        // Only called after extending the price against compatible quantities. Save the denominator without
+        // converting its decimal to binary64, so an underflowing basis still extends correctly on reopen.
+        if (ReadUnitRecord(step.Find(value.GetRef(3))) is not { } basis ||
+            ReadUnitRecord(step.Find(basis.GetRef(1))) is not { } unit ||
+            ReadCostDecimal(ExtractNominalValue(basis.GetRaw(0))) is not { Significand.Sign: > 0 } exact)
+            return null;
+
+        if (unit.Type == "IFCCONTEXTDEPENDENTUNIT" && unit.GetString(2) is { } name &&
+            ReadUnitRecord(step.Find(unit.GetRef(0))) is { } dimensions)
+            return new(amount, total, quantityUnit, basis.GetRaw(0)!,
+                new(unit.Type, $"{type},{StepWriter.Str(name)}", dimensions.RawArgs), exact);
+
+        return ReadPropertyUnitFactor(step, unit, type, IfcSchema.Ifc4) is { } factor
+            ? new(amount, total, quantityUnit, basis.GetRaw(0)!, CaptureCostUnit(step, unit, type), exact.Multiply(factor))
+            : null;
+    }
+
+    private static double? WriteListedQuoteAmount(IfcCostItem item, IfcCostValue value, ListedCostQuote quote)
+    {
+        if (!item.Quantity.HasValue) return value.Amount;
+        if (item.UnitBasis != quote.QuantityUnit) return null;
+        if (value.Amount == quote.Total && item.Quantity == item.Ifc4DirectRollupQuantity?.Canonical)
+            return quote.Amount;
+        if (value.Amount == 0) return 0;
+        if (!double.IsFinite(value.Amount) || !double.IsFinite(item.Quantity.Value)) return null;
+
+        // CostValues holds the billed amount. If it or the takeoff changed, recover the price for the same basis.
+        var quantity = item.Ifc4SourceQuantities?.Canonical ?? ReadCostDecimal(StepWriter.RealRoundTrip(item.Quantity.Value));
+        var amount = ReadCostDecimal(StepWriter.RealRoundTrip(value.Amount));
+        return quantity is { Significand.Sign: > 0 } q && amount is { } billed
+            ? billed.Multiply(quote.CanonicalBasis).DivideAndRound(q) : null;
+    }
 
     private static void ReadUnconvertedCostQuantity(StepFile step, StepEntity entity, IfcCostItem item, List<int> ids,
         CostQuantityUnits units, List<string> warnings)
@@ -328,23 +375,28 @@ public sealed partial class IfcModel
             dimensions.RawArgs, measure.GetRaw(0), CaptureCostUnit(step, ReadUnitRecord(step.Find(measure.GetRef(1)))!, type));
     }
 
-    private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed)
+    private static int WriteSourceCostUnit(StepWriter writer, SourceCostUnit unit, Dictionary<SourceCostUnit, int> units)
     {
-        var units = new Dictionary<SourceCostUnit, int>();
-        int WriteUnit(SourceCostUnit unit)
+        if (units.TryGetValue(unit, out int id)) return id;
+        string arguments = unit.Arguments;
+        if (unit.Dimensions is { } dimensions)
         {
-            if (units.TryGetValue(unit, out int id)) return id;
+            int dim = writer.Add("IFCDIMENSIONALEXPONENTS", dimensions);
+            arguments = $"{StepWriter.Ref(dim)},{arguments}";
             if (unit.BaseUnit is { } baseUnit)
             {
-                int dim = writer.Add("IFCDIMENSIONALEXPONENTS", unit.Dimensions!);
-                int conversion = writer.Add("IFCMEASUREWITHUNIT", $"{unit.Measure},{StepWriter.Ref(WriteUnit(baseUnit))}");
-                id = writer.Add(unit.Type, $"{StepWriter.Ref(dim)},{unit.Arguments},{StepWriter.Ref(conversion)}");
+                int conversion = writer.Add("IFCMEASUREWITHUNIT", $"{unit.Measure},{StepWriter.Ref(WriteSourceCostUnit(writer, baseUnit, units))}");
+                arguments += $",{StepWriter.Ref(conversion)}";
             }
-            else id = writer.Add(unit.Type, unit.Arguments);
-            units.Add(unit, id);
-            return id;
         }
+        id = writer.Add(unit.Type, arguments);
+        units.Add(unit, id);
+        return id;
+    }
 
+    private static void WriteSourceCostQuantities(StepWriter writer, SourceCostQuantities source, List<int> ids, bool listed,
+        Dictionary<SourceCostUnit, int> units)
+    {
         var names = new HashSet<string>(StringComparer.Ordinal);
         int suffix = 0;
         foreach (var row in source.Rows)
@@ -354,7 +406,7 @@ public sealed partial class IfcModel
             if (!listed)
                 while (!names.Add(name)) name = string.Create(CultureInfo.InvariantCulture, $"Quantity {++suffix}");
             ids.Add(writer.Add(row.Kind,
-                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteUnit(row.Unit))},{row.Amount},{StepWriter.Str(row.Formula)}"));
+                $"{StepWriter.Str(name)},{StepWriter.Str(row.Description)},{StepWriter.Ref(WriteSourceCostUnit(writer, row.Unit, units))},{row.Amount},{StepWriter.Str(row.Formula)}"));
         }
     }
 

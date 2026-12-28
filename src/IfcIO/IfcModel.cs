@@ -1288,6 +1288,7 @@ public sealed partial class IfcModel
         int? costMetreId = LengthUnit == IfcLengthUnit.Metre ? lengthUnitId : null;
         int? costKilogramId = null;
         int? costSecondId = null;
+        var sourceCostUnitIds = new Dictionary<SourceCostUnit, int>();
         // A cost item in several schedules is written once, with its nesting, and assigned to each
         var itemEntityMap = new Dictionary<Model.Cost.IfcCostItem, int>();
         // An item in a schedule of rates is priced per unit of its basis in every schedule it is in
@@ -1389,11 +1390,22 @@ public sealed partial class IfcModel
                             }
                             else basis = Basis(cv.UnitBasis, basisQuantity);
                         }
-                        // These model values are already extended; a listed summary quantity extends them on readback.
-                        double amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
-                        if (item.Ifc4SourceQuantities is not null && directRollupQuantity.HasValue &&
-                            (!double.IsFinite(amount) || amount == 0 && cv.Amount != 0))
-                            throw new InvalidOperationException($"Cost item '{item.Name}' has a local amount that cannot be written per original summary quantity.");
+                        double amount;
+                        if (ifc4 && cv.Ifc4ListedQuoteRequired)
+                        {
+                            if (cv.Ifc4ListedQuote is not { } localQuote || WriteListedQuoteAmount(item, cv, localQuote) is not double price)
+                                throw new InvalidOperationException($"Cost item '{item.Name}' has a local price that cannot be written with its original unit basis.");
+                            amount = price;
+                            basis = StepWriter.Ref(w.Add("IFCMEASUREWITHUNIT", $"{localQuote.Measure},{StepWriter.Ref(WriteSourceCostUnit(w, localQuote.Unit, sourceCostUnitIds))}"));
+                        }
+                        else
+                        {
+                            // These model values are already extended; a listed summary quantity extends them on readback.
+                            amount = directRollupQuantity is double direct ? (direct == 0 ? 0 : cv.Amount / direct) : cv.Amount;
+                            if (item.Ifc4SourceQuantities is not null && directRollupQuantity.HasValue &&
+                                (!double.IsFinite(amount) || amount == 0 && cv.Amount != 0))
+                                throw new InvalidOperationException($"Cost item '{item.Name}' has a local amount that cannot be written per original summary quantity.");
+                        }
                         appliedValIds.Add(w.Add(costValueType,
                             $"{StepWriter.Str(cv.Name)},$,{Money(amount, cv.Currency)},{basis},{(ifc4 ? StepWriter.Str(cv.Ifc4ApplicableDate) : "$")},{(ifc4 ? StepWriter.Str(cv.Ifc4FixedUntilDate) : "$")},{category},{(ifc4 ? StepWriter.Str(cv.Ifc4Condition) : "$")},$,$"));
                     }
@@ -1418,7 +1430,7 @@ public sealed partial class IfcModel
                 {
                     if (item.Quantity != sourceQuantities.RawTotal)
                         throw new InvalidOperationException($"Cost item '{item.Name}' has original quantities with no common writable scale. Set a unit basis with the new quantity.");
-                    WriteSourceCostQuantities(w, sourceQuantities, listQuantities ? qtyValIds : (definedQuantityIds = []), listQuantities);
+                    WriteSourceCostQuantities(w, sourceQuantities, listQuantities ? qtyValIds : (definedQuantityIds = []), listQuantities, sourceCostUnitIds);
                 }
                 else if (item.Quantity.HasValue)
                 {

@@ -15,6 +15,12 @@ internal sealed class IfcPolygonalBoundedHalfSpace(IfcHalfSpaceSolid halfSpace, 
     /// <summary>The boundary polygon in the XY plane of <see cref="Position"/>, without a repeated closing point.</summary>
     public IReadOnlyList<IfcVector3> Boundary { get; } = boundary;
 
+    /// <summary>
+    /// True when the source curve was closed and two-dimensional, as IFC requires. Other boundaries are still clipped
+    /// with, but do not show the cutter to be valid when there is nothing left to cut.
+    /// </summary>
+    public bool HasClosed2DSource { get; init; }
+
     /// <summary>Moves the half-space and its boundary into the coordinate system the transform maps to.</summary>
     public void Place(IfcTransform placement)
     {
@@ -114,6 +120,7 @@ internal static class IfcHalfSpaceBody
     /// <summary>Validates the bounded cutter without using the first operand's dimensions.</summary>
     internal static bool IsValidBoundedCutter(IfcPolygonalBoundedHalfSpace bounds)
     {
+        if (!bounds.HasClosed2DSource) return false;
         var plane = bounds.HalfSpace.BaseSurface;
         var normal = plane.Normal.Normalized();
         if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;

@@ -1488,19 +1488,61 @@ public sealed class TaperedRevolutionTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(bool perpendicular)
+    [InlineData(null)]
+    [InlineData("(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,1)))")]
+    public void Open_ClosedIndexedSecondCutterKeepsEmptyTaper(string? segments)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int placement = body.Axis(IfcVector3.Zero, IfcVector3.UnitY);
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        string closing = segments is null ? ",(-20.,-20.)" : "";
+        int points = body.Add($"IFCCARTESIANPOINTLIST2D(((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.){closing}))");
+        int boundary = body.Add($"IFCINDEXEDPOLYCURVE(#{points},{segments ?? "$"},.F.)");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{placement},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+    }
+
+    [Theory]
+    [InlineData("perpendicular")]
+    [InlineData("collinear")]
+    [InlineData("open")]
+    [InlineData("3D")]
+    [InlineData("open indexed")]
+    [InlineData("3D indexed")]
+    [InlineData("disconnected segments")]
+    public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(string defect)
     {
         var body = new StepBody();
         int taper = Taper(body);
         int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
         int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
         int plane = body.Add($"IFCPLANE(#{body.Axis(IfcVector3.Zero, IfcVector3.UnitY)})");
-        int position = body.Axis(IfcVector3.Zero, perpendicular ? IfcVector3.UnitZ : IfcVector3.UnitY);
-        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20);
-        int p3 = perpendicular ? body.Point(20, 20) : body.Point(40, -20);
-        int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p1}))");
+        int position = body.Axis(IfcVector3.Zero, defect == "perpendicular" ? IfcVector3.UnitZ : IfcVector3.UnitY);
+        int Polyline(params (double X, double Y)[] corners) => body.Add("IFCPOLYLINE((" + string.Join(",",
+            corners.Select(c => "#" + (defect == "3D" ? body.Point(c.X, c.Y, 0) : body.Point(c.X, c.Y)))) + "))");
+        int Indexed(string points, string segments) => body.Add(
+            $"IFCINDEXEDPOLYCURVE(#{body.Add($"IFCCARTESIANPOINTLIST2D({points})")},{segments},.F.)");
+        int boundary = defect switch
+        {
+            "perpendicular" => Polyline((-20, -20), (20, -20), (20, 20), (-20, -20)),
+            "collinear" => Polyline((-20, -20), (20, -20), (40, -20), (-20, -20)),
+            "open" => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20)),
+            "3D" => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)),
+            "open indexed" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))", "$"),
+            "3D indexed" => Indexed("((-20.,-20.,0.),(20.,-20.,0.),(20.,20.,0.),(-20.,20.,0.),(-20.,-20.,0.))", "$"),
+            _ => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))", "(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4,1)))"),
+        };
         int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
         int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
         int cube = Cube(body, 10, 0, 0, 0.5);
@@ -1542,7 +1584,10 @@ public sealed class TaperedRevolutionTests
         {
             FirstBoolean = incomplete,
             SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(new IfcHalfSpaceSolid(),
-                IfcTransform.Identity, [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)]),
+                IfcTransform.Identity, [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)])
+            {
+                HasClosed2DSource = true,
+            },
         };
         var warnings = new List<string>();
         Assert.False(incomplete.HasRequiredOperands());

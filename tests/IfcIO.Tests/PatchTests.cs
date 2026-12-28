@@ -1429,9 +1429,12 @@ public class PatchTests
     public void Merge_ConvertsAFinelyTessellatedMeshWithManyCavities()
     {
         var size = new IfcVector3(0.2, 0.2, 0.2);
-        var cavities = Enumerable.Range(0, 600)
-            .Select(i => new IfcVector3((i % 10) - 5.0, (i / 10 % 10) - 5.0, (i / 100) - 3.0) * 0.9)
-            .Select(at => Box(at, at + size, inward: true));
+        var cavities =
+            from x in Enumerable.Range(-5, 10)
+            from y in Enumerable.Range(-5, 10)
+            from z in Enumerable.Range(-3, 6)
+            let at = new IfcVector3(x, y, z) * 0.9
+            select Box(at, at + size, inward: true);
         var body = Join([Sphere(10, 128, 64), .. cavities]);
         var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
         source.LengthUnit = IfcLengthUnit.Metre;

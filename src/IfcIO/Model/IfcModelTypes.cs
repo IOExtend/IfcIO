@@ -405,6 +405,9 @@ public class IfcElement
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
 
+    // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
+    internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;
+
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.
     /// </summary>

@@ -156,6 +156,56 @@ public sealed partial class IfcBooleanResult
         Operator = op;
     }
 
+    // A moved copy of the whole tree: merged models share the operands of their sources.
+    // A null result means a retained sweep cannot be written reliably at the new position.
+    internal IfcBooleanResult? Translated(IfcVector3 offset)
+    {
+        var translation = IfcTransform.Translation(offset);
+        var moved = (IfcBooleanResult)MemberwiseClone();
+        moved.FirstMesh = Move(FirstMesh);
+        moved.SecondMesh = Move(SecondMesh);
+        moved.FirstBakedSweep = ReferenceEquals(FirstBakedSweep, FirstMesh) ? moved.FirstMesh : null;
+        moved.SecondBakedSweep = ReferenceEquals(SecondBakedSweep, SecondMesh) ? moved.SecondMesh : null;
+        moved.FirstEvaluationMesh = Move(FirstEvaluationMesh);
+        moved.SecondEvaluationMesh = Move(SecondEvaluationMesh);
+        moved.FirstSolid = FirstSolid?.Translated(offset);
+        moved.SecondSolid = SecondSolid?.Translated(offset);
+        moved.FirstRevolved = FirstRevolved?.Translated(offset);
+        moved.SecondRevolved = SecondRevolved?.Translated(offset);
+        moved.FirstBoolean = FirstBoolean?.Translated(offset);
+        moved.SecondBoolean = SecondBoolean?.Translated(offset);
+        if ((FirstBoolean is not null && moved.FirstBoolean is null) ||
+            (SecondBoolean is not null && moved.SecondBoolean is null) ||
+            !PreservesSweep(FirstSolid, moved.FirstSolid, FirstRevolved, moved.FirstRevolved) ||
+            (SecondHalfSpace is null && SecondBoundedHalfSpace is null &&
+             !PreservesSweep(SecondSolid, moved.SecondSolid, SecondRevolved, moved.SecondRevolved)))
+            return null;
+
+        if (SecondHalfSpace is { } halfSpace)
+            moved.SecondHalfSpace = new IfcHalfSpaceSolid(new IfcPlane
+            {
+                Location = halfSpace.BaseSurface.Location + offset, Normal = halfSpace.BaseSurface.Normal,
+            }, halfSpace.AgreementFlag);
+        if (SecondBoundedHalfSpace is { } bounded)
+        {
+            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary);
+            moved.SecondBoundedHalfSpace.Place(translation);
+        }
+        return moved;
+
+        IfcMesh? Move(IfcMesh? mesh) => mesh is null ? null : translation.ApplyTo(mesh);
+
+        bool PreservesSweep(IfcExtrudedAreaSolid? solid, IfcExtrudedAreaSolid? movedSolid,
+            IfcRevolvedAreaSolid? revolution, IfcRevolvedAreaSolid? movedRevolution) =>
+            solid is not null
+                ? IfcGeometryScaling.PreservesTranslatedExtrusion(solid, movedSolid!, translation, IfcGeometryScaling.BaseProfileSegments, out _)
+                : revolution is null || !IfcModel.CanWriteRevolution(revolution) ||
+                    IfcGeometryScaling.PreservesTranslatedRevolution(revolution, movedRevolution!, offset);
+    }
+
+    internal IfcMesh EvaluateForOffset(string meshName, Action<string> reportUnevaluated) =>
+        Evaluate(meshName, null, reportUnevaluated, null, consumeEvaluationMeshes: false);
+
     /// <summary>
     /// Computes the resulting triangulated 3D mesh by applying the Boolean operation.
     /// </summary>
@@ -184,12 +234,15 @@ public sealed partial class IfcBooleanResult
     }
 
     private IfcMesh Evaluate(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
-        SweepConversion? plan)
+        SweepConversion? plan, bool consumeEvaluationMeshes = true)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
-        FirstEvaluationMesh = null;
-        SecondEvaluationMesh = null;
+        if (consumeEvaluationMeshes)
+        {
+            FirstEvaluationMesh = null;
+            SecondEvaluationMesh = null;
+        }
         bool separated = SeparatedAfterPlacementRejection || plan?.Separated.Contains(this) == true;
         if (separated && Operator == IfcBooleanOperator.Intersection)
             return IfcMesh.Create(0, meshName, [], []);
@@ -265,7 +318,7 @@ public sealed partial class IfcBooleanResult
                     return revolution.ToMesh(ConversionSweepSegments, ConversionSweepSegments);
             }
             return evaluation ?? mesh ?? solid?.ToMesh() ?? revolution?.ToMesh()
-                ?? nested?.Evaluate(meshName, chargeVertices, reportUnevaluated, plan);
+                ?? nested?.Evaluate(meshName, chargeVertices, reportUnevaluated, plan, consumeEvaluationMeshes);
         }
 
         IfcMesh Charged(IfcMesh mesh)

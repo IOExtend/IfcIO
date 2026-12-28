@@ -33,7 +33,7 @@ public class RoundedRectangleProfileTests
         Assert.Equal(16 + 2 * Math.PI, IfcQuantityCalculator.ComputeProfilePerimeter(profile), 12);
 
         var mesh = Assert.IsType<IfcMesh>(actual.Mesh);
-        Assert.Equal(76, mesh.TriangleCount);
+        Assert.Equal(268, mesh.TriangleCount);
         Assert.Equal(1, mesh.BoundingBox.Min.X, 10);
         Assert.Equal(5, mesh.BoundingBox.Max.X, 10);
         Assert.Equal(1, mesh.BoundingBox.Min.Y, 10);

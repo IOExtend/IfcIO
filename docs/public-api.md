@@ -41,8 +41,10 @@ No empty property set is written. IFC4 requires unique names among a type's prop
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
 A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
-or material profile set; an association with any other material definition is not exported, and its omission is
-reported. Types that share a `GlobalId` are written as one entity only when these agree too.
+or material profile set; unsupported type material associations are reported. Layer thickness and usage offsets
+follow the output length unit. A source layer set with unsupported or missing members is omitted as a whole;
+type and occurrence omissions are reported in `TypeProductWriteWarnings` and `SaveWarnings`, respectively.
+Types that share a `GlobalId` are written as one entity only when these agree too.
 
 IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
 even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and

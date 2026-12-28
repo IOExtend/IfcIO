@@ -71,9 +71,9 @@ public sealed class StepEntity
 
     public List<int> GetRefList(int index) => ReadRefList(index, trimSeparators: false);
 
-    internal List<int> GetTokenRefList(int index) => ReadRefList(index, trimSeparators: true);
+    internal List<int> GetTokenRefList(int index, bool requireAll = false) => ReadRefList(index, trimSeparators: true, requireAll);
 
-    private List<int> ReadRefList(int index, bool trimSeparators)
+    private List<int> ReadRefList(int index, bool trimSeparators, bool requireAll = false)
     {
         var result = new List<int>();
         if (!TryGetArgument(index, out var arg)) return result;
@@ -81,10 +81,13 @@ public sealed class StepEntity
         if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
 
         var inner = arg[1..^1];
+        if (requireAll && StepWriter.TrimSeparators(inner).EndsWith(",")) return result;
         var scanner = new ArgumentScanner(inner);
         while (scanner.Next(out var range))
             if (ParseRef(trimSeparators ? StepWriter.TrimSeparators(inner[range]) : inner[range]) is int reference)
                 result.Add(reference);
+            else if (requireAll)
+                return [];
         return result;
     }
 

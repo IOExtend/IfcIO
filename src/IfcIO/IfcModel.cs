@@ -1943,6 +1943,7 @@ public sealed partial class IfcModel
         foreach (var material in Materials) WriteMaterial(material);
         foreach (var (element, id) in elementEntityMap)
         {
+            if (element.OmittedMaterialLayerWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
             if (element.AssignedMaterial is not { } material || element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
                 continue;
             int matId = WriteMaterial(material);
@@ -1975,7 +1976,7 @@ public sealed partial class IfcModel
                 int lsId = LayerSetId(usage.ForLayerSet);
 
                 int usageId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
             }
@@ -3962,7 +3963,9 @@ public sealed partial class IfcModel
             IfcMaterial mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m))
                 ? m
                 : new IfcMaterial { Name = "DefaultMaterial" };
-            double thick = layEnt.GetReal(1) ?? 0.0;
+            if (!double.TryParse(layEnt.GetToken(1), NumberStyles.Float, CultureInfo.InvariantCulture, out double sourceThickness)) continue;
+            double thick = sourceThickness * geometryScale;
+            if (!double.IsFinite(thick) || (thick == 0 && sourceThickness != 0)) continue;
             string? isVentStr = layEnt.GetRaw(2);
             bool isVent = isVentStr?.Contains(".T.", StringComparison.OrdinalIgnoreCase) == true;
             string? lName = layEnt.GetString(3);
@@ -3971,12 +3974,19 @@ public sealed partial class IfcModel
         }
 
         var layerSetMap = new Dictionary<int, IfcMaterialLayerSet>();
+        var omittedLayerSets = new Dictionary<int, int>();
         foreach (var lsEnt in step.IndexedOfType("IFCMATERIALLAYERSET"))
         {
-            var layIds = lsEnt.GetRefList(0);
+            var layIds = lsEnt.GetTokenRefList(0, requireAll: true);
+            if (layIds.Count == 0 || layIds.Any(id => !layerMap.ContainsKey(id)))
+            {
+                // A partly read set is not equivalent to the original ordered build-up.
+                omittedLayerSets.Add(lsEnt.Id, lsEnt.Id);
+                continue;
+            }
             string lsName = lsEnt.GetString(1) ?? "Material Layer Set";
             string? lsDesc = lsEnt.GetString(2);
-            var layers = layIds.Where(id => layerMap.ContainsKey(id)).Select(id => layerMap[id]);
+            var layers = layIds.Select(id => layerMap[id]);
             var ls = new IfcMaterialLayerSet(lsName, layers) { Description = lsDesc };
             layerSetMap[lsEnt.Id] = ls;
             model.MaterialLayerSets.Add(ls);
@@ -3985,14 +3995,20 @@ public sealed partial class IfcModel
         var layerSetUsageMap = new Dictionary<int, IfcMaterialLayerSetUsage>();
         foreach (var usageEnt in step.IndexedOfType("IFCMATERIALLAYERSETUSAGE"))
         {
-            int? lsId = usageEnt.GetRef(0);
+            int? lsId = usageEnt.GetTokenRef(0);
             if (lsId.HasValue && layerSetMap.TryGetValue(lsId.Value, out var ls))
             {
                 string dir = usageEnt.GetRaw(1) ?? ".AXIS2.";
                 string sense = usageEnt.GetRaw(2) ?? ".POSITIVE.";
-                double offset = usageEnt.GetReal(3) ?? 0.0;
-                layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
+                double sourceOffset = usageEnt.GetReal(3) ?? 0.0;
+                double offset = sourceOffset * geometryScale;
+                if (!double.IsFinite(offset) || (offset == 0 && sourceOffset != 0))
+                    omittedLayerSets.Add(usageEnt.Id, lsId.Value);
+                else
+                    layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
             }
+            else if (lsId.HasValue)
+                omittedLayerSets.Add(usageEnt.Id, lsId.Value);
         }
 
         // 11. Parse Material Profile Sets (IFCMATERIALPROFILE, IFCMATERIALPROFILESET, IFCMATERIALPROFILESETUSAGE)
@@ -4056,7 +4072,9 @@ public sealed partial class IfcModel
                     else if (materialMap.TryGetValue(matRelId.Value, out var typeMaterial))
                         materialType.Material = typeMaterial;
                     else
-                        (materialType.OmittedDefinitionData ??= []).Add($"type material association #{relMat.Id}");
+                        (materialType.OmittedDefinitionData ??= []).Add(omittedLayerSets.TryGetValue(matRelId.Value, out int setId)
+                            ? $"type material association #{relMat.Id} with unsupported or incomplete layer set or usage (set #{setId})"
+                            : $"type material association #{relMat.Id}");
                 }
                 else if (allElementsMap.TryGetValue(eId, out var elem))
                 {
@@ -4079,6 +4097,11 @@ public sealed partial class IfcModel
                     else if (materialMap.TryGetValue(matRelId.Value, out var directMat))
                     {
                         elem.Material = directMat;
+                    }
+                    else if (omittedLayerSets.TryGetValue(matRelId.Value, out int setId))
+                    {
+                        (elem.OmittedMaterialLayerWarnings ??= []).Add(
+                            $"Element '{elem.Name}': omitted material association #{relMat.Id} with unsupported or incomplete layer set or usage (set #{setId}).");
                     }
                 }
             }
@@ -6843,7 +6866,7 @@ public sealed partial class IfcModel
     // category and priority.
     private string MaterialLayerArgs(int materialId, IfcMaterialLayer layer)
     {
-        string common = $"{StepWriter.Ref(materialId)},{StepWriter.Real(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
+        string common = $"{StepWriter.Ref(materialId)},{StepWriter.RealRoundTrip(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
     }
 

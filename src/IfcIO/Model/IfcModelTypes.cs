@@ -384,6 +384,13 @@ public sealed class IfcTypeProduct
     internal bool DeclaredInProject { get; set; }
     internal List<string>? OmittedDefinitionData { get; set; }
 
+    internal IfcTypeProduct WithLayerSet(IfcMaterialLayerSet layers)
+    {
+        var copy = (IfcTypeProduct)MemberwiseClone();
+        copy.MaterialLayerSet = layers;
+        return copy;
+    }
+
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {
         var existing = PropertySets.Find(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -481,6 +488,7 @@ public class IfcElement
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
+    internal List<string>? OmittedMaterialLayerWarnings { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];

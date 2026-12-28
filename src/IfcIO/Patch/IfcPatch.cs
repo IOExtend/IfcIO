@@ -427,9 +427,26 @@ public static class IfcPatch
         var elementCopiesByInput = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
         foreach (var model in modelList)
         {
-            merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            var layerSets = new Dictionary<IfcMaterialLayerSet, IfcMaterialLayerSet>();
+            var types = new Dictionary<IfcTypeProduct, IfcTypeProduct>();
+            IfcMaterialLayerSet ConvertLayerSet(IfcMaterialLayerSet source)
+            {
+                if (layerSets.TryGetValue(source, out var set)) return set;
+                set = new IfcMaterialLayerSet(source.LayerSetName, source.Layers.Select(layer => new IfcMaterialLayer(
+                    layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, source.LayerSetName), layer.IsVentilated, layer.Name)
+                { Description = layer.Description })) { Description = source.Description };
+                layerSets.Add(source, set);
+                return set;
+            }
+            IfcTypeProduct ConvertType(IfcTypeProduct type)
+            {
+                if (scale == 1 || type.MaterialLayerSet is not { } layers) return type;
+                if (!types.TryGetValue(type, out var copy)) types.Add(type, copy = type.WithLayerSet(ConvertLayerSet(layers)));
+                return copy;
+            }
+            merged.TypeProducts.AddRange(model.TypeProducts.Select(ConvertType));
             var elementCopies = new Dictionary<IfcElement, IfcElement>();
             elementCopiesByInput.Add((elementCopies, scale));
             var elevations = model.Storeys.Select(storey =>
@@ -512,6 +529,13 @@ public static class IfcPatch
                     var clone = scale == 1
                         ? CloneElement(elem, nextId++, globalIds, replacements)
                         : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
+                    if (scale != 1)
+                    {
+                        if (elem.TypeProduct is { } type) clone.TypeProduct = ConvertType(type);
+                        if (elem.MaterialLayerSet is { } usage)
+                            clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
+                                ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense);
+                    }
                     merged.AddElement(clone, targetStorey);
                     elementCopies.TryAdd(elem, clone);
                 }
@@ -523,6 +547,14 @@ public static class IfcPatch
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
+    }
+
+    private static double ScaleMaterialLength(double length, double scale, string name)
+    {
+        double converted = length * scale;
+        if (!double.IsFinite(converted) || (converted == 0 && length != 0))
+            throw new InvalidDataException($"Converting material layer lengths for '{name}' exceeds the numeric range.");
+        return converted;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
@@ -715,6 +747,8 @@ public static class IfcPatch
             Tag = source.Tag,
             TypeProduct = source.TypeProduct,
             Material = source.AssignedMaterial,
+            MaterialLayerSet = source.MaterialLayerSet,
+            OmittedMaterialLayerWarnings = source.OmittedMaterialLayerWarnings,
             SurfaceMaterial = source.SurfaceMaterial,
             Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
                 newId,

@@ -641,6 +641,30 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Nested, Assert.Single(loaded.Ports).Attachment);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Save_UsesTheDistributionClassForAnOpeningFilling(bool ductFirst)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var first = ductFirst ? AddDuct() : AddWall();
+        var second = ductFirst ? AddWall() : AddDuct();
+        var duct = ductFirst ? first : second;
+        var wall = ductFirst ? second : first;
+        IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: duct);
+
+        using var reader = new StringReader(model.ToStepString());
+        var step = StepReader.Read(reader);
+        var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        Assert.Equal("IFCDUCTSEGMENT", step.Find(connection.GetRef(5))!.Type);
+        var filling = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+        Assert.Equal("IFCDUCTSEGMENT", step.Find(filling.GetRef(5))!.Type);
+
+        IfcElement AddDuct() => model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IfcDuctSegment");
+        IfcElement AddWall() => model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+    }
+
     private static void AssertMixedAttachments(string saved, string expectedType, int arity)
     {
         using var reader = new StringReader(saved);

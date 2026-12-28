@@ -831,7 +831,7 @@ public sealed partial class IfcModel
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
-        var elementPlacementMap = new Dictionary<IfcElement, int>();
+        var elementPlacementMap = new Dictionary<IfcElement, (int PlacementId, string WrittenType)>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
         int nextCollision = 2;
@@ -871,12 +871,12 @@ public sealed partial class IfcModel
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
-                string ifcType = WrittenElementType(element);
+                string ifcType = ProductTypeForWrite(element);
 
-                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
+                var (elemId, writtenType) = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
-                elementPlacementMap[element] = prodPlacementId;
+                elementPlacementMap[element] = (prodPlacementId, writtenType);
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
@@ -888,7 +888,7 @@ public sealed partial class IfcModel
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
-                        int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
+                        var (openElemId, _) = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
                             openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
 
                         w.Add("IFCRELVOIDSELEMENT",
@@ -902,14 +902,11 @@ public sealed partial class IfcModel
                             int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
 
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
-                            string fillType = !string.IsNullOrEmpty(filling.IfcType)
-                                ? filling.IfcType
-                                : ClassifyElement(filling.Name, filling.Material?.Name);
-
-                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
+                            string fillType = ProductTypeForWrite(filling);
+                            var (fillElemId, writtenFillType) = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
-                            elementPlacementMap[filling] = fillPlacementId;
+                            elementPlacementMap[filling] = (fillPlacementId, writtenFillType);
 
                             w.Add("IFCRELFILLSELEMENT",
                                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openElemId)},{StepWriter.Ref(fillElemId)}");
@@ -964,7 +961,7 @@ public sealed partial class IfcModel
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
-                elementPlacementMap[space] = spacePlacementId;
+                elementPlacementMap[space] = (spacePlacementId, "IFCSPACE");
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
             }
@@ -1443,10 +1440,12 @@ public sealed partial class IfcModel
         foreach (var elem in AllElements)
         {
             if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
-                && elementPlacementMap.TryGetValue(elem, out int hostPlacementId))
+                && elementPlacementMap.TryGetValue(elem, out var writtenHost))
             {
-                string hostType = WrittenElementType(elem);
-                bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(hostType);
+                var (hostPlacementId, writtenHostType) = writtenHost;
+                bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(writtenHostType);
+                // A distribution input class may have fallen back to a proxy, which cannot host a dynamic relation in IFC4.
+                string hostType = elem.IfcType ?? writtenHostType;
                 bool unsupportedDistributionHost = Schema == IfcSchema.Ifc4 && !writesDistributionHost &&
                     IfcProductOccurrences.IsIfc4DistributionElement(hostType);
                 foreach (var port in elem.Ports)
@@ -5145,7 +5144,7 @@ public sealed partial class IfcModel
         return styleId;
     }
 
-    private static string WrittenElementType(IfcElement element)
+    private static string ProductTypeForWrite(IfcElement element)
     {
         string? type = element.IfcType;
         if (string.IsNullOrEmpty(type)) return ClassifyElement(element.Name, element.Material?.Name);
@@ -5169,7 +5168,7 @@ public sealed partial class IfcModel
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layerSet.Description)}" : common;
     }
 
-    private int AddIfcProduct(
+    private (int Id, string Type) AddIfcProduct(
         StepWriter w,
         string ifcType,
         string guid,
@@ -5181,29 +5180,30 @@ public sealed partial class IfcModel
     {
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
         string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
+        (int, string) Add(string type, string args) => (w.Add(type, args), type);
 
         // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
         // has no IFCFLOWSEGMENT subtypes in IFC2X3.
         bool ifc4 = Schema == IfcSchema.Ifc4;
         return ifcType switch
         {
-            "IFCWALL" => w.Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
-            "IFCSLAB" => w.Add("IFCSLAB", $"{commonArgs},.FLOOR."),
-            "IFCCOLUMN" => w.Add("IFCCOLUMN", ifc4 ? $"{commonArgs},$" : commonArgs),
-            "IFCBEAM" => w.Add("IFCBEAM", ifc4 ? $"{commonArgs},$" : commonArgs),
-            "IFCREINFORCINGBAR" => w.Add("IFCREINFORCINGBAR", ifc4 ? $"{commonArgs},$,$,$,$,$,$" : $"{commonArgs},$,$,$,$,.NOTDEFINED.,$"),
-            "IFCWINDOW" => w.Add("IFCWINDOW", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
-            "IFCDOOR" => w.Add("IFCDOOR", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
-            "IFCFOOTING" => w.Add("IFCFOOTING", $"{commonArgs},.FOOTING_BEAM."),
-            "IFCRAILING" => w.Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
-            "IFCSTAIR" => w.Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
-            "IFCROOF" => w.Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
-            "IFCPIPESEGMENT" => ifc4 ? w.Add("IFCPIPESEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
-            "IFCDUCTSEGMENT" => ifc4 ? w.Add("IFCDUCTSEGMENT", $"{commonArgs},$") : w.Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCWALL" => Add("IFCWALL", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCSLAB" => Add("IFCSLAB", $"{commonArgs},.FLOOR."),
+            "IFCCOLUMN" => Add("IFCCOLUMN", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCBEAM" => Add("IFCBEAM", ifc4 ? $"{commonArgs},$" : commonArgs),
+            "IFCREINFORCINGBAR" => Add("IFCREINFORCINGBAR", ifc4 ? $"{commonArgs},$,$,$,$,$,$" : $"{commonArgs},$,$,$,$,.NOTDEFINED.,$"),
+            "IFCWINDOW" => Add("IFCWINDOW", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
+            "IFCDOOR" => Add("IFCDOOR", ifc4 ? $"{commonArgs},$,$,$,$,$" : $"{commonArgs},$,$"),
+            "IFCFOOTING" => Add("IFCFOOTING", $"{commonArgs},.FOOTING_BEAM."),
+            "IFCRAILING" => Add("IFCRAILING", $"{commonArgs},.GUARDRAIL."),
+            "IFCSTAIR" => Add("IFCSTAIR", $"{commonArgs},.STRAIGHT_RUN_STAIR."),
+            "IFCROOF" => Add("IFCROOF", $"{commonArgs},.FLAT_ROOF."),
+            "IFCPIPESEGMENT" => ifc4 ? Add("IFCPIPESEGMENT", $"{commonArgs},$") : Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCDUCTSEGMENT" => ifc4 ? Add("IFCDUCTSEGMENT", $"{commonArgs},$") : Add("IFCFLOWSEGMENT", commonArgs),
             // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
-            "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
-            "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
-            _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
+            "IFCFLOWSEGMENT" => Add("IFCFLOWSEGMENT", commonArgs),
+            "IFCOPENINGELEMENT" => Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
+            _ => Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},.NOTDEFINED."
                 : $"{commonArgs},.ELEMENT."),
         };

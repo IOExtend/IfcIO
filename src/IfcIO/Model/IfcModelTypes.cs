@@ -287,14 +287,23 @@ public sealed class IfcBuildingStorey
 
     internal void AddExistingElement(IfcElement element)
     {
-        // The caller chose this storey, so the element no longer belongs to the site or building it was read from.
-        element.ImportedContainer = ImportedSpatialContainer.None;
+        bool alreadyHere = false;
+        if (element.ImportedContainer != ImportedSpatialContainer.None)
+        {
+            // Reuse or remove the list entry that stood in for the site's or building's containment.
+            if (element.ImportedContainerStorey is { } fallback && !ReferenceEquals(fallback, this))
+                fallback.Elements.Remove(element);
+            alreadyHere = Elements.Contains(element);
+            element.ImportedContainer = ImportedSpatialContainer.None;
+            element.ImportedContainerStorey = null;
+            element.ImportedContainerIsWritten = false;
+        }
         if (Model is { } model)
         {
             SynchronizeIds(model);
             model.ReserveElementIds(element);
         }
-        Elements.Add(element);
+        if (!alreadyHere) Elements.Add(element);
         if (Model is not null) RecordSnapshot(Model);
     }
 

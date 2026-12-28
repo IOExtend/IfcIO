@@ -176,6 +176,34 @@ public class SpatialContainerTests
         Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(model.ToStepString(), "Terrain"));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, true, true)]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    [InlineData(IfcSchema.Ifc4, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, false)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    public void Save_WritesOneOccurrenceAfterExplicitStoreyAssignment(IfcSchema schema, bool useApi, bool moveUp)
+    {
+        var model = Open(Source(schema, "IFCSITE"));
+        var ground = model.Storeys[0];
+        var terrain = Assert.Single(ground.Elements, e => e.Name == "Terrain");
+        var target = moveUp ? model.AddStorey("Level 2", 3000) : ground;
+        if (useApi)
+            IfcApi.Spatial.AssignContainer(target, terrain);
+        else
+            model.AddElement(terrain, target);
+
+        var file = Read(model.ToStepString());
+        var written = Assert.Single(file.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Terrain");
+        Assert.Equal(terrain.GlobalId, written.GetString(0));
+        var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(written.Id));
+        Assert.Equal(Assert.Single(file.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == target.Name).Id, relation.GetRef(5));
+        Assert.Single(relation.GetRefList(4), id => id == written.Id);
+    }
+
     // A door in a wall opening returns to the site or building like its host, and stays placed on the opening
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true, true)]

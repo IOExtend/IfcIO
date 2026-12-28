@@ -124,12 +124,9 @@ public sealed partial class IfcModel
         parent.ImportedContainmentModel = this;
     }
 
-    internal Dictionary<IfcElement, IfcElement>? CreateContainmentCopyMap() =>
-        _containmentParents is { Count: > 0 } ? new(ReferenceEqualityComparer.Instance) : null;
-
-    internal void CopyInheritedContainment(IfcModel source, Dictionary<IfcElement, IfcElement>? copies)
+    internal void CopyInheritedContainment(IfcModel source, Dictionary<IfcElement, IfcElement> copies)
     {
-        if (copies is null || source._containmentParents is null) return;
+        if (source._containmentParents is null) return;
         foreach (var (child, parent) in source._containmentParents)
             if (copies.TryGetValue(child, out var childCopy) && copies.TryGetValue(parent, out var parentCopy))
                 AddInheritedContainment(childCopy, parentCopy);

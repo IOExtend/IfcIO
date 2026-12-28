@@ -62,7 +62,7 @@ public class RevolvedSolidTests
         var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
         var imported = Assert.Single(reopened.AllElements);
         Assert.NotNull(imported.RevolvedSolid);
-        AssertTopology(imported.Mesh!, fullTurn, angle);
+        AssertTopology(imported.Mesh!, fullTurn, angle, segments: 64);
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class RevolvedSolidTests
             var solid = Assert.IsType<IfcRevolvedAreaSolid>(element.RevolvedSolid);
             Assert.Equal(1.0, solid.Axis.Axis.Length, 12);
             var mesh = Assert.IsType<IfcMesh>(element.Mesh);
-            AssertTopology(mesh, fullTurn, angle, volumeFactor);
+            AssertTopology(mesh, fullTurn, angle, volumeFactor, segments: 64);
             Assert.Single(mesh.Vertices, point => point == direction);
         }
     }
@@ -144,7 +144,7 @@ public class RevolvedSolidTests
         var imported = Assert.Single(IfcModel.Open(new StringReader(step)).AllElements);
         var solid = Assert.IsType<IfcRevolvedAreaSolid>(imported.RevolvedSolid);
         Assert.InRange(Math.Abs(angle - solid.Angle), 0, 1e-14);
-        AssertTopology(imported.Mesh!, fullTurn, angle);
+        AssertTopology(imported.Mesh!, fullTurn, angle, segments: 64);
         if (!fullTurn)
         {
             // A point on the second cut face must not be snapped back onto the first one.
@@ -171,7 +171,7 @@ public class RevolvedSolidTests
         var solid = Assert.IsType<IfcRevolvedAreaSolid>(imported.RevolvedSolid);
         if (fullTurn) Assert.Equal(Math.Tau, solid.Angle);
         else Assert.True(solid.Angle < Math.Tau);
-        AssertTopology(imported.Mesh!, fullTurn, angle);
+        AssertTopology(imported.Mesh!, fullTurn, angle, segments: 64);
     }
 
     [Theory]
@@ -193,7 +193,7 @@ public class RevolvedSolidTests
         var imported = IfcModel.Open(new StringReader(step));
         var turn = Assert.Single(imported.AllElements);
         Assert.Equal(Math.Tau, turn.RevolvedSolid!.Angle);
-        AssertTopology(turn.Mesh!, fullTurn: true, Math.Tau);
+        AssertTopology(turn.Mesh!, fullTurn: true, Math.Tau, segments: 64);
         Assert.Equal(expectedUnit, imported.AngleUnit);
     }
 
@@ -220,8 +220,8 @@ public class RevolvedSolidTests
         Assert.True(second.RevolvedSolid.Angle < Math.Tau);
         Assert.InRange(Math.Abs(first.RevolvedSolid.Angle - smaller * (Math.PI / 180)), 0, 1e-14);
         Assert.InRange(Math.Abs(second.RevolvedSolid.Angle - larger * (Math.PI / 180)), 0, 1e-14);
-        AssertTopology(first.Mesh!, fullTurn: false, first.RevolvedSolid.Angle);
-        AssertTopology(second.Mesh!, fullTurn: false, second.RevolvedSolid.Angle);
+        AssertTopology(first.Mesh!, fullTurn: false, first.RevolvedSolid.Angle, segments: 64);
+        AssertTopology(second.Mesh!, fullTurn: false, second.RevolvedSolid.Angle, segments: 64);
     }
 
     [Theory]
@@ -239,14 +239,13 @@ public class RevolvedSolidTests
 
         var reopened = Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements);
         Assert.Equal(Math.Tau, reopened.RevolvedSolid!.Angle);
-        AssertTopology(reopened.Mesh!, fullTurn: true, Math.Tau);
+        AssertTopology(reopened.Mesh!, fullTurn: true, Math.Tau, segments: 64);
     }
 
-    private static void AssertTopology(IfcMesh mesh, bool fullTurn, double angle, double volumeFactor = 8)
+    private static void AssertTopology(IfcMesh mesh, bool fullTurn, double angle, double volumeFactor = 8, int segments = 24)
     {
-        const int segments = 24;
-        Assert.Equal(fullTurn ? 50 : 52, mesh.Vertices.Count);
-        Assert.Equal(fullTurn ? 96 : 100, mesh.TriangleCount);
+        Assert.Equal(2 * segments + (fullTurn ? 2 : 4), mesh.Vertices.Count);
+        Assert.Equal(4 * segments + (fullTurn ? 0 : 4), mesh.TriangleCount);
         var edges = new Dictionary<(int, int), (int Uses, int Orientation)>();
         double volume = 0;
         for (int i = 0; i < mesh.Indices.Count; i += 3)
@@ -379,7 +378,7 @@ public class RevolvedSolidTests
 
         var reopened = Assert.Single(IfcModel.Open(new StringReader(ifc)).AllElements);
         Assert.Equal(absoluteAxis, reopened.RevolvedSolid!.Axis.Location);
-        var mesh = element.GetEffectiveMesh()!;
+        var mesh = element.RevolvedSolid!.ToMesh(64, 64);
         Assert.Equal(mesh.TriangleCount, reopened.Mesh!.TriangleCount);
         Assert.All(mesh.Vertices.Zip(reopened.Mesh.Vertices), pair =>
             Assert.True((pair.First - pair.Second).Length < 1e-5));
@@ -451,7 +450,7 @@ public class RevolvedSolidTests
 
         var step = StepReader.Read(new StringReader(model.ToStepString()));
 
-        Assert.Equal("1.0E-8", Assert.Single(step.OfType("IFCREVOLVEDAREASOLID")).GetRaw(3));
+        Assert.Equal(1e-8, Assert.Single(step.OfType("IFCREVOLVEDAREASOLID")).GetReal(3));
     }
 
     [Fact]

@@ -17,7 +17,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization 
 
 ## What it does
 
-- Reads and writes ISO 10303-21 STEP physical files compliant with IFC2x3 Coordination View V2.0 and modern compact IFC4 (`IfcTriangulatedFaceSet`).
+- Reads and writes IFC2x3 and IFC4 as ISO 10303-21 STEP physical files, including compact IFC4 meshes (`IfcTriangulatedFaceSet`).
 - Reconstructs complete spatial hierarchy (Project, Site, Building, Storeys), elements, properties, materials, and 3D meshes.
 - Direct conversion to binary glTF 2.0 (`.glb`), Wavefront OBJ, transparent `.ifczip` compression, and structured JSON.
 - Coordinates 4D construction scheduling (`IfcWorkSchedule`) and 5D cost budgeting (`IfcCostSchedule`) with temporal simulation and CBS rollups.
@@ -83,6 +83,7 @@ ifcio view Building.ifc -o viewer.html --grids grids.xml
 ```
 
 Warnings and errors go to standard error. Reports and normal progress go to standard output.
+`ifcio patch --scale` accepts finite, nonzero factors. Negative factors mirror the geometry.
 Grid XML options are available for `clash` and `view`, not `info`. Run `ifcio --help` for the full list of options.
 
 ## Library
@@ -203,9 +204,48 @@ The documentation site with API references and guides is at <https://ioextend.gi
 ## Supported files
 
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
-IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0.
+IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0, and so do IFC2x3 files written with `IfcFacetedBrepWithVoids`, which Coordination View V2.0 excludes.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
+
+IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
+including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
+If a source nest contains both ports and non-port members, only ports are written in the nest; `SaveWarnings`
+identifies the source relationship whose membership was not fully preserved.
+STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
+references, attachment references, and port-to-port connection endpoints do not change the imported values.
+Port placements retain their resolved reference direction as well as their position and connector axis on export,
+including when a nearly parallel reference defines the roll in an enclosing placement. An imported port with no
+placement is saved without one unless its position or direction is set.
+Ports whose placement chains use an unsupported placement (such as `IfcGridPlacement`) are omitted with a warning
+instead of being given a partial position or frame.
+Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
+A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
+Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
+merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports
+links to omitted ports and ports on spaces, openings or opening-only fillings that the copy does not retain.
+Copies keep earlier port-omission warnings on the affected occurrences they retain, and those of the spaces they leave out.
+Merge converts the ports of an input in a different length unit from the first model together with their hosts.
+Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
+priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a
+direction determined by the port flows. If a port still exceeds IFC's limit of one link per role, all links are saved
+and `SaveWarnings` names the port once. Saving refuses a self-link without overwriting the destination.
+`AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
+to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
+IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
+Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
+such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
+hierarchy and its connections from the exported file. Merged models retain this export safeguard, and so do
+extracted models that keep an element the nested ports belong to.
+Ports nested in an element type (its port template) are not imported or written; `SaveWarnings`
+names the type and the STEP IDs of its `IfcRelNests`.
+IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
+the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
+IFCZIP.
+Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
+parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
+spatial containment inherits the storey of the element its opening voids.
+IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 
 ## Supported geometry representations
 
@@ -224,7 +264,7 @@ an incomplete `Body`, and the skipped-item diagnostics still list what the `Body
 | `IfcSweptDiskSolid`, `IfcSweptDiskSolidPolygonal` | A 16-sided section along a polyline, indexed poly curve, trimmed line or circle, or composite curve, with mitered bends and flat end caps. | [`swept-disk.ifc`](tests/IfcIO.Tests/Fixtures/Representations/swept-disk.ifc) |
 | `IfcExtrudedAreaSolidTapered` (IFC4 and later) | Each start vertex moves in a straight line to the matching end vertex (same vertex count; 16 per circle). | [`tapered-extrusion.ifc`](tests/IfcIO.Tests/Fixtures/Representations/tapered-extrusion.ifc) |
 | `IfcRevolvedAreaSolidTapered` (IFC4 and later) | Equally oriented rectangular area profiles wholly on one side of a coplanar axis; 24 angular intervals in a partial turn, refined up to 6144 to avoid crossing side faces and keep volume within 1%. Saved as mesh geometry. | |
-| `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. | |
+| `IfcExtrudedAreaSolid`, `IfcRevolvedAreaSolid` | Extruded and revolved profiles, see the profile notes below. Standalone curved sweeps can use 64 segments after the rest of the model fits the geometry budget. Multi-item bodies, mapped sweeps, Boolean operands, openings and elements with openings keep their base resolution. | |
 | `IfcBooleanResult`, `IfcBooleanClippingResult` | Evaluated on the meshes of their operands, see the Boolean limits below. | |
 
 [`multiple-items.ifc`](tests/IfcIO.Tests/Fixtures/Representations/multiple-items.ifc) holds one element whose body

@@ -58,6 +58,8 @@ public sealed class StepWriter
 
     public (int Id, string Type, string Args) EntityAt(int index) => _entities[index];
 
+    internal bool ContainsEntity(string type) => _entities.Exists(entity => entity.Type == type);
+
     public void ReplaceArgs(int index, string args)
     {
         var (id, type, _) = _entities[index];

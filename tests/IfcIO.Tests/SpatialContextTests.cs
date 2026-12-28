@@ -494,6 +494,81 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false, "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc4, false, "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc2x3, true, "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc4, true, "IFCBUILDINGSTOREY")]
+    [InlineData(IfcSchema.Ifc2x3, true, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc4, true, "IFCSITE")]
+    [InlineData(IfcSchema.Ifc2x3, true, "IFCBUILDING")]
+    [InlineData(IfcSchema.Ifc4, true, "IFCBUILDING")]
+    public void Save_FillingUsesHostStoreyOnlyWithoutExplicitContainment(IfcSchema schema, bool explicitContainer, string hostContainer)
+    {
+        var authored = IfcModel.Create("Fillings", schema);
+        authored.SiteOrigin = new IfcVector3(32000, 48000, 6000);
+        var ground = authored.AddStorey("Ground", 0);
+        var upper = authored.AddStorey("Upper", 3000);
+        var door = new IfcElement { Id = 88, Name = "Door", IfcType = "IFCDOOR", Solid =
+            new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(100, 900), depth: 2100) };
+        authored.AddElement(door, ground);
+        var wall = authored.AddExtrudedRectangle("Wall", 200, 4000, 2700, storey: upper, ifcType: "IFCWALL");
+        authored.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: door);
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var originalDoor = Assert.Single(input.OfType("IFCDOOR"));
+        var originalHost = Assert.Single(input.OfType("IFCWALL"));
+        if (hostContainer != "IFCBUILDINGSTOREY")
+        {
+            var container = Assert.Single(input.OfType(hostContainer));
+            var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(originalHost.Id));
+            step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append($"#{container.Id}")));
+        }
+        if (!explicitContainer)
+        {
+            var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(originalDoor.Id));
+            step = step.Replace($"#{relation.Id}={relation.Type}({relation.RawArgs});", "", StringComparison.Ordinal);
+        }
+
+        for (int i = 0; i < 2; i++)
+        {
+            step = Open(step).ToStepString();
+            var written = Read(step);
+            var host = Assert.Single(written.OfType("IFCWALL"));
+            var opening = Assert.Single(written.OfType("IFCOPENINGELEMENT"));
+            var filling = Assert.Single(written.OfType("IFCDOOR"));
+            Assert.Equal(originalDoor.GetString(0), filling.GetString(0));
+            var fills = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(opening.Id, fills.GetRef(4));
+            Assert.Equal(filling.Id, fills.GetRef(5));
+            Assert.Equal(opening.GetRef(5), written.Find(filling.GetRef(5))!.GetRef(0));
+            Assert.Equal(host.GetRef(5), written.Find(opening.GetRef(5))!.GetRef(0));
+            var container = Assert.Single(written.OfType(hostContainer), entity => hostContainer != "IFCBUILDINGSTOREY" || entity.GetString(2) == "Upper");
+            AssertContainer(written, host, container);
+            Assert.Equal((0d, 0d, 0d), PlacementOrigin(written, filling.GetRef(5)));
+            var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(filling.Id));
+            Assert.Equal(explicitContainer ? "Ground" : "Upper", written.Find(containment.GetRef(5))!.GetString(2));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_ConvertsWallWidthToTheRetainedProjectsUnit(IfcSchema schema)
+    {
+        var first = IfcModel.Create("Metres", schema);
+        first.LengthUnit = IfcLengthUnit.Metre;
+        var second = IfcModel.Create("Millimetres", schema);
+        second.AddExtrudedRectangle("Wall", 200, 4000, 2700, ifcType: "IFCWALL");
+        var merged = IfcPatch.Merge([first, Open(second.ToStepString())]);
+        foreach (var model in new[] { merged, Open(merged.ToStepString()) })
+        {
+            Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+            var mesh = Assert.Single(model.AllElements).GetEffectiveMesh()!;
+            Assert.Equal(0.2, mesh.Vertices.Max(v => v.X) - mesh.Vertices.Min(v => v.X), 9);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES", "inherit")]
     [InlineData(IfcSchema.Ifc4, "IFCRELAGGREGATES", "inherit")]
     [InlineData(IfcSchema.Ifc4, "IFCRELNESTS", "inherit")]

@@ -273,6 +273,34 @@ public class CliTests
         }
     }
 
+    [Fact]
+    public void Cli_Patch_RejectsAnInvalidScaleWithoutReplacingOutput()
+    {
+        var model = IfcModel.Create("Scale", IfcSchema.Ifc4);
+        model.AddExtrudedRectangle("Box", 4, 4, 4, ifcType: "IfcBuildingElementProxy");
+        var dir = Directory.CreateTempSubdirectory("ifcio-scale-");
+        try
+        {
+            string input = Path.Combine(dir.FullName, "input.ifc");
+            string output = Path.Combine(dir.FullName, "output.ifc");
+            model.Save(input);
+            File.WriteAllText(output, "previous file");
+            foreach (string scale in new[] { "1e308", "1e999", "NaN", "0", "-0" })
+            {
+                Assert.Equal(1, Program.Main(["patch", input, "-o", output, "--scale", scale]));
+                Assert.Equal("previous file", File.ReadAllText(output));
+            }
+
+            Assert.Equal(0, Program.Main(["patch", input, "-o", output, "--scale", "2"]));
+            var saved = Assert.Single(IfcModel.Open(output).AllElements).GetEffectiveMesh()!;
+            Assert.Equal(new IfcVector3(8, 8, 8), saved.BoundingBox.Size);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("clash", ".json")]
     [InlineData("view", ".html")]
@@ -346,6 +374,56 @@ public class CliTests
             Assert.Equal(1, Program.Main(["info", input, option, "grid.xml"]));
         }
         finally { File.Delete(input); }
+    }
+
+    // A dynamic port of a tank is written as fixed nesting; the command line says so, as SaveWarnings does.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Cli_Writes_PrintSaveWarnings(bool dynamicPort)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Tank", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var port = IfcModel.AddDistributionPort(host, "Inlet", IfcFlowDirection.Sink);
+        if (dynamicPort) port.Attachment = IfcPortAttachment.Connected;
+        string source = model.ToStepString().Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal);
+
+        string stem = Path.Combine(Path.GetTempPath(), $"cli_warn_{Guid.NewGuid():N}");
+        string input = stem + ".ifc", archive = stem + ".in.ifczip", csv = stem + ".csv";
+        string ifc = stem + ".out.ifc", zip = stem + ".out.ifczip";
+        var original = Console.Error;
+        try
+        {
+            File.WriteAllText(input, source);
+            using (var packed = ZipFile.Open(archive, ZipArchiveMode.Create))
+                packed.CreateEntryFromFile(input, "model.ifc");
+            Assert.Equal(0, Program.Main(["export-csv", input, "-o", csv]));
+
+            string[][] writes =
+            [
+                ["patch", input, "-o", ifc],
+                ["export", input, "--ifc", ifc],
+                ["export", input, "--ifczip", zip],
+                ["pack", input, "-o", zip],
+                ["unpack", archive, "-o", ifc],
+                ["import-csv", input, csv, "-o", ifc],
+            ];
+            foreach (string[] args in writes)
+            {
+                using var error = new StringWriter();
+                Console.SetError(error);
+                Assert.Equal(0, Program.Main(args));
+                Console.SetError(original);
+                if (dynamicPort) Assert.Contains("Warning: Dynamic attachment of IFC port 'Inlet'", error.ToString(), StringComparison.Ordinal);
+                else Assert.DoesNotContain("Dynamic attachment", error.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Console.SetError(original);
+            foreach (string path in new[] { input, archive, csv, ifc, zip })
+                if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     [Fact]

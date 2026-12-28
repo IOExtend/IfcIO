@@ -2,6 +2,9 @@ using System.Collections.Frozen;
 
 namespace IfcIO.Schema;
 
+/// <summary>
+/// IFC4 distribution vocabulary used when writing and reading IFCDISTRIBUTIONPORT and dynamic port attachments.
+/// </summary>
 internal static class IfcDistributionSchema
 {
     // IfcDistributionPortTypeEnum (IFC4)
@@ -22,15 +25,29 @@ internal static class IfcDistributionSchema
         "NOTDEFINED",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    internal static string? PortTypeName(string? value) => Member(value, PortTypes);
-    internal static string? SystemTypeName(string? value) => Member(value, SystemTypes);
-    internal static string EnumOrUnset(string? name) => name is null ? "$" : "." + name + ".";
-    internal static string? EnumName(string? token) =>
-        token is { Length: >= 3 } && token[0] == '.' && token[^1] == '.' ? token[1..^1] : null;
+    /// <summary>
+    /// Returns true for the IFC type names that the writer emits as an IFC4 distribution element, the only hosts of
+    /// IFCRELCONNECTSPORTTOELEMENT. Keep in step with the distribution cases of the writer's element type switch.
+    /// </summary>
+    public static bool IsWrittenDistributionElement(string ifcType) =>
+        ifcType is "IFCDUCTSEGMENT" or "IFCPIPESEGMENT" or "IFCFLOWSEGMENT";
+
+    /// <summary>Returns the enumeration name when it is a member of the IFC4 IfcDistributionPortTypeEnum.</summary>
+    public static string? PortTypeName(string? value) => Member(value, PortTypes);
+
+    /// <summary>Returns the enumeration name when it is a member of the IFC4 IfcDistributionSystemEnum.</summary>
+    public static string? SystemTypeName(string? value) => Member(value, SystemTypes);
+
+    /// <summary>Formats an enumeration name as a STEP enumeration literal, or $ when the value is unset or not a member.</summary>
+    public static string EnumOrUnset(string? name) => name is null ? "$" : "." + name + ".";
+
+    /// <summary>Returns the name inside a STEP enumeration literal such as .DUCT., or null when the argument is not one.</summary>
+    public static string? EnumName(ReadOnlySpan<char> token) =>
+        token.Length >= 3 && token[0] == '.' && token[^1] == '.' ? token[1..^1].ToString() : null;
 
     private static string? Member(string? value, FrozenSet<string> members)
     {
         string? name = value?.Trim();
-        return name is not null && members.Contains(name) ? name.ToUpperInvariant() : null;
+        return !string.IsNullOrEmpty(name) && members.Contains(name) ? name.ToUpperInvariant() : null;
     }
 }

@@ -15,136 +15,155 @@ public enum IfcFlowDirection
 }
 
 /// <summary>
+/// How a port is attached to its host element in an IFC4 file.
+/// </summary>
+public enum IfcPortAttachment
+{
+    /// <summary>A fixed port, nested in its element by IFCRELNESTS.</summary>
+    Nested,
+
+    /// <summary>A dynamically attached port, linked to a distribution element by IFCRELCONNECTSPORTTOELEMENT.</summary>
+    Connected,
+}
+
+/// <summary>
 /// A port or terminal on an MEP distribution element (duct, pipe, pump, fan, fitting, terminal)
 /// through which fluids, air, or energy flow.
 /// Conforms to buildingSMART standard IFCDISTRIBUTIONPORT.
 /// </summary>
 public sealed class IfcDistributionPort
 {
+    // Reference identity distinguishes two imported nests even if their labels are identical.
+    internal sealed class Nest(string? globalId, string? name, string? description, bool hasOwnerHistory)
+    {
+        public string? GlobalId { get; } = globalId;
+        public string? Name { get; } = name;
+        public string? Description { get; } = description;
+        public bool HasOwnerHistory { get; } = hasOwnerHistory;
+    }
+
+    internal Nest? ImportedNest { get; set; }
+
+    internal readonly record struct Connection(IfcDistributionPort Relating, IfcDistributionPort Related, bool Imported,
+        IfcElement? RealizingElement, int? RealizingElementSourceId);
+
+    private IfcDistributionPort? _connectedPort;
+    private List<Connection>? _connections;
+
     public int Id { get; set; }
     public string Name { get; set; } = "Port";
     public string? Description { get; set; }
     public string GlobalId { get; set; } = IfcGuid.NewGuid();
     public IfcFlowDirection FlowDirection { get; set; } = IfcFlowDirection.SourceAndSink;
-    /// <summary>IFC4 IfcDistributionSystemEnum name, or an IFC2x3 system label.</summary>
+
+    /// <summary>
+    /// IFC4 IfcDistributionSystemEnum name (for example VENTILATION), or a legacy system label. IFC4 writes a custom
+    /// label as USERDEFINED with the label in <see cref="ObjectType"/> when no explicit ObjectType is set.
+    /// IFC2x3 writes the system label as free text in the ObjectType field, using the IFC4 ObjectType label
+    /// when the system is omitted or USERDEFINED.
+    /// </summary>
     public string? SystemType { get; set; }
-    /// <summary>IFC4 ObjectType label, separate from the standard port and system types.</summary>
+
+    /// <summary>The IFC4 ObjectType label, independent of <see cref="PredefinedType"/> and <see cref="SystemType"/>.</summary>
     public string? ObjectType { get; set; }
-    /// <summary>IFC4 IfcDistributionPortTypeEnum name, such as PIPE or DUCT.</summary>
+
+    /// <summary>IFC4 IfcDistributionPortTypeEnum name (for example DUCT). Written to IFC4 files only when it is a member of that enumeration.</summary>
     public string? PredefinedType { get; set; }
+
     private IfcVector3 _position = IfcVector3.Zero;
     private IfcVector3 _direction = IfcVector3.UnitZ;
+
     public IfcVector3 Position
     {
         get => _position;
-        set { _position = value; HasOmittedPlacement = false; }
+        set { _position = value; HasPlacement = true; }
     }
+
     public IfcVector3 Direction
     {
         get => _direction;
-        set
-        {
-            if (value != _direction) PlacementReferenceDirection = null;
-            _direction = value;
-            HasOmittedPlacement = false;
-        }
+        set { _direction = value; HasPlacement = true; }
     }
 
-    // The imported placement is resolved into model coordinates, like Position and Direction.
-    internal IfcVector3? PlacementReferenceDirection { get; set; }
-    internal bool HasOmittedPlacement { get; set; }
+    internal bool HasPlacement { get; set; } = true;
+    internal IfcVector3? ReferenceDirection { get; init; }
 
-    // IFC4 fixed ports use IfcRelNests. Keep that distinction rather than converting them to dynamic ports.
-    internal bool IsFixed => FixedNest is not null;
-    internal IfcFixedPortNest? FixedNest { get; set; }
-    internal int FixedNestOrder { get; set; }
+    /// <summary>
+    /// How the port is attached to <see cref="HostElement"/>. IFC4 writes a nested port with IFCRELNESTS and a
+    /// connected port with IFCRELCONNECTSPORTTOELEMENT when its host is written as a duct, pipe or flow segment. On any
+    /// other host, such as a fitting written as a proxy, IFC4 nests the port and reports a save warning. IFC2x3 always connects ports.
+    /// </summary>
+    public IfcPortAttachment Attachment { get; set; } = IfcPortAttachment.Nested;
 
-    /// <summary>Host element to which this port belongs, by nesting or by a port-to-element connection.</summary>
+    /// <summary>Host MEP element to which this port belongs (IFCRELNESTS or IFCRELCONNECTSPORTTOELEMENT).</summary>
     public IfcElement? HostElement { get; set; }
 
-    // IfcPort has separate [0:1] inverses for each endpoint role of IfcRelConnectsPorts.
-    internal IfcDistributionPort? OutgoingPort { get; private set; }
-    internal IfcElement? OutgoingRealizingElement { get; private set; }
-    internal IfcDistributionPort? IncomingPort { get; private set; }
-    internal IfcDistributionPort? ManualPeer { get; private set; }
-    private HashSet<IfcDistributionPort>? _manualPeersFrom;
-    private List<IfcAuthoredPortConnection>? _authoredConnections;
-    internal IReadOnlyList<IfcAuthoredPortConnection> AuthoredConnections => _authoredConnections ?? (IReadOnlyList<IfcAuthoredPortConnection>)[];
-
-    /// <summary>Convenience peer: an imported, authored or manually assigned peer.
-    /// Assigning this property replaces the current connections. Use <see cref="IfcModel.ConnectPorts"/> to add a link.
+    /// <summary>
+    /// A connected peer, or the last connected peer if the port has both an incoming and an outgoing link.
+    /// Setting this property replaces the connections incident on this port with a single peer reference,
+    /// unless the assigned peer is already the value of this property.
     /// </summary>
     public IfcDistributionPort? ConnectedPort
     {
-        get => OutgoingPort ?? IncomingPort
-            ?? (_authoredConnections is { Count: > 0 } links ? links[0].Other(this) : ManualPeer);
+        get => _connections is { Count: > 0 } links ? OppositeEnd(links[^1]) : _connectedPort;
         set
         {
-            if (OutgoingPort is { } outgoing) outgoing.IncomingPort = null;
-            if (IncomingPort is { } incoming)
+            if (ReferenceEquals(ConnectedPort, value)) return;
+            if (_connections is { } links)
             {
-                incoming.OutgoingPort = null;
-                incoming.OutgoingRealizingElement = null;
+                foreach (var link in links)
+                {
+                    var other = OppositeEnd(link);
+                    if (!ReferenceEquals(this, other)) other._connections!.Remove(link);
+                }
+                _connections = null;
             }
-            OutgoingPort = IncomingPort = null;
-            OutgoingRealizingElement = null;
-            if (_authoredConnections is { } connections)
-            {
-                foreach (var link in connections) link.Other(this)._authoredConnections!.Remove(link);
-                connections.Clear();
-            }
-            if (ManualPeer is { } peer && !ReferenceEquals(peer, value) && ReferenceEquals(peer.ManualPeer, this))
-                peer.ClearManualPeer();
-            SetManualPeer(value);
+            _connectedPort = value;
         }
     }
 
-    internal void SetManualPeer(IfcDistributionPort? value)
+    internal IReadOnlyList<Connection> Connections =>
+        _connections is { } links ? links : [];
+
+    internal void CopyConnectionsFrom(IfcDistributionPort source,
+        Func<Connection, Connection?> remapLink, Func<IfcDistributionPort, IfcDistributionPort?> remapPeer)
     {
-        ClearManualPeer();
-        ManualPeer = value;
-        if (value is not null) (value._manualPeersFrom ??= []).Add(this);
+        // Each endpoint keeps its own incident order, including the peer exposed by ConnectedPort.
+        if (source._connections is { Count: > 0 } links)
+        {
+            foreach (var link in links)
+                if (remapLink(link) is { } copy) (_connections ??= []).Add(copy);
+        }
+        else if (source._connectedPort is { } peer)
+        {
+            _connectedPort = remapPeer(peer);
+        }
     }
 
-    private void ClearManualPeer()
+    internal void AddConnection(IfcDistributionPort related, bool imported,
+        IfcElement? realizingElement = null, int? realizingElementSourceId = null)
     {
-        ManualPeer?._manualPeersFrom?.Remove(this);
-        ManualPeer = null;
+        if (!imported && _connections is { } links &&
+            links.FindIndex(link => ReferenceEquals(OppositeEnd(link), related)) is >= 0 and var index)
+        {
+            // The pair stays linked once, and ConnectedPort gives the pair that was connected last.
+            var existing = links[index];
+            links.RemoveAt(index);
+            links.Add(existing);
+            if (ReferenceEquals(this, related)) return;
+            related._connections!.Remove(existing);
+            related._connections.Add(existing);
+            return;
+        }
+        _connectedPort = null;
+        related._connectedPort = null;
+        var link = new Connection(this, related, imported, realizingElement, realizingElementSourceId);
+        (_connections ??= []).Add(link);
+        if (!ReferenceEquals(this, related)) (related._connections ??= []).Add(link);
     }
 
-    internal bool TryConnectTo(IfcDistributionPort related, IfcElement? realizingElement)
-    {
-        if (ReferenceEquals(this, related) || OutgoingPort is not null || related.IncomingPort is not null) return false;
-        OutgoingPort = related;
-        OutgoingRealizingElement = realizingElement;
-        related.IncomingPort = this;
-        return true;
-    }
-
-    internal IEnumerable<IfcDistributionPort> ConnectedNeighbors()
-    {
-        if (OutgoingPort is { } outgoing) yield return outgoing;
-        if (IncomingPort is { } incoming && !ReferenceEquals(incoming, OutgoingPort)) yield return incoming;
-        foreach (var neighbor in UnorderedNeighbors()) yield return neighbor;
-    }
-
-    internal IEnumerable<IfcDistributionPort> UnorderedNeighbors()
-    {
-        if (ManualPeer is { } manual) yield return manual;
-        if (_manualPeersFrom is not null)
-            foreach (var peer in _manualPeersFrom)
-                if (!ReferenceEquals(peer, ManualPeer)) yield return peer;
-        foreach (var link in AuthoredConnections) yield return link.Other(this);
-    }
-
-    internal void AddAuthoredConnection(IfcDistributionPort other)
-    {
-        if (ReferenceEquals(ManualPeer, other)) ClearManualPeer();
-        if (ReferenceEquals(other.ManualPeer, this)) other.ClearManualPeer();
-        var link = new IfcAuthoredPortConnection(this, other);
-        (_authoredConnections ??= []).Add(link);
-        (other._authoredConnections ??= []).Add(link);
-    }
+    internal IfcDistributionPort OppositeEnd(Connection link) =>
+        ReferenceEquals(this, link.Relating) ? link.Related : link.Relating;
 
     public IfcDistributionPort() { }
 
@@ -161,16 +180,4 @@ public sealed class IfcDistributionPort
         Direction = direction ?? IfcVector3.UnitZ;
         SystemType = systemType;
     }
-}
-
-internal readonly record struct IfcAuthoredPortConnection(IfcDistributionPort First, IfcDistributionPort Second)
-{
-    internal IfcDistributionPort Other(IfcDistributionPort port) => ReferenceEquals(First, port) ? Second : First;
-}
-
-// Reference identity distinguishes separate source relationships even when their labels match.
-internal sealed class IfcFixedPortNest(string? name, string? description)
-{
-    internal string? Name { get; } = name;
-    internal string? Description { get; } = description;
 }

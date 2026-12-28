@@ -208,6 +208,46 @@ IFC2x3 exports that include work or cost schedules declare the full schema witho
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
+IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
+including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
+If a source nest contains both ports and non-port members, only ports are written in the nest; `SaveWarnings`
+identifies the source relationship whose membership was not fully preserved.
+STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
+references, attachment references, and port-to-port connection endpoints do not change the imported values.
+Port placements retain their resolved reference direction as well as their position and connector axis on export,
+including when a nearly parallel reference defines the roll in an enclosing placement. An imported port with no
+placement is saved without one unless its position or direction is set.
+Ports whose placement chains use an unsupported placement (such as `IfcGridPlacement`) are omitted with a warning
+instead of being given a partial position or frame.
+Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
+A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
+Extract and Merge copy storey elements and spaces, their openings with the fillings, space boundaries, and the groups,
+systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
+They copy ports on retained occurrences, and keep links between copied ports, including links across
+merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.
+Copies keep earlier port-omission warnings on the affected occurrences they retain.
+Merge converts the ports of an input in a different length unit from the first model together with their hosts.
+Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
+priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a
+direction determined by the port flows. If a port still exceeds IFC's limit of one link per role, all links are saved
+and `SaveWarnings` names the port once. Saving refuses a self-link without overwriting the destination.
+`AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
+to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
+IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
+Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
+such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
+hierarchy and its connections from the exported file. Merged models retain this export safeguard, and so do
+extracted models that keep an element the nested ports belong to.
+Ports nested in an element type (its port template) are not imported or written; `SaveWarnings`
+names the type and the STEP IDs of its `IfcRelNests`.
+IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
+the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
+IFCZIP.
+Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
+parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
+spatial containment inherits the storey of the element its opening voids.
+IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
+
 ## Supported geometry representations
 
 Import turns the selected geometry representation of each product (its `Body`, or a complete `Body-FallBack` when

@@ -24,8 +24,8 @@ Unknown, missing or multiple schema identifiers fail model import.
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 
@@ -59,19 +59,6 @@ across repeated saves of an unchanged model.
 
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.
-`Merge` refuses to copy spaces, openings and their fillings, distribution ports, or material layer/profile usages
-from an input whose length unit differs from the first model's unit. Their dimensions are not converted by that operation.
-`Extract` and `Merge` keep separate IFC4 fixed-port `IfcRelNests`, including their labels and member order, and
-retain both endpoint roles of each port connection, including its realizing element when that element is also kept.
-Port placement retains the anchor and both axes; an omitted placement stays omitted until its position or direction
-is set. IFC2x3 writes port attachments as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
-target an emitted `IfcDistributionElement`; a merge that would attach a legacy dynamic port to a wall or proxy is
-refused. An unsupported attachment, such as a port nested under another port or sharing a nest with a non-port,
-prevents copying or rewriting the model.
-`ConnectPorts` adds a link without removing manually assigned peers and refuses additions that cannot fit the
-endpoint roles. IFC export orients authored links using the current `FlowDirection` values and refuses incompatible
-edits; connections read from STEP keep their original direction. The `ConnectedPort` convenience setter is for
-replacing connections. `TraceConnectedElements` follows links in both directions.
 `IfcModel.AngleUnit` controls the IFC plane angle unit, but `IfcRevolvedAreaSolid.Angle` is always in radians in memory.
 If the file has no usable plane angle unit, the reader assumes radians. Length quantities are read in the same
 length unit as geometry. Element quantity sets use square metres for areas and cubic metres for volumes, both

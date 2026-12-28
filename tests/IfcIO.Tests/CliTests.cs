@@ -376,6 +376,56 @@ public class CliTests
         finally { File.Delete(input); }
     }
 
+    // A dynamic port of a tank is written as fixed nesting; the command line says so, as SaveWarnings does.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Cli_Writes_PrintSaveWarnings(bool dynamicPort)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var host = model.AddExtrudedRectangle("Tank", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var port = IfcModel.AddDistributionPort(host, "Inlet", IfcFlowDirection.Sink);
+        if (dynamicPort) port.Attachment = IfcPortAttachment.Connected;
+        string source = model.ToStepString().Replace("=IFCDUCTSEGMENT(", "=IFCTANK(", StringComparison.Ordinal);
+
+        string stem = Path.Combine(Path.GetTempPath(), $"cli_warn_{Guid.NewGuid():N}");
+        string input = stem + ".ifc", archive = stem + ".in.ifczip", csv = stem + ".csv";
+        string ifc = stem + ".out.ifc", zip = stem + ".out.ifczip";
+        var original = Console.Error;
+        try
+        {
+            File.WriteAllText(input, source);
+            using (var packed = ZipFile.Open(archive, ZipArchiveMode.Create))
+                packed.CreateEntryFromFile(input, "model.ifc");
+            Assert.Equal(0, Program.Main(["export-csv", input, "-o", csv]));
+
+            string[][] writes =
+            [
+                ["patch", input, "-o", ifc],
+                ["export", input, "--ifc", ifc],
+                ["export", input, "--ifczip", zip],
+                ["pack", input, "-o", zip],
+                ["unpack", archive, "-o", ifc],
+                ["import-csv", input, csv, "-o", ifc],
+            ];
+            foreach (string[] args in writes)
+            {
+                using var error = new StringWriter();
+                Console.SetError(error);
+                Assert.Equal(0, Program.Main(args));
+                Console.SetError(original);
+                if (dynamicPort) Assert.Contains("Warning: Dynamic attachment of IFC port 'Inlet'", error.ToString(), StringComparison.Ordinal);
+                else Assert.DoesNotContain("Dynamic attachment", error.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Console.SetError(original);
+            foreach (string path in new[] { input, archive, csv, ifc, zip })
+                if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Cli_CsvRoundtrip_ExportsAndImports()
     {

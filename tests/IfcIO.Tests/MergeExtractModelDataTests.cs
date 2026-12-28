@@ -7,11 +7,11 @@ using Xunit;
 
 namespace IfcIO.Tests;
 
-// Extract and Merge copy spaces, openings with their fillings, ports with their connections, material sets, grid
-// locations, and the groups, systems and zones of what they copy
+// Extract and Merge copy spaces, openings with their fillings, the ports of both, grid locations, and the groups,
+// systems and zones of what they copy
 public class MergeExtractModelDataTests
 {
-    // A wall with a door in an opening and a layer set, two connected pipes in a system, and a room bounded by the wall
+    // A wall with a door in an opening, two connected pipes in a system, and a room bounded by the wall
     private static IfcModel Source(IfcSchema schema)
     {
         var model = IfcModel.Create("Source", schema);
@@ -26,9 +26,7 @@ public class MergeExtractModelDataTests
         };
         door.GetOrCreatePropertySet("Pset_DoorCommon").Add("FireRating", "EI30");
         model.AddOpening(wall, "DoorOpening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: door);
-        var concrete = new IfcMaterial { Name = "Concrete" };
-        model.AssignMaterialLayerSet(wall, model.AddMaterialLayerSet("Wall 300",
-            [new IfcMaterialLayer { Material = concrete, LayerThickness = 300 }]));
+
 
         var pipeA = model.AddExtrudedCircle("PipeA", 50, 1000, ifcType: "IFCPIPESEGMENT");
         var pipeB = model.AddExtrudedCircle("PipeB", 50, 1000, ifcType: "IFCPIPESEGMENT");
@@ -55,7 +53,6 @@ public class MergeExtractModelDataTests
         var sourceObjects = source.AllElements.Concat(source.AllSpaces).Concat(source.AllOpenings).ToHashSet(ReferenceEqualityComparer.Instance);
         var wall = Assert.Single(copy.AllElements, e => e.Name == "Wall");
         Assert.Equal("A-1", wall.GridLocation);
-        Assert.Equal("Wall 300", wall.MaterialLayerSet?.ForLayerSet.LayerSetName);
         var opening = Assert.Single(wall.Openings);
         Assert.Equal("DoorOpening", opening.Name);
         Assert.Equal("Door", opening.Filling?.Name);
@@ -107,126 +104,108 @@ public class MergeExtractModelDataTests
     }
 
     [Theory]
-    [InlineData("port")]
-    [InlineData("layer set")]
-    [InlineData("profile set")]
-    public void Merge_RefusesUnconvertedPortAndMaterialLengths(string data)
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_ConvertsSpacesAndOpeningsInAnotherLengthUnit(IfcSchema schema)
     {
-        var source = IfcModel.Create("Metre source", IfcSchema.Ifc4);
+        var source = IfcModel.Create("Metre source", schema);
         source.LengthUnit = IfcLengthUnit.Metre;
-        var element = source.AddExtrudedRectangle("Product", 0.3, 4, 3, ifcType: "IFCPIPESEGMENT");
-        switch (data)
+        var room = source.AddSpace("Room", grossFloorArea: 12);
+        room.Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(4, 3), 3);
+        room.Boundaries.Add(new IfcSpaceBoundary
         {
-            case "port":
-                IfcModel.AddDistributionPort(element, "Outlet", position: new IfcVector3(0, 0, 3));
-                break;
-            case "layer set":
-                source.AssignMaterialLayerSet(element, source.AddMaterialLayerSet("Layers",
-                    [new IfcMaterialLayer(new IfcMaterial { Name = "Concrete" }, 0.1)]), offset: 0.012);
-                break;
-            case "profile set":
-                source.AssignMaterialProfileSet(element, source.AddMaterialProfileSet("Profiles",
-                    [new IfcMaterialProfile(new IfcRectangleProfileDef(0.1, 0.2))]));
-                break;
-        }
+            PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual,
+            ConnectionGeometry = IfcMesh.Create(1, "Face", [new(0, 0, 0), new(4, 0, 0), new(4, 0, 3)], [0, 1, 2]),
+        });
+        var quantities = new IfcQuantitySet("Room quantities");
+        quantities.AddArea("GrossFloorArea", 12);
+        quantities.AddLength("ClearHeight", 2.7);
+        room.QuantitySets.Add(quantities);
+        var wall = source.AddExtrudedRectangle("Wall", 0.3, 4, 3, ifcType: "IFCWALL");
+        var panel = new IfcElement
+        {
+            Id = 900,
+            Name = "Panel",
+            IfcType = "IFCBUILDINGELEMENTPROXY",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.08, 0.98), 2.08),
+        };
+        var opening = source.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.3, 1), 2.1), filling: panel);
+        IfcModel.AddDistributionPort(opening, "Sleeve", position: new IfcVector3(0, 0, 1.5));
 
-        var millimetres = IfcModel.Create("Millimetre target", IfcSchema.Ifc4);
-        millimetres.LengthUnit = IfcLengthUnit.Millimetre;
-        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([millimetres, source]));
-        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
-        millimetres.LengthUnit = IfcLengthUnit.Metre;
-        var retained = Assert.Single(IfcModel.Merge([millimetres, source]).AllElements);
-        switch (data)
+        var target = IfcModel.Create("Target", schema);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var merged = IfcModel.Merge([target, source]);
+        Assert.Equal(4000, Assert.Single(Assert.Single(merged.AllSpaces).Boundaries).ConnectionGeometry!.Vertices[1].X, 6);
+        Assert.Equal(1500, Assert.Single(merged.AllPorts).Position.Z, 6);
+        Assert.Equal(4, ((IfcRectangleProfileDef)room.Solid.Profile).XDim);
+
+        var saved = Reopen(merged);
+        Assert.Equal(IfcLengthUnit.Millimetre, saved.LengthUnit);
+        var space = Assert.Single(saved.AllSpaces);
+        AssertBox(space, 4000, 3000, 3000);
+        Assert.Equal(12, space.GrossFloorArea);
+        Assert.Equal(2700, Assert.Single(space.QuantitySets, q => q.Name == "Room quantities").GetLength("ClearHeight")!.Value, 6);
+        var savedOpening = Assert.Single(saved.AllOpenings);
+        AssertBox(savedOpening, 300, 1000, 2100);
+        AssertBox(savedOpening.Filling!, 80, 980, 2080);
+
+        static void AssertBox(IfcElement element, double x, double y, double depth)
         {
-            case "port": Assert.Equal(3, Assert.Single(retained.Ports).Position.Z); break;
-            case "layer set":
-                var usage = retained.MaterialLayerSet!;
-                Assert.Equal(0.1, Assert.Single(usage.ForLayerSet.Layers).LayerThickness);
-                Assert.Equal(0.012, usage.OffsetFromReferenceLine);
-                break;
-            case "profile set":
-                var profile = Assert.Single(retained.MaterialProfileSet!.ForProfileSet.MaterialProfiles);
-                Assert.Equal(0.1, Assert.IsType<IfcRectangleProfileDef>(profile.Profile).XDim);
-                break;
+            var solid = Assert.IsType<IfcExtrudedAreaSolid>(element.Solid);
+            var profile = Assert.IsType<IfcRectangleProfileDef>(solid.Profile);
+            Assert.Equal(x, profile.XDim, 6);
+            Assert.Equal(y, profile.YDim, 6);
+            Assert.Equal(depth, solid.Depth, 6);
         }
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, true)]
-    [InlineData(IfcSchema.Ifc2x3, false)]
-    [InlineData(IfcSchema.Ifc4, true)]
-    [InlineData(IfcSchema.Ifc4, false)]
-    public void Merge_RefusesUnconvertedSpaceOrOpeningLengths(IfcSchema schema, bool space)
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_WritesBoundariesWithoutAnElementAsTheSchemaAllows(IfcSchema schema)
     {
-        var source = IfcModel.Create("Metre source", schema);
-        source.LengthUnit = IfcLengthUnit.Metre;
-        if (space)
-        {
-            var room = source.AddSpace("Room");
-            room.Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(4, 3), 3);
-            var area = new IfcQuantitySet("Room quantities");
-            area.AddArea("GrossFloorArea", 12);
-            room.QuantitySets.Add(area);
-        }
-        else
-        {
-            var wall = source.AddExtrudedRectangle("Wall", 0.3, 4, 3, ifcType: "IFCWALL");
-            var panel = new IfcElement
-            {
-                Id = 900,
-                Name = "Panel",
-                IfcType = "IFCBUILDINGELEMENTPROXY",
-                Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.08, 0.98), 2.08),
-            };
-            source.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(0.3, 1), 2.1), filling: panel);
-        }
+        var source = IfcModel.Create("Open plan", IfcSchema.Ifc2x3);
+        var room = source.AddSpace("Room");
+        room.Boundaries.Add(new IfcSpaceBoundary { Name = "Open side", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual });
+        room.Boundaries.Add(new IfcSpaceBoundary { Name = "Unknown wall" });
 
-        var target = IfcModel.Create("Target", schema);
-        target.LengthUnit = IfcLengthUnit.Millimetre;
-        var error = Assert.Throws<NotSupportedException>(() => IfcModel.Merge([target, source]));
-        Assert.Contains("length unit", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(space ? "Room" : "Opening", error.Message, StringComparison.Ordinal);
-
-        target.LengthUnit = IfcLengthUnit.Metre;
-        var saved = Reopen(IfcModel.Merge([target, source]));
-        Assert.Equal(IfcLengthUnit.Metre, saved.LengthUnit);
-        if (space)
+        var merged = IfcModel.Merge([IfcModel.Create("Other", schema), source]);
+        using var reader = new StringReader(merged.ToStepString());
+        var step = StepReader.Read(reader);
+        var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToDictionary(b => b.GetString(2)!);
+        if (schema == IfcSchema.Ifc2x3)
         {
-            var room = Assert.Single(saved.AllSpaces);
-            Assert.Equal(12, room.GrossFloorArea);
-            Assert.Equal(4, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(room.Solid).Profile).XDim);
+            Assert.Equal(2, boundaries.Count);
+            Assert.All(boundaries.Values, boundary => Assert.Null(boundary.GetRef(5)));
+            Assert.Empty(merged.SaveWarnings);
+            return;
         }
-        else
-        {
-            var opening = Assert.Single(saved.AllOpenings);
-            Assert.Equal(1, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(opening.Solid).Profile).YDim);
-            Assert.Equal(0.98, Assert.IsType<IfcRectangleProfileDef>(Assert.IsType<IfcExtrudedAreaSolid>(opening.Filling!.Solid).Profile).YDim);
-        }
+        // IFC4 requires RelatedBuildingElement.
+        var open = Assert.Single(boundaries).Value;
+        var bounding = step.Find(open.GetRef(5))!;
+        Assert.Equal("IFCVIRTUALELEMENT", bounding.Type);
+        Assert.Equal(8, bounding.Arguments.Count);
+        Assert.Contains("'Unknown wall'", Assert.Single(merged.SaveWarnings), StringComparison.Ordinal);
+        var reopened = Reopen(merged);
+        Assert.Equal(IfcPhysicalOrVirtual.Virtual, Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries).PhysicalOrVirtual);
+        using var savedAgain = new StringReader(reopened.ToStepString());
+        Assert.Single(StepReader.Read(savedAgain).OfType("IFCVIRTUALELEMENT"));
     }
 
+    // A storey that lists a wall twice writes it twice, so the second copy needs its own GlobalId
     [Fact]
-    public void Copies_RegisterEachAttachedMaterialSetOnceForValidation()
+    public void Extract_GivesAnElementListedTwiceTwoCopies()
     {
         var source = Source(IfcSchema.Ifc4);
         var wall = Assert.Single(source.AllElements, e => e.Name == "Wall");
-        var layerSet = wall.MaterialLayerSet!.ForLayerSet;
-        layerSet.Layers[0].LayerThickness = -1;
-        var profileSet = source.AddMaterialProfileSet("Steel section", [new IfcMaterialProfile(new IfcRectangleProfileDef(100, 200))]);
-        foreach (var pipe in source.AllElements.Where(e => e.Name.StartsWith("Pipe", StringComparison.Ordinal)))
-        {
-            source.AssignMaterialLayerSet(pipe, layerSet);
-            source.AssignMaterialProfileSet(pipe, profileSet);
-        }
-        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([source, source]) })
-        {
-            var retainedLayers = Assert.Single(copy.MaterialLayerSets);
-            var retainedProfiles = Assert.Single(copy.MaterialProfileSets);
-            Assert.All(copy.AllElements, e => Assert.Same(retainedLayers, e.MaterialLayerSet?.ForLayerSet));
-            Assert.All(copy.AllElements.Where(e => e.Name != "Wall"), e => Assert.Same(retainedProfiles, e.MaterialProfileSet?.ForProfileSet));
-            Assert.Single(copy.Validate().Issues, issue => issue.RuleId == "IFC_LAYER_THICKNESS");
-        }
+        wall.GlobalId = IfcGuid.NewGuid();
+        Assert.Single(source.Storeys).Elements.Add(wall);
+        var copies = source.Extract(_ => true).AllElements.Where(e => e.Name == "Wall").ToArray();
+        Assert.Equal(2, copies.Length);
+        Assert.Equal(wall.GlobalId, copies[0].GlobalId);
+        Assert.NotEqual(copies[0].GlobalId, copies[1].GlobalId);
+        Assert.All(copies, copy => Assert.Equal("DoorOpening", Assert.Single(copy.Openings).Name));
     }
-
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
@@ -256,7 +235,9 @@ public class MergeExtractModelDataTests
     public void Copies_KeepAnOpeningInItsGroupWithoutContainingItInTheStorey(IfcSchema schema)
     {
         var source = Source(schema);
-        source.AddGroup("Voids", elements: [Assert.Single(source.AllOpenings)]);
+        var opening = Assert.Single(source.AllOpenings);
+        opening.Material = new IfcMaterial { Name = "Air" };
+        source.AddGroup("Voids", elements: [opening]);
 
         foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
         {
@@ -267,6 +248,8 @@ public class MergeExtractModelDataTests
             var membership = Assert.Single(step.OfType("IFCRELASSIGNSTOGROUP"), rel => rel.GetRef(6) == groupId);
             Assert.Equal(openingId, Assert.Single(membership.GetRefList(4)));
             Assert.DoesNotContain(openingId, step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE").SelectMany(rel => rel.GetRefList(4)));
+            // The schemas forbid a material on an opening.
+            Assert.DoesNotContain(openingId, step.OfType("IFCRELASSOCIATESMATERIAL").SelectMany(rel => rel.GetRefList(4)));
 
             var reopened = Reopen(copy);
             Assert.Same(Assert.Single(reopened.AllOpenings), Assert.Single(Assert.Single(reopened.Groups, g => g.Name == "Voids").Elements));
@@ -276,13 +259,11 @@ public class MergeExtractModelDataTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Copies_WriteOpeningOnlyFillingMaterialAndDefinitions(IfcSchema schema)
+    public void Copies_WriteTheDefinitionsOfAnOpeningOnlyFilling(IfcSchema schema)
     {
         var source = Source(schema);
         var filling = Assert.Single(source.AllOpenings).Filling!;
         Assert.DoesNotContain(filling, source.AllElements);
-        source.AssignMaterialLayerSet(filling, source.AddMaterialLayerSet("Panel layers",
-            [new IfcMaterialLayer(new IfcMaterial { Name = "Timber" }, 80)]), offset: 4);
         var quantities = new IfcQuantitySet("Panel quantities");
         quantities.AddLength("PanelWidth", 980);
         filling.QuantitySets.Add(quantities);
@@ -296,10 +277,6 @@ public class MergeExtractModelDataTests
                 Assert.Same(panel, Assert.Single(saved.AllElements, e => e.Name == "Door"));
                 Assert.Equal("EI30", Assert.Single(panel.PropertySets).GetValue("FireRating"));
                 Assert.Equal(980, Assert.Single(panel.QuantitySets, q => q.Name == "Panel quantities").GetLength("PanelWidth"));
-                var usage = Assert.IsType<IfcMaterialLayerSetUsage>(panel.MaterialLayerSet);
-                Assert.Equal("Panel layers", usage.ForLayerSet.LayerSetName);
-                Assert.Equal(80, Assert.Single(usage.ForLayerSet.Layers).LayerThickness);
-                Assert.Equal(4, usage.OffsetFromReferenceLine);
             }
         }
     }
@@ -465,56 +442,6 @@ public class MergeExtractModelDataTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Copies_WriteThePortAttributesDeclaredByTheSchema(IfcSchema schema)
-    {
-        var model = IfcModel.Create("Port attributes", schema);
-        var inlet = model.AddExtrudedCircle("Inlet", 50, 1000, ifcType: "IFCPIPESEGMENT");
-        var outlet = model.AddExtrudedCircle("Outlet", 50, 1000, ifcType: "IFCPIPESEGMENT");
-        var sourcePort = IfcModel.AddDistributionPort(inlet, "Supply", IfcFlowDirection.Source, systemType: "Legacy water loop");
-        var sinkPort = IfcModel.AddDistributionPort(outlet, "Return", IfcFlowDirection.Sink, systemType: "Legacy water loop");
-        IfcModel.ConnectPorts(sourcePort, sinkPort);
-        string text = model.ToStepString();
-        if (schema == IfcSchema.Ifc4)
-        {
-            using var original = new StringReader(text);
-            foreach (var port in IfcIO.Core.StepReader.Read(original).OfType("IFCDISTRIBUTIONPORT"))
-            {
-                var args = port.Arguments.Take(8).ToArray();
-                args[4] = "'Water connection'";
-                text = text.Replace(port.RawArgs, string.Join(',', args) + ",.PIPE.,.DOMESTICCOLDWATER.", StringComparison.Ordinal);
-            }
-        }
-        using var input = new StringReader(text);
-        var source = IfcModel.Open(input);
-        Assert.Equal(2, source.AllPorts.Count());
-
-        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
-        {
-            using var output = new StringReader(copy.ToStepString());
-            var step = IfcIO.Core.StepReader.Read(output);
-            var ports = step.OfType("IFCDISTRIBUTIONPORT").ToArray();
-            Assert.Equal(2, ports.Length);
-            foreach (var port in ports)
-            {
-                Assert.Equal(schema == IfcSchema.Ifc4 ? 10 : 8, port.Arguments.Count);
-                Assert.Equal(schema == IfcSchema.Ifc4 ? "Water connection" : "Legacy water loop", port.GetString(4));
-                if (schema == IfcSchema.Ifc4)
-                {
-                    Assert.Equal(".PIPE.", port.GetRaw(8));
-                    Assert.Equal(".DOMESTICCOLDWATER.", port.GetRaw(9));
-                }
-                var attachment = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"), rel => rel.GetRef(4) == port.Id);
-                Assert.Equal(port.GetString(2) == "Supply" ? "Inlet" : "Outlet", step.Find(attachment.GetRef(5))?.GetString(2));
-            }
-            var link = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"));
-            Assert.Equal("Supply", step.Find(link.GetRef(4))?.GetString(2));
-            Assert.Equal("Return", step.Find(link.GetRef(5))?.GetString(2));
-        }
-    }
-
-    [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
     public void Merge_SavesTheCopiedModelData(IfcSchema schema)
     {
         var other = IfcModel.Create("Other", schema);
@@ -523,7 +450,6 @@ public class MergeExtractModelDataTests
 
         var wall = Assert.Single(reopened.AllElements, e => e.Name == "Wall");
         Assert.Equal("Door", Assert.Single(wall.Openings).Filling?.Name);
-        Assert.Equal("Wall 300", wall.MaterialLayerSet?.ForLayerSet.LayerSetName);
         var pipeA = Assert.Single(reopened.AllElements, e => e.Name == "PipeA");
         Assert.Equal("PipeB", Assert.Single(pipeA.Ports).ConnectedPort?.HostElement?.Name);
         Assert.Equal(["PipeA", "PipeB"], Assert.Single(reopened.Systems).Elements.Select(e => e.Name).Order());

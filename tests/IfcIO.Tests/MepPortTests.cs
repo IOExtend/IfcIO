@@ -458,7 +458,60 @@ public sealed class MepPortTests
 
         var expected = PortFrames(first);
         Assert.Equal(directions.Length, expected.Count);
-        Assert.Equal(expected, PortFrames(second));
+        var actual = PortFrames(second);
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var (before, after) in expected.Zip(actual))
+        {
+            Assert.Equal(before.Name, after.Name);
+            Assert.Equal(before.Axis, after.Axis);
+            // IFC projects the reference direction onto the plane perpendicular to the connector axis.
+            var beforeY = IfcVector3.Cross(before.Axis, before.RefDirection).Normalized();
+            var afterY = IfcVector3.Cross(after.Axis, after.RefDirection).Normalized();
+            Assert.InRange((beforeY - afterY).Length, 0, 1e-14);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_PreservesAnImportedPortsWorldReferenceAxis(IfcSchema schema, bool rotateHost)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var host = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var position = new IfcVector3(10, 20, 30);
+        IfcModel.AddDistributionPort(host, "End", IfcFlowDirection.Source, position);
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var step = StepReader.Read(stepReader);
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+        var placement = step.Find(port.GetRef(5))!;
+        var frame = step.Find(placement.GetRef(1))!;
+        int directionId = step.Entities.Keys.Max() + 1;
+        int hostFrameId = directionId + 1;
+        string direction = $"#{directionId}=IFCDIRECTION((0.,1.,0.));\n";
+        if (rotateHost)
+        {
+            var hostPlacement = step.Find(placement.GetRef(0))!;
+            var hostFrame = step.Find(hostPlacement.GetRef(1))!;
+            direction += $"#{hostFrameId}=IFCAXIS2PLACEMENT3D({hostFrame.Arguments[0]},{frame.Arguments[1]},#{directionId});\n";
+            source = ReplaceEntity(source, hostPlacement, hostPlacement.Type, [hostPlacement.Arguments[0], $"#{hostFrameId}"]);
+            position = new IfcVector3(-20, 10, 30);
+        }
+        else
+            source = ReplaceEntity(source, frame, frame.Type, [frame.Arguments[0], frame.Arguments[1], $"#{directionId}"]);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), direction);
+
+        for (int i = 0; i < 2; i++)
+        {
+            using var reader = new StringReader(source);
+            var imported = IfcModel.Open(reader);
+            Assert.Equal(position, Assert.Single(imported.AllPorts).Position);
+            source = imported.ToStepString();
+            var saved = Assert.Single(PortFrames(source));
+            Assert.Equal(IfcVector3.UnitZ, saved.Axis);
+            Assert.Equal(IfcVector3.UnitY, saved.RefDirection);
+        }
     }
 
     private static List<(string? Name, IfcVector3 Axis, IfcVector3 RefDirection)> PortFrames(string saved)

@@ -1982,7 +1982,7 @@ public sealed partial class IfcModel
                         // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
                         // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
                         var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
-                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, null)));
+                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, port.ReferenceDirection)));
                     }
                     int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
                     // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
@@ -3321,6 +3321,7 @@ public sealed partial class IfcModel
                 Description = desc,
                 ObjectType = hasNativeTypes ? objectType : null,
                 PredefinedType = predefinedType,
+                ReferenceDirection = portPlacement.X,
             };
             portMap[portEnt.Id] = port;
         }

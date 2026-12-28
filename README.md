@@ -210,6 +210,7 @@ rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are repor
 IFC4 import retains nested ports in their saved order, including on hosts without a Body such as `IfcProxy`.
 STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
+Port placements retain their resolved reference direction as well as their position and connector axis on export.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 Export may reverse a link created by `ConnectPorts` when both ports have the same flow priority, so each port
 uses each endpoint role at most once. It keeps imported links and links with a direction determined by the port flows.

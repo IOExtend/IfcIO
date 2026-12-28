@@ -60,6 +60,7 @@ public sealed class IfcDistributionPort
 
     public IfcVector3 Position { get; set; } = IfcVector3.Zero;
     public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
+    internal IfcVector3? ReferenceDirection { get; init; }
 
     /// <summary>
     /// How the port is attached to <see cref="HostElement"/>. IFC4 writes a nested port with IFCRELNESTS and a

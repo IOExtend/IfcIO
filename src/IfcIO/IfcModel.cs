@@ -2823,7 +2823,7 @@ public sealed partial class IfcModel
 
         // 1b. Units: geometry is kept in model length units. A unit without an IfcLengthUnit
         // counterpart (e.g. centimetres) is converted to metres while reading.
-        var projectAssignment = step.Find(projectEntity?.GetRef(8));
+        var projectAssignment = step.Find(projectEntity?.GetTokenRef(8));
         var assignment = projectAssignment ?? step.IndexedOfType("IFCUNITASSIGNMENT").FirstOrDefault();
         double? fileMetresPerUnit = ParseProjectUnitFactor(step, assignment, ".LENGTHUNIT.", out _);
         double geometryScale = 1.0;
@@ -2848,7 +2848,7 @@ public sealed partial class IfcModel
         // Keep reading geometry in files with an absent project context list, but never attach an unbound operation.
         var geometryContext = projectContext ?? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
         var worldFrame = geometryContext is null ? IfcTransform.Identity
-            : ParseAxis2Placement(step, StepEntity.ParseRef(geometryContext.GetToken(4)));
+            : ParseAxis2Placement(step, geometryContext.GetTokenRef(4));
         if (schema == IfcSchema.Ifc4 && projectContext is not null)
         {
             model.MapConversion = ReadMapConversion(step, projectContext.Id, geometryScale);
@@ -5333,17 +5333,17 @@ public sealed partial class IfcModel
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(ent.GetRef(0)));
+        var location = ParseCoordinates(step.Find(ent.GetTokenRef(0)));
         if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetRef(1)));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetTokenRef(1)));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
         if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
 
-        var z = ParseOptionalDirection(step, ent.GetRef(1)) ?? IfcVector3.UnitZ;
-        var x = FirstProjAxis(z, ParseOptionalDirection(step, ent.GetRef(2)));
+        var z = ParseOptionalDirection(step, ent.GetTokenRef(1)) ?? IfcVector3.UnitZ;
+        var x = FirstProjAxis(z, ParseOptionalDirection(step, ent.GetTokenRef(2)));
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
     }
 
@@ -5415,9 +5415,12 @@ public sealed partial class IfcModel
     private static IfcVector3 ParseCoordinates(StepEntity? ent)
     {
         if (ent is null) return IfcVector3.Zero;
-        var parts = StepEntity.ParseArguments((ent.GetRaw(0) ?? string.Empty).Trim('(', ')'));
+        var list = ent.GetToken(0);
+        if (list.Length < 2 || list[0] != '(' || list[^1] != ')') return IfcVector3.Zero;
+        var parts = StepEntity.ParseArguments(list[1..^1].ToString());
         double Component(int i) =>
-            i < parts.Count && double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
+            i < parts.Count && double.TryParse(StepWriter.TrimSeparators(parts[i]), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out double v) ? v : 0.0;
         return new IfcVector3(Component(0), Component(1), Component(2));
     }
 
@@ -5463,8 +5466,8 @@ public sealed partial class IfcModel
     }
 
     private static StepEntity? FindProjectUnit(StepFile step, StepEntity? assignment, string unitType) =>
-        assignment?.GetRefList(0).Select(id => step.Find(id))
-            .FirstOrDefault(u => string.Equals(u?.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase));
+        assignment?.GetTokenRefList(0).Select(id => step.Find(id)).OfType<StepEntity>()
+            .FirstOrDefault(u => u.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase));
 
     private static double? PositiveUnitFactor(StepFile step, StepEntity? unit, string unitType) =>
         ParseUnitFactor(step, unit, unitType, 0) is double value && double.IsFinite(value) && value > 0 ? value : null;

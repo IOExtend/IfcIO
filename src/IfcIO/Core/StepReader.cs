@@ -65,6 +65,7 @@ public sealed class StepEntity
     }
 
     public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
+    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
 
     internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;

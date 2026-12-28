@@ -274,6 +274,87 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData("PointReference")]
+    [InlineData("DirectionReferences")]
+    [InlineData("Components")]
+    public void OpenAndSave_KeepWorldFrameWithStepPrintSeparators(string decorated)
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        string step = model.ToStepString();
+        var context = Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single();
+        var contextArgs = context.Arguments.ToArray();
+        contextArgs[4] = "#9001";
+        step = ReplaceEntity(step, context, contextArgs);
+        const string clean = "#9001=IFCAXIS2PLACEMENT3D(#9002,#9003,#9004);\n"
+            + "#9002=IFCCARTESIANPOINT((100.,30.,5.));\n"
+            + "#9003=IFCDIRECTION((0.,1.,0.));\n#9004=IFCDIRECTION((0.,0.,1.));";
+        string input = Append(step, decorated switch
+        {
+            "PointReference" => clean.Replace("(#9002,", @"(\F\#9002\N\,", StringComparison.Ordinal),
+            "DirectionReferences" => clean.Replace(",#9003,#9004)", @",\F\#9003\N\,\F\#9004\N\)", StringComparison.Ordinal),
+            _ => clean.Replace("((100.,30.,5.))", @"(\F\(100.,\F\30.\N\,5.)\N\)", StringComparison.Ordinal)
+                .Replace("((0.,1.,0.))", @"((0.,\F\1.\N\,0.))", StringComparison.Ordinal)
+                .Replace("((0.,0.,1.))", @"(\F\(0.,0.,\F\1.\N\)\N\)", StringComparison.Ordinal),
+        });
+        string control = Append(step, clean);
+        var controlCorner = Bounds(Open(control)).Max;
+        var imported = Open(input);
+        string saved = imported.ToStepString();
+        var expectedFrame = ReadFrame(Read(control), 9001);
+        var written = Read(saved);
+        var actualFrame = ReadFrame(written, written.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single().GetRef(4));
+        Assert.Equal(expectedFrame, actualFrame);
+        AssertPoint(controlCorner, Bounds(imported).Max);
+        AssertPoint(MapPoint(control, controlCorner), MapPoint(saved, Bounds(Open(saved)).Max));
+    }
+
+    [Theory]
+    [InlineData("AssignmentReference")]
+    [InlineData("LengthReference")]
+    [InlineData("UnitType")]
+    public void OpenAndSave_KeepImplicitMapUnitWithStepPrintSeparators(string decorated)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.MapConversion!.XAxisAbscissa = model.MapConversion.XAxisOrdinate = model.MapConversion.Scale = null;
+        model.MapConversion.Eastings = 458000;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var project = file.OfType("IFCPROJECT").Single();
+        var assignment = file.Find(project.GetRef(8))!;
+        var unit = assignment.GetRefList(0).Select(id => file.Find(id)!).Single(u => u.GetRaw(1) == ".LENGTHUNIT.");
+        var unscaled = Bounds(Open(step));
+        string[] unitArgs = ["*", ".LENGTHUNIT.", ".CENTI.", ".METRE."];
+        if (decorated == "UnitType") unitArgs[1] = @"\F\.LENGTHUNIT.\N\";
+        step = ReplaceEntity(step, unit, unitArgs);
+        if (decorated == "AssignmentReference")
+        {
+            var args = project.Arguments.ToArray();
+            args[8] = $@"\F\#{assignment.Id}\N\";
+            step = ReplaceEntity(step, project, args);
+            // The referenced assignment need not be the first in the file.
+            step = step.Insert(step.IndexOf("DATA;", StringComparison.Ordinal) + "DATA;".Length,
+                "\n#9001=IFCUNITASSIGNMENT((#9002));\n#9002=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n");
+        }
+        else if (decorated == "LengthReference")
+        {
+            step = ReplaceEntity(step, assignment,
+                [StepWriter.List(assignment.GetRefList(0).Select(id => id == unit.Id ? $@"\F\#{id}\N\" : StepWriter.Ref(id)))]);
+        }
+        var imported = Open(step);
+        string saved = imported.ToStepString();
+        var reopened = Open(saved);
+        Assert.Equal(IfcLengthUnit.Metre, reopened.LengthUnit);
+        Assert.Null(reopened.MapConversion!.TargetCrs.MapUnit);
+        Assert.Equal(4580, reopened.MapConversion.Eastings, 8);
+        var bounds = Bounds(reopened);
+        Assert.True(bounds.Max.X > bounds.Min.X);
+        Assert.Equal((unscaled.Max.X - unscaled.Min.X) * 0.01, bounds.Max.X - bounds.Min.X, 8);
+        Assert.Equal(4580 + unscaled.Max.X * 0.01, MapPoint(saved, bounds.Max).X, 8);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(IfcLengthUnit.Foot)]
     public void Open_IgnoresPrintSeparatorsAroundMapConversionTokens(IfcLengthUnit? unit)

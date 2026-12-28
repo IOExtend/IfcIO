@@ -5487,17 +5487,17 @@ public sealed partial class IfcModel
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(ent.GetRef(0)));
+        var location = ParseCoordinates(step.Find(StepEntity.ParseRef(ent.GetToken(0))));
         if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetRef(1)));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(1))));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
         if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
 
-        var z = ParseOptionalDirection(step, ent.GetRef(1)) ?? IfcVector3.UnitZ;
-        var x = FirstProjAxis(z, ParseOptionalDirection(step, ent.GetRef(2)));
+        var z = ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(1))) ?? IfcVector3.UnitZ;
+        var x = FirstProjAxis(z, ParseOptionalDirection(step, StepEntity.ParseRef(ent.GetToken(2))));
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
     }
 
@@ -6017,7 +6017,7 @@ public sealed partial class IfcModel
             return strip.IsValid ? strip : null;
         }
 
-        var placement = ParseAxis2Placement(step, profEnt.GetRef(2));
+        var placement = ParseAxis2Placement(step, StepEntity.ParseRef(profEnt.GetToken(2)));
         var pos2d = placement.Origin;
         // The parameterized profile already includes its offset. Rotate about that offset, not about (0,0).
         rotation = placement.Multiply(IfcTransform.Translation(-pos2d));

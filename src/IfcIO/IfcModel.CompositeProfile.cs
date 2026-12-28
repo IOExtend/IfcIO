@@ -595,18 +595,26 @@ public sealed partial class IfcModel
     private static bool HasValidCompositePlacement(
         StepFile step, StepEntity entity, int index, int dimensions, bool allowOmitted)
     {
-        if (entity.IsNullParameter(index)) return allowOmitted;
+        var position = entity.GetToken(index);
+        if (IsOmitted(position)) return allowOmitted;
+        if (StepEntity.ParseRef(position) is not int placementId) return false;
 
-        var placement = step.Find(entity.GetRef(index));
+        var placement = step.Find(placementId);
         string type = dimensions == 2 ? "IFCAXIS2PLACEMENT2D" : "IFCAXIS2PLACEMENT3D";
         if (placement is null || !placement.Type.Equals(type, StringComparison.OrdinalIgnoreCase) ||
-            ReadProfileVector(step.Find(placement.GetRef(0)), "IFCCARTESIANPOINT", dimensions) is null)
+            ReadProfileVector(step.Find(StepEntity.ParseRef(placement.GetToken(0))), "IFCCARTESIANPOINT", dimensions) is null)
             return false;
 
         return HasValidDirection(1) && (dimensions == 2 || HasValidDirection(2));
 
-        bool HasValidDirection(int argument) => placement.IsNullParameter(argument) ||
-            ReadCompositeDirection(step, placement.GetRef(argument), dimensions) is not null;
+        bool HasValidDirection(int argument)
+        {
+            var token = placement.GetToken(argument);
+            return IsOmitted(token) ||
+                StepEntity.ParseRef(token) is int directionId && ReadCompositeDirection(step, directionId, dimensions) is not null;
+        }
+
+        static bool IsOmitted(ReadOnlySpan<char> token) => token.Length == 1 && token[0] == '$';
     }
 
     private static IfcVector3? ReadCompositeDirection(StepFile step, int? id, int dimensions) =>

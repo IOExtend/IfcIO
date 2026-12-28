@@ -236,6 +236,7 @@ scaling by a negative factor again restores the bodies and the operation.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
+Bodiless elements with ports keep their class when that class can be written in the target schema.
 IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
 including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
 If a source nest contains both ports and non-port members, only ports are written in the nest; `SaveWarnings`

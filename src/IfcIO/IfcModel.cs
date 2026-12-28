@@ -7029,8 +7029,9 @@ public sealed partial class IfcModel
                 saveWarnings.Add($"{entityName} '{element.Name}' was saved as IFCBUILDINGELEMENTPROXY because its required occurrence attributes could not be written.");
             entityName = IfcOccurrenceAttributes.Fallback(Schema, entityName) ?? "IFCBUILDINGELEMENTPROXY";
         }
-        // Open skips other destination classes that have neither a body nor an opening.
-        if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) && element.Openings.Count == 0)
+        // Open also keeps bodiless hosts of the openings and ports written for this occurrence.
+        if (shapeId <= 0 && !ProductsImportedWithoutBody.Contains(entityName) &&
+            element.Openings.Count == 0 && element.Ports.Count == 0)
         {
             entityName = "IFCBUILDINGELEMENTPROXY";
             retainedTail = null;

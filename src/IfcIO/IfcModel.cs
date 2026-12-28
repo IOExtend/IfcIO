@@ -6271,7 +6271,8 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
-            int remaining = IfcFaceTriangulator.MaxFaceVertices;
+            // Ordinary sweeps have their own meshing budget, not the strict face-ring limit.
+            int remaining = int.MaxValue;
             if (ReadClosedProfilePolyline(step, curveId, ref remaining) is not { } boundary)
                 return null;
             boundary.Add(boundary[0]);

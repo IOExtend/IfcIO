@@ -433,6 +433,7 @@ public class Ifc4ScheduleAndCostWriterTests
             """));
         var item = Assert.Single(Assert.Single(model.CostSchedules).RootCostItems);
         Assert.Equal([(120.0, "EUR"), (30.0, "USD")], item.CostValues.Select(v => (v.Amount, v.Currency)));
+        // The two amounts have no total in one currency
         Assert.True(double.IsNaN(item.TotalCost));
         Assert.Contains("EUR, USD", Assert.Single(model.CostImportWarnings), StringComparison.Ordinal);
     }

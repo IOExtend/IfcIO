@@ -456,6 +456,69 @@ public sealed class MaterialProfileSchemaTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Save_ReportsIdsLabelsLostWhenReducingAProfileSet(bool withOffsets)
+    {
+        var seed = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        var beam = seed.AddExtrudedRectangle("Beam", 200, 300, 1000, ifcType: "IFCBEAM");
+        var profile = beam.Solid!.Profile;
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Section",
+            [new(profile, new IfcMaterial { Name = "Steel" }, "Web"), new(profile, name: "Gap") { Category = "Clearance" }]));
+        string source = seed.ToStepString();
+        if (withOffsets)
+        {
+            var step = StepReader.Read(new StringReader(source));
+            var gap = Assert.Single(step.OfType("IFCMATERIALPROFILE"), p => p.GetString(0) == "Gap");
+            source = source.Replace($"IFCMATERIALPROFILE({gap.RawArgs});",
+                $"IFCMATERIALPROFILEWITHOFFSETS({gap.RawArgs},(-10.,20.));", StringComparison.Ordinal);
+        }
+        var imported = IfcModel.Open(new StringReader(source));
+        var target = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var candidate in new[] { imported, IfcPatch.Extract(imported, _ => true), IfcPatch.Merge([target, imported]) })
+        {
+            CheckIds(candidate, labelsMatch: true);
+            string saved = candidate.ToStepString();
+            var association = ReadMaterialAssociation(StepReader.Read(new StringReader(saved)));
+            if (withOffsets)
+            {
+                string warning = Assert.Single(candidate.SaveWarnings);
+                Assert.Contains("IDS", warning, StringComparison.Ordinal);
+                Assert.Contains("'Gap'", warning, StringComparison.Ordinal);
+                Assert.Contains("'Clearance'", warning, StringComparison.Ordinal);
+                Assert.Equal("IFCMATERIALCONSTITUENTSET", association.Type);
+            }
+            else
+            {
+                Assert.Empty(candidate.SaveWarnings);
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", association.Type);
+            }
+            CheckIds(IfcModel.Open(new StringReader(saved)), labelsMatch: !withOffsets);
+        }
+
+        static void CheckIds(IfcModel model, bool labelsMatch)
+        {
+            foreach (string label in new[] { "Steel", "Gap", "Clearance" })
+            foreach (string cardinality in new[] { "required", "prohibited" })
+            {
+                var ids = System.Xml.Linq.XDocument.Parse($"""
+                    <ids xmlns="http://standards.buildingsmart.org/IDS"><specifications><specification name="Material">
+                      <applicability minOccurs="0" maxOccurs="unbounded">
+                        <entity><name><simpleValue>IFCBEAM</simpleValue></name></entity>
+                      </applicability>
+                      <requirements><material cardinality="{cardinality}"><value><simpleValue>{label}</simpleValue></value></material></requirements>
+                    </specification></specifications></ids>
+                    """);
+                var report = model.ValidateIds(ids);
+                Assert.Equal(1, report.TotalApplicableElements);
+                bool matches = label == "Steel" || labelsMatch;
+                Assert.Equal(matches == (cardinality == "prohibited") ? 1 : 0, report.Failures.Count);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Save_TaperedProfileUsageKeepsTheMaterialsFromBothEnds(bool taper)
     {
         var seed = IfcModel.Create("Profiles", IfcSchema.Ifc4);

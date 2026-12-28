@@ -1951,7 +1951,12 @@ public sealed partial class IfcModel
             string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
                 : profiles.HasUnsupportedCompositeProfile ? "its composite profile cannot be retained"
                 : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";
-            saveWarnings.Add($"Material profile set '{profiles.Name}' is not written because {reason}; its elements keep only the materials.");
+            var omittedLabels = ProfileMembers(profiles).Where(member => member.Material is null)
+                .SelectMany(member => new[] { member.Name, member.Category })
+                .Where(label => !string.IsNullOrWhiteSpace(label)).Distinct(StringComparer.Ordinal).ToArray();
+            string labelWarning = omittedLabels.Length == 0 ? "" :
+                $" IDS labels from profiles without a material were omitted: {string.Join(", ", omittedLabels.Select(label => $"'{label}'"))}.";
+            saveWarnings.Add($"Material profile set '{profiles.Name}' is not written because {reason}; its elements keep only the materials.{labelWarning}");
             reducedProfileSets.Add(profiles, reduced);
             return reduced;
         }

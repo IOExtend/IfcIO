@@ -83,7 +83,8 @@ public static class IfcPatch
     /// Offsets the bodies of all elements, spaces, openings and their fillings by a specified translation vector:
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
     /// </summary>
-    /// <remarks>A standalone revolution that loses its axis contacts or changes its radial geometry is moved as a mesh.</remarks>
+    /// <remarks>When a sweep cannot retain its geometry after translation, its body is moved as a mesh.</remarks>
+    /// <exception cref="InvalidDataException">A Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
     public static void OffsetCoordinates(IfcModel model, IfcVector3 offset)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -93,34 +94,73 @@ public static class IfcPatch
         }
 
         var translation = IfcTransform.Translation(offset);
+        var bodies = new List<(IfcElement Element, IfcMesh? Mesh, IfcExtrudedAreaSolid? Solid,
+            IfcRevolvedAreaSolid? Revolution, IfcBooleanResult? Boolean, IfcBooleanMeshFallback Fallback)>();
         foreach (var element in ElementsWithBodies(model))
         {
             var mesh = element.Mesh;
-            if (element.RevolvedSolid is { } revolution)
+            var solid = element.Solid?.Translated(offset);
+            var revolution = element.RevolvedSolid?.Translated(offset);
+            var boolean = element.BooleanResult?.Translated(offset);
+            var fallback = element.BooleanMeshFallback;
+            if (element.Solid is { } extrusion)
             {
-                var moved = revolution.Translated(offset);
-                if (element.Solid is null && IfcModel.CanWriteRevolution(revolution) &&
-                    !IfcGeometryScaling.PreservesTranslatedRevolution(revolution, moved, offset))
+                int segments = element.TakesPartInCut ? IfcGeometryScaling.BaseProfileSegments : IfcGeometryScaling.ConvertedSweepSegments;
+                if (!IfcGeometryScaling.PreservesTranslatedExtrusion(extrusion, solid!, translation, segments, out var movedMesh))
                 {
-                    const int segments = IfcGeometryScaling.ConvertedSweepSegments;
-                    mesh = element.TakesPartInCut ? revolution.ToMesh() : revolution.ToMesh(segments, segments);
-                    element.RevolvedSolid = null;
-                }
-                else
-                {
-                    element.RevolvedSolid = moved;
+                    // A lower-priority representation must not replace the moved mesh on save.
+                    bodies.Add((element, movedMesh, null, null, null, fallback));
+                    continue;
                 }
             }
-            if (mesh is not null) element.Mesh = translation.ApplyTo(mesh);
-            element.Solid = element.Solid?.Translated(offset);
-            element.BooleanResult = element.BooleanResult?.Translated(offset);
+            else if (element.RevolvedSolid is { } sweep && IfcModel.CanWriteRevolution(sweep))
+            {
+                if (!IfcGeometryScaling.PreservesTranslatedRevolution(sweep, revolution!, offset))
+                {
+                    const int segments = IfcGeometryScaling.ConvertedSweepSegments;
+                    mesh = element.TakesPartInCut ? sweep.ToMesh() : sweep.ToMesh(segments, segments);
+                    revolution = null;
+                    boolean = null;
+                }
+            }
+            else if (element.BooleanResult is { } tree && boolean is null)
+            {
+                // Evaluate before moving the operands. Moving a stationary edge off its axis can
+                // change the topology even though the finished mesh can still be translated safely.
+                if (tree.LostOperandsOnImport || !tree.HasRequiredOperands()) throw CannotMoveBoolean(element);
+                string? unevaluated = null;
+                mesh = tree.EvaluateForOffset(element.Name, reason => unevaluated ??= reason);
+                if (unevaluated is not null) throw CannotMoveBoolean(element);
+                var movedMesh = translation.ApplyTo(mesh);
+                if (mesh.TriangleCount > 0 && (!IfcModel.IsNondegenerateSolidMesh(movedMesh) ||
+                    !IfcExtrudedAreaSolid.TranslationPreservesEdges(movedMesh.Vertices, mesh.Indices, i => mesh.Vertices[i], origin: offset) ||
+                    IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices).Any(part => !part.Closed)))
+                    throw CannotMoveBoolean(element);
+
+                // A later unit conversion must not confuse a baked curved cut with planar operands.
+                fallback = tree.HasCurvedOperand ? IfcBooleanMeshFallback.PreviewOnly : IfcBooleanMeshFallback.None;
+                bodies.Add((element, movedMesh, null, null, null, fallback));
+                continue;
+            }
+            bodies.Add((element, mesh is null ? null : translation.ApplyTo(mesh), solid, revolution, boolean, fallback));
         }
+        foreach (var (element, mesh, solid, revolution, boolean, fallback) in bodies)
+        {
+            element.Mesh = mesh;
+            element.Solid = solid;
+            element.RevolvedSolid = revolution;
+            element.BooleanResult = boolean;
+            element.BooleanMeshFallback = fallback;
+        }
+
+        static InvalidDataException CannotMoveBoolean(IfcElement element) =>
+            new($"Element '{element.Name}' has a Boolean body that cannot be moved without losing geometry.");
     }
 
     // AllElements lists neither the spaces nor the openings and their fillings. Each element is returned once.
     private static HashSet<IfcElement> ElementsWithBodies(IfcModel model)
     {
-        var found = new HashSet<IfcElement>();
+        var found = new HashSet<IfcElement>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<IfcElement>(model.AllElements.Concat(model.AllSpaces));
         while (pending.TryPop(out var element))
         {

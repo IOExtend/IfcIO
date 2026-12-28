@@ -739,6 +739,36 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData(false, "IFCVOIDINGFEATURE", ".CUTOUT.")]
+    [InlineData(true, "IFCOPENINGELEMENT", null)]
+    public void Save_VoidingFeature_KeepsTheRelatedEndpoint(bool ifc2x3, string writtenType, string? predefinedType)
+    {
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#6,$,$,$);
+            #21=IFCVOIDINGFEATURE('2YvctVUKr0kugbFTf53O9L',$,'Cutout',$,$,#6,#14,$,.CUTOUT.);
+            #22=IFCRELVOIDSELEMENT('3YvctVUKr0kugbFTf53O9L',$,$,$,#20,#21);
+            """);
+        var model = IfcModel.Open(new StringReader(ifc));
+        var original = Assert.Single(Assert.Single(model.AllElements).Openings);
+        if (ifc2x3) IfcIO.Patch.IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var relation = Assert.Single(step.OfType("IFCRELVOIDSELEMENT"));
+            Assert.Equal(Assert.Single(step.OfType("IFCWALL")).Id, relation.GetRef(4));
+            var feature = step.Find(relation.GetRef(5))!;
+            Assert.Equal(writtenType, feature.Type);
+            Assert.Equal(predefinedType, feature.GetRaw(8));
+            Assert.DoesNotContain(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(feature.Id));
+            model = IfcModel.Open(new StringReader(saved));
+            var reopened = Assert.Single(Assert.Single(model.AllElements).Openings);
+            Assert.Equal(original.GlobalId, reopened.GlobalId);
+            Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
+        }
+    }
+
+    [Theory]
     [InlineData("'Custom, door'", ".USERDEFINED.", "Custom, door", false)]
     [InlineData("$", null, null, false)]
     [InlineData("''", null, "", false)]

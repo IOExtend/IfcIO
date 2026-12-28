@@ -73,7 +73,8 @@ def needs_unsupported_relationship(entity):
     name = entity.name()
     if name in ("IfcElementAssembly", "IfcSurfaceFeature"):
         return True
-    return name not in ("IfcOpeningElement", "IfcOpeningStandardCase") and any(
+    # The void writer supplies VoidsElements for these subtraction features.
+    return name not in ("IfcOpeningElement", "IfcOpeningStandardCase", "IfcVoidingFeature") and any(
         i.bound1() != 0 for i in entity.all_inverse_attributes())
 
 

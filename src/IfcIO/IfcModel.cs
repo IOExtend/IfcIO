@@ -1036,8 +1036,13 @@ public sealed partial class IfcModel
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
-                        int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening,
-                            openPlacementId, openShapeId, saveWarnings);
+                        bool isVoidingFeature = string.Equals(opening.IfcType, "IFCVOIDINGFEATURE", StringComparison.OrdinalIgnoreCase);
+                        // IfcRelFillsElement requires an IfcOpeningElement, not an arbitrary subtraction feature.
+                        bool keepFeature = isVoidingFeature && Schema == IfcSchema.Ifc4 && openShapeId > 0 && opening.Filling is null;
+                        if (isVoidingFeature && !keepFeature)
+                            saveWarnings.Add($"IfcVoidingFeature '{opening.Name}' was saved as IfcOpeningElement because its schema, body or filling cannot be retained as a voiding feature.");
+                        int openElemId = AddIfcProduct(w, keepFeature ? "IFCVOIDINGFEATURE" : "IFCOPENINGELEMENT", openGuid,
+                            ownerHistoryId, opening, openPlacementId, openShapeId, saveWarnings, writeVoidingFeature: keepFeature);
                         TrackTypeAssignment(opening, openElemId);
                         if (opening.Classifications.Count != 0) classifiedOpenings.Add(new(opening, openElemId));
 
@@ -6275,9 +6280,12 @@ public sealed partial class IfcModel
         int placementId,
         int shapeId,
         List<string> saveWarnings,
-        (int Id, string Entity, string Tail)? type = null)
+        (int Id, string Entity, string Tail)? type = null,
+        bool writeVoidingFeature = false)
     {
         string entityName = WrittenClass(ifcType.ToUpperInvariant());
+        if (entityName == "IFCVOIDINGFEATURE" && !writeVoidingFeature)
+            entityName = "IFCBUILDINGELEMENTPROXY";
         bool ifc4 = Schema == IfcSchema.Ifc4;
         bool keepTail = element.ImportedSchema == Schema && element.ImportedTail is not null &&
             (element.ImportedEntity == entityName ||

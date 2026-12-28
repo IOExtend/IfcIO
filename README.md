@@ -135,6 +135,31 @@ model.Save("Building_4D_5D.ifc");
 
 See the [public API](docs/public-api.md) for the supported surface and [getting started guide](docs/getting-started.md) for detailed workflows.
 
+New IFC4 cost items with children are written as wildcard roll-ups; their local amounts are informational.
+Imported cost items preserve their individual roll-up categories, direct quantity multipliers, and billed
+local amounts. Roll-ups use the nested subtotal and warn if a cached amount disagrees. Rates use the explicit
+quantity unit, or the project unit when no override is given. Local quotes on summaries retain their price and unit
+basis, and an imported rate can remain a standard cost value before a takeoff quantity is known. Count-based
+catalogue rates can retain a named context-dependent basis, such as a rate per ten cartons. Unsupported bases
+and incompatible monetary expressions are reported in `CostImportWarnings` rather than imported as flat amounts.
+Quantities in context-dependent units with the same name, unit type and dimensions retain that unit and their
+quantity kind. When converting tiny quantities would lose precision, IfcIO keeps their original units and decimal
+values and uses those to extend the price. Saving refuses quantities whose units cannot be converted or preserved.
+Dates and conditions on applied values are retained when saving IFC4; reported totals do not evaluate those
+restrictions and the importer warns when they are present. An expression with a date, condition or unit basis
+on any of its components is reported and omitted instead of being saved as an unconditional amount.
+IfcIO does not perform currency exchange. Mixed-currency totals return `NaN`, display as unavailable in the CLI,
+and have empty total and currency fields in cost CSV. Single-currency totals use the billed currency, not the
+schedule default. IFC4 has no schedule currency field: IfcIO uses the project monetary unit by default and
+stores a different schedule currency in `IfcIO_CostSchedule.Currency`. Set `UnitRateCurrency` explicitly before
+saving an IFC4 cost item with a rate that is shared by schedules with different currencies. A blank rate currency
+uses the schedule's currency, just as an unset one does.
+
+IFC4 task times retain their working or elapsed duration type. If an imported task has no stored duration,
+its milestone flag is kept rather than inferred from its dates. Saving rejects invalid explicit duration strings;
+a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
+precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
+
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 
 ## Documentation

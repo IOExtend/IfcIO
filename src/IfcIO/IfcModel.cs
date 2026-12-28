@@ -960,7 +960,7 @@ public sealed partial class IfcModel
                     ? element.IfcType
                     : ClassifyElement(element.Name, element.Material?.Name);
 
-                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture), WrittenType(element));
+                int elemId = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element, prodPlacementId, prodShapeId, WrittenType(element));
                 TrackTypeAssignment(element, elemId);
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
@@ -976,8 +976,8 @@ public sealed partial class IfcModel
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
-                        int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
-                            openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
+                        int openElemId = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening,
+                            openPlacementId, openShapeId);
                         TrackTypeAssignment(opening, openElemId);
 
                         w.Add("IFCRELVOIDSELEMENT",
@@ -995,7 +995,7 @@ public sealed partial class IfcModel
                                 ? filling.IfcType
                                 : ClassifyElement(filling.Name, filling.Material?.Name);
 
-                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture), WrittenType(filling));
+                            int fillElemId = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling, fillPlacementId, fillShapeId, WrittenType(filling));
                             TrackTypeAssignment(filling, fillElemId);
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
@@ -1029,8 +1029,8 @@ public sealed partial class IfcModel
                 // IFC2X3 InteriorOrExteriorSpace and IFC4 PredefinedType both have INTERNAL, EXTERNAL and NOTDEFINED; an
                 // IFC4 space keeps the type it was read with unless its classification was changed
                 var importedType = Schema == IfcSchema.Ifc4 ? space.ImportedIfc4PredefinedType : null;
-                string intExt = importedType is { } imported
-                    ? imported.Token
+                string intExt = importedType is not null && (importedType != ".USERDEFINED." || space.ObjectType is not null)
+                    ? importedType
                     : space.InteriorOrExteriorSpace switch
                     {
                         IfcInternalOrExternal.External => ".EXTERNAL.",
@@ -1039,7 +1039,7 @@ public sealed partial class IfcModel
                     };
 
                 int spaceId = w.Add("IFCSPACE",
-                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.SpaceNumber)},{StepWriter.Str(importedType?.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
+                    $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.Description)},{StepWriter.Str(space.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
                 TrackTypeAssignment(space, spaceId);
 
                 storeySpaceIds.Add(spaceId);
@@ -2560,6 +2560,7 @@ public sealed partial class IfcModel
 
             string globalId = entity.GetString(0) ?? IfcGuid.NewGuid();
             string name = entity.GetString(2) ?? entity.Type;
+            string? description = entity.GetTokenString(3);
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
             var targetStorey = elementToStoreyMap.TryGetValue(entity.Id, out var s) ? s : defaultStorey;
@@ -2581,8 +2582,8 @@ public sealed partial class IfcModel
             }
             else if (isSpace)
             {
-                string? spaceNum = entity.GetString(3);
                 string? longName = entity.GetString(7);
+                string? spaceObjectType = DecodeStepLabel(entity.GetRaw(4), entity.Revision);
                 // Argument 9 is InteriorOrExteriorSpace in IFC2X3 and PredefinedType in IFC4. Earlier IfcIO versions
                 // wrote the classification at 8 and the composition at 9. Other IFC4 space types, and an omitted one,
                 // read as not defined.
@@ -2603,17 +2604,17 @@ public sealed partial class IfcModel
                     Id = entity.Id,
                     Name = name,
                     LongName = longName ?? name,
-                    SpaceNumber = spaceNum,
+                    ObjectType = spaceObjectType,
                     InteriorOrExteriorSpace = classification,
                     // Only a declared IfcSpaceTypeEnum value, or an omitted one, is kept; a user-defined type only with
                     // an ObjectType that is a valid IfcLabel (empty included)
                     ImportedIfc4PredefinedType = model.Schema == IfcSchema.Ifc4
                         && (classificationToken is "$" or ".SPACE." or ".PARKING." or ".GFA." or ".INTERNAL." or ".EXTERNAL." or ".NOTDEFINED."
-                            || classificationToken == ".USERDEFINED." && DecodeStepLabel(entity.GetRaw(4), entity.Revision) is not null)
-                        ? (classificationToken, classificationToken == ".USERDEFINED." ? DecodeStepLabel(entity.GetRaw(4), entity.Revision) : null) : null,
+                            || classificationToken == ".USERDEFINED." && spaceObjectType is not null)
+                        ? classificationToken : null,
                     IfcType = entity.Type,
                     GlobalId = globalId,
-                    Tag = spaceNum,
+                    Tag = description,
                 };
                 element = space;
             }
@@ -2628,6 +2629,9 @@ public sealed partial class IfcModel
                     Tag = tag,
                 };
             }
+
+            element.Description = description;
+            if (!isSpace) element.ObjectType = entity.GetTokenString(4);
 
             // Link property sets and quantity sets
             if (elementPropertySets.TryGetValue(entity.Id, out var psets))
@@ -5754,14 +5758,14 @@ public sealed partial class IfcModel
         string ifcType,
         string guid,
         int ownerHistoryId,
-        string name,
+        IfcElement element,
         int placementId,
         int shapeId,
-        string tag,
         (int Id, string Entity, string Tail)? type = null)
     {
         string shapeRef = shapeId > 0 ? StepWriter.Ref(shapeId) : StepWriter.Null;
-        string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(name)},$,$,{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
+        string tag = element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture);
+        string commonArgs = $"{StepWriter.Str(guid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(element.Name)},{StepWriter.Str(element.Description)},{StepWriter.Str(element.ObjectType)},{StepWriter.Ref(placementId)},{shapeRef},{StepWriter.Str(tag)}";
 
         // The attributes after Tag differ between the schemas: IFC4 adds a PredefinedType to most occurrences and
         // has no IFCFLOWSEGMENT subtypes in IFC2X3.

@@ -395,6 +395,8 @@ public static class IfcPatch
         {
             Id = newId,
             Name = source.Name,
+            Description = source.Description,
+            ObjectType = source.ObjectType,
             IfcType = source.IfcType,
             GlobalId = source.GlobalId,
             Tag = source.Tag,

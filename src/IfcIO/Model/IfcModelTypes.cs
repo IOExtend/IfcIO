@@ -392,6 +392,8 @@ public class IfcElement
 
     public required int Id { get; init; }
     public required string Name { get; set; }
+    public virtual string? Description { get; set; }
+    public string? ObjectType { get; set; }
     public string IfcType { get; set; } = "IFCBUILDINGELEMENTPROXY";
     public string? GlobalId { get; set; }
     public string? Tag { get; set; }
@@ -549,6 +551,8 @@ public sealed class IfcSpace : IfcElement
 {
     public string? LongName { get; set; }
     public string? SpaceNumber { get; set; }
+    // The existing space API stores the IFC Description attribute as SpaceNumber.
+    public override string? Description { get => SpaceNumber; set => SpaceNumber = value; }
     private IfcInternalOrExternal _interiorOrExteriorSpace = IfcInternalOrExternal.Internal;
 
     /// <summary>Whether the space is internal or external. Setting it, even to its current value, replaces an IFC4
@@ -563,10 +567,10 @@ public sealed class IfcSpace : IfcElement
         }
     }
 
-    /// <summary>The IFC4 <c>PredefinedType</c> as an IFC4 file gave it, <c>$</c> included, with the <c>ObjectType</c>
-    /// that names a user-defined type: saved as IFC4 before <see cref="InteriorOrExteriorSpace"/> is set, the space
+    /// <summary>The IFC4 <c>PredefinedType</c> as an IFC4 file gave it, <c>$</c> included.
+    /// Saved as IFC4 before <see cref="InteriorOrExteriorSpace"/> is set, the space
     /// keeps the type, such as <c>.GFA.</c>, which the three values cannot express.</summary>
-    internal (string Token, string? ObjectType)? ImportedIfc4PredefinedType { get; set; }
+    internal string? ImportedIfc4PredefinedType { get; set; }
 
     public double GrossFloorArea { get; set; }
     public double NetFloorArea { get; set; }

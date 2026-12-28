@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -8,6 +9,39 @@ namespace IfcIO.Tests;
 
 public class TypeProductRoundTripTests
 {
+    [Theory]
+    [InlineData("Description", "Occurrence description", "Catalogue description")]
+    [InlineData("ObjectType", "Occurrence label", "Catalogue name")]
+    public void TypedWallUsesOccurrenceAttributesInSelectorsAndIds(string attribute, string occurrence, string catalogue)
+    {
+        string source = Fixture("#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Catalogue name','Catalogue description',$,$,$,$,$,.SOLIDWALL.);")
+            .Replace("'Wall',$,$,#7,$,$,.SOLIDWALL.", "'Wall','Occurrence description' \\N\\ ,'Occurrence label' \\F\\ ,#7,$,$,$");
+
+        bool PassesIds(IfcModel model, string expected) => model.ValidateIds(XDocument.Parse($"""
+            <ids xmlns="http://standards.buildingsmart.org/IDS">
+              <specifications><specification name="Wall attribute">
+                <applicability><entity><name><simpleValue>IFCWALL</simpleValue></name></entity></applicability>
+                <requirements><attribute>
+                  <name><simpleValue>{attribute}</simpleValue></name>
+                  <value><simpleValue>{expected}</simpleValue></value>
+                </attribute></requirements>
+              </specification></specifications>
+            </ids>
+            """)).IsPassed;
+
+        for (int i = 0; i < 2; i++)
+        {
+            var model = IfcModel.Open(new StringReader(source));
+            var wall = Assert.Single(model.AllElements);
+            Assert.Equal("Catalogue name", wall.TypeProduct?.Name);
+            Assert.False(PassesIds(model, catalogue));
+            Assert.True(PassesIds(model, occurrence));
+            Assert.Empty(model.Select($"IfcWall[{attribute}='{catalogue}']"));
+            Assert.Same(wall, Assert.Single(model.Select($"IfcWall[{attribute}='{occurrence}']")));
+            source = model.ToStepString();
+        }
+    }
+
     // Each type entity has the attributes its schema declares (IFC2X3 TC1 and IFC4 ADD2 TC1, as IfcOpenShell lists
     // them), and a type the schema lacks is written as its IFC2X3 style or as a building element proxy type
     [Theory]

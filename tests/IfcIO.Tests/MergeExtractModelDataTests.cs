@@ -140,6 +140,7 @@ public class MergeExtractModelDataTests
         Assert.Equal(4, ((IfcRectangleProfileDef)room.Solid.Profile).XDim);
 
         var saved = Reopen(merged);
+        Assert.Contains(merged.SaveWarnings, warning => warning.Contains("connection geometry is not written", StringComparison.Ordinal));
         Assert.Equal(IfcLengthUnit.Millimetre, saved.LengthUnit);
         var space = Assert.Single(saved.AllSpaces);
         AssertBox(space, 4000, 3000, 3000);

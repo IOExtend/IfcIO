@@ -1273,6 +1273,10 @@ public sealed partial class IfcModel
                     };
                     string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
 
+                    string? connectionGeometry = boundary.ImportedConnectionGeometryId is int geometryId
+                        ? $"connection geometry #{geometryId}" : boundary.ConnectionGeometry is not null ? "connection geometry" : null;
+                    if (connectionGeometry is not null)
+                        saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}': {connectionGeometry} is not written.");
                     w.Add("IFCRELSPACEBOUNDARY",
                         $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},{StepWriter.Str(boundary.Description)},{StepWriter.Ref(spaceId)},{relatedRef},$,{physVirt},{intExtBound}");
                 }
@@ -3719,6 +3723,7 @@ public sealed partial class IfcModel
                             ? IfcPhysicalOrVirtual.NotDefined : IfcPhysicalOrVirtual.Physical,
                     InternalOrExternal = intExtStr?.Contains("EXTERNAL", StringComparison.OrdinalIgnoreCase) == true ? IfcInternalOrExternal.External : IfcInternalOrExternal.Internal,
                     RelatedBuildingElement = relElem,
+                    ImportedConnectionGeometryId = relBound.GetTokenRef(6),
                 };
                 if (relElem is null && bound.PhysicalOrVirtual != IfcPhysicalOrVirtual.Physical &&
                     step.Find(relElemId) is { Type: "IFCVIRTUALELEMENT" } virtualElement)

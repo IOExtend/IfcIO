@@ -605,6 +605,9 @@ public sealed class IfcSpaceBoundary
     public IfcElement? RelatedBuildingElement { get; set; }
     public IfcMesh? ConnectionGeometry { get; set; }
 
+    // Source reference for diagnosing a connection geometry that this model cannot round-trip.
+    internal int? ImportedConnectionGeometryId { get; set; }
+
     // A delimiter that was not imported as a storey element. Several boundaries can share the same instance.
     internal IfcVirtualBoundaryTarget? ImportedVirtualTarget { get; set; }
 }

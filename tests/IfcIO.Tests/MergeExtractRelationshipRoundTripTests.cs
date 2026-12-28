@@ -8,6 +8,48 @@ namespace IfcIO.Tests;
 
 public class MergeExtractRelationshipRoundTripTests
 {
+    [Fact]
+    public void CopiesReportOmittedBoundaryConnectionGeometry()
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var wall = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var room = source.AddSpace("Room");
+        room.Boundaries.Add(new() { Name = "With surface", RelatedBuildingElement = wall });
+        room.Boundaries.Add(new() { Name = "Without surface", RelatedBuildingElement = wall });
+        string text = source.ToStepString();
+        var original = Assert.Single(Read(text).OfType("IFCRELSPACEBOUNDARY"), b => b.GetString(2) == "With surface");
+        string[] args = original.Arguments.ToArray();
+        args[6] = @"\N\#5004\F\";
+        text = text.Replace($"#{original.Id}=IFCRELSPACEBOUNDARY({original.RawArgs});",
+            $"#{original.Id}=IFCRELSPACEBOUNDARY({string.Join(',', args)});", StringComparison.Ordinal);
+        text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), """
+            #5001=IFCCARTESIANPOINT((0.,0.,0.));
+            #5002=IFCAXIS2PLACEMENT3D(#5001,$,$);
+            #5003=IFCPLANE(#5002);
+            #5004=IFCCONNECTIONSURFACEGEOMETRY(#5003,$);
+
+            """);
+
+        var input = Open(text);
+        var metres = IfcModel.Create("Other", IfcSchema.Ifc4);
+        metres.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([metres, input]) })
+        {
+            var step = Read(model.ToStepString());
+            var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToArray();
+            Assert.Equal(2, boundaries.Length);
+            Assert.All(boundaries, boundary =>
+            {
+                Assert.Equal("Room", step.Find(boundary.GetRef(4))!.GetString(2));
+                Assert.Equal("Partition", step.Find(boundary.GetRef(5))!.GetString(2));
+                Assert.Null(boundary.GetRef(6));
+            });
+            string warning = Assert.Single(model.SaveWarnings);
+            Assert.Contains("'With surface'", warning, StringComparison.Ordinal);
+            Assert.Contains("#5004", warning, StringComparison.Ordinal);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

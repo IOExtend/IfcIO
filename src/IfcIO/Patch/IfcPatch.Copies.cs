@@ -113,6 +113,7 @@ public static partial class IfcPatch
                         InternalOrExternal = boundary.InternalOrExternal,
                         RelatedBuildingElement = related,
                         ImportedVirtualTarget = virtualTarget,
+                        ImportedConnectionGeometryId = boundary.ImportedConnectionGeometryId,
                         ConnectionGeometry = scale != 1 && boundary.ConnectionGeometry is { } mesh
                             ? ScaleMesh(mesh, mesh.Id, scale, space.Name) : boundary.ConnectionGeometry,
                     });

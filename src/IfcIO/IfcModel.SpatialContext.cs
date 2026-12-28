@@ -144,7 +144,7 @@ public sealed partial class IfcModel
 
         if (building is not null)
         {
-            model.BuildingDatumAtZero = worldOrigin is { Z: 0 } && HasDatumAtZero(step, building);
+            model.BuildingDatumAtZero = worldOrigin is { } world && HasDatumAtZero(step, building, world.Z, geometryScale);
             model.BuildingGlobalId = Text(building, 0);
             model.BuildingName = Text(building, 2) ?? model.BuildingName;
             model.BuildingDescription = Text(building, 3);
@@ -187,21 +187,29 @@ public sealed partial class IfcModel
         return ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true);
     }
 
-    private static bool HasDatumAtZero(StepFile step, StepEntity building)
+    private static bool HasDatumAtZero(StepFile step, StepEntity building, double worldHeight, double geometryScale)
     {
-        // The writer places the building at world zero. Add up the original heights in source units,
-        // before scaling can round a nonzero offset to zero.
-        double height = 0;
+        // Walk up to the root, but compose offsets from the context down, like ResolveObjectPlacement.
+        var offsets = new List<double>();
         var visited = new HashSet<int>();
-        int? id = ReadPlacementRef(building, 5);
-        while (step.Find(id) is { Type: "IFCLOCALPLACEMENT" } placement && visited.Add(placement.Id) &&
-            ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true) is { } offset)
+        for (int? id = ReadPlacementRef(building, 5);;)
         {
-            height += offset.Z;
-            if (placement.GetToken(0).SequenceEqual("$")) return height == 0;
+            if (step.Find(id) is not { Type: "IFCLOCALPLACEMENT" } placement || !visited.Add(placement.Id) ||
+                ReadAlignedTranslation(step, ReadPlacementRef(placement, 1), turnedAboutZ: true) is not { } offset) return false;
+            offsets.Add(offset.Z);
+            if (placement.GetToken(0).SequenceEqual("$")) break;
             id = ReadPlacementRef(placement, 0);
         }
-        return false;
+
+        double sourceHeight = worldHeight;
+        double modelHeight = worldHeight * geometryScale;
+        for (int i = offsets.Count - 1; i >= 0; i--)
+        {
+            sourceHeight += offsets[i];
+            modelHeight += offsets[i] * geometryScale;
+        }
+        // A conversion that rounds a nonzero source height to zero does not preserve the datum.
+        return sourceHeight == 0 && modelHeight == 0;
     }
 
     private static IfcVector3? ReadAlignedTranslation(StepFile step, int? axisId, bool turnedAboutZ = false)

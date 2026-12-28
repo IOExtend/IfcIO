@@ -490,19 +490,21 @@ public class SpatialContextTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, 0, 0, 1)]
-    [InlineData(IfcSchema.Ifc4, 0, 0, 1)]
-    [InlineData(IfcSchema.Ifc2x3, 17, -12, 0)]
-    [InlineData(IfcSchema.Ifc4, 17, -12, 0)]
-    public void Save_KeepsSpatialReferencesWhenTheWorldAxesAreUnchanged(IfcSchema schema, int x, int y, int refZ)
+    [InlineData(IfcSchema.Ifc2x3, 0, 0, 0, 1)]
+    [InlineData(IfcSchema.Ifc4, 0, 0, 0, 1)]
+    [InlineData(IfcSchema.Ifc2x3, 17, -12, 0, 0)]
+    [InlineData(IfcSchema.Ifc4, 17, -12, 0, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 17, -12, 4, 1)]
+    [InlineData(IfcSchema.Ifc4, 17, -12, 4, 1)]
+    public void Save_KeepsSpatialReferencesWhenTheWorldAxesAreUnchanged(IfcSchema schema, int x, int y, int z, int refZ)
     {
         string step = WithTrueNorth(TranslatedSite(schema), "#900006")
-            .Replace("((0.,0.,2.))", "((0.,0.,-6.))", StringComparison.Ordinal);
+            .Replace("((0.,0.,2.))", FormattableString.Invariant($"((0.,0.,{-6 - z}.))"), StringComparison.Ordinal);
         var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
         step = ReplaceEntity(step, context, string.Join(',', context.Arguments.Take(4).Concat(["#900010", "#900006"])));
         step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), FormattableString.Invariant($"""
             #900010=IFCAXIS2PLACEMENT3D(#900011,#900007,#900012);
-            #900011=IFCCARTESIANPOINT(({x}.,{y}.,0.));
+            #900011=IFCCARTESIANPOINT(({x}.,{y}.,{z}.));
             #900012=IFCDIRECTION((1.,0.,{refZ}.));
 
             """));
@@ -517,12 +519,55 @@ public class SpatialContextTests
             var site = Assert.Single(file.OfType("IFCSITE"));
             var building = Assert.Single(file.OfType("IFCBUILDING"));
             var writtenContext = Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
-            Assert.Equal((32d + x, 48d + y, 6d), PlacementOrigin(file, site.GetRef(5)));
+            Assert.Equal((32d + x, 48d + y, 6d + z), PlacementOrigin(file, site.GetRef(5)));
             Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
             Assert.Equal("(1.,0.)", file.Find(writtenContext.GetRef(5))?.GetRaw(0));
             Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, building.GetRef(5)));
             Assert.Equal("119.", building.GetRaw(9));
             Assert.Empty(model.SaveWarnings);
+            model = Open(saved);
+            Assert.Equal(vertices, Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0)]
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 0)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    public void Save_ChecksBuildingDatumInParentFirstPlacementOrder(IfcSchema schema, int innerZ)
+    {
+        string step = TranslatedSite(schema).Replace("((32.,48.,6.))", "((32.,48.,1.E16))", StringComparison.Ordinal)
+            .Replace("((0.,0.,2.))", FormattableString.Invariant($"((0.,0.,{innerZ}.))"), StringComparison.Ordinal);
+        var source = Read(step);
+        var site = Assert.Single(source.OfType("IFCSITE"));
+        var building = Assert.Single(source.OfType("IFCBUILDING"));
+        var relation = Assert.Single(source.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == site.Id);
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append("(#900013)")));
+        step = ReplaceEntity(step, building, string.Join(',', building.Arguments.Take(8).Append(".PARTIAL.").Concat(building.Arguments.Skip(9))));
+        step = ReplaceEntity(step, source.Find(building.GetRef(5))!, "#900010,#900004");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900010=IFCLOCALPLACEMENT(#{site.GetRef(5)},#900011);
+            #900011=IFCAXIS2PLACEMENT3D(#900012,$,$);
+            #900012=IFCCARTESIANPOINT((0.,0.,-1.E16));
+            #900013=IFCBUILDING('{IfcGuid.NewGuid()}',{building.Arguments[1]},'Parent',$,$,#900010,$,$,.COMPLEX.,$,$,$);
+            #900014=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{relation.Arguments[1]},$,$,#900013,(#{building.Id}));
+
+            """);
+
+        Assert.Equal((32d, 48d, (double)innerZ), PlacementOrigin(Read(step), building.GetRef(5)));
+        var model = Open(step);
+        var vertices = Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
+        Assert.Equal(innerZ, vertices.Min(v => v.Z));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var written = Assert.Single(file.OfType("IFCBUILDING"));
+            Assert.Equal(BuildingGuid, written.GetString(0));
+            Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, written.GetRef(5)));
+            Assert.Equal(innerZ == 0 ? "119." : "$", written.Arguments[9]);
+            Assert.Equal(innerZ != 0 && pass == 0, model.SaveWarnings.Any(w => w.Contains("ElevationOfRefHeight", StringComparison.Ordinal)));
             model = Open(saved);
             Assert.Equal(vertices, Assert.Single(model.AllElements).GetEffectiveMesh()!.Vertices.ToArray());
         }

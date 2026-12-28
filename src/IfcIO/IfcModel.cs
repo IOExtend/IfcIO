@@ -953,14 +953,10 @@ public sealed partial class IfcModel
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
-        var geometricLayeredWalls = new HashSet<int>();
         int WriteOccurrence(IfcElement element, string entity, string guid, int placementId, int shapeId)
         {
             int id = AddIfcProduct(w, entity, guid, ownerHistoryId, element, placementId, shapeId, saveWarnings, WrittenType(element));
             TrackTypeAssignment(element, id);
-            if (Schema == IfcSchema.Ifc4 && shapeId > 0 && element.MaterialLayerSet is not null &&
-                w.EntityAt(w.EntityCount - 1).Type == "IFCWALL")
-                geometricLayeredWalls.Add(id);
             return id;
         }
         int nextCollision = 2;
@@ -1941,13 +1937,8 @@ public sealed partial class IfcModel
                 if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
                     usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
                 {
-                    // An IFC4 geometric wall with a layer usage needs an Axis representation and its original
-                    // placement frame, neither of which the writer emits.
-                    if (geometricLayeredWalls.Contains(elemId))
-                        saveWarnings.Add($"Layer set usage of wall '{elem.Name}' was omitted because the written wall keeps neither its Axis representation nor its placement frame.");
-                    else
-                        materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                            $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
+                    materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
+                        $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 }
                 w.Add("IFCRELASSOCIATESMATERIAL",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
@@ -3197,7 +3188,7 @@ public sealed partial class IfcModel
                 element.ImportedSchema = schema;
                 element.ImportedTail = tail;
                 if (WrittenClass(element.ImportedEntity) is "IFCDOOR" or "IFCWINDOW")
-                    element.ImportedDoorWindowAxisChanges = DoorWindowAxisChanges(geometry, entity.GetRef(5));
+                    element.ImportedLocalAxesChanged = LosesLocalAxes(geometry, entity.GetRef(5));
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -5195,7 +5186,7 @@ public sealed partial class IfcModel
     // Compare a door or window's local axes with the world axes the writer gives every product. The chain is checked
     // first: a grid or linear placement is not resolved, so its axes are unknown, and so are those of a cycle, which
     // only a body-less product opens with.
-    private static (bool Width, bool Height, bool Operation) DoorWindowAxisChanges(GeometryReadContext ctx, int? placementId)
+    private static bool LosesLocalAxes(GeometryReadContext ctx, int? placementId)
     {
         var chain = new HashSet<int>();
         bool local = true;
@@ -5215,13 +5206,9 @@ public sealed partial class IfcModel
             id = entity.GetRef(0);
         }
         foreach (int id in chain) ctx.LocalPlacementChains[id] = local;
-        if (!local || ResolveObjectPlacement(ctx, placementId) is not { } frame) return (true, true, true);
-        // Ignore the import unit scale. Reversing an axis changes an operation's frame, but not a span.
-        var axes = new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero);
-        return (!Along(axes.X, IfcVector3.UnitX), !Along(axes.Z, IfcVector3.UnitZ), !axes.IsTranslationOnly);
-
-        static bool Along(IfcVector3 axis, IfcVector3 worldAxis) =>
-            (axis - worldAxis).Length <= 1e-9 || (axis + worldAxis).Length <= 1e-9;
+        if (!local || ResolveObjectPlacement(ctx, placementId) is not { } frame) return true;
+        // Ignore the import unit scale.
+        return !new IfcTransform(frame.X.Normalized(), frame.Y.Normalized(), frame.Z.Normalized(), IfcVector3.Zero).IsTranslationOnly;
     }
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
@@ -6448,13 +6435,11 @@ public sealed partial class IfcModel
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);
         var typed = Schema == IfcSchema.Ifc4 ? TypedEnumeration(entityName) : null;
-        var axes = element.ImportedDoorWindowAxisChanges;
-        bool checkDimensions = (axes.Width || axes.Height) && entityName is "IFCDOOR" or "IFCWINDOW";
-        if (!clearPredefined && !missingLabel && typed is null && !checkDimensions) return tail;
+        if (!clearPredefined && !missingLabel && typed is null) return tail;
         var marks = IfcOccurrenceAttributes.Marks(Schema, element.ImportedEntity!)!;
         missingLabel &= marks.AsSpan().ContainsAny('P', 'p');
         clearPredefined &= marks.AsSpan().ContainsAny('P', 'p');
-        if (!clearPredefined && !missingLabel && typed is null && !checkDimensions) return tail;
+        if (!clearPredefined && !missingLabel && typed is null) return tail;
 
         var fields = StepEntity.ParseArguments(tail[1..]);
         bool changed = false;
@@ -6479,7 +6464,7 @@ public sealed partial class IfcModel
         if (typed is var (attribute, value, label))
         {
             bool supplied = WrittenTypeSupplies(entityName, type, attribute);
-            bool misaligned = !supplied && axes.Operation && DependsOnLocalAxes(fields[value]);
+            bool misaligned = !supplied && element.ImportedLocalAxesChanged && DependsOnLocalAxes(fields[value]);
             if (misaligned)
                 saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} {fields[value]} because the saved placement does not keep the local axes it is read along.");
             if (supplied || misaligned)
@@ -6489,20 +6474,7 @@ public sealed partial class IfcModel
                 changed = true;
             }
         }
-        if (checkDimensions)
-        {
-            OmitDimension(axes.Height, 0, "OverallHeight", 'Z');
-            OmitDimension(axes.Width, 1, "OverallWidth", 'X');
-        }
         return changed ? "," + string.Join(',', fields) : tail;
-
-        void OmitDimension(bool axisChanged, int index, string attribute, char axis)
-        {
-            if (!axisChanged || fields[index] == StepWriter.Null) return;
-            saveWarnings.Add($"{entityName} '{element.Name}' was saved without {attribute} because the saved placement does not keep its local {axis} axis.");
-            fields[index] = StepWriter.Null;
-            changed = true;
-        }
     }
 
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure

@@ -630,7 +630,7 @@ public class ProductOccurrenceTests
     [Theory]
     [InlineData(false, "SweptSolid", -10, -5, 10, 5)]
     [InlineData(true, "Tessellation", -5, -10, 5, 10)]
-    public void Save_Ifc4WallWithLayerUsage_OmitsThePlacementAndKeepsTheWorldBody(
+    public void Save_Ifc4WallWithLayerUsage_KeepsThePlacementAndTheWorldBody(
         bool rotated, string bodyType, double minX, double minY, double maxX, double maxY)
     {
         string ifc = BuildIfc("IFC4", $"""
@@ -657,17 +657,17 @@ public class ProductOccurrenceTests
         for (int save = 0; save < 2; save++)
         {
             string saved = model.ToStepString();
-            Assert.Equal(save == 0, model.SaveWarnings.Any(warning => warning.Contains("layer set usage", StringComparison.OrdinalIgnoreCase)));
+            Assert.Empty(model.SaveWarnings);
             var step = StepReader.Read(new StringReader(saved));
             Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
-            Assert.Empty(step.OfType("IFCMATERIALLAYERSETUSAGE"));
             var written = Assert.Single(step.OfType("IFCWALL"));
             var body = Assert.Single(step.Find(written.GetRef(6))!.GetRefList(2).Select(id => step.Find(id)!));
             Assert.Equal("Body", body.GetString(1));
             Assert.Equal(bodyType, body.GetString(2));
             var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
-            var layers = step.Find(association.GetRef(5))!;
-            Assert.Equal("IFCMATERIALLAYERSET", layers.Type);
+            var writtenUsage = step.Find(association.GetRef(5))!;
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", writtenUsage.Type);
+            var layers = step.Find(writtenUsage.GetRef(0))!;
             var layer = step.Find(Assert.Single(layers.GetRefList(0)))!;
             Assert.Equal("Concrete", step.Find(layer.GetRef(0))!.GetString(0));
             Assert.Equal(10, layer.GetReal(1));
@@ -676,15 +676,17 @@ public class ProductOccurrenceTests
             Assert.Equal(original.GlobalId, reopened.GlobalId);
             Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
             Assert.Equal(expectedBounds, reopened.Mesh!.BoundingBox);
+            var usage = reopened.MaterialLayerSet!;
+            Assert.Equal((-50.0, ".AXIS2.", ".POSITIVE."), (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense));
         }
     }
 
     // A layer set associated without a usage stays bare until its placement is edited
     [Theory]
-    [InlineData("IFC2X3", "IFCWALL", "$", true)]
-    [InlineData("IFC4", "IFCWALL", "$,$", false)]
-    [InlineData("IFC4", "IFCSLAB", "$,$", true)]
-    public void Save_BareLayerSet_GetsAUsageOnceItsPlacementIsEdited(string schema, string type, string tail, bool canWriteUsage)
+    [InlineData("IFC2X3", "IFCWALL", "$")]
+    [InlineData("IFC4", "IFCWALL", "$,$")]
+    [InlineData("IFC4", "IFCSLAB", "$,$")]
+    public void Save_BareLayerSet_GetsAUsageOnceItsPlacementIsEdited(string schema, string type, string tail)
     {
         string omitted = schema == "IFC4" ? ",$" : "";
         string ifc = BuildIfc(schema, $"""
@@ -704,21 +706,11 @@ public class ProductOccurrenceTests
             (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense) = (offset, direction, sense);
             string saved = model.ToStepString();
             bool edited = (offset, direction, sense) != (0.0, ".AXIS2.", ".POSITIVE.");
-            bool usageWritten = edited && canWriteUsage;
-            Assert.Equal(usageWritten ? 1 : 0, StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALLAYERSETUSAGE").Count());
+            Assert.Equal(edited ? 1 : 0, StepReader.Read(new StringReader(saved)).OfType("IFCMATERIALLAYERSETUSAGE").Count());
             var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).MaterialLayerSet!;
-            if (edited && !canWriteUsage)
-            {
-                Assert.Contains(model.SaveWarnings, warning => warning.Contains("layer set usage", StringComparison.OrdinalIgnoreCase));
-                Assert.Equal((0.0, ".AXIS2.", ".POSITIVE."),
-                    (reopened.OffsetFromReferenceLine, reopened.LayerSetDirection, reopened.DirectionSense));
-            }
-            else
-            {
-                Assert.Empty(model.SaveWarnings);
-                var expected = edited ? (offset, direction, sense) : (0.0, ".AXIS2.", ".POSITIVE.");
-                Assert.Equal(expected, (reopened.OffsetFromReferenceLine, reopened.LayerSetDirection, reopened.DirectionSense));
-            }
+            Assert.Empty(model.SaveWarnings);
+            Assert.Equal((offset, direction, sense),
+                (reopened.OffsetFromReferenceLine, reopened.LayerSetDirection, reopened.DirectionSense));
             Assert.Equal("Layers", reopened.ForLayerSet.LayerSetName);
         }
     }
@@ -969,16 +961,15 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
-    [InlineData("IFC4", "IFCDOOR", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
-    [InlineData("IFC4", "IFCDOOR", "1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
-    [InlineData("IFC4", "IFCWINDOW", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
-    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
-    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.", 900, 120, true, false)]
-    [InlineData("IFC4", "IFCDOOR", "-1.,0.,0.", "0.,0.,1.", 900, 2100, true, true)]
-    [InlineData("IFC2X3", "IFCDOOR", "0.,1.,0.", "0.,0.,1.", 120, 2100, false, true)]
-    [InlineData("IFC2X3", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.", 900, 120, true, false)]
-    public void Save_FillingDimensionsFollowTheirOwnOpeningAxis(string schema, string entity, string x, string z,
-        double width, double height, bool keepWidth, bool keepHeight)
+    [InlineData("IFC4", "IFCDOOR", "0.,1.,0.", "0.,0.,1.")]
+    [InlineData("IFC4", "IFCDOOR", "1.,0.,0.", "0.,0.,1.")]
+    [InlineData("IFC4", "IFCWINDOW", "0.,1.,0.", "0.,0.,1.")]
+    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,0.,1.")]
+    [InlineData("IFC4", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.")]
+    [InlineData("IFC4", "IFCDOOR", "-1.,0.,0.", "0.,0.,1.")]
+    [InlineData("IFC2X3", "IFCDOOR", "0.,1.,0.", "0.,0.,1.")]
+    [InlineData("IFC2X3", "IFCWINDOW", "1.,0.,0.", "0.,-1.,0.")]
+    public void Save_KeepsTheDimensionsOfAFillingForEveryPlacement(string schema, string entity, string x, string z)
     {
         bool ifc4 = schema == "IFC4";
         string attributes = ifc4 ? (entity == "IFCDOOR" ? ",.DOOR.,$,$" : ",.WINDOW.,$,$") : "";
@@ -1020,8 +1011,8 @@ public class ProductOccurrenceTests
             Assert.Equal(product.Id, fill.GetRef(5));
             Assert.Equal(Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5), fill.GetRef(4));
             AssertWorldAxes(step, product);
-            Assert.Equal(!keepWidth && save == 0, model.SaveWarnings.Any(w => w.Contains("OverallWidth", StringComparison.Ordinal)));
-            Assert.Equal(!keepHeight && save == 0, model.SaveWarnings.Any(w => w.Contains("OverallHeight", StringComparison.Ordinal)));
+            Assert.Equal((2100.0, 900.0), (product.GetReal(8), product.GetReal(9)));
+            Assert.Empty(model.SaveWarnings);
 
             using var reopened = new StringReader(saved);
             model = IfcModel.Open(reopened);
@@ -1030,12 +1021,6 @@ public class ProductOccurrenceTests
             Assert.Equal(originalOpening.Filling.GlobalId, opening.Filling!.GlobalId);
             Assert.Equal(originalBounds, opening.Mesh!.BoundingBox);
             Assert.Equal(fillingBounds, opening.Filling.Mesh!.BoundingBox);
-            // The serialized placement chain is aligned, so these world spans are also the spans in the filling frame.
-            var span = opening.Mesh.BoundingBox.Max - opening.Mesh.BoundingBox.Min;
-            Assert.Equal(width, span.X, 9);
-            Assert.Equal(height, span.Z, 9);
-            Assert.Equal(keepWidth ? span.X : null, product.GetReal(9));
-            Assert.Equal(keepHeight ? span.Z : null, product.GetReal(8));
         }
     }
 
@@ -1066,8 +1051,7 @@ public class ProductOccurrenceTests
             #44=IFCDIRECTION(({direction}));
             #45=IFCLOCALPLACEMENT(#40,#5);
             """);
-        string width = direction is "1.,0.,0." or "-1.,0.,0." ? "900." : "$";
-        AssertSavedOperation(ifc, entity.Replace("STANDARDCASE", "", StringComparison.Ordinal), $"2100.,{width},{expected}",
+        AssertSavedOperation(ifc, entity.Replace("STANDARDCASE", "", StringComparison.Ordinal), $"2100.,900.,{expected}",
             omitted: expected != attributes);
     }
 
@@ -1087,10 +1071,9 @@ public class ProductOccurrenceTests
         var model = IfcModel.Open(reader);
         using var saved = new StringReader(model.ToStepString());
         Assert.All(StepReader.Read(saved).OfType("IFCDOOR"),
-            door => Assert.Equal("$,$,.DOOR.,$,$", string.Join(",", door.Arguments.Skip(8))));
+            door => Assert.Equal("2100.,900.,.DOOR.,$,$", string.Join(",", door.Arguments.Skip(8))));
         Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("local axes", StringComparison.Ordinal)));
-        Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("OverallHeight", StringComparison.Ordinal)));
-        Assert.Equal(2, model.SaveWarnings.Count(warning => warning.Contains("OverallWidth", StringComparison.Ordinal)));
+        Assert.Equal(2, model.SaveWarnings.Count);
     }
 
     // A file in a unit IfcIO does not keep is read in metres, which must not count as turned axes.

@@ -132,7 +132,7 @@ public static partial class IfcPatch
             foreach (var (source, copy) in _ports)
             {
                 if (source.OutgoingPort is { } related && _ports.TryGetValue(related, out var relatedCopy))
-                    copy.TryConnectTo(relatedCopy);
+                    copy.TryConnectTo(relatedCopy, source.OutgoingRealizingElement is { } realizing ? _elements.GetValueOrDefault(realizing) : null);
                 if (source.ManualPeer is { } manual && _ports.TryGetValue(manual, out var manualCopy))
                     copy.SetManualPeer(manualCopy);
                 foreach (var link in source.AuthoredConnections)

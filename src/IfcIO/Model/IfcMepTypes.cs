@@ -43,6 +43,7 @@ public sealed class IfcDistributionPort
 
     // IfcPort has separate [0:1] inverses for each endpoint role of IfcRelConnectsPorts.
     internal IfcDistributionPort? OutgoingPort { get; private set; }
+    internal IfcElement? OutgoingRealizingElement { get; private set; }
     internal IfcDistributionPort? IncomingPort { get; private set; }
     internal IfcDistributionPort? ManualPeer { get; private set; }
     private HashSet<IfcDistributionPort>? _manualPeersFrom;
@@ -59,8 +60,13 @@ public sealed class IfcDistributionPort
         set
         {
             if (OutgoingPort is { } outgoing) outgoing.IncomingPort = null;
-            if (IncomingPort is { } incoming) incoming.OutgoingPort = null;
+            if (IncomingPort is { } incoming)
+            {
+                incoming.OutgoingPort = null;
+                incoming.OutgoingRealizingElement = null;
+            }
             OutgoingPort = IncomingPort = null;
+            OutgoingRealizingElement = null;
             if (_authoredConnections is { } connections)
             {
                 foreach (var link in connections) link.Other(this)._authoredConnections!.Remove(link);
@@ -85,10 +91,11 @@ public sealed class IfcDistributionPort
         ManualPeer = null;
     }
 
-    internal bool TryConnectTo(IfcDistributionPort related)
+    internal bool TryConnectTo(IfcDistributionPort related, IfcElement? realizingElement)
     {
         if (ReferenceEquals(this, related) || OutgoingPort is not null || related.IncomingPort is not null) return false;
         OutgoingPort = related;
+        OutgoingRealizingElement = realizingElement;
         related.IncomingPort = this;
         return true;
     }

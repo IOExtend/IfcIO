@@ -62,7 +62,8 @@ millimetres, metres, feet and inches in the model; other supported length scales
 `Merge` refuses to copy spaces, openings and their fillings, distribution ports, or material layer/profile usages
 from an input whose length unit differs from the first model's unit. Their dimensions are not converted by that operation.
 `Extract` and `Merge` keep IFC4 fixed ports in their ordered `IfcRelNests` and retain both endpoint roles of each
-port connection. IFC2x3 writes port attachments as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
+port connection, including its realizing element when that element is also kept. IFC2x3 writes port attachments
+as `IfcRelConnectsPortToElement`. An IFC4 dynamic attachment must
 target an emitted `IfcDistributionElement`; a merge that would attach a legacy dynamic port to a wall or proxy is
 refused. An unsupported attachment, such as a port nested under another port, prevents copying or rewriting the model.
 `ConnectPorts` adds a link without removing manually assigned peers and refuses additions that cannot fit the

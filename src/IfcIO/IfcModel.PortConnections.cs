@@ -89,29 +89,39 @@ public sealed partial class IfcModel
         }
     }
 
-    private void ReadPortConnections(StepFile step, Dictionary<int, IfcDistributionPort> ports)
+    private void ReadPortConnections(StepFile step, Dictionary<int, IfcDistributionPort> ports,
+        Dictionary<int, IfcElement> elements)
     {
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {
             int? fromId = StepEntity.ParseRef(relation.GetToken(4));
             int? toId = StepEntity.ParseRef(relation.GetToken(5));
+            IfcElement? realizingElement = null;
+            if (StepEntity.ParseRef(relation.GetToken(6)) is int realizingId
+                && (!elements.TryGetValue(realizingId, out realizingElement) || realizingElement is IfcSpace))
+            {
+                _unretainedPortRelationship ??= $"Cannot retain the realizing element #{realizingId} of port connection #{relation.Id}.";
+            }
             if (fromId is int from && ports.TryGetValue(from, out var relating)
                 && toId is int to && ports.TryGetValue(to, out var related)
-                && relating.TryConnectTo(related) && relating.HostElement is not null && related.HostElement is not null)
+                && relating.TryConnectTo(related, realizingElement) && relating.HostElement is not null && related.HostElement is not null)
                 continue;
             _unretainedPortRelationship ??= $"Cannot retain port connection #{relation.Id}: it lacks a supported endpoint or repeats a port endpoint role.";
         }
     }
 
-    private static void WritePortConnections(StepWriter writer, Dictionary<IfcDistributionPort, int> ports, int ownerHistoryId)
+    private static void WritePortConnections(StepWriter writer, Dictionary<IfcDistributionPort, int> ports,
+        Dictionary<IfcElement, int> elements, int ownerHistoryId)
     {
-        void Write(int from, int to) => writer.Add("IFCRELCONNECTSPORTS",
-            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(from)},{StepWriter.Ref(to)},$");
+        void Write(int from, int to, string realizing = "$") => writer.Add("IFCRELCONNECTSPORTS",
+            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(from)},{StepWriter.Ref(to)},{realizing}");
 
         foreach (var (port, from) in ports)
         {
             if (port.OutgoingPort is not { } related || !ports.TryGetValue(related, out int to)) continue;
-            Write(from, to);
+            string realizing = port.OutgoingRealizingElement is { } element && elements.TryGetValue(element, out int elementId)
+                ? StepWriter.Ref(elementId) : "$";
+            Write(from, to, realizing);
         }
 
         var links = UnorderedPortConnections(ports.Keys, ports.ContainsKey);

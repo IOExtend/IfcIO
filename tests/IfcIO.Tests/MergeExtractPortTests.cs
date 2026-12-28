@@ -264,6 +264,47 @@ public class MergeExtractPortTests
         Assert.Equal(3, edges.Select(edge => edge.To).Distinct().Count());
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Copies_KeepRealizingElementOnlyWhenRetained(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Realized port connection", schema);
+        IfcModel.ConnectPorts(AddPort(model, "Source", IfcFlowDirection.Source), AddPort(model, "Sink", IfcFlowDirection.Sink));
+        model.AddExtrudedRectangle("Coupling", 25, 25, 10, ifcType: "IFCBUILDINGELEMENTPROXY");
+
+        string input = model.ToStepString();
+        var step = Read(input);
+        var link = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"));
+        var realizing = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        input = Replace(input, link, link.Type, $"{string.Join(',', link.Arguments.Take(6))},\\N\\#{realizing.Id}");
+        var imported = Open(input);
+
+        foreach (var (copy, retained) in new[]
+        {
+            (imported.Extract(_ => true), true),
+            (imported.Extract(element => element.Name != "Coupling"), false),
+            (IfcModel.Merge([IfcModel.Create("Other", schema), imported]), true),
+        })
+        {
+            string saved = copy.ToStepString();
+            for (int i = 0; i < 2; i++, saved = Open(saved).ToStepString())
+            {
+                Assert.Equal(("Source", "Sink"), Assert.Single(Edges(saved)));
+                var written = Read(saved);
+                var writtenLink = Assert.Single(written.OfType("IFCRELCONNECTSPORTS"));
+                if (retained)
+                    Assert.Equal(Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")).Id, writtenLink.GetRef(6));
+                else
+                    Assert.Equal("$", writtenLink.Arguments[6]);
+            }
+        }
+        var doubled = Read(IfcModel.Merge([imported, imported]).ToStepString());
+        var realizers = doubled.OfType("IFCRELCONNECTSPORTS").Select(connection => connection.GetRef(6)).Order().ToArray();
+        Assert.Equal(2, realizers.Length);
+        Assert.Equal(doubled.OfType("IFCBUILDINGELEMENTPROXY").Select(e => (int?)e.Id).Order().ToArray(), realizers);
+    }
+
     private static IfcDistributionPort AddPort(IfcModel model, string name, IfcFlowDirection flow = IfcFlowDirection.SourceAndSink) =>
         IfcModel.AddDistributionPort(model.AddExtrudedCircle(name + " pipe", 25, 1000, ifcType: "IFCPIPESEGMENT"), name, flow);
 

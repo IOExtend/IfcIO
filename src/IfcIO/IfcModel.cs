@@ -2045,7 +2045,7 @@ public sealed partial class IfcModel
             }
         }
 
-        WritePortConnections(w, portEntityMap, ownerHistoryId);
+        WritePortConnections(w, portEntityMap, elementEntityMap, ownerHistoryId);
 
         TypeProductWriteWarnings = typeWriteWarnings.AsReadOnly();
         return w;
@@ -3788,7 +3788,7 @@ public sealed partial class IfcModel
 
         model.AttachImportedPorts(step, portAttachments, portMap, allElementsMap);
 
-        model.ReadPortConnections(step, portMap);
+        model.ReadPortConnections(step, portMap, allElementsMap);
 
         model._reservedElementIds.UnionWith(allElementsMap.Keys);
         model.BooleanImportWarnings = geometry.BooleanWarnings.Order(StringComparer.Ordinal).ToArray();

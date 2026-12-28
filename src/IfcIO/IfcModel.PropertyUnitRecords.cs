@@ -3,9 +3,8 @@ using IfcIO.Schema;
 
 namespace IfcIO;
 
-// A unit that a property measure was read with, copied from the source file. IfcIO declares project units for length,
-// area, volume and plane angle only, so a measure of any other kind is written with this copy as its own unit and keeps
-// the meaning it had in the source file.
+// A unit that a property measure was read with, copied from the source file. Measures other than length, area,
+// volume and plane angle use this copy as an explicit override rather than relying on the written project defaults.
 internal sealed class ImportedPropertyUnit
 {
     // The copied records in dependency order: a record refers only to records before it. The last one is the unit.
@@ -123,39 +122,49 @@ public sealed partial class IfcModel
         _ => IsPropertyReal(literal, out _),
     };
 
-    // The project's default unit of a type that IfcIO writes no project unit for. Found is false when the unit
+    // The project's default unit for a retained measure. Found is false when the unit
     // assignment cannot be read, declares the type twice, or its unit cannot be copied: the measure is then written as
     // text. Found is true with no unit when the project declares none of that type: the measure is written without a
-    // unit, as it was read, since the written project declares none either.
+    // unit if the output also has no default of that type.
     private static (bool Found, ImportedPropertyUnit? Unit) ReadProjectOtherUnit(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
-        if (assignment is null) return (true, null);
-        if (assignment.Type != "IFCUNITASSIGNMENT" || ReadUnitRecord(assignment) is not { Arguments: [var list] }
-            || !TryReadUnitReferences(list, out var ids)) return (false, null);
-        var members = ids.Select(id => (Id: id, Unit: step.Find(id))).ToList();
-        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member.Unit, schema))) return (false, null);
-        var matches = members.Where(member => IsUnitOfType(member.Unit!, unitType)).Take(2).ToList();
-        return matches.Count switch
+        if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] }
+            || !TryReadUnitReferences(list, out var ids) || ids.Count == 0 || ids.Distinct().Count() != ids.Count)
+            return (false, null);
+        int? match = null;
+        foreach (int id in ids)
         {
-            0 => (true, null),
-            1 => ReadImportedPropertyUnit(step, matches[0].Id, unitType, schema) is { } unit ? (true, unit) : (false, null),
-            _ => (false, null),
-        };
+            if (ReadUnitRecord(step.Find(id)) is not { } record || ReadUnitKind(record, schema) is not { } kind) return (false, null);
+            if (kind != unitType) continue;
+            if (match is not null) return (false, null);
+            match = id;
+        }
+        if (match is null) return (true, null);
+        return ReadImportedPropertyUnit(step, match, unitType, schema) is { } unit ? (true, unit) : (false, null);
     }
 
     // The type of an IfcUnit: an IfcMonetaryUnit has none, every other member of the select has its UnitType second.
-    private static bool IsUnitOfType(StepEntity unit, string unitType) =>
-        unitType == MonetaryUnitType
-            ? unit.Type == "IFCMONETARYUNIT"
-            : unit.Type != "IFCMONETARYUNIT" && ReadUnitRecord(unit) is { } record
-                && record.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase);
+    private static string? ReadUnitKind(StepEntity unit, IfcSchema schema)
+    {
+        if (!IsIfcUnitMember(unit, schema)) return null;
+        if (unit.Type == "IFCMONETARYUNIT") return MonetaryUnitType;
+        string? kind = unit.GetRaw(1);
+        if (kind is null) return null;
+        bool declared = kind == ".USERDEFINED." || (unit.Type == "IFCDERIVEDUNIT"
+            ? DerivedMeasureDimensions(kind, schema) : NamedUnitDimensions(kind, schema)) is not null;
+        return declared ? kind : null;
+    }
 
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
     private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
     {
-        if (step.Find(id) is not { } unit || !IsIfcUnitMember(unit, schema) || !IsUnitOfType(unit, unitType)) return null;
+        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind
+            || (kind != unitType && kind != ".USERDEFINED.")) return null;
         var copy = new PropertyUnitCopy(step, schema);
-        return copy.Copy(id, UnitRole.Unit, 0) is not null ? new ImportedPropertyUnit { Records = copy.Records } : null;
+        if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
+        if (kind == ".USERDEFINED." && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
+                ?? DerivedMeasureDimensions(unitType, schema))) return null;
+        return new ImportedPropertyUnit { Records = copy.Records };
     }
 
     private enum UnitRole { Unit, NamedUnit, DerivedUnitElement, Dimensions, MeasureWithUnit }
@@ -166,6 +175,7 @@ public sealed partial class IfcModel
         private const int MaxRecords = 64;
         private readonly Dictionary<int, (int Index, string Type)> _copied = [];
         private readonly List<ImportedUnitRecord> _records = [];
+        private readonly List<Int128[]?> _dimensions = [];
 
         internal IReadOnlyList<ImportedUnitRecord> Records => _records;
 
@@ -176,9 +186,10 @@ public sealed partial class IfcModel
             if (ReadUnitRecord(step.Find(sourceId)) is not { } record || !Fits(record.Type, role)) return null;
 
             var arguments = ReadArguments(record, depth);
-            if (arguments is null) return null;
+            if (arguments is null || !TryReadDimensions(record.Type, arguments, out var dimensions)) return null;
             int index = _records.Count;
             _records.Add(new ImportedUnitRecord(record.Type, arguments));
+            _dimensions.Add(dimensions);
             _copied[sourceId] = (index, record.Type);
             return index;
         }
@@ -203,29 +214,93 @@ public sealed partial class IfcModel
 
             ImportedUnitArgument?[]? read = record.Type switch
             {
-                "IFCSIUNIT" when a.Count == 4 => [a[0] == "*" ? Token(a[0]) : null, Enumeration(a[1]),
-                    a[2] == "$" ? Token(a[2]) : Enumeration(a[2]), Enumeration(a[3])],
-                "IFCCONVERSIONBASEDUNIT" when a.Count == 4 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2], record.Revision),
+                "IFCSIUNIT" when a.Count == 4 => [a[0] == "*" ? Token(a[0]) : null, Token(a[1]),
+                    a[2] == "$" || SiPrefixes.Contains(a[2]) ? Token(a[2]) : null, Token(a[3])],
+                "IFCCONVERSIONBASEDUNIT" when a.Count == 4 => [Ref(0, UnitRole.Dimensions), Token(a[1]), Label(a[2], record.Revision),
                     Ref(3, UnitRole.MeasureWithUnit)],
-                "IFCCONVERSIONBASEDUNITWITHOFFSET" when a.Count == 5 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]),
+                "IFCCONVERSIONBASEDUNITWITHOFFSET" when a.Count == 5 => [Ref(0, UnitRole.Dimensions), Token(a[1]),
                     Label(a[2], record.Revision), Ref(3, UnitRole.MeasureWithUnit), Real(a[4])],
-                "IFCCONTEXTDEPENDENTUNIT" when a.Count == 3 => [Ref(0, UnitRole.Dimensions), Enumeration(a[1]), Label(a[2], record.Revision)],
-                "IFCDERIVEDUNIT" when a.Count == 3 => [Elements(a[0], depth), Enumeration(a[1]),
-                    a[2] == "$" ? Token(a[2]) : Label(a[2], record.Revision)],
+                "IFCCONTEXTDEPENDENTUNIT" when a.Count == 3 => [Ref(0, UnitRole.Dimensions), Token(a[1]), Label(a[2], record.Revision)],
+                // IfcDerivedUnit.WR2: USERDEFINED requires a label.
+                "IFCDERIVEDUNIT" when a.Count == 3 && ReadUnitKind(record, schema) is not null
+                    && (a[1] != ".USERDEFINED." || a[2] != "$") =>
+                    [Elements(a[0], depth), Token(a[1]), a[2] == "$" ? Token(a[2]) : Label(a[2], record.Revision)],
                 "IFCDERIVEDUNITELEMENT" when a.Count == 2 => [Ref(0, UnitRole.NamedUnit), Integer(a[1])],
                 "IFCDIMENSIONALEXPONENTS" when a.Count == 7 => a.Select(Integer).ToArray(),
                 "IFCMEASUREWITHUNIT" when a.Count == 2 => [Value(a[0]), Ref(1, UnitRole.Unit)],
                 // IfcMonetaryUnit.Currency is an IfcLabel in IFC4 and an IfcCurrencyEnum in IFC2X3
-                "IFCMONETARYUNIT" when a.Count == 1 => [schema == IfcSchema.Ifc2x3 ? Enumeration(a[0]) : Label(a[0], record.Revision)],
+                "IFCMONETARYUNIT" when a.Count == 1 => [schema == IfcSchema.Ifc2x3
+                    ? Ifc2x3PropertyCurrencies.Contains(a[0]) ? Token(a[0]) : null : Label(a[0], record.Revision)],
                 _ => null,
             };
             return read is not null && read.All(argument => argument is not null) ? [.. read.Select(argument => argument!)] : null;
         }
 
+        internal bool MatchesDimensions(int index, int[]? expected) =>
+            expected is not null && _dimensions[index] is { } actual && SameDimensions(actual, expected);
+
+        private static bool SameDimensions(Int128[] actual, int[] expected)
+        {
+            for (int i = 0; i < actual.Length; i++)
+                if (actual[i] != expected[i]) return false;
+            return true;
+        }
+
+        // Input exponents are bounded to Int32; Int128 keeps products and their sum exact, even on cancellation.
+        private bool TryReadDimensions(string type, List<ImportedUnitArgument> args, out Int128[]? dimensions)
+        {
+            dimensions = null;
+            string At(int i) => ((ImportedUnitToken)args[i]).Token;
+            Int128[]? RefDimensions(int i) => _dimensions[((ImportedUnitReference)args[i]).Index];
+            switch (type)
+            {
+                case "IFCSIUNIT":
+                    if (SiUnitDimensions(At(3), schema) is not { } si) return false;
+                    dimensions = Array.ConvertAll(si, n => (Int128)n);
+                    break;
+                case "IFCCONTEXTDEPENDENTUNIT" or "IFCCONVERSIONBASEDUNIT" or "IFCCONVERSIONBASEDUNITWITHOFFSET":
+                    dimensions = RefDimensions(0)!;
+                    if (type != "IFCCONTEXTDEPENDENTUNIT" && (RefDimensions(3) is not { } factorUnit
+                        || !dimensions.AsSpan().SequenceEqual(factorUnit))) return false;
+                    break;
+                case "IFCMEASUREWITHUNIT":
+                    dimensions = RefDimensions(1);
+                    return true;
+                case "IFCDIMENSIONALEXPONENTS":
+                    dimensions = new Int128[7];
+                    for (int i = 0; i < dimensions.Length; i++)
+                    {
+                        if (!TryReadExponent(At(i), out int exponent)) return false;
+                        dimensions[i] = exponent;
+                    }
+                    return true;
+                case "IFCDERIVEDUNITELEMENT":
+                    if (!TryReadExponent(At(1), out int power)) return false;
+                    dimensions = Array.ConvertAll(RefDimensions(0)!, n => n * power);
+                    return true;
+                case "IFCDERIVEDUNIT":
+                    var elements = ((ImportedUnitReferences)args[0]).Indices;
+                    // IfcDerivedUnit.WR1 excludes one named unit raised to the first power.
+                    if (elements is [int only] && _records[only].Arguments[1] is ImportedUnitToken exponentToken
+                        && TryReadExponent(exponentToken.Token, out int onlyPower) && onlyPower == 1) return false;
+                    dimensions = new Int128[7];
+                    foreach (int element in elements)
+                        for (int i = 0; i < dimensions.Length; i++) dimensions[i] += _dimensions[element]![i];
+                    return true;
+                default:
+                    return true;
+            }
+            // USERDEFINED is a valid IfcUnitEnum member with no prescribed dimensions.
+            return At(1) == ".USERDEFINED." || NamedUnitDimensions(At(1), schema) is { } expected && SameDimensions(dimensions, expected);
+        }
+
+        private static bool TryReadExponent(string token, out int exponent) => int.TryParse(token,
+            System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out exponent);
+
         // IfcDerivedUnit.Elements: a set of one or more IfcDerivedUnitElement
         private ImportedUnitReferences? Elements(string list, int depth)
         {
-            if (!TryReadUnitReferences(list, out var ids) || ids.Count == 0) return null;
+            if (!TryReadUnitReferences(list, out var ids) || ids.Count == 0 || ids.Distinct().Count() != ids.Count) return null;
             var indices = new List<int>(ids.Count);
             foreach (int id in ids)
             {
@@ -236,12 +311,6 @@ public sealed partial class IfcModel
         }
 
         private static ImportedUnitToken Token(string token) => new(token);
-
-        private static ImportedUnitToken? Enumeration(string token) =>
-            token.Length >= 3 && token[0] == '.' && token[^1] == '.'
-                && token.AsSpan(1, token.Length - 2).IndexOfAnyExcept(EnumerationCharacters) < 0
-                && char.IsAsciiLetterUpper(token[1])
-                ? new(token) : null;
 
         // A label is written again from its decoded value, with the writer's escapes, as a kept string property is
         private ImportedUnitToken? Label(string token, Iso8859Revision revision)
@@ -266,9 +335,10 @@ public sealed partial class IfcModel
             {
                 "IFCREAL" or "IFCRATIOMEASURE" or "IFCPARAMETERVALUE" => IsPropertyReal(literal, out _),
                 "IFCINTEGER" => IsPropertyInteger(literal),
-                "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPropertyInteger(literal) && literal[0] != '-',
+                "IFCPOSITIVEINTEGER" => schema != IfcSchema.Ifc2x3 && IsPositivePropertyInteger(literal),
                 "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" => IsPropertyInteger(literal) || IsPropertyReal(literal, out _),
-                "IFCPOSITIVERATIOMEASURE" => IsPropertyReal(literal, out bool zero) && !zero && literal[0] != '-',
+                "IFCPOSITIVERATIOMEASURE" => IsPositivePropertyRatio(literal),
+                "IFCNORMALISEDRATIOMEASURE" => IsNormalisedPropertyRatio(literal),
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
             };
@@ -276,8 +346,23 @@ public sealed partial class IfcModel
         }
     }
 
-    private static readonly System.Buffers.SearchValues<char> EnumerationCharacters =
-        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+    private static readonly HashSet<string> SiPrefixes = new(StringComparer.Ordinal)
+    {
+        ".EXA.", ".PETA.", ".TERA.", ".GIGA.", ".MEGA.", ".KILO.", ".HECTO.", ".DECA.",
+        ".DECI.", ".CENTI.", ".MILLI.", ".MICRO.", ".NANO.", ".PICO.", ".FEMTO.", ".ATTO.",
+    };
+
+    // IFC2X3 TC1 IfcCurrencyEnum (not a list of present-day ISO currency codes).
+    private static readonly HashSet<string> Ifc2x3PropertyCurrencies = new(StringComparer.Ordinal)
+    {
+        ".AED.", ".AES.", ".ATS.", ".AUD.", ".BBD.", ".BEG.", ".BGL.", ".BHD.", ".BMD.", ".BND.", ".BRL.", ".BSD.", ".BWP.",
+        ".BZD.", ".CAD.", ".CBD.", ".CHF.", ".CLP.", ".CNY.", ".CYS.", ".CZK.", ".DDP.", ".DEM.", ".DKK.", ".EGL.", ".EST.",
+        ".EUR.", ".FAK.", ".FIM.", ".FJD.", ".FKP.", ".FRF.", ".GBP.", ".GIP.", ".GMD.", ".GRX.", ".HKD.", ".HUF.", ".ICK.",
+        ".IDR.", ".ILS.", ".INR.", ".IRP.", ".ITL.", ".JMD.", ".JOD.", ".JPY.", ".KES.", ".KRW.", ".KWD.", ".KYD.", ".LKR.",
+        ".LUF.", ".MTL.", ".MUR.", ".MXN.", ".MYR.", ".NLG.", ".NOK.", ".NZD.", ".OMR.", ".PGK.", ".PHP.", ".PKR.", ".PLN.",
+        ".PTN.", ".QAR.", ".RUR.", ".SAR.", ".SCR.", ".SEK.", ".SGD.", ".SKP.", ".THB.", ".TRL.", ".TTD.", ".TWD.", ".USD.",
+        ".VEB.", ".VND.", ".XEU.", ".ZAR.", ".ZWD.",
+    };
 
     // Writes the copied unit once per file and returns the reference to it
     private static string WriteImportedPropertyUnit(StepWriter w, ImportedPropertyUnit unit)

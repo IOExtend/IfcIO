@@ -24,11 +24,13 @@ public sealed partial class IfcModel
     }
 
     // The value as imported, its number converted to the written project unit where it has one; null when it was
-    // created or changed, read from another schema or in a unit that cannot be kept
-    private string? WriteImportedValue(IfcValue value)
+    // created or changed, read from another schema or in a unit that cannot be kept. A monetary value read without a
+    // unit is not kept when the written project has a currency, which it would otherwise take
+    private string? WriteImportedValue(IfcValue value, bool hasProjectCurrency)
     {
         if (value.ImportedStepValue is not { } literal || value.ImportedSchema != Schema
             || !string.Equals(value.Value, value.ImportedValue, StringComparison.Ordinal)) return null;
+        if (hasProjectCurrency && value.ImportedNominalType == "IFCMONETARYMEASURE" && value.ImportedUnit is null) return null;
 
         if (WrittenPropertyUnitFactor(PropertyUnitType(value.ImportedNominalType)) is not { } targetFactor) return literal;
         if (value.ImportedUnitFactor is not { } sourceFactor) return null;
@@ -54,12 +56,13 @@ public sealed partial class IfcModel
     // The values of one attribute and the Unit written for them. Imported values are kept with their type when all of
     // them are unchanged and share one unit, which an attribute without a Unit of its own cannot carry. Otherwise each is
     // written by its Type, and all as IfcText when their Types differ, so that the attribute holds one value type
-    private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values, bool hasUnitAttribute)
+    private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values, bool hasUnitAttribute,
+        bool hasProjectCurrency)
     {
         var literals = new List<string>(values.Count);
         foreach (var value in values)
         {
-            if (WriteImportedValue(value) is not { } literal) break;
+            if (WriteImportedValue(value, hasProjectCurrency) is not { } literal) break;
             literals.Add(literal);
         }
         if (literals.Count == values.Count)
@@ -78,10 +81,10 @@ public sealed partial class IfcModel
     // The enumeration's entity and the literal written for each of its values, or null when it has no values. A value
     // that repeats an earlier one is written once; an enumeration whose name another one with other values already took
     // in this file is written under that name with " (2)", " (3)" and so on after it, as its name is unique in a file
-    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration)
+    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration, bool hasProjectCurrency)
     {
         if (enumeration.Values.Count == 0) return null;
-        var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true);
+        var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, hasProjectCurrency);
         if (w.WrittenObjects.TryGetValue(enumeration, out int written)) return (written, literals);
 
         string attributes = $"{StepWriter.List(literals.Distinct(StringComparer.Ordinal))},{unit}";
@@ -104,7 +107,8 @@ public sealed partial class IfcModel
 
     // Writes a property and returns its entity, or null when this schema cannot hold it: IFC2X3 has no empty list,
     // enumerated value or table and no range without a bound, and a complex property needs at least one property
-    private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties)
+    private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
+        bool hasProjectCurrency)
     {
         string head = $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)}";
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
@@ -112,7 +116,7 @@ public sealed partial class IfcModel
         {
             case IfcPropertySingleValue single:
             {
-                var (literals, unit) = WriteValueSlot(w, [single.Nominal], hasUnitAttribute: true);
+                var (literals, unit) = WriteValueSlot(w, [single.Nominal], hasUnitAttribute: true, hasProjectCurrency);
                 return w.Add("IFCPROPERTYSINGLEVALUE", $"{head},{literals[0]},{unit}");
             }
             case IfcPropertyEnumeratedValue enumerated:
@@ -126,20 +130,20 @@ public sealed partial class IfcModel
                 {
                     var indexes = enumerated.Values
                         .Select(v => enumeration.Values.FindIndex(e => string.Equals(e.Value, v.Value, StringComparison.Ordinal))).ToList();
-                    if (indexes.TrueForAll(i => i >= 0) && WriteEnumeration(w, enumeration) is var (enumerationId, enumerationLiterals))
+                    if (indexes.TrueForAll(i => i >= 0) && WriteEnumeration(w, enumeration, hasProjectCurrency) is var (enumerationId, enumerationLiterals))
                     {
                         literals = indexes.ConvertAll(i => enumerationLiterals[i]);
                         reference = StepWriter.Ref(enumerationId);
                     }
                 }
-                literals ??= WriteValueSlot(w, enumerated.Values, hasUnitAttribute: false).Literals;
+                literals ??= WriteValueSlot(w, enumerated.Values, hasUnitAttribute: false, hasProjectCurrency).Literals;
                 string values = literals.Count == 0 ? "$" : StepWriter.List(literals);
                 return w.Add("IFCPROPERTYENUMERATEDVALUE", $"{head},{values},{reference}");
             }
             case IfcPropertyListValue list:
             {
                 if (list.Values.Count == 0 && ifc2x3) return null;
-                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true);
+                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, hasProjectCurrency);
                 return w.Add("IFCPROPERTYLISTVALUE", $"{head},{(literals.Count == 0 ? "$" : StepWriter.List(literals))},{unit}");
             }
             case IfcPropertyBoundedValue bounded:
@@ -147,7 +151,7 @@ public sealed partial class IfcModel
                 if (ifc2x3 && bounded.UpperBound is null && bounded.LowerBound is null) return null;
                 IfcValue?[] slots = ifc2x3 ? [bounded.UpperBound, bounded.LowerBound] : [bounded.UpperBound, bounded.LowerBound, bounded.SetPoint];
                 var present = slots.OfType<IfcValue>().ToList();
-                var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true);
+                var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true, hasProjectCurrency);
                 int next = 0;
                 var written = slots.Select(v => v is null ? "$" : literals[next++]).ToList();
                 string setPoint = ifc2x3 ? "" : $",{written[2]}";
@@ -158,8 +162,8 @@ public sealed partial class IfcModel
                 // Pairs up to the shorter list; a pair whose defining value repeats an earlier one is left out, as the
                 // defining values are unique
                 int count = Math.Min(table.DefiningValues.Count, table.DefinedValues.Count);
-                var (defining, definingUnit) = WriteValueSlot(w, table.DefiningValues.Take(count).ToList(), hasUnitAttribute: true);
-                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true);
+                var (defining, definingUnit) = WriteValueSlot(w, table.DefiningValues.Take(count).ToList(), hasUnitAttribute: true, hasProjectCurrency);
+                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true, hasProjectCurrency);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 var pairs = Enumerable.Range(0, count).Where(i => seen.Add(defining[i])).ToList();
                 if (pairs.Count == 0 && ifc2x3) return null;
@@ -177,7 +181,7 @@ public sealed partial class IfcModel
                 var ids = new List<int>();
                 foreach (var nested in complex.Properties)
                 {
-                    if (WriteProperty(w, nested, openComplexProperties) is int id) ids.Add(id);
+                    if (WriteProperty(w, nested, openComplexProperties, hasProjectCurrency) is int id) ids.Add(id);
                 }
                 openComplexProperties.Remove(complex);
                 if (ids.Count == 0) return null;

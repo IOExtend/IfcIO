@@ -517,13 +517,42 @@ public class ProductOccurrenceTests
         Assert.Equal("IFCRAMP", Assert.Single(IfcModel.Open(new StringReader(model.ToStepString())).AllElements).IfcType);
     }
 
-    [Fact]
-    public void ScaleModel_DoesNotKeepLengthsAsRead()
+    [Theory]
+    [InlineData("MILLI", false, ",2100.,900.")]
+    [InlineData("CENTI", false, ",21.,9.")]
+    [InlineData("MILLI", true, ",$,$")]
+    [InlineData("CENTI", true, ",$,$")]
+    public void Save_UnitConversionOrScalingKeepsSlabAndDoorClassifications(string prefix, bool scale, string doorDimensions)
     {
-        var model = IfcModel.Open(new StringReader(BuildIfc("IFC4",
-            "#20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,'P-01',2100.,900.,.DOOR.,.SINGLE_SWING_LEFT.,$);")));
-        IfcIO.Patch.IfcPatch.ScaleModel(model, 0.001);
-        Assert.StartsWith("$,$,", SavedAttributes(model, "IFCDOOR"), StringComparison.Ordinal);
+        string ifc = BuildIfc("IFC4", """
+            #20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,'P-01',2100.,900.,.DOOR.,.USERDEFINED.,'Pocket, custom');
+            #21=IFCSLAB('2YvctVUKr0kugbFTf53O9L',$,'Slab',$,$,#6,#32,$,.ROOF.);
+            #30=IFCEXTRUDEDAREASOLID(#10,#5,#11,80.);
+            #31=IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#30));
+            #32=IFCPRODUCTDEFINITIONSHAPE($,$,(#31));
+            """).Replace(".LENGTHUNIT.,.MILLI.", $".LENGTHUNIT.,.{prefix}.", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(ifc));
+        if (scale)
+        {
+            foreach (var element in model.AllElements) element.Solid = null;
+            IfcIO.Patch.IfcPatch.ScaleModel(model, 0.001);
+        }
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            Assert.Equal(".ROOF.", Assert.Single(step.OfType("IFCSLAB")).GetRaw(8));
+            var door = Assert.Single(step.OfType("IFCDOOR"));
+            Assert.Equal(doorDimensions + ",.DOOR.,.USERDEFINED.,'Pocket, custom'",
+                string.Concat(door.Arguments.Skip(8).Select(a => "," + a)));
+            var project = Assert.Single(step.OfType("IFCPROJECT"));
+            var units = step.Find(project.GetRef(8))!.GetRefList(0).Select(id => step.Find(id)!);
+            Assert.Equal(prefix == "MILLI" ? ".MILLI." : null, Assert.Single(units, u => u.GetRaw(1) == ".LENGTHUNIT.").GetRaw(2));
+            model = IfcModel.Open(new StringReader(saved));
+            var slab = Assert.Single(model.AllElements, e => e.IfcType == "IFCSLAB");
+            double expectedDepth = (prefix == "MILLI" ? 80.0 : 0.8) * (scale ? 0.001 : 1.0);
+            Assert.Equal(expectedDepth, slab.Mesh!.BoundingBox.Max.Z, 12);
+        }
     }
 
     // The attributes after Tag of the only entity of the type in the saved file

@@ -2372,8 +2372,10 @@ public sealed partial class IfcModel
         var projectVolumeFactor = QuantityDefaultFactor(".VOLUMEUNIT.");
         var (declaredLengthFactor, noDeclaredLength) = projectPropertyUnits[".LENGTHUNIT."];
         // When geometry is converted to metres, use the original STEP unit factor for occurrence lengths too.
-        PropertyDecimal? occurrenceLengthFactor = geometryScale != 1 ? declaredLengthFactor
+        bool convertOccurrenceLengths = geometryScale != 1;
+        PropertyDecimal? occurrenceLengthFactor = convertOccurrenceLengths ? declaredLengthFactor
             : noProjectAssignment || noDeclaredLength || (declaredLengthFactor.HasValue && fileMetresPerUnit.HasValue) ? siUnit : null;
+        convertOccurrenceLengths |= !occurrenceLengthFactor.HasValue;
         foreach (var qsetEnt in step.IndexedOfType("IFCELEMENTQUANTITY"))
         {
             string qsetName = qsetEnt.GetString(2) ?? "BaseQuantities";
@@ -2630,16 +2632,13 @@ public sealed partial class IfcModel
                 model.UnsupportedPlacementCount++;
             }
 
-            bool requiredMeasures = schema == IfcSchema.Ifc2x3 && HasRequiredReinforcementMeasures(entity.Type);
-            if (!isSpace && (geometryScale == 1 || isOpening || requiredMeasures))
+            if (!isSpace && ImportedOccurrenceTail(entity, schema, projectAreaFactor, convertOccurrenceLengths,
+                occurrenceLengthFactor, out string? objectType) is { } tail)
             {
-                if (ImportedOccurrenceTail(entity, schema, projectAreaFactor, requiredMeasures, occurrenceLengthFactor, out string? objectType) is { } tail)
-                {
-                    element.ImportedEntity = entity.Type.ToUpperInvariant();
-                    element.ImportedSchema = schema;
-                    element.ImportedTail = tail;
-                    element.ImportedTailObjectType = objectType;
-                }
+                element.ImportedEntity = entity.Type.ToUpperInvariant();
+                element.ImportedSchema = schema;
+                element.ImportedTail = tail;
+                element.ImportedTailObjectType = objectType;
             }
             allElementsMap[entity.Id] = element;
             if (isSpace)
@@ -5720,11 +5719,12 @@ public sealed partial class IfcModel
     // Copy only self-contained attributes after Tag. Areas are saved in square metres; a mass, force or pressure
     // has no written unit. IFC2X3 reinforcement needs its required measures and a label for a custom tendon type.
     private static string? ImportedOccurrenceTail(StepEntity element, IfcSchema schema, PropertyDecimal? areaFactor,
-        bool requiredMeasures, PropertyDecimal? lengthFactor, out string? objectType)
+        bool convertLengths, PropertyDecimal? lengthFactor, out string? objectType)
     {
         objectType = null;
         if (IfcOccurrenceAttributes.Marks(schema, element.Type) is not { Length: > 0 } marks || marks.Length != element.ArgumentCount - 8)
             return null;
+        bool requiredMeasures = schema == IfcSchema.Ifc2x3 && HasRequiredReinforcementMeasures(element.Type);
         bool isBar = requiredMeasures && element.Type.Equals("IFCREINFORCINGBAR", StringComparison.OrdinalIgnoreCase);
         var tail = new StringBuilder();
         for (int i = 8; i < marks.Length + 8; i++)
@@ -5733,10 +5733,10 @@ public sealed partial class IfcModel
             var value = element.GetToken(i);
             if (value.IsEmpty || value.SequenceEqual("*")) value = StepWriter.Null;
             if (value[0] != '\'' && value.Contains('#')) return null;
-            if (requiredMeasures && mark is 'l' or 'L' or 'a')
+            if (mark == 'l' || mark == 'L' && (convertLengths || requiredMeasures))
             {
-                double? measure = ReadSiQuantity(value, mark == 'a' ? areaFactor : lengthFactor);
-                if (measure is double converted && (converted > 0 || mark == 'a' && converted == 0))
+                double? measure = ReadSiQuantity(value, lengthFactor);
+                if (measure is > 0 and double converted)
                     value = StepWriter.RealQuantity(converted);
                 else if (mark == 'L')
                     value = StepWriter.Null;
@@ -5771,10 +5771,11 @@ public sealed partial class IfcModel
                 return null;
             else if (mark == 'U')
                 value = StepWriter.Null;
-            else if (mark is 'A' or 'a' && !value.SequenceEqual(StepWriter.Null))
+            else if (mark == 'a' || mark == 'A' && !value.SequenceEqual(StepWriter.Null))
             {
                 double? area = ReadSiQuantity(value, areaFactor);
-                value = area is { } squareMetres ? StepWriter.RealRoundTrip(squareMetres) : StepWriter.Null;
+                if (mark == 'a' && area is not >= 0) return null;
+                value = area is { } squareMetres ? StepWriter.RealQuantity(squareMetres) : StepWriter.Null;
             }
             tail.Append(',').Append(value);
         }

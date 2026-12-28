@@ -481,7 +481,7 @@ public static class IfcPatch
 
         foreach (var element in model.AllElements)
         {
-            element.ImportedTail = null; // It may hold lengths, such as a door's height.
+            DiscardImportedOccurrenceDimensions(element);
             if (element.Mesh is not null && element.Mesh.Vertices.Count > 0)
             {
                 var newVerts = new List<IfcVector3>(element.Mesh.Vertices.Count);
@@ -502,6 +502,26 @@ public static class IfcPatch
         foreach (var s in model.Storeys.Where(s => !s.ElevationOmitted))
         {
             s.Elevation *= scaleFactor;
+        }
+    }
+
+    // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.
+    private static void DiscardImportedOccurrenceDimensions(IfcElement element)
+    {
+        if (element.ImportedTail is not { } tail || element.ImportedSchema is not { } schema ||
+            element.ImportedEntity is not { } entity || IfcOccurrenceAttributes.Marks(schema, entity) is not { } marks)
+            return;
+        if (marks.AsSpan().IndexOfAny('l', 'a') >= 0)
+        {
+            element.ImportedTail = null;
+            element.ImportedTailObjectType = null;
+        }
+        else if (marks.AsSpan().IndexOfAny('L', 'A') >= 0)
+        {
+            var attributes = StepEntity.ParseArguments(tail[1..]);
+            for (int i = 0; i < marks.Length; i++)
+                if (marks[i] is 'L' or 'A') attributes[i] = StepWriter.Null;
+            element.ImportedTail = "," + string.Join(",", attributes);
         }
     }
 

@@ -1068,30 +1068,6 @@ public sealed partial class IfcModel
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
             }
 
-            // Space boundaries
-            for (int spIdx = 0; spIdx < storey.Spaces.Count; spIdx++)
-            {
-                var space = storey.Spaces[spIdx];
-                if (elementEntityMap.TryGetValue(space, out int spaceId))
-                {
-                    foreach (var boundary in space.Boundaries)
-                    {
-                        string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
-                        int? relatedElemId = null;
-                        if (boundary.RelatedBuildingElement is not null && elementEntityMap.TryGetValue(boundary.RelatedBuildingElement, out int rId))
-                        {
-                            relatedElemId = rId;
-                        }
-                        string relatedRef = relatedElemId.HasValue ? StepWriter.Ref(relatedElemId.Value) : "$";
-                        string physVirt = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual ? ".VIRTUAL." : ".PHYSICAL.";
-                        string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
-
-                        w.Add("IFCRELSPACEBOUNDARY",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},{StepWriter.Str(boundary.Description)},{StepWriter.Ref(spaceId)},{relatedRef},$,{physVirt},{intExtBound}");
-                    }
-                }
-            }
-
             if (storeyElementIds.Count > 0)
             {
                 w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
@@ -1102,6 +1078,22 @@ public sealed partial class IfcModel
             {
                 w.Add("IFCRELAGGREGATES",
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(storeyId)},{StepWriter.List(storeySpaceIds.Select(StepWriter.Ref))}");
+            }
+        }
+
+        // Boundary targets can be on a later storey, so wait until all product IDs are known.
+        foreach (var space in AllSpaces)
+        {
+            int spaceId = elementEntityMap[space];
+            foreach (var boundary in space.Boundaries)
+            {
+                string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
+                string relatedRef = boundary.RelatedBuildingElement is { } related && elementEntityMap.TryGetValue(related, out int relatedId)
+                    ? StepWriter.Ref(relatedId) : "$";
+                string physVirt = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual ? ".VIRTUAL." : ".PHYSICAL.";
+                string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
+                w.Add("IFCRELSPACEBOUNDARY",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},{StepWriter.Str(boundary.Description)},{StepWriter.Ref(spaceId)},{relatedRef},$,{physVirt},{intExtBound}");
             }
         }
 

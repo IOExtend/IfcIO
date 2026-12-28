@@ -128,6 +128,28 @@ public class MergeExtractModelDataTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Copies_WriteSpaceBoundariesToProductsOnLaterStoreys(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Two levels", schema);
+        var room = source.AddSpace("Lower room");
+        var upper = source.AddStorey("Upper", 3000);
+        var wall = source.AddExtrudedRectangle("Upper wall", 300, 4000, 2700, storey: upper, ifcType: "IFCWALL");
+        room.Boundaries.Add(new IfcSpaceBoundary { RelatedBuildingElement = wall });
+
+        foreach (var copy in new[] { source.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), source]) })
+        {
+            using var reader = new StringReader(copy.ToStepString());
+            var step = IfcIO.Core.StepReader.Read(reader);
+            var boundary = Assert.Single(step.OfType("IFCRELSPACEBOUNDARY"));
+            Assert.Equal(Assert.Single(step.OfType("IFCWALL")).Id, boundary.GetRef(5));
+            var reopened = Reopen(copy);
+            Assert.Same(Assert.Single(reopened.AllElements), Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries).RelatedBuildingElement);
+        }
+    }
+
     // A reopened door is a storey element and its opening's filling; the copies keep both roles in one copy
     [Fact]
     public void ExtractAndMerge_KeepAReopenedFillingOnce()

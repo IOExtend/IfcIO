@@ -290,6 +290,77 @@ public sealed class MepPortTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_KeepsAnIfc4PortNestedInASpace(bool placed)
+    {
+        var model = IfcModel.Create("Ventilation", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Supply duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var terminal = model.AddExtrudedRectangle("Terminal", 250, 150, 50, ifcType: "IFCDUCTSEGMENT");
+        model.AddSpace("Office");
+        var outlet = IfcModel.AddDistributionPort(duct, "Outlet", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(terminal, "Inlet", IfcFlowDirection.Sink, new IfcVector3(30, 40, 50));
+        inlet.HasPlacement = placed;
+        IfcModel.ConnectPorts(outlet, inlet);
+        string source = model.ToStepString();
+        using var sourceReader = new StringReader(source);
+        var step = StepReader.Read(sourceReader);
+        var spaceEntity = Assert.Single(step.OfType("IFCSPACE"));
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(0) == inlet.GlobalId);
+        var nest = Assert.Single(step.OfType("IFCRELNESTS"), n => n.GetRefList(5).Contains(port.Id));
+        var args = nest.Arguments.ToArray();
+        args[4] = $"#{spaceEntity.Id}";
+        source = ReplaceEntity(source, nest, nest.Type, args);
+        if (placed)
+        {
+            var placement = step.Find(port.GetRef(5))!;
+            source = ReplaceEntity(source, placement, placement.Type, [$"#{spaceEntity.GetRef(5)}", placement.Arguments[1]]);
+        }
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            using var reader = new StringReader(source);
+            var loaded = IfcModel.Open(reader);
+            var loadedInlet = Assert.Single(Assert.Single(loaded.AllSpaces).Ports);
+            Assert.Contains(loadedInlet, loaded.AllPorts);
+            Assert.Equal(2, loaded.AllPorts.Count());
+            Assert.Equal(outlet.GlobalId, loadedInlet.ConnectedPort!.GlobalId);
+            if (placed) Assert.Equal(new IfcVector3(30, 40, 50), loadedInlet.Position);
+
+            source = loaded.ToStepString();
+            Assert.Empty(loaded.SaveWarnings);
+            using var saved = new StringReader(source);
+            var written = StepReader.Read(saved);
+            var writtenSpace = Assert.Single(written.OfType("IFCSPACE"));
+            var writtenNest = Assert.Single(written.OfType("IFCRELNESTS"), n => n.GetRef(4) == writtenSpace.Id);
+            Assert.Equal(nest.GetString(0), writtenNest.GetString(0));
+            var writtenInlet = written.Find(Assert.Single(writtenNest.GetRefList(5)))!;
+            Assert.Equal(inlet.GlobalId, writtenInlet.GetString(0));
+            if (placed) Assert.Equal(writtenSpace.GetRef(5), written.Find(writtenInlet.GetRef(5))!.GetRef(0));
+            else Assert.Null(writtenInlet.GetRef(5));
+            Assert.Equal((outlet.GlobalId, inlet.GlobalId), Assert.Single(ReadPortLinks(source)));
+        }
+    }
+
+    [Fact]
+    public void Save_ReportsAnIfc2x3SpacePortThatCannotBeAttached()
+    {
+        var model = IfcModel.Create("Ventilation", IfcSchema.Ifc2x3);
+        var outlet = IfcModel.AddDistributionPort(model.AddExtrudedRectangle("Supply duct", 250, 150, 2000), "Outlet", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(model.AddSpace("Office"), "Inlet", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(outlet, inlet);
+
+        string source = model.ToStepString();
+        using var reader = new StringReader(source);
+        var written = StepReader.Read(reader);
+        Assert.Equal(outlet.GlobalId, Assert.Single(written.OfType("IFCDISTRIBUTIONPORT")).GetString(0));
+        Assert.Empty(ReadPortLinks(source));
+        string warning = Assert.Single(model.SaveWarnings);
+        Assert.Contains("Office", warning);
+        Assert.Contains("IFC2x3", warning);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void ConnectedPort_AssigningExistingPeerKeepsDirectedLink(IfcSchema schema)

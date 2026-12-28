@@ -1152,6 +1152,11 @@ public sealed partial class IfcModel
 
                 int spaceId = w.Add("IFCSPACE",
                     $"{StepWriter.Str(spaceGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(space.Name)},{StepWriter.Str(space.Description)},{StepWriter.Str(space.ObjectType)},{StepWriter.Ref(spacePlacementId)},{spaceShapeRef},{StepWriter.Str(space.LongName ?? space.Name)},.ELEMENT.,{intExt},{StepWriter.Real(storey.Elevation)}");
+                if (space.Ports.Count > 0)
+                {
+                    if (Schema == IfcSchema.Ifc4) TrackPortHost(space, spaceId);
+                    else saveWarnings.Add($"IFC ports and connections on space '{space.Name}' are not written: IFC2x3 requires the port host to be an IfcElement.");
+                }
                 TrackTypeAssignment(space, spaceId);
 
                 storeySpaceIds.Add(spaceId);
@@ -2228,12 +2233,12 @@ public sealed partial class IfcModel
             string realizingRef = "$";
             if (link is { RealizingElementSourceId: int sourceId } imported)
             {
-                if (imported.RealizingElement is { } element && writtenPortHosts.TryGetValue(element, out var written))
+                if (imported.RealizingElement is { } element and not IfcSpace && writtenPortHosts.TryGetValue(element, out var written))
                     realizingRef = StepWriter.Ref(written.Id);
                 else
                 {
                     string label = imported.RealizingElement is { } missing ? $"'{missing.Name}' (source #{sourceId})" : $"source #{sourceId}";
-                    saveWarnings.Add($"IFC port connection '{relatingName}' to '{relatedName}' omits RealizingElement {label} because that occurrence was not written.");
+                    saveWarnings.Add($"IFC port connection '{relatingName}' to '{relatedName}' omits RealizingElement {label} because that occurrence was not written as an IfcElement.");
                 }
             }
             w.Add("IFCRELCONNECTSPORTS",

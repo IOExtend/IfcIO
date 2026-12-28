@@ -209,7 +209,7 @@ IFC2x3 exports that include work or cost schedules declare the full schema witho
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
 IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,
-including on hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
+including on spaces and hosts without a Body such as `IfcProxy`. New ungrouped ports are saved in a separate nest.
 STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers, type enumerations, placement
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
 Port placements retain their resolved reference direction as well as their position and connector axis on export,
@@ -229,7 +229,8 @@ priority, so each port uses each endpoint role at most once. It keeps imported l
 determined by the port flows.
 Saving refuses a port linked to itself or a port that still has more than one incoming or outgoing link after
 orientation. The destination is not overwritten.
-`AllPorts` includes ports attached to openings and to the elements that fill them.
+`AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
+to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the

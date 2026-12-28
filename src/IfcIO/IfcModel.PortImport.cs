@@ -7,8 +7,8 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    // Openings and the elements that fill them carry ports too.
-    private IEnumerable<IfcElement> PortHosts => AllElements.Concat(AllOpenings)
+    // Spaces, openings and the elements that fill openings carry ports too.
+    private IEnumerable<IfcElement> PortHosts => AllElements.Concat(AllSpaces).Concat(AllOpenings)
         .Concat(AllOpenings.Select(o => o.Filling).OfType<IfcElement>());
 
     // Ports nested in another port, or in an object that is not imported such as an element type, cannot be kept. Each

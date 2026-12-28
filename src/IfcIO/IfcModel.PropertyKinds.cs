@@ -160,12 +160,20 @@ public sealed partial class IfcModel
         }
         if (!units.TryGetValue(unit, out string? definition))
         {
-            var scratch = new StepWriter();
-            int id = StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value;
-            units.Add(unit, definition = DescribePropertyRecord(scratch, id));
+            units.Add(unit, definition = DescribeUnit(unit));
         }
         return (type, key, definition);
     }
+
+    private static string DescribeUnit(ImportedPropertyUnit unit)
+    {
+        var scratch = new StepWriter();
+        return DescribePropertyRecord(scratch, StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value);
+    }
+
+    // Values from different properties or files can carry separate declarations of one unit
+    private static bool IsSameUnit(ImportedPropertyUnit? first, ImportedPropertyUnit? second) =>
+        ReferenceEquals(first, second) || (first is not null && second is not null && DescribeUnit(first) == DescribeUnit(second));
 
     private static string ExactNumberKey(PropertyDecimal number) =>
         string.Create(CultureInfo.InvariantCulture, $"{number.Significand}E{number.Exponent}");
@@ -227,7 +235,7 @@ public sealed partial class IfcModel
             string? kept = WriteImportedValue(value, projectOtherUnitTypes, allowEdit);
             var valueUnit = kept is not null ? value.ImportedUnit : null;
             if (literals.Count == 0) unit = valueUnit;
-            if (!ReferenceEquals(valueUnit, unit) || (!hasUnitAttribute && valueUnit is not null)) break;
+            if (!IsSameUnit(valueUnit, unit) || (!hasUnitAttribute && valueUnit is not null)) break;
             string literal = kept ?? WriteValueByType(value);
             if (literals.Count != 0 && LiteralType(literal) != LiteralType(literals[0])) break;
             literals.Add(literal);
@@ -395,13 +403,10 @@ public sealed partial class IfcModel
                 openComplexProperties.Add(complex);
                 height = 1;
                 var ids = new List<int>();
-                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var nested in complex.Properties)
                 {
                     if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes, depth + 1, out int nestedHeight) is not int id)
                         continue;
-                    if (!names.Add(nested.Name))
-                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': child name '{nested.Name}' is not unique.");
                     ids.Add(id);
                     height = Math.Max(height, 1 + nestedHeight);
                 }

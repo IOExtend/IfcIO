@@ -307,13 +307,16 @@ public static class IfcCsvBridge
         }
         else
         {
-            prop.Value = value switch
+            // Other elements may hold the same property object, so only this set gets the edited copy
+            var edited = (IfcPropertySingleValue)prop.Clone();
+            edited.Value = value switch
             {
                 bool b => b ? ".T." : ".F.",
                 int i => i.ToString(CultureInfo.InvariantCulture),
                 double d => d.ToString("G15", CultureInfo.InvariantCulture),
                 _ => value.ToString() ?? string.Empty
             };
+            pset.Properties[index] = edited;
         }
     }
 

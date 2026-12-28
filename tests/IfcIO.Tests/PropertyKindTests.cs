@@ -738,7 +738,7 @@ public class PropertyKindTests
     }
 
     [Fact]
-    public void Save_RefusesDuplicateComplexChildNames()
+    public void Save_KeepsComplexChildrenOfTheSameName()
     {
         var model = IfcModel.Create("Glazing", IfcSchema.Ifc4);
         var complex = new IfcComplexProperty
@@ -747,9 +747,57 @@ public class PropertyKindTests
             Properties = { IfcPropertySingleValue.FromText("Gas", "Argon"), IfcPropertySingleValue.FromText("Gas", "Air") },
         };
         NewSet(model).Properties.Add(complex);
-        Assert.Contains("Gas", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message, StringComparison.Ordinal);
-        complex.Properties[1].Name = "Backup gas";
-        Assert.Equal(2, Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(Reopened(model)))).Properties.Count);
+        var saved = Assert.IsType<IfcComplexProperty>(Assert.Single(Properties(Reopened(model))));
+        Assert.Equal(["Gas", "Gas"], saved.Properties.Select(p => p.Name));
+        Assert.Equal(["Argon", "Air"], saved.Properties.Cast<IfcPropertySingleValue>().Select(p => p.Value));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsTheUnitOfValuesWhoseSourcesDeclaredItTwice(IfcSchema schema)
+    {
+        var model = Opened(schema,
+            "#9101=IFCPROPERTYLISTVALUE('First',$,(IFCPOWERMEASURE(3.)),#9002);\n" +
+            "#9102=IFCPROPERTYLISTVALUE('Second',$,(IFCPOWERMEASURE(4.)),#9103);\n" +
+            "#9103=IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.);\n" +
+            "#9104=IFCPROPERTYLISTVALUE('Watts',$,(IFCPOWERMEASURE(5.)),#9105);\n" +
+            "#9105=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n", 9101, 9102, 9104);
+        var lists = Properties(model).Cast<IfcPropertyListValue>().ToArray();
+        lists[0].Values.Add(lists[1].Values[0]);
+        var file = Read(model.ToStepString());
+        var first = Assert.Single(file.OfType("IFCPROPERTYLISTVALUE"), e => e.GetString(0) == "First");
+        Assert.Equal("(IFCPOWERMEASURE(3.),IFCPOWERMEASURE(4.))", first.GetRaw(2));
+        Assert.Equal("IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)", Describe(file, first.GetRef(3)));
+
+        lists[0].Values.Add(lists[2].Values[0]);
+        first = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE"), e => e.GetString(0) == "First");
+        Assert.Equal("(IFCTEXT('3.'),IFCTEXT('4.'),IFCTEXT('5.'))", first.GetRaw(2));
+    }
+
+    [Theory]
+    [InlineData("set", false)]
+    [InlineData("set", true)]
+    [InlineData("set many", false)]
+    [InlineData("csv", false)]
+    [InlineData("csv", true)]
+    public void Edit_ChangesOnlyTheSelectedElementsOfASharedProperty(string how, bool extracted)
+    {
+        var model = IfcModel.Create("Shared", IfcSchema.Ifc4);
+        var shared = IfcPropertySingleValue.FromText("FireRating", "EI 30");
+        foreach (string name in new[] { "First", "Second" })
+            model.AddExtrudedRectangle(name, 8, 4, 2, ifcType: "IFCWALL").GetOrCreatePropertySet("Pset_Wall").Properties.Add(shared);
+        if (extracted) model = IfcPatch.Extract(model, _ => true);
+        var first = model.AllElements.Single(e => e.Name == "First");
+
+        if (how == "csv") model.ImportCsv(new StringReader($"Id;Pset_Wall.FireRating\n{first.Id};EI 60\n"), ";");
+        else if (how == "set") Assert.Equal(1, IfcPatch.SetProperties(model, "IfcWall[Name=First]", "Pset_Wall", "FireRating", "EI 60"));
+        else Assert.Equal(1, IfcPatch.SetProperties(model, "IfcWall[Name=First]", "Pset_Wall",
+            new Dictionary<string, string> { ["FireRating"] = "EI 60" }));
+
+        Assert.Equal("EI 60", Assert.Single(first.PropertySets).GetValue("FireRating"));
+        Assert.Equal("EI 30", Assert.Single(model.AllElements.Single(e => e.Name == "Second").PropertySets).GetValue("FireRating"));
+        Assert.Equal("EI 30", shared.Value);
     }
 
     [Theory]

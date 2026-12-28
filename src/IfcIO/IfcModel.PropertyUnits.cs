@@ -33,18 +33,19 @@ public sealed partial class IfcModel
         };
     }
 
-    private static PropertyDecimal? ReadProjectPropertyUnitFactor(StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
+    private static (PropertyDecimal? Factor, bool IsAbsent) ReadProjectPropertyUnitFactor(
+        StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
         // IfcUnitAssignment has one attribute, its Units list
         if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] })
-            return null;
-        // Every member is read: an omitted member or one that is not a reference to an IfcUnit leaves no default
-        if (!TryReadUnitReferences(list, out var ids)) return null;
+            return (null, false);
+        // Every member is read: a broken reference does not establish that a default was absent.
+        if (!TryReadUnitReferences(list, out var ids)) return (null, false);
         var members = ids.Select(id => step.Find(id)).ToList();
-        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return null;
+        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, false);
         // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
         var matches = members.Where(unit => unit!.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-        return matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null;
+        return (matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null, matches.Count == 0);
     }
 
     // The Units list of an IfcUnitAssignment: a parenthesised list of references

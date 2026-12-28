@@ -46,9 +46,13 @@ public sealed partial class IfcModel
             if (parts[i].Closed && SignedShellVolume(mesh.Vertices, parts[i].Indices) != 0 &&
                 SignedShellVolume(scaled.Vertices, scaledParts[i].Indices) == 0) return false;
         }
-        // An open shell bounds no void. Without a result within the work limit, writing the voids is refused.
-        if (parts.Count < 2 || parts.Any(part => !part.Closed) || FindVoidOwners(mesh, parts) is not { } owners) return true;
-        return FindVoidOwners(scaled, scaledParts) is not { } scaledOwners || owners.SequenceEqual(scaledOwners);
+        // An open shell bounds no void. A matching owner is only a containment sample:
+        // even then, rounding can close the gap at another point on the cavity.
+        if (parts.Count < 2 || parts.Any(part => !part.Closed)) return true;
+        if (FindVoidOwners(mesh, parts) is not { } owners || FindVoidOwners(scaled, scaledParts) is not { } scaledOwners ||
+            !owners.SequenceEqual(scaledOwners)) return false;
+        return !scaledOwners.Any(i => i >= 0) ||
+            CheckBooleanFaceSeparation(scaled, scaled, IfcTransform.Identity, scaledParts, scaledOwners) == BooleanSeparation.Preserved;
     }
 
     private static int[] FindFacetedVoidOwners(IfcMesh mesh, List<IfcMeshTopology.MeshPart> parts)

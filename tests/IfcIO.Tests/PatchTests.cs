@@ -1245,6 +1245,46 @@ public class PatchTests
         Assert.Contains("'Distant'", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_ChecksContactBetweenAShearedShellAndItsVoid(IfcSchema schema, bool keepGap)
+    {
+        const double left = 1_000_000_000_000.0026;
+        double cavity = 1_000_000_000_001.0027;
+        Assert.Equal(Math.BitIncrement(left + 1), cavity);
+        if (keepGap) cavity = Math.BitIncrement(cavity);
+        var box = Box(new(left, 0, 0), new(left + 10, 10, 10));
+        var sheared = IfcMesh.Create(0, box.Name, box.Vertices.Select(p => new IfcVector3(p.X + p.Y, p.Y, p.Z)).ToArray(), box.Indices);
+        var body = Join(sheared, Box(new(cavity, 0.5, 2), new(cavity + 2, 1, 4), inward: true));
+        var source = IfcModel.Create("Metres", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        source.Storeys[0].Elements.Add(new IfcElement { Id = 1, Name = "Sheared box", IfcType = "IfcBuildingElementProxy", Mesh = body });
+        var target = IfcModel.Create("Millimetres", schema);
+        Assert.Equal(keepGap ? 0.125 : 0, cavity * 1000 - (left + 1) * 1000);
+
+        if (!keepGap)
+        {
+            Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([target, source]));
+            Assert.Same(body, Assert.Single(source.AllElements).Mesh);
+            return;
+        }
+
+        var merged = IfcPatch.Merge([target, source]);
+        var saved = Assert.IsType<IfcMesh>(Assert.Single(Reopen(merged).AllElements).Mesh);
+        var parts = IfcMeshTopology.GetParts(saved.Vertices.Count, saved.Indices);
+        Assert.Equal(2, parts.Count);
+        Assert.All(parts, p => Assert.True(p.Closed));
+        var outer = parts.Single(p => p.Indices.Any(i => saved.Vertices[i].Y == 0));
+        var inner = Assert.Single(parts, p => !ReferenceEquals(p, outer));
+        double originX = left * 1000;
+        double face = outer.Indices.Min(i => (saved.Vertices[i].X - originX) - saved.Vertices[i].Y);
+        double closest = inner.Indices.Min(i => (saved.Vertices[i].X - originX) - saved.Vertices[i].Y);
+        Assert.Equal(0.125, closest - face);
+    }
+
     [Fact]
     public void ToStepString_FindsTheOwnersOfManyVoids()
     {

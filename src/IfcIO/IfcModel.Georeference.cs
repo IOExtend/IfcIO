@@ -190,6 +190,22 @@ public sealed partial class IfcModel
 
     private static bool IsFiniteMapVector(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
 
+    private static IfcTransform MapPlacementAsWritten(IfcTransform frame)
+    {
+        if (frame.IsExactIdentity) return frame;
+        // Round-trip REALs retain the origin and direction ratios. As for an explicit 3D placement on
+        // import, normalize the ratios and reconstruct the axes rather than using the supplied Y.
+        var z = NormalizeDirection(frame.Z) ?? IfcVector3.UnitZ;
+        var reference = NormalizeDirection(frame.X) ?? IfcVector3.Zero;
+        var x = NormalizeDirection(IfcVector3.Cross(z, reference)) is { } y
+            ? IfcVector3.Cross(y, z).Normalized() : FirstProjAxis(z, null);
+        return new IfcTransform(x, IfcVector3.Cross(z, x), z, frame.Origin);
+    }
+
+    private static bool MapVectorsMatch(IfcVector3 first, IfcVector3 second, double tolerance) =>
+        Math.Abs(first.X - second.X) <= tolerance && Math.Abs(first.Y - second.Y) <= tolerance
+        && Math.Abs(first.Z - second.Z) <= tolerance;
+
     private static int WriteMapPlacement(StepWriter w, IfcTransform frame, int identityPlacement)
     {
         if (frame.IsExactIdentity) return identityPlacement;

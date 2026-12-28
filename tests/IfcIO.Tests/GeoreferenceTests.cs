@@ -397,6 +397,33 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData(25, false)]
+    [InlineData(1e15, true)]
+    public void Save_ChecksCancellationOfRotatedSitePlacement(double siteOffset, bool refuses)
+    {
+        var model = Georeferenced();
+        model.LengthUnit = IfcLengthUnit.Metre;
+        IfcModel.AddDistributionPort(Assert.Single(model.AllElements), "Placed port", position: IfcVector3.Zero);
+        string step = MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCSITE", siteOffset, siteOffset, yaw: true));
+        var imported = Open(step);
+        Assert.Equal(IfcVector3.Zero, Assert.Single(imported.AllPorts).Position);
+        if (refuses)
+        {
+            using var destination = new StringWriter();
+            destination.Write("unchanged");
+            var error = Assert.Throws<InvalidDataException>(() => imported.Save(destination));
+            Assert.Contains("placement", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("unchanged", destination.ToString());
+        }
+        else
+        {
+            string saved = imported.ToStepString();
+            AssertPoint(Bounds(imported).Max, Bounds(Open(saved)).Max);
+            AssertPoint(SpatialDatum(step, "IFCDISTRIBUTIONPORT"), SpatialDatum(saved, "IFCDISTRIBUTIONPORT"));
+        }
+    }
+
+    [Theory]
     [InlineData("Translated")]
     [InlineData("Rotated")]
     [InlineData("Tilted")]
@@ -562,6 +589,24 @@ public class GeoreferenceTests
                 + $"#{axis + 1}=IFCCARTESIANPOINT(({origins[i]}));");
         }
         return Append(step, "#9020=IFCDIRECTION((0.,1.,0.));\n#9021=IFCDIRECTION((0.,0.,1.));");
+    }
+
+    private static string WithLocalDatum(string step, string entity, double x, double y = 0, bool yaw = false)
+    {
+        var file = Read(step);
+        var placement = file.Find(file.OfType(entity).Single().GetRef(5))!;
+        step = ReplaceEntity(step, placement, [placement.Arguments[0], "#9050"]);
+        var coordinates = StepWriter.List(StepWriter.RealRoundTrip(x), StepWriter.RealRoundTrip(y), "0.");
+        return Append(step, $"#9050=IFCAXIS2PLACEMENT3D(#9051,{(yaw ? "#9052,#9053" : "$,$")});\n"
+            + $"#9051=IFCCARTESIANPOINT({coordinates});"
+            + (yaw ? "\n#9052=IFCDIRECTION((0.,0.,1.));\n#9053=IFCDIRECTION((3.,4.,0.));" : ""));
+    }
+
+    private static string MakeWallPlacementAbsolute(string step)
+    {
+        var file = Read(step);
+        var placement = file.Find(file.OfType("IFCWALL").Single().GetRef(5))!;
+        return ReplaceEntity(step, placement, ["$", placement.Arguments[1]]);
     }
 
     private static IfcVector3 ApplyPublicMapValues(IfcMapConversion map, IfcVector3 point)

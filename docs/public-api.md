@@ -34,7 +34,8 @@ context) is not promoted to the Model context; its omission is reported in `Geom
 omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
 For georeferenced IFC4 saves, supported local placements keep the site, building and storey datums in the
 written context. Products with baked world geometry compensate for the spatial parent and context instead.
-Saving refuses a required placement that cannot be represented with finite values.
+Saving refuses a required placement if it cannot be represented with finite values or if cancelling the
+spatial placement would move the baked geometry or ports.
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project

@@ -1021,14 +1021,16 @@ public sealed partial class IfcModel
         var storeyPlacementIds = new int[Storeys.Count];
         var storeyWorldFrames = mapped ? new IfcTransform[Storeys.Count] : null;
         var bakedProductAxes = mapped ? new int[Storeys.Count] : null;
-        var buildingWorldFrame = contextFrame.Multiply(shiftedSite).Multiply(buildingLocalFrame);
+        var buildingWorldFrame = MapPlacementAsWritten(contextFrame).Multiply(MapPlacementAsWritten(shiftedSite))
+            .Multiply(MapPlacementAsWritten(buildingLocalFrame));
         var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storeyFrame = mapped ? MapSpatialPlacement(Storeys[sIdx].ImportedMapPlacement, buildingFrame, contextFrame) : buildingFrame;
             var storeyLocalFrame = MapPlacementRelativeTo(buildingFrame, storeyFrame);
             storeyPlacementIds[sIdx] = PlaceSpatial(buildingPlacementId, storeyLocalFrame);
-            if (storeyWorldFrames is not null) storeyWorldFrames[sIdx] = buildingWorldFrame.Multiply(storeyLocalFrame);
+            if (storeyWorldFrames is not null)
+                storeyWorldFrames[sIdx] = buildingWorldFrame.Multiply(MapPlacementAsWritten(storeyLocalFrame));
             foreach (var host in Storeys[sIdx].Elements)
                 foreach (var opening in host.Openings)
                     if (opening.Filling is { } filling && !openingOfFilling.TryAdd(filling, (opening, host, sIdx)))
@@ -1041,7 +1043,18 @@ public sealed partial class IfcModel
             // Only actual products need the inverse. An empty hierarchy may have a finite datum with no finite inverse.
             ref int axis = ref bakedProductAxes[storeyIndex];
             if (axis == 0)
-                axis = WriteMapPlacement(w, MapPlacementRelativeTo(storeyWorldFrames![storeyIndex], IfcTransform.Identity), worldPlacement3dId);
+            {
+                var parent = storeyWorldFrames![storeyIndex];
+                var inverse = MapPlacementRelativeTo(parent, IfcTransform.Identity);
+                var reopened = parent.Multiply(MapPlacementAsWritten(inverse));
+                if (!MapVectorsMatch(reopened.Origin, IfcVector3.Zero, 1e-8 / LengthUnit.MetresPerUnit())
+                    || !MapVectorsMatch(reopened.X, IfcVector3.UnitX, 1e-12)
+                    || !MapVectorsMatch(reopened.Y, IfcVector3.UnitY, 1e-12)
+                    || !MapVectorsMatch(reopened.Z, IfcVector3.UnitZ, 1e-12))
+                    throw new InvalidDataException($"Cannot write the georeferenced product placement on storey "
+                        + $"'{Storeys[storeyIndex].Name}' without moving its geometry or ports.");
+                axis = WriteMapPlacement(w, inverse, worldPlacement3dId);
+            }
             return axis;
         }
 

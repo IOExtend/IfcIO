@@ -357,6 +357,23 @@ public sealed class IfcTypeProduct
     public string? Description { get; set; }
     public string? Tag { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
+    /// <summary>The classification items the type is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
+    /// <summary>
+    /// The material layer set of the type, such as a wall type's build-up; each occurrence refers to it through its own
+    /// <see cref="IfcMaterialLayerSetUsage"/> (IFCRELASSOCIATESMATERIAL).
+    /// </summary>
+    public IfcMaterialLayerSet? MaterialLayerSet { get; set; }
+    /// <summary>The material profile set of the type, such as a beam type's section (IFCRELASSOCIATESMATERIAL).</summary>
+    public IfcMaterialProfileSet? MaterialProfileSet { get; set; }
+    /// <summary>The single material of the type, when it has neither a layer set nor a profile set.</summary>
+    public IfcMaterial? Material { get; set; }
+
+    // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
+    // predefined type and the other values IfcIO does not model
+    internal string? ImportedEntity { get; set; }
+    internal IfcSchema? ImportedSchema { get; set; }
+    internal string? ImportedTail { get; set; }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {
@@ -402,6 +419,8 @@ public class IfcElement
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
+    /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
 
     /// <summary>
     /// Gets the polygon mesh representation of the element, either explicitly assigned or generated on demand from its parametric solid or CSG boolean operation.
@@ -536,7 +555,25 @@ public sealed class IfcSpace : IfcElement
 {
     public string? LongName { get; set; }
     public string? SpaceNumber { get; set; }
-    public IfcInternalOrExternal InteriorOrExteriorSpace { get; set; } = IfcInternalOrExternal.Internal;
+    private IfcInternalOrExternal _interiorOrExteriorSpace = IfcInternalOrExternal.Internal;
+
+    /// <summary>Whether the space is internal or external. Setting it, even to its current value, replaces an IFC4
+    /// space type that the three values cannot express.</summary>
+    public IfcInternalOrExternal InteriorOrExteriorSpace
+    {
+        get => _interiorOrExteriorSpace;
+        set
+        {
+            _interiorOrExteriorSpace = value;
+            ImportedIfc4PredefinedType = null;
+        }
+    }
+
+    /// <summary>The IFC4 <c>PredefinedType</c> as an IFC4 file gave it, <c>$</c> included, with the <c>ObjectType</c>
+    /// that names a user-defined type: saved as IFC4 before <see cref="InteriorOrExteriorSpace"/> is set, the space
+    /// keeps the type, such as <c>.GFA.</c>, which the three values cannot express.</summary>
+    internal (string Token, string? ObjectType)? ImportedIfc4PredefinedType { get; set; }
+
     public double GrossFloorArea { get; set; }
     public double NetFloorArea { get; set; }
     public double GrossPerimeter { get; set; }

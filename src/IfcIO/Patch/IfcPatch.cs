@@ -426,7 +426,6 @@ public static class IfcPatch
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
         var scaledLayerSets = new Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>();
         var scaledProfileSets = new Dictionary<(IfcMaterialProfileSet Set, IfcLengthUnit Unit), IfcMaterialProfileSet>();
-        var scaledMaterialProfiles = new Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef>();
 
         var elementCopiesByInput = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
         foreach (var model in modelList)
@@ -540,15 +539,8 @@ public static class IfcPatch
                         var key = (profileUsage.ForProfileSet, model.LengthUnit);
                         if (!scaledProfileSets.TryGetValue(key, out var set))
                         {
-                            set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, model.LengthUnit, scale, scaledMaterialProfiles);
+                            set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, scale);
                             scaledProfileSets.Add(key, set);
-                        }
-                        ReuseScaledProfile(elem.Solid, clone.Solid, model.LengthUnit, scaledMaterialProfiles);
-                        if (elem.BooleanResult is { } sourceTree && clone.BooleanResult is { } scaledTree &&
-                            ReuseScaledBooleanProfiles(sourceTree, scaledTree, model.LengthUnit, scaledMaterialProfiles))
-                        {
-                            // The converted profile has the same dimensions, but the display snapshot tracks its identity.
-                            clone.SetBooleanDisplay(scaledTree, clone.Mesh, current: true, clone.BooleanPreviewWarning);
                         }
                         clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, profileUsage.CardinalPoint)
                         {
@@ -588,29 +580,7 @@ public static class IfcPatch
             UnsupportedMemberId = source.UnsupportedMemberId,
         };
 
-    private static bool ReuseScaledBooleanProfiles(IfcBooleanResult source, IfcBooleanResult scaled, IfcLengthUnit sourceUnit,
-        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> profiles)
-    {
-        bool changed = ReuseScaledProfile(source.FirstSolid, scaled.FirstSolid, sourceUnit, profiles);
-        changed |= ReuseScaledProfile(source.SecondSolid, scaled.SecondSolid, sourceUnit, profiles);
-        if (source.FirstBoolean is { } first && scaled.FirstBoolean is { } scaledFirst)
-            changed |= ReuseScaledBooleanProfiles(first, scaledFirst, sourceUnit, profiles);
-        if (source.SecondBoolean is { } second && scaled.SecondBoolean is { } scaledSecond)
-            changed |= ReuseScaledBooleanProfiles(second, scaledSecond, sourceUnit, profiles);
-        return changed;
-    }
-
-    private static bool ReuseScaledProfile(IfcExtrudedAreaSolid? source, IfcExtrudedAreaSolid? scaled, IfcLengthUnit sourceUnit,
-        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> profiles)
-    {
-        if (source is null || scaled is null || !profiles.TryGetValue((source.Profile, sourceUnit), out var profile))
-            return false;
-        scaled.Profile = profile;
-        return true;
-    }
-
-    private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, IfcLengthUnit sourceUnit, double scale,
-        Dictionary<(IfcProfileDef Profile, IfcLengthUnit Unit), IfcProfileDef> scaledMaterialProfiles)
+    private static IfcMaterialProfileSet ScaleMaterialProfileSet(IfcMaterialProfileSet source, double scale)
     {
         var set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member =>
             new IfcMaterialProfile(ScaleProfile(member),
@@ -629,12 +599,9 @@ public static class IfcPatch
 
         IfcProfileDef ScaleProfile(IfcMaterialProfile member)
         {
-            var key = (member.Profile, sourceUnit);
-            if (scaledMaterialProfiles.TryGetValue(key, out var existing)) return existing;
             var scaled = IfcGeometryScaling.Scale(member.Profile, scale, requireRepresentableLengths: true);
             if (scaled is null || !IfcModel.CanWriteMaterialProfile(scaled))
                 throw new InvalidDataException($"Material profile '{member.Name}' cannot be converted to the merged project's length unit.");
-            scaledMaterialProfiles.Add(key, scaled);
             return scaled;
         }
     }

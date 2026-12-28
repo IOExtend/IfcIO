@@ -43,23 +43,28 @@ public sealed partial class IfcModel
         return ring;
     }
 
-    private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining)
+    // An ordinary sweep may have points with a third coordinate, as many files write them, and an outline without an area.
+    // It has no mesh then, but a Boolean result keeps its operand and can be saved.
+    private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining, bool ordinarySweep = false)
     {
+        int minimum = ordinarySweep ? 1 : 3;
         var curve = step.Find(id);
         if (curve is null || !curve.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) ||
-            ReadCompleteRefs(curve, 0) is not { Count: >= 3 } ids || ids.Count - 1 > remaining)
+            ReadCompleteRefs(curve, 0) is not { } ids || ids.Count < minimum || ids.Count - 1 > remaining)
             return null;
 
         var points = new List<IfcVector3>(ids.Count);
         foreach (int pointId in ids)
         {
-            if (ReadProfileVector(step.Find(pointId), "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
+            var entity = step.Find(pointId);
+            if ((ReadProfileVector(entity, "IFCCARTESIANPOINT", dimensions: 2) ??
+                (ordinarySweep ? ReadProfileVector(entity, "IFCCARTESIANPOINT", dimensions: 3) : null)) is not { } point)
                 return null;
-            points.Add(point);
+            points.Add(new IfcVector3(point.X, point.Y, 0));
         }
         // An open polyline is closed by its first point, as IfcOpenShell reads it
-        if (points[0] == points[^1]) points.RemoveAt(points.Count - 1);
-        if (points.Count < 3 || points.Count > remaining) return null;
+        if (points.Count > 1 && points[0] == points[^1]) points.RemoveAt(points.Count - 1);
+        if (points.Count < minimum || points.Count > remaining) return null;
         remaining -= points.Count;
         return points;
     }

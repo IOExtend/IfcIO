@@ -339,9 +339,11 @@ not positive is omitted with a warning in `IfcModel.SaveWarnings`.
 The 2D placement of a supported material profile is preserved on save.
 When an imported extrusion and its material reference the same supported profile, an IFC4 parametric save
 uses that shared definition even when the extrusion is an operand in a Boolean tree. Extracting the element or
-merging it into a model with a different length unit preserves the link. Replacing either profile separates the definitions.
-Polyline boundaries are read as complete 2D point lists, including STEP print separators. A missing point
+merging it into a model with a different length unit preserves the link. In the model each extrusion has its own
+profile object: editing or replacing it changes that extrusion only, which is then saved with its own definition.
+Polyline boundaries are read as complete point lists, including STEP print separators. A missing point
 or coordinate makes the boundary unsupported; the reader does not drop vertices or substitute zero.
+A third coordinate in the points of an ordinary closed profile is ignored.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
@@ -355,11 +357,13 @@ leaves no association. IDS checks the imported material, member name and categor
 An authored profile set without profiles is still refused in IFC4.
 For an IFC4 tapered profile usage, IDS sees the material inventory of both end sets. Export keeps that
 inventory as constituents (or an IFC2x3 material list) and warns that the tapered profile placement was lost.
+IDS also sees the names and categories of end profiles without a material; export leaves them out and says so in the warning.
 
 IFC4 saves retain imported layer edge offsets and usage reference extents, except an extent that is not
 positive, which is omitted with a warning in `SaveWarnings`. IFC2x3 cannot represent
 these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
-Saving refuses a material layer set with missing or unsupported members.
+A material layer set with missing or unsupported members is written with the layers that were read, and a set without
+any layer is left out together with its associations. `SaveWarnings` names the set in both cases.
 `IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
 and reference extents to the first model's length unit, together with the element's geometry.
 It rejects a conversion if a layer length, material profile length or placement coordinate, or a reference

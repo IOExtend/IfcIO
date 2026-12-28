@@ -368,6 +368,8 @@ public static class IfcIdsValidator
         {
             foreach (var member in set.Constituents)
                 foreach (string value in Values(member.Material, member.Name, member.Category)) yield return value;
+            foreach (var (name, category) in set.ProfileLabelsWithoutMaterial)
+                foreach (string value in Values(null, name, category)) yield return value;
         }
         else if (element.AssignedMaterial is { } material)
             foreach (string value in Values(material)) yield return value;

@@ -420,7 +420,8 @@ public sealed class MaterialProfileSchemaTests
             #900003=IFCMATERIAL('Aluminium',$,$);
             #900004=IFCMATERIALPROFILE('Start web',$,#900002,#{sweep.GetRef(0)},$,'Start');
             #900005=IFCMATERIALPROFILE('End web',$,#900003,#900001,$,'End');
-            #900006=IFCMATERIALPROFILESET('Start section',$,(#900004),$);
+            #900010=IFCMATERIALPROFILE('Gap',$,$,#{sweep.GetRef(0)},$,'Clearance');
+            #900006=IFCMATERIALPROFILESET('Start section',$,(#900004,#900010),$);
             #900007=IFCMATERIALPROFILESET('End section',$,(#900005),$);
             #900008={usage};
             #900009=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{beam.Id}),#900008);
@@ -434,12 +435,16 @@ public sealed class MaterialProfileSchemaTests
         {
             CheckProhibition(candidate, "Steel", expectedFailure: true);
             CheckProhibition(candidate, "Aluminium", expectedFailure: taper);
+            CheckProhibition(candidate, "Clearance", expectedFailure: true);
+            CheckProhibition(candidate, "Gap", expectedFailure: true);
             string saved = candidate.ToStepString();
             var written = StepReader.Read(new StringReader(saved));
             var association = ReadMaterialAssociation(written);
             if (taper)
             {
-                Assert.Contains("tapered material profile", Assert.Single(candidate.SaveWarnings), StringComparison.OrdinalIgnoreCase);
+                string warning = Assert.Single(candidate.SaveWarnings);
+                Assert.Contains("tapered material profile", warning, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("no material", warning, StringComparison.Ordinal);
                 Assert.Equal("IFCMATERIALCONSTITUENTSET", association.Type);
                 Assert.Equal<(string?, string?, string?)>([("Steel", "Start web", "Start"), ("Aluminium", "End web", "End")],
                     association.GetRefList(2).Select(id => written.Find(id)!).Select(member =>
@@ -538,6 +543,124 @@ public sealed class MaterialProfileSchemaTests
                 model = IfcModel.Open(new StringReader(saved));
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_EditingOneImportedBeamLeavesTheOthersAndTheMaterialProfile(bool polygon)
+    {
+        var model = IfcModel.Create("Profiles", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        IfcProfileDef section = polygon
+            ? new IfcArbitraryClosedProfileDef([new(0, 0, 0), new(0.2, 0, 0), new(0.2, 0.3, 0), new(0, 0.3, 0), new(0, 0, 0)])
+            : new IfcRectangleProfileDef(0.2, 0.3);
+        var usage = new IfcMaterialProfileSetUsage(new IfcMaterialProfileSet("Section", [new(section, new IfcMaterial { Name = "Steel" })]));
+        foreach (string name in new[] { "Beam A", "Beam B", "Beam C" })
+        {
+            var beam = model.AddExtrudedRectangle(name, 0.2, 0.3, 1.5, ifcType: "IFCBEAM");
+            beam.Solid!.Profile = section;
+            beam.MaterialProfileSet = usage;
+        }
+        var opened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var edited = opened.AllElements.Single(element => element.Name == "Beam A").Solid!.Profile;
+        if (edited is IfcArbitraryClosedProfileDef outline)
+            for (int i = 0; i < outline.CurvePoints.Count; i++)
+                outline.CurvePoints[i] = new IfcVector3(outline.CurvePoints[i].X * 2.5, outline.CurvePoints[i].Y, 0);
+        else ((IfcRectangleProfileDef)edited).XDim = 0.5;
+
+        string saved = opened.ToStepString();
+        var written = StepReader.Read(new StringReader(saved));
+        int shared = Assert.Single(written.OfType("IFCMATERIALPROFILE")).GetRef(3)!.Value;
+        Assert.Equal(2, written.OfType("IFCEXTRUDEDAREASOLID").Count(sweep => sweep.GetRef(0) == shared));
+        var volumes = IfcModel.Open(new StringReader(saved)).AllElements.OrderBy(element => element.Name, StringComparer.Ordinal)
+            .Select(element => Math.Round(BooleanOperandTests.Volume(element.GetEffectiveMesh()!), 9));
+        Assert.Equal([0.225, 0.09, 0.09], volumes);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Open_ReadsAnOrdinaryProfileWhosePointsHaveAThirdCoordinate(IfcSchema schema)
+    {
+        string source = WithOutline(schema, """
+            #900001=IFCCARTESIANPOINT((0.,-0.1,0.));
+            #900002=IFCCARTESIANPOINT((5.,-0.1,0.));
+            #900003=IFCCARTESIANPOINT((5.,0.1,0.));
+            #900004=IFCCARTESIANPOINT((0.,0.1,0.));
+            #900005=IFCPOLYLINE((#900001,#900002,#900003,#900004,#900001));
+            """, clipped: false);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var model = IfcModel.Open(new StringReader(source));
+            var beam = Assert.Single(model.AllElements);
+            Assert.NotNull(beam.Solid);
+            Assert.Equal(1.5, BooleanOperandTests.Volume(beam.GetEffectiveMesh()!), 9);
+            source = model.ToStepString();
+        }
+
+        // An unreadable coordinate still makes the whole outline unsupported.
+        string broken = WithOutline(schema, """
+            #900001=IFCCARTESIANPOINT((0.,-0.1,0.));
+            #900002=IFCCARTESIANPOINT((5.,$,0.));
+            #900003=IFCCARTESIANPOINT((5.,0.1,0.));
+            #900005=IFCPOLYLINE((#900001,#900002,#900003,#900001));
+            """, clipped: false);
+        Assert.Null(Assert.Single(IfcModel.Open(new StringReader(broken)).AllElements).GetEffectiveMesh());
+    }
+
+    [Theory]
+    [InlineData("#900005=IFCCOMPOSITECURVE((#900003,#900004),.F.);")]
+    [InlineData("#900005=IFCPOLYLINE((#900001,#900002));")]
+    [InlineData("#900005=IFCPOLYLINE((#900001,#900001,#900001,#900001));")]
+    public void Save_KeepsABooleanOperandWhoseOutlineHasNoReadableArea(string outline)
+    {
+        string source = WithOutline(IfcSchema.Ifc4, $"""
+            #900001=IFCCARTESIANPOINT((0.,0.));
+            #900002=IFCCARTESIANPOINT((1.,0.));
+            #900003=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#900006);
+            #900004=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#900007);
+            {outline}
+            #900006=IFCPOLYLINE((#900001,#900002));
+            #900007=IFCPOLYLINE((#900002,#900001));
+            """, clipped: true);
+        var model = IfcModel.Open(new StringReader(source));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var candidate in new[] { model, IfcPatch.Extract(model, _ => true), IfcPatch.Merge([model]), IfcPatch.Merge([target, model]) })
+        {
+            string saved = candidate.ToStepString();
+            Assert.Equal("Beam", Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements).Name);
+            IfcModel.Open(new StringReader(saved)).ToStepString();
+        }
+    }
+
+    // A beam extruded by 1.5 m whose profile has the outline #900005, optionally cut by a half-space
+    private static string WithOutline(IfcSchema schema, string records, bool clipped)
+    {
+        var seed = IfcModel.Create("Outline", schema);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        seed.AddExtrudedRectangle("Beam", 0.2, 0.3, 1.5, ifcType: "IFCBEAM");
+        string source = seed.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var sweep = Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID"));
+        var profile = step.Find(sweep.GetRef(0))!;
+        source = source.Replace($"IFCRECTANGLEPROFILEDEF({profile.RawArgs});", "IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#900005);", StringComparison.Ordinal);
+        if (clipped)
+        {
+            var body = Assert.Single(step.OfType("IFCSHAPEREPRESENTATION"), r => r.GetString(1) == "Body");
+            source = source.Replace($"IFCSHAPEREPRESENTATION({body.RawArgs});",
+                $"IFCSHAPEREPRESENTATION({body.GetRaw(0)},'Body','Clipping',(#900014));", StringComparison.Ordinal);
+            records += $"""
+
+                #900010=IFCCARTESIANPOINT((0.,0.,1.));
+                #900011=IFCAXIS2PLACEMENT3D(#900010,$,$);
+                #900012=IFCPLANE(#900011);
+                #900013=IFCHALFSPACESOLID(#900012,.F.);
+                #900014=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{sweep.Id},#900013);
+                """;
+        }
+        return source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + "\n");
     }
 
     private static StepEntity ReadMaterialAssociation(StepFile file)

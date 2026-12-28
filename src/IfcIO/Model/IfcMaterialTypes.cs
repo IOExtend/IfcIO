@@ -277,6 +277,8 @@ public sealed class IfcMaterialConstituent
 public sealed class IfcMaterialConstituentSet
 {
     internal bool FromTaperedProfileUsage { get; init; }
+    // Names and categories of the profiles without a material: IDS needs them, a constituent cannot be written without one.
+    internal List<(string? Name, string? Category)> ProfileLabelsWithoutMaterial { get; } = [];
     public string? Name { get; set; }
     public string? Description { get; set; }
     public List<IfcMaterialConstituent> Constituents { get; } = [];

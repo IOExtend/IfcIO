@@ -10,6 +10,40 @@ namespace IfcIO.Tests;
 public sealed class MaterialLayerTests
 {
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_WritesTheReadableLayersOfASet(IfcSchema schema, bool empty)
+    {
+        var model = IfcModel.Create("Layers", schema);
+        model.AddExtrudedRectangle("Wall", 1000, 100, 1000, ifcType: "IFCWALL").MaterialLayerSet =
+            new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 100)]), -50);
+        string source = model.ToStepString();
+        using var input = new StringReader(source);
+        var set = Assert.Single(StepReader.Read(input).OfType("IFCMATERIALLAYERSET"));
+        string members = set.GetRaw(0)!;
+        source = source.Replace($"IFCMATERIALLAYERSET({members}", "IFCMATERIALLAYERSET(" + (empty ? "()" : members[..^1] + ",#999999)"), StringComparison.Ordinal);
+
+        using var reader = new StringReader(source);
+        var opened = IfcModel.Open(reader);
+        var target = IfcModel.Create("Metres", schema);
+        target.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var candidate in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([target, opened]) })
+        {
+            string saved = candidate.ToStepString();
+            string warning = Assert.Single(candidate.SaveWarnings);
+            Assert.Contains("'Wall layers'", warning, StringComparison.Ordinal);
+            if (!empty) Assert.Contains("#999999", warning, StringComparison.Ordinal);
+            using var savedInput = new StringReader(saved);
+            var written = StepReader.Read(savedInput);
+            Assert.Equal(empty ? 0 : 1, written.OfType("IFCMATERIALLAYERSET").Count());
+            Assert.Equal(empty ? 0 : 1, written.OfType("IFCRELASSOCIATESMATERIAL").Count());
+            Assert.Equal(empty ? 0 : 1, written.OfType("IFCMATERIALLAYER").Count());
+        }
+    }
+
+    [Theory]
     [InlineData(false, IfcLengthUnit.Millimetre, 1000)]
     [InlineData(true, IfcLengthUnit.Millimetre, 1000)]
     [InlineData(true, IfcLengthUnit.Metre, 1)]

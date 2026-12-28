@@ -913,7 +913,7 @@ public sealed partial class IfcModel
 
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
-        var sharedSweepProfiles = new Dictionary<IfcProfileDef, int>(ReferenceEqualityComparer.Instance);
+        var sharedSweepProfiles = new Dictionary<IfcProfileDef, int>(ProfileDefinitionComparer.Instance);
 
         // 5. Type products: catalogue entries that no occurrence uses, then types that only an element refers to. The
         // GlobalIds of the other objects are reserved first, so that no type repeats one
@@ -1971,8 +1971,9 @@ public sealed partial class IfcModel
             else
             {
                 set = element.GetActiveMaterialConstituentSet(Schema);
-                if (element.MaterialConstituentSet is { FromTaperedProfileUsage: true })
-                    saveWarnings.Add($"The tapered material profile usage of '{element.Name}' cannot be written; only its material inventory is retained.");
+                if (element.MaterialConstituentSet is { FromTaperedProfileUsage: true } inventory)
+                    saveWarnings.Add($"The tapered material profile usage of '{element.Name}' cannot be written; only its material inventory is retained" +
+                        (inventory.ProfileLabelsWithoutMaterial.Count == 0 ? "." : $", without {inventory.ProfileLabelsWithoutMaterial.Count} profiles that have no material."));
             }
             int matId;
             if (set is not null)
@@ -2019,16 +2020,21 @@ public sealed partial class IfcModel
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
         }
 
-        var layerSetMap = new Dictionary<IfcMaterialLayerSet, int>();
+        var layerSetMap = new Dictionary<IfcMaterialLayerSet, int?>();
         foreach (var layerSet in MaterialLayerSets) WriteLayerSet(layerSet);
 
-        int WriteLayerSet(IfcMaterialLayerSet layerSet)
+        int? WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
-            if (layerSetMap.TryGetValue(layerSet, out int existing)) return existing;
-            if (layerSet.UnsupportedMemberId is int memberId)
-                throw new InvalidDataException($"Material layer set '{layerSet.LayerSetName}' cannot be saved: member #{memberId} is missing or unsupported.");
+            if (layerSetMap.TryGetValue(layerSet, out int? existing)) return existing;
             if (layerSet.Layers.Count == 0)
-                throw new InvalidDataException($"Material layer set '{layerSet.LayerSetName}' cannot be saved without layers.");
+            {
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is not written because it has no " +
+                    (layerSet.UnsupportedMemberId is null ? "layers." : "supported layers."));
+                layerSetMap.Add(layerSet, null);
+                return null;
+            }
+            if (layerSet.UnsupportedMemberId is int memberId)
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is written without its member #{memberId}, which is missing or unsupported.");
             var layerIds = new List<int>();
             foreach (var layer in layerSet.Layers)
             {
@@ -2054,7 +2060,7 @@ public sealed partial class IfcModel
             if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialLayerSet;
-                int lsId = WriteLayerSet(usage.ForLayerSet);
+                if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
                 string extent = "$";
                 if (!usage.IsBareSet && usage.ReferenceExtent is double value)
                 {
@@ -3397,7 +3403,7 @@ public sealed partial class IfcModel
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         foreach (var materialProfile in step.IndexedOfType("IFCMATERIALPROFILE"))
-            if (materialProfile.GetRef(3) is int profileId) geometry.MaterialLinkedProfiles.TryAdd(profileId, null);
+            if (materialProfile.GetRef(3) is int profileId) geometry.MaterialLinkedProfiles.TryAdd(profileId, new object());
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();
         var hostsWithoutBody = FindVoidHosts(step, productTypes);
@@ -4196,10 +4202,16 @@ public sealed partial class IfcModel
             {
                 inventory.Name = startSet.Name;
                 inventory.Description = startSet.Description;
-                inventory.Constituents.AddRange(ReadProfileInventory(startSet));
+                AddInventory(startSet);
             }
-            if (endId is int end && endId != startId && profileSetMap.TryGetValue(end, out var endSet))
-                inventory.Constituents.AddRange(ReadProfileInventory(endSet));
+            if (endId is int end && endId != startId && profileSetMap.TryGetValue(end, out var endSet)) AddInventory(endSet);
+
+            void AddInventory(IfcMaterialProfileSet profiles)
+            {
+                inventory.Constituents.AddRange(ReadProfileInventory(profiles));
+                inventory.ProfileLabelsWithoutMaterial.AddRange(ProfileMembers(profiles)
+                    .Where(member => member.Material is null).Select(member => (member.Name, member.Category)));
+            }
             constituentSetMap[taper.Id] = inventory;
         }
 
@@ -4628,7 +4640,7 @@ public sealed partial class IfcModel
         int? SharedProfileId(IfcProfileDef profile)
         {
             if (Schema != IfcSchema.Ifc4 || element.MaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
-                member => member.ProfileXAxis is null && ReferenceEquals(member.Profile, profile)) != true)
+                member => member.ProfileXAxis is null && ProfileDefinitionComparer.Instance.Equals(member.Profile, profile)) != true)
                 return null;
             if (!sharedSweepProfiles.TryGetValue(profile, out int id))
             {
@@ -4641,13 +4653,15 @@ public sealed partial class IfcModel
 
     private static IEnumerable<IfcMaterialConstituent> ReadProfileInventory(IfcMaterialProfileSet profiles)
     {
-        foreach (var (material, name, category) in profiles.MaterialProfiles
-            .Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials))
+        foreach (var (material, name, category) in ProfileMembers(profiles))
         {
             if (material is not null)
                 yield return new IfcMaterialConstituent { Name = name, Material = material, Category = category };
         }
     }
+
+    private static IEnumerable<(IfcMaterial? Material, string? Name, string? Category)> ProfileMembers(IfcMaterialProfileSet profiles) =>
+        profiles.MaterialProfiles.Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials);
 
     // Material profiles can be used without a Body, so mesh validation cannot check their STEP measures.
     internal static bool CanWriteMaterialProfile(IfcProfileDef profile) => profile switch
@@ -5160,7 +5174,7 @@ public sealed partial class IfcModel
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
         // Only profiles referenced by a material need shared identity with their sweeps.
-        public Dictionary<int, (IfcProfileDef? Profile, IfcTransform Rotation)?> MaterialLinkedProfiles { get; } = [];
+        public Dictionary<int, object> MaterialLinkedProfiles { get; } = [];
         public Dictionary<int, (IfcTransform World, bool Complete)> Placements { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
@@ -6541,15 +6555,9 @@ public sealed partial class IfcModel
 
     private static IfcProfileDef? ParseMaterialLinkedProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
     {
-        if (profileId is not int id || !ctx.MaterialLinkedProfiles.TryGetValue(id, out var retained))
-            return ParseProfile(ctx, profileId, out rotation);
-        if (retained is { } link)
-        {
-            rotation = link.Rotation;
-            return link.Profile;
-        }
-        var profile = ParseProfile(ctx, id, out rotation);
-        ctx.MaterialLinkedProfiles[id] = (profile, rotation);
+        // Every user gets its own profile, so that editing one body does not change the others.
+        var profile = ParseProfile(ctx, profileId, out rotation);
+        if (profile is not null && ctx.MaterialLinkedProfiles.TryGetValue(profileId!.Value, out var source)) profile.Source = source;
         return profile;
     }
 
@@ -6569,8 +6577,8 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             int? curveId = profEnt.GetRef(2);
-            if (step.Find(curveId) is { } curve &&
-                curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            var curve = step.Find(curveId);
+            if (curve?.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) == true)
             {
                 if (curve.GetBool(2) == true ||
                     ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
@@ -6591,9 +6599,14 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
+            // An outline of another kind is not supported. A profile without an area has no mesh, but unlike a missing one it
+            // keeps the operand of a Boolean result, which cannot be saved without it.
+            if (curve?.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) != true)
+                return new IfcArbitraryClosedProfileDef(Enumerable.Repeat(IfcVector3.Zero, 4), pName);
+
             // Ordinary sweeps have their own meshing budget, not the strict face-ring limit.
             int remaining = int.MaxValue;
-            if (ReadClosedProfilePolyline(step, curveId, ref remaining) is not { } boundary)
+            if (ReadClosedProfilePolyline(step, curveId, ref remaining, ordinarySweep: true) is not { } boundary)
                 return null;
             boundary.Add(boundary[0]);
             return new IfcArbitraryClosedProfileDef(boundary, pName);

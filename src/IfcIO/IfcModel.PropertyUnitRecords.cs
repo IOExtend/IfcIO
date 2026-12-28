@@ -161,14 +161,13 @@ public sealed partial class IfcModel
     private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
     {
         if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
-        // IFC4 measures sound power in watts and sound pressure in pascals, which IfcSIUnit lists as power and pressure.
-        // The dimension check below refuses them in IFC2X3, where both measures have no dimensions.
-        if (kind != unitType && kind != ".USERDEFINED."
-            && (unitType, kind) is not ((".SOUNDPOWERUNIT.", ".POWERUNIT.") or (".SOUNDPRESSUREUNIT.", ".PRESSUREUNIT."))) return null;
+        // Only an IfcMonetaryUnit can be the unit of a monetary measure; a user-defined physical unit is not a currency.
+        if (unitType == MonetaryUnitType && kind != MonetaryUnitType) return null;
         var copy = new PropertyUnitCopy(step, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
-        // The unit's own dimensions decide, not its label: a derived unit labelled with the measure's kind but built of
-        // other base units is not that kind. A monetary unit has no dimensions.
+        // The unit's own dimensions decide, not its label or kind: an explicit override may name another unit of the
+        // same dimensions, such as an MPa SI pressure unit for a modulus of elasticity. A derived unit labelled with
+        // the measure's kind but built of other base units is not that kind. A monetary unit has no dimensions.
         if (unitType != MonetaryUnitType && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
                 ?? DerivedMeasureDimensions(unitType, schema))) return null;
         return new ImportedPropertyUnit { Records = copy.Records };
@@ -351,8 +350,10 @@ public sealed partial class IfcModel
                 _ => PropertyUnitType(type) is not null ? IsPropertyMeasure(literal, type, schema)
                     : OtherMeasureUnitType(type, schema) is not null && IsOtherMeasure(literal, type),
             };
-            // A factor that a double rounds to zero or infinity would give another unit
-            return valid && (IsPropertyInteger(literal) || TryReadPropertyReal(literal, out _)) ? new($"{type}({literal})") : null;
+            // A factor that a double rounds to zero or infinity would give another unit, and a conversion scale must be positive
+            return valid && double.TryParse(literal, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double factor) && double.IsFinite(factor) && factor > 0
+                ? new($"{type}({literal})") : null;
         }
     }
 

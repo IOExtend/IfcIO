@@ -24,18 +24,25 @@ public sealed partial class IfcModel
     }
 
     // The value as imported, its number converted to the written project unit where it has one; null when it was
-    // created or changed, read from another schema or in a unit that cannot be kept. A value read without a unit is not
-    // kept when the written project declares a default for its kind, such as a currency, which it would otherwise take
+    // created or changed, is not valid in the written schema or was read in a unit that cannot be kept. A value read
+    // without a unit is not kept when the written project declares a default for its kind, such as a currency, which it
+    // would otherwise take
     private string? WriteImportedValue(IfcValue value, HashSet<string> projectOtherUnitTypes)
     {
-        if (value.ImportedStepValue is not { } literal || value.ImportedSchema != Schema
+        if (value.ImportedStepValue is not { } literal || value.ImportedNominalType is not { } nominalType
             || !string.Equals(value.Value, value.ImportedValue, StringComparison.Ordinal)) return null;
-        if (value.ImportedUnit is null && OtherMeasureUnitType(value.ImportedNominalType, Schema) is { } unitKind
+        int literalStart = literal.IndexOf('(') + 1;
+        // The source read has already checked the literal and canonicalized it. A different schema may
+        // disallow the wrapper or its value (for example, IFC4 bounds the length of an IfcLabel).
+        if (value.ImportedSchema != Schema &&
+            ReadImportedPropertyLiteral(literal.AsSpan(literalStart), nominalType, value.Value, Schema, Iso8859Revision.Current) is null)
+            return null;
+        if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
             && projectOtherUnitTypes.Contains(unitKind)) return null;
 
-        if (WrittenPropertyUnitFactor(PropertyUnitType(value.ImportedNominalType)) is not { } targetFactor) return literal;
+        if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (value.ImportedUnitFactor is not { } sourceFactor) return null;
-        var token = literal.AsSpan((literal.IndexOf('(') + 1)..^1);
+        var token = literal.AsSpan(literalStart..^1);
         if (sourceFactor == targetFactor) return TryReadPropertyReal(token, out _) ? literal : null;
 
         // The property is written without a unit override. Convert its magnitude to the written project unit.
@@ -43,7 +50,7 @@ public sealed partial class IfcModel
             return null;
         // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
         string text = double.IsSubnormal(converted) ? StepReal(converted.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(converted);
-        return $"{value.ImportedNominalType}({text})";
+        return $"{nominalType}({text})";
     }
 
     private static string WriteValueByType(IfcValue value) => value.Type switch

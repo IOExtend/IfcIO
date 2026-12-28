@@ -220,7 +220,7 @@ The model keeps all links for tracing, but export refuses a port graph that cann
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
-hierarchy and its connections from the exported file. A merged or extracted model is saved without those ports.
+hierarchy and its connections from the exported file. Extracted and merged models retain this export safeguard.
 IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
 the affected host and port in `SaveWarnings`.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their

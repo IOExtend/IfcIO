@@ -1491,12 +1491,25 @@ public sealed class MepPortTests
 
         using var reader = new StringReader(nested);
         var imported = IfcModel.Open(reader);
-        using var output = new StringWriter();
-        var error = Assert.Throws<NotSupportedException>(() => imported.Save(output));
-        Assert.Contains("port-to-port nesting", error.Message, StringComparison.Ordinal);
-        Assert.Contains($"#{relationId}", error.Message, StringComparison.Ordinal);
-        Assert.Empty(output.ToString());
-
+        var unrelated = IfcModel.Create("Other", IfcSchema.Ifc4);
+        unrelated.AddExtrudedRectangle("Other duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        Assert.NotEmpty(IfcModel.Merge([reopened, unrelated]).ToStepString());
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "existing destination");
+            foreach (var candidate in new[] { imported, imported.Extract(_ => true), IfcModel.Merge([unrelated, imported]) })
+            {
+                var error = Assert.Throws<NotSupportedException>(() => candidate.Save(path));
+                Assert.Contains("port-to-port nesting", error.Message, StringComparison.Ordinal);
+                Assert.Contains($"#{relationId}", error.Message, StringComparison.Ordinal);
+                Assert.Equal("existing destination", File.ReadAllText(path));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static string WithDecoratedConnection(string source, int slot)

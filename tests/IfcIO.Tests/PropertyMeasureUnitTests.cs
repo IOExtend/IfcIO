@@ -189,6 +189,31 @@ public class PropertyMeasureUnitTests
         AssertKeeps(Opened(schema, "IFCSOUNDPOWERMEASURE(0.5)", projectUnits: "#9030", records: records), "IFCSOUNDPOWERMEASURE(0.5)", null);
     }
 
+    // MPa is exactly N/mm², so an explicit SI pressure unit is valid for a modulus of elasticity
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_AcceptsAnEquivalentExplicitUnitOfAnotherKindWhenItsDimensionsAgree(IfcSchema schema)
+    {
+        const string nominal = "IFCMODULUSOFELASTICITYMEASURE(210000.)";
+        const string mpa = "IFCSIUNIT(*,.PRESSUREUNIT.,.MEGA.,.PASCAL.)";
+        AssertKeeps(Opened(schema, nominal, "#9040", records: $"#9040={mpa};\n"), nominal, mpa);
+        // As a project default the unit kind must still match the measure's own kind
+        AssertKeeps(Opened(schema, nominal, projectUnits: "#9040", records: $"#9040={mpa};\n"), nominal, null);
+        string records =
+            "#9040=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n" +
+            "#9041=IFCSIUNIT(*,.MASSUNIT.,$,.GRAM.);\n" +
+            "#9042=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);\n" +
+            "#9043=IFCDERIVEDUNITELEMENT(#9041,1);\n" +
+            "#9044=IFCDERIVEDUNITELEMENT(#9040,-1);\n" +
+            "#9045=IFCDERIVEDUNITELEMENT(#9042,-2);\n" +
+            "#9046=IFCDERIVEDUNIT((#9043,#9044,#9045),.MODULUSOFELASTICITYUNIT.,$);\n";
+        AssertKeeps(Opened(schema, nominal, "#9046", records: records), nominal,
+            "IFCDERIVEDUNIT((IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.MASSUNIT.,$,.GRAM.),1)," +
+            "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.),-1)," +
+            "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.),-2)),.MODULUSOFELASTICITYUNIT.,$)");
+    }
+
     // A reader that keeps numbers as doubles gets zero or infinity from these, so the value is not the same measure
     [Theory]
     [InlineData("IFCHEATINGVALUEMEASURE", "1.E-400", false)]

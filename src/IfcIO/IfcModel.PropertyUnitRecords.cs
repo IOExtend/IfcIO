@@ -160,15 +160,12 @@ public sealed partial class IfcModel
     // A copy of the unit at id and every record it refers to, or null when one of them is not a well-formed unit record
     private static ImportedPropertyUnit? ReadImportedPropertyUnit(StepFile step, int? id, string unitType, IfcSchema schema)
     {
-        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is not { } kind) return null;
-        // IFC4 measures sound power in watts and sound pressure in pascals, which IfcSIUnit lists as power and pressure.
-        // The dimension check below refuses them in IFC2X3, where both measures have no dimensions.
-        if (kind != unitType && kind != ".USERDEFINED."
-            && (unitType, kind) is not ((".SOUNDPOWERUNIT.", ".POWERUNIT.") or (".SOUNDPRESSUREUNIT.", ".PRESSUREUNIT."))) return null;
+        if (ReadUnitRecord(step.Find(id)) is not { } unit || ReadUnitKind(unit, schema) is null) return null;
         var copy = new PropertyUnitCopy(step, schema);
         if (copy.Copy(id, UnitRole.Unit, 0) is not int index) return null;
-        // The unit's own dimensions decide, not its label: a derived unit labelled with the measure's kind but built of
-        // other base units is not that kind. A monetary unit has no dimensions.
+        // The unit's own dimensions decide, not its label or kind: an explicit override may name another unit of the
+        // same dimensions, such as an MPa SI pressure unit for a modulus of elasticity. A derived unit labelled with
+        // the measure's kind but built of other base units is not that kind. A monetary unit has no dimensions.
         if (unitType != MonetaryUnitType && !copy.MatchesDimensions(index, NamedUnitDimensions(unitType, schema)
                 ?? DerivedMeasureDimensions(unitType, schema))) return null;
         return new ImportedPropertyUnit { Records = copy.Records };

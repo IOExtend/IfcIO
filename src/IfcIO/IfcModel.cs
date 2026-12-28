@@ -1664,9 +1664,9 @@ public sealed partial class IfcModel
                          IfcQuantityLength ql => w.Add("IFCQUANTITYLENGTH",
                              $"{StepWriter.Str(ql.Name)},{StepWriter.Str(ql.Description)},$,{StepWriter.Real(ql.LengthValue)}{formula}"),
                         IfcQuantityArea qa => w.Add("IFCQUANTITYAREA",
-                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.RealRoundTrip(qa.AreaValue)}{formula}"),
+                            $"{StepWriter.Str(qa.Name)},{StepWriter.Str(qa.Description)},$,{StepWriter.RealQuantity(qa.AreaValue)}{formula}"),
                         IfcQuantityVolume qv => w.Add("IFCQUANTITYVOLUME",
-                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.RealRoundTrip(qv.VolumeValue)}{formula}"),
+                            $"{StepWriter.Str(qv.Name)},{StepWriter.Str(qv.Description)},$,{StepWriter.RealQuantity(qv.VolumeValue)}{formula}"),
                         IfcQuantityCount qc => w.Add("IFCQUANTITYCOUNT",
                             $"{StepWriter.Str(qc.Name)},{StepWriter.Str(qc.Description)},$,{StepWriter.Real(qc.CountValue)}{formula}"),
                         IfcQuantityWeight qw => w.Add("IFCQUANTITYWEIGHT",
@@ -1998,9 +1998,6 @@ public sealed partial class IfcModel
         {
             if (factor is not { } scale) return null;
             var token = quantity.GetToken(3);
-            if (scale == siUnit)
-                return double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                    && double.IsFinite(value) ? value : null;
             // Scale the STEP decimal before rounding to binary64; the raw value or factor alone can overflow.
             if (!IsPropertyReal(token, out _) && !IsPropertyInteger(token))
                 return null;

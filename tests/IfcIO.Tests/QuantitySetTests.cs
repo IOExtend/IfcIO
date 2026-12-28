@@ -332,4 +332,31 @@ public class QuantitySetTests
         Assert.False(result.IsValid);
         Assert.Contains(result.Issues, i => i.RuleId == "IFC_QUANTITY_POSITIVE");
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ImportedQuantities_ApplyTheSameRoundingAfterScaling(IfcSchema schema)
+    {
+        string step = CreateAreaQuantityStep(schema);
+        string milli = step.Replace("*,.AREAUNIT.,$,.SQUARE_METRE.", "*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.", StringComparison.Ordinal);
+
+        Check("2.E-324", "2.E-318", null);
+        Check("1.E-322", "1.E-316", null);
+        Check("4.9406564584124654E-324", "4.9406564584124654E-318", double.Epsilon);
+        Check("0.E-324", "0.E-318", 0);
+        Check("6.", "6000000.", 6);
+
+        void Check(string siValue, string milliValue, double? expected)
+        {
+            foreach (var (input, value) in new[] { (step, siValue), (milli, milliValue) })
+            {
+                var imported = IfcModel.Open(new StringReader(input.Replace("'Area',$,$,6000000.",
+                    $"'Area',$,$,{value}", StringComparison.Ordinal)));
+                Assert.Equal(expected, ReadArea(imported));
+                Assert.Equal(expected.HasValue ? 0 : 1, imported.QuantityImportWarnings.Count);
+                Assert.Equal(expected, ReadArea(Reopen(imported)));
+            }
+        }
+    }
 }

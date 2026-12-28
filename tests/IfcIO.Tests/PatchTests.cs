@@ -410,6 +410,79 @@ public class PatchTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_UsesTheEditedCutterOfAReopenedBoolean(IfcSchema schema)
+    {
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        var metres = Reopen(CreateBooleanBox(schema, throughSlot: true));
+        var box = Assert.Single(metres.AllElements);
+        Assert.Equal(112, SignedVolume(Assert.IsType<IfcMesh>(box.Mesh)), 8);
+        Assert.IsType<IfcBooleanResult>(box.BooleanResult).SecondSolid!.Profile = new IfcRectangleProfileDef(2, 6);
+
+        var merged = IfcPatch.Merge([millimetres, metres]);
+        CheckCut(merged);
+        CheckCut(Reopen(merged));
+        Assert.Equal(112, SignedVolume(box.Mesh!), 8);
+
+        static void CheckCut(IfcModel model)
+        {
+            Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(model.AllElements).GetEffectiveMesh());
+            Assert.Equal(96, SignedVolume(mesh) / 1e9, 8);
+            Assert.Equal(-1000, mesh.Vertices.Where(v => v.X < 0).Max(v => v.X), 8);
+            Assert.Equal(1000, mesh.Vertices.Where(v => v.X > 0).Min(v => v.X), 8);
+        }
+    }
+
+    [Fact]
+    public void Merge_UsesTheEditedRevolutionInsteadOfItsImportedOperandMesh()
+    {
+        var metres = CreateBooleanBox(IfcSchema.Ifc4, throughSlot: true);
+        var tree = Assert.Single(metres.AllElements).BooleanResult!;
+        var origin = new IfcVector3(0, 10, 0);
+        tree.Operator = IfcBooleanOperator.Union;
+        tree.SecondSolid = null;
+        tree.SecondRevolved = new IfcRevolvedAreaSolid(
+            new IfcRectangleProfileDef(1, 2) { Position = new IfcVector3(3, 0, 0) },
+            Math.PI / 2, origin, new IfcAxis1Placement(origin, IfcVector3.UnitY));
+
+        metres = Reopen(metres);
+        var imported = Assert.Single(metres.AllElements);
+        var importedTree = Assert.IsType<IfcBooleanResult>(imported.BooleanResult);
+        Assert.NotNull(importedTree.SecondMesh);
+        Assert.Empty(metres.BooleanImportWarnings);
+        Assert.IsType<IfcRevolvedAreaSolid>(importedTree.SecondRevolved).Angle = Math.PI;
+        var expected = Assert.Single(Reopen(metres).AllElements).Mesh!;
+        Assert.True(SignedVolume(expected) > SignedVolume(imported.Mesh!));
+
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var merged = Assert.Single(Reopen(IfcPatch.Merge([millimetres, metres])).AllElements).Mesh!;
+        Assert.Equal(SignedVolume(expected), SignedVolume(merged) / 1e9, 8);
+    }
+
+    private static IfcModel CreateBooleanBox(IfcSchema schema, bool throughSlot)
+    {
+        var model = IfcModel.Create("Metres", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        model.Storeys[0].Elements.Add(new IfcElement
+        {
+            Id = 1,
+            Name = "Cut box",
+            IfcType = "IfcBuildingElementProxy",
+            BooleanResult = new IfcBooleanResult
+            {
+                FirstSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(8, 4), 4),
+                SecondSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, throughSlot ? 6 : 2), throughSlot ? 6 : 2)
+                {
+                    Position = new IfcVector3(0, 0, throughSlot ? -1 : 1),
+                },
+            },
+        });
+        return model;
+    }
+
     // A converted curved body is triangulated finely enough to keep its volume within 0.2 %
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]

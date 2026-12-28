@@ -290,7 +290,9 @@ public sealed class IfcBuildingStorey
     // Whether an assignment to this storey replaces the site or building that this model read the element from.
     // Another model that also lists the element keeps its own containment.
     internal bool ReplacesImportedContainer(IfcElement element) =>
-        element.ImportedContainerStorey is { } fallback && (Model is null || ReferenceEquals(fallback.Model, Model));
+        element.ImportedContainerStorey?.Model is { } source
+        && (Model is null || ReferenceEquals(source, Model))
+        && source.Storeys.Contains(this);
 
     internal void AddExistingElement(IfcElement element)
     {

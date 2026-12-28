@@ -1,6 +1,7 @@
 using IfcIO.Api;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
@@ -245,6 +246,27 @@ public class SpatialContainerTests
         Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(destination.ToStepString(), "Terrain"));
         Assert.Empty(destination.SaveWarnings);
         Assert.Equal("IFCSITE", ContainerOf(source.ToStepString(), "Terrain"));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void AssignContainer_ChecksMembershipOfStoreysAddedThroughThePublicList(IfcSchema schema, bool sameModel)
+    {
+        var source = Open(Source(schema, "IFCSITE"));
+        var terrain = source.AllElements.Single(e => e.Name == "Terrain");
+        var destination = sameModel ? source : IfcModel.Create("Destination", schema);
+        var upper = new IfcBuildingStorey { Name = "Upper", Elevation = 3000 };
+        destination.Storeys.Add(upper);
+        IfcApi.Spatial.AssignContainer(upper, terrain);
+        IfcApi.Spatial.AssignContainer(upper, terrain);
+
+        string saved = destination.ToStepString();
+        Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(saved, "Terrain"));
+        Assert.Equal("Upper", Assert.Single(Open(saved).Storeys, s => s.Elements.Any(e => e.GlobalId == terrain.GlobalId)).Name);
+        Assert.Equal(sameModel ? "IFCBUILDINGSTOREY" : "IFCSITE", ContainerOf(source.ToStepString(), "Terrain"));
     }
 
     [Theory]

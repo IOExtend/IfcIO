@@ -33,7 +33,7 @@ public enum IfcPortAttachment
 /// </summary>
 public sealed class IfcDistributionPort
 {
-    internal readonly record struct Connection(IfcDistributionPort Relating, IfcDistributionPort Related, bool Flexible);
+    internal readonly record struct Connection(IfcDistributionPort Relating, IfcDistributionPort Related, bool Imported);
 
     private IfcDistributionPort? _connectedPort;
     private List<Connection>? _connections;
@@ -98,13 +98,13 @@ public sealed class IfcDistributionPort
     internal IReadOnlyList<Connection> Connections =>
         _connections is { } links ? links : [];
 
-    internal void AddConnection(IfcDistributionPort related, bool imported, bool flexible = false)
+    internal void AddConnection(IfcDistributionPort related, bool imported)
     {
         if (!imported && _connections is { } links && links.Exists(link => ReferenceEquals(OppositeEnd(link), related)))
             return;
         _connectedPort = null;
         related._connectedPort = null;
-        var link = new Connection(this, related, flexible);
+        var link = new Connection(this, related, imported);
         (_connections ??= []).Add(link);
         if (!ReferenceEquals(this, related)) (related._connections ??= []).Add(link);
     }

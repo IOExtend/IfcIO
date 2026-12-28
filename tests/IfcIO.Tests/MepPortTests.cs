@@ -209,7 +209,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Save_OrientsAFlexibleCycleButRefusesAThirdRole(IfcSchema schema)
+    public void Save_OrientsAFlexibleCycleAndKeepsAThirdLink(IfcSchema schema)
     {
         var model = IfcModel.Create("Ports", schema);
         IfcDistributionPort AddPort(string name) => IfcModel.AddDistributionPort(
@@ -226,9 +226,59 @@ public sealed class MepPortTests
         Assert.Contains((b.GlobalId, c.GlobalId), links);
         Assert.Contains((c.GlobalId, a.GlobalId), links);
 
-        IfcModel.ConnectPorts(b, AddPort("D"));
-        var error = Assert.Throws<InvalidDataException>(() => model.ToStepString());
-        Assert.Contains("repeat an endpoint role", error.Message, StringComparison.Ordinal);
+        var d = AddPort("D");
+        IfcModel.ConnectPorts(b, d);
+        links = ReadPortLinks(model.ToStepString());
+        Assert.Equal(4, links.Distinct().Count());
+        Assert.Contains(links, link => link == (b.GlobalId, d.GlobalId) || link == (d.GlobalId, b.GlobalId));
+
+        IfcModel.ConnectPorts(d, d);
+        Assert.Throws<InvalidDataException>(() => model.ToStepString());
+    }
+
+    // IFC allows a port one link in each role, but a branch that is already in the model or its file is saved as it is
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_KeepsASourceThatFeedsTwoSinks(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var source = AddPort("Source", IfcFlowDirection.Source);
+        var first = AddPort("First", IfcFlowDirection.Sink);
+        var second = AddPort("Second", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(source, first);
+        IfcModel.ConnectPorts(second, source);
+        var expected = new (string?, string?)[] { (source.GlobalId, first.GlobalId), (source.GlobalId, second.GlobalId) }.Order();
+
+        string saved = model.ToStepString();
+        Assert.Equal(expected, ReadPortLinks(saved).Order());
+        using var reader = new StringReader(saved);
+        var loaded = IfcModel.Open(reader);
+        Assert.Equal(expected, ReadPortLinks(loaded.ToStepString()).Order());
+        Assert.Equal(3, IfcModel.TraceConnectedElements(loaded.AllElements.First()).Count);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DirectsALinkByTheFlowsThePortsHaveNow(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        IfcDistributionPort AddPort(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow);
+        var a = AddPort("A", IfcFlowDirection.Source);
+        var b = AddPort("B", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(a, b);
+        (a.FlowDirection, b.FlowDirection) = (b.FlowDirection, a.FlowDirection);
+        Assert.Equal((b.GlobalId, a.GlobalId), Assert.Single(ReadPortLinks(model.ToStepString())));
+
+        // A link read from a file keeps its direction.
+        using var reader = new StringReader(model.ToStepString());
+        var loaded = IfcModel.Open(reader);
+        foreach (var port in loaded.AllPorts) port.FlowDirection = IfcFlowDirection.SourceAndSink;
+        Assert.Equal((b.GlobalId, a.GlobalId), Assert.Single(ReadPortLinks(loaded.ToStepString())));
     }
 
     [Theory]
@@ -1096,9 +1146,11 @@ public sealed class MepPortTests
         model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: damper);
         IfcModel.ConnectPorts(IfcModel.AddDistributionPort(damper, "In", IfcFlowDirection.Sink),
             IfcModel.AddDistributionPort(duct, "Out", IfcFlowDirection.Source));
+        Assert.Equal(["Out", "In"], model.AllPorts.Select(p => p.Name));
 
         using var reader = new StringReader(model.ToStepString());
         var loaded = IfcModel.Open(reader);
+        Assert.Equal(2, loaded.AllPorts.Count()); // The filling is also in a storey now.
         var port = Assert.Single(Assert.Single(loaded.AllElements, e => e.Name == "Damper").Ports);
         Assert.Equal("In", port.Name);
         Assert.Equal("Out", port.ConnectedPort?.Name);

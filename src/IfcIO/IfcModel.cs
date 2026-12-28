@@ -95,8 +95,9 @@ public sealed partial class IfcModel
     public IEnumerable<IfcElement> AllElements => Storeys.SelectMany(s => s.Elements);
     public IEnumerable<IfcSpace> AllSpaces => Storeys.SelectMany(s => s.Spaces);
     public IEnumerable<IfcOpeningElement> AllOpenings => AllElements.SelectMany(e => e.Openings);
-    /// <summary>Distribution ports on model elements and their openings.</summary>
-    public IEnumerable<IfcDistributionPort> AllPorts => AllElements.Concat(AllOpenings).SelectMany(e => e.Ports);
+    /// <summary>Distribution ports on model elements, their openings and the elements that fill those.</summary>
+    public IEnumerable<IfcDistributionPort> AllPorts => AllElements.Concat(AllOpenings)
+        .Concat(AllOpenings.Select(o => o.Filling).OfType<IfcElement>()).Distinct().SelectMany(e => e.Ports);
 
     private bool _hasCustomStorey;
     private readonly HashSet<int> _reservedElementIds = [];
@@ -588,18 +589,17 @@ public sealed partial class IfcModel
 
     /// <summary>
     /// Connects two distribution ports to model fluid, airflow, or electrical continuity between MEP elements.
-    /// A source is the relating port and a sink is the related port. When the directions do not distinguish
-    /// the ports, the first argument is preferred as the relating port, but export may reverse the link
-    /// to give each port at most one connection in each role.
+    /// By their flow directions when the model is saved, a source is the relating port and a sink is the related port.
+    /// When the directions do not distinguish the ports, the first argument is preferred as the relating port, but export
+    /// may reverse the link so that each port has at most one connection in each role. IFC allows no more, but further
+    /// links of a port are saved too.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {
         ArgumentNullException.ThrowIfNull(portA);
         ArgumentNullException.ThrowIfNull(portB);
 
-        int flowA = PortFlowOrder(portA), flowB = PortFlowOrder(portB);
-        if (flowA > flowB) (portA, portB) = (portB, portA);
-        portA.AddConnection(portB, imported: false, flexible: flowA == flowB);
+        portA.AddConnection(portB, imported: false);
     }
 
     private static int PortFlowOrder(IfcDistributionPort port) => port.FlowDirection switch
@@ -1998,7 +1998,7 @@ public sealed partial class IfcModel
                     };
 
                     string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
-                    // IFC2x3 has no nesting: every port is connected. IFC4 connects a port only when it is dynamically
+                    // IFC2x3 attaches every port with IfcRelConnectsPortToElement. IFC4 connects a port only when it is dynamically
                     // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
                     // host type. Fixed ports and ports on elements written as another class, such as a fitting or a tank that
                     // falls back to a proxy, are nested.
@@ -2048,11 +2048,13 @@ public sealed partial class IfcModel
             var links = port.Connections;
             for (int i = 0; i < links.Count; i++)
             {
-                var (relating, related, flexible) = links[i];
+                var (relating, related, imported) = links[i];
                 if (ReferenceEquals(relating, port) && portEntityMap.TryGetValue(related, out int relatedId))
                 {
-                    if (flexible) flexibleLinks.Add((id, relatedId, port.Name, related.Name));
-                    else WritePortLink(id, relatedId, port.Name, related.Name);
+                    int order = imported ? -1 : PortFlowOrder(relating).CompareTo(PortFlowOrder(related));
+                    if (order == 0) flexibleLinks.Add((id, relatedId, port.Name, related.Name));
+                    else if (order < 0) WritePortLink(id, relatedId, port.Name, related.Name);
+                    else WritePortLink(relatedId, id, related.Name, port.Name);
                 }
             }
         }
@@ -2101,7 +2103,10 @@ public sealed partial class IfcModel
                 {
                     if (written[next.Index]) continue;
                     var (relating, related, relatingName, relatedName) = flexibleLinks[next.Index];
-                    if (next.Reverse) (relating, related, relatingName, relatedName) = (related, relating, relatedName, relatingName);
+                    bool taken = relatingPorts.Contains(relating) || relatedPorts.Contains(related);
+                    bool reverseTaken = relatingPorts.Contains(related) || relatedPorts.Contains(relating);
+                    if (!reverseTaken && (next.Reverse || taken))
+                        (relating, related, relatingName, relatedName) = (related, relating, relatedName, relatingName);
                     WritePortLink(relating, related, relatingName, relatedName);
                     written[next.Index] = true;
                     foreach (int index in incident[relating])
@@ -2114,8 +2119,11 @@ public sealed partial class IfcModel
 
         void WritePortLink(int relating, int related, string relatingName, string relatedName)
         {
-            if (relating == related || !relatingPorts.Add(relating) || !relatedPorts.Add(related))
-                throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself or repeat an endpoint role.");
+            if (relating == related)
+                throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
+            // A role that is already taken is more than IFC allows, but the model or its source file has that link.
+            relatingPorts.Add(relating);
+            relatedPorts.Add(related);
             w.Add("IFCRELCONNECTSPORTS",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(relating)},{StepWriter.Ref(related)},$");
         }

@@ -745,6 +745,7 @@ public static partial class IfcPatch
             replacements.Add(clone);
 
         clone.PropertySets.AddRange(source.PropertySets.Select(ClonePropertySet));
+        clone.Classifications.AddRange(source.Classifications);
 
         foreach (var qto in source.QuantitySets)
         {

@@ -126,6 +126,48 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void CopiesKeepClassificationTargetsOnSpaceOpeningAndFilling(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var filling = new IfcElement
+        {
+            Name = "Panel", Id = 900, IfcType = "IFCBUILDINGELEMENTPROXY",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80, 980), 2080),
+        };
+        var opening = source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: filling);
+        var room = source.AddSpace("Room");
+        var system = new IfcClassification { Name = "Inventory", Source = "Example", Edition = "1" };
+        opening.Classifications.Add(new() { Identification = "O", Classification = system });
+        filling.Classifications.Add(new() { Identification = "P", Classification = system });
+        room.Classifications.Add(new() { Identification = "R", Classification = system });
+
+        var input = Open(source.ToStepString());
+        var other = IfcModel.Create("Other", schema);
+        other.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([other, input]) })
+        {
+            var step = Read(model.ToStepString());
+            var fill = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5), fill.GetRef(4));
+            var expected = new Dictionary<string, int?>
+            {
+                ["O"] = fill.GetRef(4), ["P"] = fill.GetRef(5), ["R"] = Assert.Single(step.OfType("IFCSPACE")).Id,
+            };
+            var associations = step.OfType("IFCRELASSOCIATESCLASSIFICATION").ToArray();
+            Assert.Equal(expected.Count, associations.Length);
+            foreach (var assoc in associations)
+            {
+                var reference = step.Find(assoc.GetRef(5))!;
+                Assert.Equal(expected[reference.GetString(1)!], Assert.Single(assoc.GetRefList(4)));
+                Assert.Equal("Inventory", step.Find(reference.GetRef(3))!.GetString(3));
+            }
+        }
+    }
+
     private static StepFile Read(string text)
     {
         using var reader = new StringReader(text);

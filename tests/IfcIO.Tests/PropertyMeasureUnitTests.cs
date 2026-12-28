@@ -35,9 +35,9 @@ public class PropertyMeasureUnitTests
         return IfcModel.Open(reader);
     }
 
-    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records)
+    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records, IfcModel? model = null)
     {
-        var model = IfcModel.Create("Units", schema);
+        model ??= IfcModel.Create("Units", schema);
         var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
         element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
         string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},{unit});", StringComparison.Ordinal);
@@ -86,6 +86,126 @@ public class PropertyMeasureUnitTests
         "IFCDERIVEDUNIT((IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.POWERUNIT.,$,.WATT.),1)," +
         "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.),-2)," +
         "IFCDERIVEDUNITELEMENT(IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN.),-1)),.THERMALTRANSMITTANCEUNIT.,$)";
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_DistinguishesDecoratedAndDanglingProjectAssignments(IfcSchema schema, bool dangling)
+    {
+        string source = Source(schema, "IFCMASSMEASURE(12.5)", "$", "#9010", MassUnits);
+        source = Regex.Replace(source, @"(IFCPROJECT\([^;]*,)(#\d+)(\);)",
+            m => m.Groups[1].Value + (dangling ? "#9999" : m.Groups[2].Value + @"\N\") + m.Groups[3].Value);
+        using var reader = new StringReader(source);
+        AssertKeeps(IfcModel.Open(reader), dangling ? "IFCTEXT('12.5')" : "IFCMASSMEASURE(12.5)",
+            dangling ? null : "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)");
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCTEXT('12.5')")]
+    public void Save_OnlyTreatsAnOmittedAssignmentAsAbsentWhenItIsOptional(IfcSchema schema, string expected)
+    {
+        string source = Source(schema, "IFCMASSMEASURE(12.5)", "$", "#9010", MassUnits);
+        using var reader = new StringReader(Regex.Replace(source, @"(IFCPROJECT\([^;]*,)#\d+\);", "$1$$);"));
+        AssertKeeps(IfcModel.Open(reader), expected, null);
+    }
+
+    [Theory]
+    [InlineData("none", false)]
+    [InlineData("added", false)]
+    [InlineData("imported", false)]
+    [InlineData("added", true)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessMeasureANewCurrency(string schedule, bool explicitUnit)
+    {
+        var model = Opened(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", explicitUnit ? "#9020" : "$",
+            records: "#9020=IFCMONETARYUNIT('USD');\n");
+        if (schedule == "added") model.AddCostSchedule("Estimate", "EUR");
+        if (schedule == "imported")
+        {
+            var estimate = IfcModel.Create("Estimate", IfcSchema.Ifc4);
+            estimate.AddCostSchedule("Estimate", "EUR");
+            string source = Source(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", "$", "", "", estimate);
+            int currencyId = Assert.Single(Read(source).OfType("IFCMONETARYUNIT")).Id;
+            using var reader = new StringReader(source.Replace($",#{currencyId}));", "));", StringComparison.Ordinal));
+            model = IfcModel.Open(reader);
+            Assert.Single(model.CostSchedules);
+        }
+
+        var file = Read(model.ToStepString());
+        var assignment = file.Find(Assert.Single(file.OfType("IFCPROJECT")).GetRef(8))!;
+        var currencies = assignment.GetRefList(0).Select(id => file.Find(id)).Where(u => u?.Type == "IFCMONETARYUNIT").ToList();
+        if (schedule == "none") Assert.Empty(currencies);
+        else Assert.Equal(schedule == "added" ? "EUR" : "USD", Assert.Single(currencies)!.GetString(0));
+        AssertKeeps(model, schedule == "none" || explicitUnit ? "IFCMONETARYMEASURE(8.)" : "IFCTEXT('8.')",
+            explicitUnit ? "IFCMONETARYUNIT('USD')" : null);
+    }
+
+    // A list of unitless monetary values is not given the currency that the written project gains either
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessListOfMeasuresANewCurrency(bool addCurrency)
+    {
+        string source = Source(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", "$", "", "")
+            .Replace("IFCPROPERTYSINGLEVALUE('Value',$,IFCMONETARYMEASURE(8.),$)",
+                "IFCPROPERTYLISTVALUE('Value',$,(IFCMONETARYMEASURE(8.),IFCMONETARYMEASURE(9.)),$)", StringComparison.Ordinal);
+        Assert.Contains("IFCPROPERTYLISTVALUE", source, StringComparison.Ordinal);
+        using var reader = new StringReader(source);
+        var model = IfcModel.Open(reader);
+        if (addCurrency) model.AddCostSchedule("Estimate", "EUR");
+
+        var list = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE"));
+        Assert.Equal(addCurrency ? "(IFCTEXT('8.'),IFCTEXT('9.'))" : "(IFCMONETARYMEASURE(8.),IFCMONETARYMEASURE(9.))", list.GetRaw(2));
+        Assert.True(list.IsNullParameter(3));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsCompatibleExplicitUserDefinedUnitsButDoesNotUseThemAsDefaults(IfcSchema schema)
+    {
+        const string nominal = "IFCTHERMALTRANSMITTANCEMEASURE(0.24)";
+        string records = ThermalTransmittanceUnit.Replace(".THERMALTRANSMITTANCEUNIT.,$", ".USERDEFINED.,'U-value'", StringComparison.Ordinal);
+        string expected = DescribedThermalTransmittanceUnit.Replace(".THERMALTRANSMITTANCEUNIT.,$", ".USERDEFINED.,'U-value'", StringComparison.Ordinal);
+        AssertKeeps(Opened(schema, nominal, "#9007", records: records), nominal, expected);
+        AssertKeeps(Opened(schema, nominal, projectUnits: "#9007", records: records), nominal, null);
+        AssertKeeps(Opened(schema, nominal, "#9007", records: records.Replace("(#9003,-1)", "(#9003,1)", StringComparison.Ordinal)),
+            "IFCTEXT('0.24')", null);
+        AssertKeeps(Opened(schema, nominal, "#9007", records: records.Replace("'U-value'", "$", StringComparison.Ordinal)),
+            "IFCTEXT('0.24')", null);
+    }
+
+    [Theory]
+    [InlineData("IFCPOSITIVEINTEGER(0)", false)]
+    [InlineData("IFCPOSITIVEINTEGER(+000)", false)]
+    [InlineData("IFCPOSITIVEINTEGER(2)", true)]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(0.45359237)", true)]
+    [InlineData("IFCNORMALISEDRATIOMEASURE(1.00000000000000001)", false)]
+    public void Save_ChecksConstrainedConversionFactors(string factor, bool valid)
+    {
+        const string nominal = "IFCMASSMEASURE(3.)";
+        var model = Opened(IfcSchema.Ifc4, nominal, "#9013", records: MassUnits.Replace("IFCMASSMEASURE(0.45359237)", factor, StringComparison.Ordinal));
+        AssertKeeps(model, valid ? nominal : "IFCTEXT('3.')", valid
+            ? $"IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT({factor},IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))"
+            : null);
+    }
+
+    [Theory]
+    [InlineData("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.SECOND.)")]
+    [InlineData("IFCSIUNIT(*,.MASSUNIT.,.NOTAPREFIX.,.GRAM.)")]
+    [InlineData("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.NOTANAME.)")]
+    [InlineData("IFCCONVERSIONBASEDUNIT(#9031,.MASSUNIT.,'pound',#9012)")]
+    [InlineData("IFCCONTEXTDEPENDENTUNIT(#9031,.MASSUNIT.,'custom')")]
+    [InlineData("IFCCONVERSIONBASEDUNIT(#9011,.MASSUNIT.,'pound',#9032)")]
+    public void Save_RejectsNamedUnitsWithInvalidEnumsOrDimensions(string unit)
+    {
+        foreach (var schema in new[] { IfcSchema.Ifc2x3, IfcSchema.Ifc4 })
+            AssertKeeps(Opened(schema, "IFCMASSMEASURE(12.5)", "#9030", records: MassUnits +
+                $"#9030={unit};\n#9031=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n" +
+                "#9032=IFCMEASUREWITHUNIT(IFCRATIOMEASURE(2.),#9014);\n"), "IFCTEXT('12.5')", null);
+    }
 
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
@@ -145,6 +265,9 @@ public class PropertyMeasureUnitTests
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9014", "", "")]
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9999", "", "")]
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9999", "")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMASSMEASURE(12.5)", "$", "#9030", "#9030=IFCSIUNIT(*,$,.KILO.,.GRAM.);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9030", "#9030=IFCSIUNIT(*,$,.KILO.,.GRAM.);\n")]
+    [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "$", "#9030", "#9030=IFCSIUNIT(*,.NOTATYPE.,.KILO.,.GRAM.);\n")]
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
         "#9030=IFCCONVERSIONBASEDUNIT(#9011,.MASSUNIT.,'pound',$);\n")]
     [InlineData(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", "#9030", "",
@@ -163,6 +286,7 @@ public class PropertyMeasureUnitTests
     [InlineData(IfcSchema.Ifc4, "IFCINTEGERCOUNTRATEMEASURE(4.)", "$", "", "")]
     [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERLEVELMEASURE(-3.)", "$", "", "")]
     [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "$", "#9030", "#9030=IFCMONETARYUNIT('EUR');\n")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "$", "#9030", "#9030=IFCMONETARYUNIT(.ZZZ.);\n")]
     [InlineData(IfcSchema.Ifc4, "IFCPHMEASURE(7.)", "$", "", "")]
     public void Save_WritesTheMeasureAsTextWhenItsUnitIsUnclear(IfcSchema schema, string nominal, string unit, string projectUnits, string records)
     {

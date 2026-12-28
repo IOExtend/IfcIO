@@ -964,7 +964,7 @@ public sealed partial class IfcModel
                 }
 
                 // Property sets & Quantity sets
-                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, element, elemId, ownerHistoryId, projectCurrency is not null);
             }
 
             // Spaces within this storey
@@ -1001,7 +1001,7 @@ public sealed partial class IfcModel
                 elementEntityMap[space] = spaceId;
                 elementPlacementMap[space] = spacePlacementId;
 
-                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
+                WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectCurrency is not null);
             }
 
             // Space boundaries
@@ -1845,7 +1845,7 @@ public sealed partial class IfcModel
         _ => null,
     };
 
-    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
+    private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId, bool hasProjectCurrency)
     {
         // Property sets
         if (element.PropertySets.Count > 0)
@@ -1855,7 +1855,7 @@ public sealed partial class IfcModel
                 var propIds = new List<int>();
                 foreach (var prop in pset.Properties)
                 {
-                    if (WriteProperty(w, prop, []) is int propId) propIds.Add(propId);
+                    if (WriteProperty(w, prop, [], hasProjectCurrency) is int propId) propIds.Add(propId);
                 }
                 // A property set has at least one property
                 if (propIds.Count == 0) continue;
@@ -2090,7 +2090,9 @@ public sealed partial class IfcModel
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
         PropertyDecimal? ReadAsDegree(PropertyDecimal? factor) =>
             isDegree && factor is { } declared && declared.IsRoundingOf(writtenDegree) ? writtenDegree : factor;
-        // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy
+        // Units of other measure kinds, copied once each, so that the properties that share a unit share its copy. An
+        // IFC4 project without units declares none, so its properties' measures have no default unit
+        bool noProjectUnits = schema != IfcSchema.Ifc2x3 && projectUnitToken.SequenceEqual("$");
         var projectOtherUnits = new Dictionary<string, (bool Found, ImportedPropertyUnit? Unit)>();
         var explicitOtherUnits = new Dictionary<(int?, string), ImportedPropertyUnit?>();
         // A value as read with the unit attribute that applies to it: a property's or a table column's own Unit, the
@@ -2119,7 +2121,8 @@ public sealed partial class IfcModel
                 else
                 {
                     if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
-                        projectOtherUnits[otherUnitType] = projectUnit = ReadProjectOtherUnit(step, projectAssignment, otherUnitType, schema);
+                        projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
+                            ? (true, null) : ReadProjectOtherUnit(step, propertyAssignment, otherUnitType, schema);
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }

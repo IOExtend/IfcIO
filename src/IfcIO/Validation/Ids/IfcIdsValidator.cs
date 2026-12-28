@@ -453,7 +453,6 @@ public static class IfcIdsValidator
             IfcPropertyTableValue table => [table.DefiningValues, table.DefinedValues],
             _ => [],
         };
-        bool hasUnit = property is not IfcPropertyEnumeratedValue { Enumeration: null };
         foreach (var slot in slots)
         {
             int count = property is IfcPropertyTableValue ? rows : slot.Count;
@@ -469,7 +468,8 @@ public static class IfcIdsValidator
                 // that it cannot be converted rather than silently treating it as an untyped mismatch.
                 bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
                 string type = keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value));
-                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null, hasUnit)) break;
+                // IDS can use a project unit even when the property has no slot for writing an explicit unit.
+                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null, hasUnitAttribute: true)) break;
                 literals.Add(literal);
             }
             bool asText = literals.Count != count;

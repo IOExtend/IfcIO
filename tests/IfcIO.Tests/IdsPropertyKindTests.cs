@@ -106,6 +106,31 @@ public class IdsPropertyKindTests
     }
 
     [Theory]
+    [InlineData("IFCPROPERTYENUMERATEDVALUE", "$")]
+    [InlineData("IFCPROPERTYENUMERATEDVALUE", "#9102")]
+    [InlineData("IFCPROPERTYENUMERATEDVALUE", "#9103")]
+    [InlineData("IFCPROPERTYLISTVALUE", "$")]
+    public void StructuredPowerWithoutAnExplicitUnit_UsesTheProjectUnit(string propertyKind, string reference)
+    {
+        var source = IfcModel.Create("Ids", IfcSchema.Ifc4);
+        source.AddExtrudedRectangle("Wall", 8, 4, 2, ifcType: "IFCWALL").GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        string step = source.ToStepString().Replace("IFCUNITASSIGNMENT((", "IFCUNITASSIGNMENT((#9002,", StringComparison.Ordinal)
+            .Replace("IFCPROPERTYSINGLEVALUE('Value',$,IFCTEXT('placeholder'),$)",
+                $"{propertyKind}('Value',$,(IFCPOWERMEASURE(1.5)),{reference})", StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        using var reader = new StringReader(step[..end] + Units +
+            "#9102=IFCPROPERTYENUMERATION('Project power',(IFCPOWERMEASURE(1.5)),$);\n" +
+            "#9103=IFCPROPERTYENUMERATION('Power in watts',(IFCPOWERMEASURE(1.5)),#9104);\n" +
+            "#9104=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n" + step[end..]);
+        var model = IfcModel.Open(reader);
+
+        bool explicitlyInWatts = reference == "#9103";
+        Assert.True(Passes(model, "Value", explicitlyInWatts ? "1.5" : "1500", "IFCPOWERMEASURE"));
+        Assert.False(Passes(model, "Value", explicitlyInWatts ? "1500" : "1.5", "IFCPOWERMEASURE"));
+        Assert.False(Passes(model, "Value", "1.5", "IFCTEXT"));
+    }
+
+    [Theory]
     [InlineData("2", "IFCINTEGER", true)]
     [InlineData("3", null, true)]
     [InlineData("5", "IFCINTEGER", false)]

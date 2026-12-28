@@ -37,7 +37,7 @@ public sealed partial class IfcModel
     /// brought a void into contact with another shell; BudgetExceeded when that could not be decided.
     /// </summary>
     // shortcut: a detail of a shell as thin as the rounding of its coordinates may still flatten; compare faces when it matters.
-    internal static BooleanSeparation CheckScaledShells(IfcMesh mesh, IfcMesh scaled)
+    internal static BooleanSeparation CheckScaledShells(IfcMesh mesh, IfcMesh scaled, double? uniformScale = null)
     {
         var parts = IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices);
         var scaledParts = IfcMeshTopology.GetParts(scaled.Vertices.Count, scaled.Indices);
@@ -51,7 +51,28 @@ public sealed partial class IfcModel
         }
         // An open shell bounds no void.
         if (parts.Count < 2 || parts.Any(part => !part.Closed) || !volumes.Any(v => v < 0)) return BooleanSeparation.Preserved;
+        if (uniformScale is { } factor && ScaledExactly(mesh.Vertices, scaled.Vertices, factor)) return BooleanSeparation.Preserved;
         return CheckRoundedVoids(mesh, scaled, scaledParts, volumes);
+    }
+
+    // Multiplication by a binary power only changes the exponent, except at underflow or
+    // overflow. Require every scaled coordinate to be finite and recoverable before omitting contact detection.
+    private static bool ScaledExactly(IReadOnlyList<IfcVector3> source, IReadOnlyList<IfcVector3> scaled, double factor)
+    {
+        double magnitude = Math.Abs(factor);
+        if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+        int power = Math.ILogB(magnitude);
+        if (magnitude != Math.ScaleB(1, power) || source.Count != scaled.Count) return false;
+        for (int i = 0; i < source.Count; i++)
+        {
+            var before = source[i];
+            var after = scaled[i];
+            if (!Exact(before.X, after.X) || !Exact(before.Y, after.Y) || !Exact(before.Z, after.Z)) return false;
+        }
+        return true;
+
+        bool Exact(double before, double after) => double.IsFinite(after) && before * factor == after &&
+            Math.ScaleB(factor < 0 ? -after : after, -power) == before;
     }
 
     // A void can leave its shell, or meet another, only through contact between their faces. Contact that rounding

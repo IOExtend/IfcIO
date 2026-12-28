@@ -585,7 +585,7 @@ public static class IfcPatch
         body ??= source.Mesh ?? revolution?.ToMesh(segments, radialSegments);
         if (body is null) return default;
         var mesh = ScaleMesh(body, meshId, scale, source.Name);
-        var shells = IfcModel.CheckScaledShells(body, mesh);
+        var shells = IfcModel.CheckScaledShells(body, mesh, scale);
         if (shells == IfcModel.BooleanSeparation.BudgetExceeded)
             throw new InvalidDataException($"Element '{source.Name}' cannot be scaled: " +
                 "checking that its voids stay clear of their shells exceeds the work limit.");

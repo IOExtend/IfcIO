@@ -1605,9 +1605,12 @@ public class PatchTests
 
     // The boxes of the long faces of two nested bipyramids all overlap on their axis, so the faces cannot be pruned.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ScaleModel_ReportsAVoidCheckThatExceedsItsWorkLimit(bool operand)
+    [InlineData(false, 1.1, false)]
+    [InlineData(true, 1.1, false)]
+    [InlineData(false, 2, true)]
+    [InlineData(true, 2, true)]
+    [InlineData(true, -2, true)]
+    public void ScaleModel_ChecksTheVoidWorkLimitOnlyWhenCoordinatesCanRound(bool operand, double factor, bool exact)
     {
         var body = Join(Bipyramid(10, 3000), Bipyramid(5, 3000, inward: true));
         var model = IfcModel.Create("Bipyramid", IfcSchema.Ifc4);
@@ -1617,12 +1620,38 @@ public class PatchTests
         if (operand) element.BooleanResult = tree;
         else element.Mesh = body;
 
-        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 2));
+        if (exact)
+        {
+            IfcPatch.ScaleModel(model, factor);
+            var reopened = Assert.Single(Reopen(model).AllElements);
+            var saved = Assert.IsType<IfcMesh>(reopened.Mesh);
+            if (operand) Assert.NotNull(reopened.BooleanResult?.FirstMesh);
+            Assert.Equal(12_000, saved.TriangleCount);
+            Assert.Equal(8, SignedVolume(saved) / SignedVolume(body), 9);
+            return;
+        }
 
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, factor));
         Assert.Contains("'Bipyramid'", error.Message, StringComparison.Ordinal);
         Assert.Contains("work limit", error.Message, StringComparison.Ordinal);
         Assert.Same(operand ? tree : null, element.BooleanResult);
         Assert.Same(operand ? null : body, element.Mesh);
+    }
+
+    [Fact]
+    public void ScaleModel_ChecksContactWhenAPowerOfTwoRoundsSubnormalCoordinates()
+    {
+        double outerX = 3 * double.Epsilon, cavityX = 4 * double.Epsilon;
+        Assert.True(outerX < cavityX);
+        Assert.Equal(outerX * 0.5, cavityX * 0.5);
+        var body = Join(Box(new(outerX, 0, 0), new(10, 10, 10)),
+            Box(new(cavityX, 4, 4), new(6, 6, 6), inward: true));
+        var model = IfcModel.Create("Subnormal clearance", IfcSchema.Ifc4);
+        var element = new IfcElement { Id = 1, Name = "Cavity", IfcType = "IfcBuildingElementProxy", Mesh = body };
+        model.Storeys[0].Elements.Add(element);
+
+        Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 0.5));
+        Assert.Same(body, element.Mesh);
     }
 
     private static IfcMesh Sphere(double radius, int segments, int rings, bool inward = false)

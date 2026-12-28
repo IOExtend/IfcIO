@@ -86,7 +86,7 @@ public sealed partial class IfcBooleanResult
         {
             var converted = transform.ApplyTo(mesh);
             if (!converted.Vertices.All(IsFinite)) throw CannotConvert();
-            return IfcModel.CheckScaledShells(mesh, converted) switch
+            return IfcModel.CheckScaledShells(mesh, converted, transform.X.X) switch
             {
                 IfcModel.BooleanSeparation.Preserved => converted,
                 IfcModel.BooleanSeparation.BudgetExceeded => throw new InvalidDataException(

@@ -235,6 +235,8 @@ public class ClassificationTests
         var door = new IfcElement
         {
             Id = 88, Name = "Door", IfcType = "IFCDOOR",
+            Description = "Installed door", ObjectType = "Entrance door",
+            TypeProduct = model.GetOrCreateType("Door catalogue entry"),
             Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(190, 190), depth: 980),
         };
         door.Classifications.Add(new IfcClassificationReference { Identification = "Doors" });
@@ -250,6 +252,10 @@ public class ClassificationTests
             Assert.Equal("Doors", step.Find(relationship.GetRef(5))?.GetString(1));
             var writtenDoor = Assert.Single(step.OfType("IFCDOOR"));
             Assert.Equal(writtenDoor.Id, fills.GetRef(5));
+            Assert.Equal(("Installed door", "Entrance door"), (writtenDoor.GetString(3), writtenDoor.GetString(4)));
+            var typeAssignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(writtenDoor.Id, Assert.Single(typeAssignment.GetRefList(4)));
+            Assert.Equal("Door catalogue entry", step.Find(typeAssignment.GetRef(5))?.GetString(2));
             globalId ??= writtenDoor.GetString(0);
             Assert.Equal(globalId, writtenDoor.GetString(0));
             Assert.Equal(step.Find(fills.GetRef(4))?.GetRef(5), step.Find(writtenDoor.GetRef(5))?.GetRef(0));

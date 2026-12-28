@@ -100,8 +100,8 @@ public sealed record IfcSelectorCondition
         if (propName.Equals("Type", StringComparison.OrdinalIgnoreCase) || propName.Equals("IfcType", StringComparison.OrdinalIgnoreCase)) { value = element.IfcType; return true; }
         if (propName.Equals("GlobalId", StringComparison.OrdinalIgnoreCase)) { value = element.GlobalId; return true; }
         if (propName.Equals("Tag", StringComparison.OrdinalIgnoreCase)) { value = element.Tag; return true; }
-        if (propName.Equals("Description", StringComparison.OrdinalIgnoreCase)) { value = element.TypeProduct?.Description; return true; }
-        if (propName.Equals("ObjectType", StringComparison.OrdinalIgnoreCase)) { value = element.TypeProduct?.Name; return true; }
+        if (propName.Equals("Description", StringComparison.OrdinalIgnoreCase)) { value = element.Description; return true; }
+        if (propName.Equals("ObjectType", StringComparison.OrdinalIgnoreCase)) { value = element.ObjectType; return true; }
         if (propName.Equals("Id", StringComparison.OrdinalIgnoreCase)) { value = element.Id.ToString(CultureInfo.InvariantCulture); return true; }
         return false;
     }

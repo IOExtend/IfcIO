@@ -242,6 +242,8 @@ public static class IfcPatch
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// The merged model has one site and one building. Elements that an input contains directly in the site or building
+    /// it writes are contained in those of the merged model, whatever the names of the inputs' buildings.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -293,6 +295,7 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -406,6 +409,8 @@ public static class IfcPatch
         {
             Id = newId,
             Name = source.Name,
+            Description = source.Description,
+            ObjectType = source.ObjectType,
             IfcType = source.IfcType,
             GlobalId = source.GlobalId,
             Tag = source.Tag,
@@ -428,12 +433,13 @@ public static class IfcPatch
 
         foreach (var pset in source.PropertySets)
         {
-            var psetClone = new IfcPropertySet(pset.Name);
+            var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
             foreach (var p in pset.Properties)
             {
                 psetClone.Properties.Add(new IfcPropertySingleValue
                 {
                     Name = p.Name,
+                    Description = p.Description,
                     Value = p.Value,
                     Type = p.Type,
                     ImportedNominalType = p.ImportedNominalType,

@@ -35,8 +35,9 @@ public class SpatialContainerTests
         string original = $"#{rel.Id}={rel.Type}({rel.RawArgs});";
         Assert.Contains(original, step, StringComparison.Ordinal);
         string guid = rel.GetRaw(0)!;
-        string kept = $"#{rel.Id}={rel.Type}({guid},$,$,$,(#{wall.Id}),#{rel.GetRef(5)});";
-        string moved = $"#9001=IFCRELCONTAINEDINSPATIALSTRUCTURE('3vB2YO$MX4xv5uCqZZG05x',$,$,$,(#{terrain.Id}),#{target.Id});";
+        string history = rel.GetRaw(1) ?? "$";
+        string kept = $"#{rel.Id}={rel.Type}({guid},{history},$,$,(#{wall.Id}),#{rel.GetRef(5)});";
+        string moved = $"#9001=IFCRELCONTAINEDINSPATIALSTRUCTURE('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{terrain.Id}),#{target.Id});";
         return step.Replace(original, kept + "\n" + moved, StringComparison.Ordinal);
     }
 
@@ -54,8 +55,14 @@ public class SpatialContainerTests
             .Replace($",#{firstBuilding.Id}", ",#9002", StringComparison.Ordinal);
         const int secondPlacementId = 9003;
         string secondPlacement = $"#{secondPlacementId}=IFCLOCALPLACEMENT(#{firstPlacement.GetRef(0)},#{firstPlacement.GetRef(1)});";
-        string secondBuilding = $"#9002=IFCBUILDING('3vB2YO$MX4xv5uCqZZG05y',$,'Second Building',$,$,#{secondPlacementId},$,$,.ELEMENT.,$,$,$);";
-        step = step.Replace(original, moved, StringComparison.Ordinal);
+        string secondBuilding = $"#9002=IFCBUILDING('3vB2YO$MX4xv5uCqZZG05y',{firstBuilding.GetRaw(1) ?? "$"},'Second Building',$,$,#{secondPlacementId},$,$,.ELEMENT.,$,$,$);";
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var siteParts = Assert.Single(file.OfType("IFCRELAGGREGATES"), r => r.GetRef(4) == site.Id);
+        Assert.Equal([firstBuilding.Id], siteParts.GetRefList(5));
+        string parts = $"#{siteParts.Id}={siteParts.Type}({siteParts.RawArgs});";
+        Assert.Contains(parts, step, StringComparison.Ordinal);
+        step = step.Replace(original, moved, StringComparison.Ordinal)
+            .Replace(parts, parts.Replace($"(#{firstBuilding.Id})", $"(#{firstBuilding.Id},#9002)", StringComparison.Ordinal), StringComparison.Ordinal);
         int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
         return step[..end] + secondPlacement + "\n" + secondBuilding + "\n" + step[end..];
     }

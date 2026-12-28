@@ -212,6 +212,7 @@ STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers,
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
 Port placements retain their resolved reference direction as well as their position and connector axis on export.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
+A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
 Export may reverse a link created by `ConnectPorts` when both ports have the same flow priority, so each port
 uses each endpoint role at most once. It keeps imported links and links with a direction determined by the port flows.
 The model keeps all links for tracing, but export refuses a port graph that cannot fit one link in each role.

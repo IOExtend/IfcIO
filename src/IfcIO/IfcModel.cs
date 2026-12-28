@@ -1009,7 +1009,7 @@ public sealed partial class IfcModel
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         var (openElemId, writtenOpenType) = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
                             openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
-                        if (opening.Ports.Count > 0) writtenPortHosts[opening] = (openElemId, writtenOpenType);
+                        writtenPortHosts[opening] = (openElemId, writtenOpenType);
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
@@ -2051,12 +2051,13 @@ public sealed partial class IfcModel
             var links = port.Connections;
             for (int i = 0; i < links.Count; i++)
             {
-                var (relating, related, imported) = links[i];
+                var link = links[i];
+                var (relating, related, imported, _, _) = link;
                 if (ReferenceEquals(relating, port) && portEntityMap.TryGetValue(related, out int relatedId))
                 {
                     int order = imported ? -1 : PortFlowOrder(relating).CompareTo(PortFlowOrder(related));
                     if (order == 0) flexibleLinks.Add((id, relatedId, port.Name, related.Name));
-                    else if (order < 0) WritePortLink(id, relatedId, port.Name, related.Name);
+                    else if (order < 0) WritePortLink(id, relatedId, port.Name, related.Name, link);
                     else WritePortLink(relatedId, id, related.Name, port.Name);
                 }
             }
@@ -2120,7 +2121,7 @@ public sealed partial class IfcModel
             }
         }
 
-        void WritePortLink(int relating, int related, string relatingName, string relatedName)
+        void WritePortLink(int relating, int related, string relatingName, string relatedName, IfcDistributionPort.Connection? link = null)
         {
             if (relating == related)
                 throw new InvalidDataException($"Invalid IFC port connection '{relatingName}' to '{relatedName}': a port cannot connect to itself.");
@@ -2128,8 +2129,19 @@ public sealed partial class IfcModel
                 throw new InvalidDataException($"IFC port '{relatingName}' has more than one ConnectedTo relationship.");
             if (!relatedPorts.Add(related))
                 throw new InvalidDataException($"IFC port '{relatedName}' has more than one ConnectedFrom relationship.");
+            string realizingRef = "$";
+            if (link is { RealizingElementSourceId: int sourceId } imported)
+            {
+                if (imported.RealizingElement is { } element && writtenPortHosts.TryGetValue(element, out var written))
+                    realizingRef = StepWriter.Ref(written.Id);
+                else
+                {
+                    string label = imported.RealizingElement is { } missing ? $"'{missing.Name}' (source #{sourceId})" : $"source #{sourceId}";
+                    saveWarnings.Add($"IFC port connection '{relatingName}' to '{relatedName}' omits RealizingElement {label} because that occurrence was not written.");
+                }
+            }
             w.Add("IFCRELCONNECTSPORTS",
-                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(relating)},{StepWriter.Ref(related)},$");
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(relating)},{StepWriter.Ref(related)},{realizingRef}");
         }
 
         return w;
@@ -2655,6 +2667,8 @@ public sealed partial class IfcModel
         var allElementsMap = new Dictionary<int, IfcElement>();
         var hostsWithoutBody = FindVoidHosts(step, productTypes);
         hostsWithoutBody.UnionWith(FindPortHosts(step, productTypes));
+        foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTS"))
+            if (StepEntity.ParseRef(relation.GetToken(6)) is int realizingId) hostsWithoutBody.Add(realizingId);
 
         foreach (var entity in step.EntityValues)
         {
@@ -3374,7 +3388,9 @@ public sealed partial class IfcModel
                 portMap.TryGetValue(portId1.Value, out var portA) &&
                 portMap.TryGetValue(portId2.Value, out var portB))
             {
-                portA.AddConnection(portB, imported: true);
+                int? realizingId = StepEntity.ParseRef(relPorts.GetToken(6));
+                var realizingElement = realizingId is int elementId ? allElementsMap.GetValueOrDefault(elementId) : null;
+                portA.AddConnection(portB, imported: true, realizingElement, realizingId);
             }
         }
 

@@ -308,6 +308,57 @@ public sealed class MepPortTests
         Assert.Equal((source.GlobalId, sink.GlobalId), Assert.Single(ReadPortLinks(model.ToStepString())));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_PreservesOrReportsTheRealizingElementOfAnImportedPortLink(IfcSchema schema, bool omitCoupling)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var supply = model.AddExtrudedRectangle("Supply", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var outlet = IfcModel.AddDistributionPort(supply, "Out", IfcFlowDirection.Source);
+        var receiver = model.AddExtrudedRectangle("Receiver", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var inlet = IfcModel.AddDistributionPort(receiver, "In", IfcFlowDirection.Sink);
+        var coupling = model.AddExtrudedRectangle("Coupling", 250, 150, 50, ifcType: "IFCBUILDINGELEMENTPROXY");
+        coupling.Solid = null;
+        IfcModel.ConnectPorts(outlet, inlet);
+        string source = model.ToStepString();
+        using var stepReader = new StringReader(source);
+        var step = StepReader.Read(stepReader);
+        var relation = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"));
+        var realizing = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Coupling");
+        var args = relation.Arguments.ToArray();
+        args[6] = $@"\N\#{realizing.Id}\F\";
+        source = ReplaceEntity(source, relation, relation.Type, args);
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var importedCoupling = Assert.Single(imported.AllElements, e => e.Name == "Coupling");
+        if (omitCoupling) Assert.Single(imported.Storeys).Elements.Remove(importedCoupling);
+
+        for (int i = 0; i < (omitCoupling ? 1 : 2); i++)
+        {
+            string resaved = imported.ToStepString();
+            Assert.Equal((outlet.GlobalId, inlet.GlobalId), Assert.Single(ReadPortLinks(resaved)));
+            using var savedReader = new StringReader(resaved);
+            var saved = StepReader.Read(savedReader);
+            var link = Assert.Single(saved.OfType("IFCRELCONNECTSPORTS"));
+            if (omitCoupling)
+            {
+                Assert.Null(link.GetRef(6));
+                var warning = Assert.Single(imported.SaveWarnings);
+                Assert.Contains("Coupling", warning);
+                Assert.Contains("RealizingElement", warning);
+            }
+            else
+            {
+                Assert.Equal(realizing.GetString(0), saved.Find(link.GetRef(6))?.GetString(0));
+                Assert.Empty(imported.SaveWarnings);
+                using var reopenReader = new StringReader(resaved);
+                imported = IfcModel.Open(reopenReader);
+            }
+        }
+    }
+
     private static (string?, string?)[] ReadPortLinks(string saved)
     {
         using var reader = new StringReader(saved);

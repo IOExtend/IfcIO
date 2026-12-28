@@ -24,8 +24,10 @@ Unknown, missing or multiple schema identifiers fail model import.
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
 are not occurrences. On save, product aggregations and nests are flattened: parts without direct containment use
-their parent's current container, even after a storey reassignment. An element explicitly contained in a space is
-saved in that space's storey (or the first storey if the space has no known storey), not in its assembly's container.
+their parent's current container, even after a storey reassignment, also in the results of `IfcPatch.Extract` and
+`IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
+explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
+not in its assembly's container.
 The original element classes and hosts of imported openings can still be read without a body. Additional
 classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved

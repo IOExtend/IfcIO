@@ -116,20 +116,43 @@ public sealed partial class IfcModel
         ILookup<IfcBuildingStorey, SpatialElement>? inherited) =>
         inherited is null ? storey.Elements.Select(e => SpatialEntry(e, storey, e)) : inherited[storey];
 
-    internal ILookup<IfcBuildingStorey, SpatialElement>? ResolveInheritedContainment()
+    // The parts that still follow their hosts: each is listed where the file put it, and its host is in a storey.
+    private IEnumerable<(IfcElement Child, IfcElement Parent, IfcBuildingStorey ParentStorey)> ActiveContainmentLinks()
     {
-        if (_inheritedContainers.Count == 0) return null;
-
         var locations = new Dictionary<IfcElement, IfcBuildingStorey>();
         foreach (var storey in Storeys)
             foreach (var element in storey.Elements)
                 locations[element] = storey;
 
-        var resolved = new Dictionary<IfcElement, (IfcBuildingStorey Storey, IfcElement Source)>();
         foreach (var (child, parent) in _inheritedContainers)
             if (locations.TryGetValue(child, out var listed) && ReferenceEquals(listed, child.ImportedContainerStorey)
                 && locations.TryGetValue(parent, out var parentStorey))
-                resolved[child] = resolved.GetValueOrDefault(parent, (parentStorey, parent));
+                yield return (child, parent, parentStorey);
+    }
+
+    // The copies of those parts follow the copies of their hosts. A part whose host is left out follows the nearest
+    // copied element above it.
+    internal void CopyInheritedContainment(IfcModel target,
+        IReadOnlyDictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)> copies)
+    {
+        var hosts = new Dictionary<IfcElement, IfcElement>();
+        foreach (var (child, parent, _) in ActiveContainmentLinks())
+        {
+            if ((copies.ContainsKey(parent) ? parent : hosts.GetValueOrDefault(parent)) is not { } host) continue;
+            hosts[child] = host;
+            if (!copies.TryGetValue(child, out var copy)) continue;
+            copy.Clone.ImportedContainerStorey = copy.Storey;
+            target._inheritedContainers.Add((copy.Clone, copies[host].Clone));
+        }
+    }
+
+    internal ILookup<IfcBuildingStorey, SpatialElement>? ResolveInheritedContainment()
+    {
+        if (_inheritedContainers.Count == 0) return null;
+
+        var resolved = new Dictionary<IfcElement, (IfcBuildingStorey Storey, IfcElement Source)>();
+        foreach (var (child, parent, parentStorey) in ActiveContainmentLinks())
+            resolved[child] = resolved.GetValueOrDefault(parent, (parentStorey, parent));
 
         IEnumerable<(IfcBuildingStorey Storey, SpatialElement Entry)> Entries()
         {

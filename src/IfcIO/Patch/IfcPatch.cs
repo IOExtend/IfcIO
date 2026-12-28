@@ -331,6 +331,7 @@ public static class IfcPatch
         var replacements = new List<IfcElement>();
 
         var inherited = source.ResolveInheritedContainment();
+        var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
         foreach (var srcStorey in source.Storeys)
         {
             var matchedElements = IfcModel.ElementsForSave(srcStorey, inherited).Where(entry => predicate(entry.Element)).ToList();
@@ -348,11 +349,13 @@ public static class IfcPatch
                 var clone = CloneElement(entry.Element, nextId++, globalIds, replacements);
                 KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
+                copies[entry.Element] = (clone, targetStorey);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        source.CopyInheritedContainment(target, copies);
         AssignReplacementGlobalIds(globalIds, replacements);
         return target;
     }
@@ -424,6 +427,7 @@ public static class IfcPatch
         foreach (var model in modelList)
         {
             var inherited = model.ResolveInheritedContainment();
+            var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
@@ -509,8 +513,10 @@ public static class IfcPatch
                         : ScaledClone(entry.Element, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
+                    copies[entry.Element] = (clone, targetStorey);
                 }
             }
+            model.CopyInheritedContainment(merged, copies);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);

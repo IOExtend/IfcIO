@@ -437,8 +437,18 @@ public class SpatialContainerTests
     // Parts without containment of their own go where their host is moved, in a copy too, and also when the file
     // contains neither of them
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "IFCRELAGGREGATES", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCRELNESTS", "extract")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "IFCRELNESTS", "merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCRELAGGREGATES", "merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCRELAGGREGATES", "extract, then merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCRELAGGREGATES", "extract without the middle part")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "IFCRELAGGREGATES", "merge", "IFCSITE")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDINGSTOREY", "IFCRELAGGREGATES", "extract")]
     [InlineData(IfcSchema.Ifc2x3, null, "IFCRELAGGREGATES", "none")]
     [InlineData(IfcSchema.Ifc4, null, "IFCRELNESTS", "none")]
+    [InlineData(IfcSchema.Ifc2x3, null, "IFCRELNESTS", "extract")]
+    [InlineData(IfcSchema.Ifc4, null, "IFCRELAGGREGATES", "merge")]
     public void Save_PartsFollowTheirMovedHost(IfcSchema schema, string? hostContainer, string decomposition, string patch,
         string? partContainer = null)
     {

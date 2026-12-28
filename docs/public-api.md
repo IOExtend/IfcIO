@@ -32,8 +32,9 @@ not in its assembly's container. Explicit containment in an unsupported spatial 
 and `IfcModel.SaveWarnings` reports the remapping on export.
 The original element classes, hosts of imported openings and elements with ports can still be read without a
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
-A filling without direct containment uses the container of the element whose opening it is in when the model is saved;
-one taken out of its opening is saved where the model lists it.
+An imported occurrence without direct containment uses the container of the element whose opening it fills,
+including when it is attached for the first time after import. Explicit containment takes precedence.
+An imported filling taken out of its opening is saved where the model lists it.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
 its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep

@@ -434,6 +434,8 @@ public class IfcElement
     internal ImportedSpatialContainer ImportedContainer { get; set; }
     internal bool ImportedContainerIsWritten { get; set; }
     internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
+    // The importer (or copy) listed the element in a storey without an explicit spatial assignment.
+    internal bool CanInheritFillingContainer { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     private IfcMesh? _mesh;

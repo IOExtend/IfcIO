@@ -653,6 +653,47 @@ public class SpatialContainerTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_FirstAttachmentInheritsContainmentOnlyForAnUnassignedImportedDoor(IfcSchema schema, bool assigned)
+    {
+        var source = IfcModel.Create("First attachment", schema);
+        source.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+        source.AddExtrudedRectangle("Door", 1, 4, 2, ifcType: "IFCDOOR");
+        string step = source.ToStepString();
+        var file = Read(step);
+        var writtenWall = Assert.Single(file.OfType("IFCWALL"));
+        var door = Assert.Single(file.OfType("IFCDOOR"));
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string history = rel.GetRaw(1) ?? "$";
+        string containment = $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},{history},$,$,(#{writtenWall.Id}),#{site.Id});";
+        if (assigned)
+            containment += $"\n#9001={rel.Type}('3vB2YO$MX4xv5uCqZZG05x',{history},$,$,(#{door.Id}),#{rel.GetRef(5)});";
+        var model = Open(step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});", containment, StringComparison.Ordinal));
+        var host = Assert.Single(model.Storeys[0].Elements, e => e.GlobalId == writtenWall.GetString(0));
+        var filling = Assert.Single(model.Storeys[0].Elements, e => e.GlobalId == door.GetString(0));
+        Assert.Empty(host.Openings);
+
+        model.AddOpening(host, "New opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: filling);
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            var result = Read(saved);
+            Assert.Equal("IFCSITE", ContainerOf(saved, "Wall"));
+            Assert.Equal(assigned ? "IFCBUILDINGSTOREY" : "IFCSITE", ContainerOf(saved, "Door"));
+            var opening = Assert.Single(result.OfType("IFCOPENINGELEMENT"));
+            var fill = Assert.Single(result.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal(opening.Id, fill.GetRef(4));
+            Assert.Equal(Assert.Single(result.OfType("IFCDOOR"), e => e.GetString(0) == filling.GlobalId).Id, fill.GetRef(5));
+            Assert.Equal(opening.GetRef(5), PlacementParentOf(saved, "Door"));
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "detach")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "detach")]
     [InlineData(IfcSchema.Ifc4, "IFCBUILDING", "detach")]

@@ -553,7 +553,8 @@ public static class IfcPatch
     // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
     private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
     {
-        if (source.Container == ImportedSpatialContainer.None) return;
+        clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
+        if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
         clone.ImportedContainer = source.Container;
         clone.ImportedContainerIsWritten = source.IsWritten;
         clone.ImportedContainerStorey = targetStorey;

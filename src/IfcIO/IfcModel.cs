@@ -109,21 +109,22 @@ public sealed partial class IfcModel
 
     // The elements that take another one's containment: parts, and fillings whose opening is not in the model.
     private readonly List<(IfcElement Child, IfcElement Parent)> _inheritedContainers = [];
-    // Fillings without containment of their own. The opening one is in now comes before a link listed above.
-    private readonly HashSet<IfcElement> _inheritingFillings = [];
+    internal readonly record struct SpatialElement(IfcElement Element, ImportedSpatialContainer Container, bool IsWritten,
+        bool CanInheritFillingContainer);
 
-    internal readonly record struct SpatialElement(IfcElement Element, ImportedSpatialContainer Container, bool IsWritten);
-
-    private static SpatialElement SpatialEntry(IfcElement element, IfcBuildingStorey storey, IfcElement source) =>
-        ReferenceEquals(source.ImportedContainerStorey, storey)
-            ? new(element, source.ImportedContainer, source.ImportedContainerIsWritten)
-            : new(element, ImportedSpatialContainer.None, false);
+    private static SpatialElement SpatialEntry(IfcElement element, IfcBuildingStorey storey, IfcElement source,
+        IfcBuildingStorey? listedStorey = null)
+    {
+        bool canInherit = element.CanInheritFillingContainer && ReferenceEquals(element.ImportedContainerStorey, listedStorey ?? storey);
+        return ReferenceEquals(source.ImportedContainerStorey, storey)
+            ? new(element, source.ImportedContainer, source.ImportedContainerIsWritten, canInherit)
+            : new(element, ImportedSpatialContainer.None, false, canInherit);
+    }
 
     internal static IEnumerable<SpatialElement> ElementsForSave(IfcBuildingStorey storey, InheritedContainment? inherited) =>
         inherited is null ? storey.Elements.Select(e => SpatialEntry(e, storey, e)) : inherited.ElementsOf(storey);
 
-    internal InheritedContainment? ResolveInheritedContainment() =>
-        _inheritedContainers.Count == 0 && _inheritingFillings.Count == 0 ? null : InheritedContainment.Resolve(this);
+    internal InheritedContainment? ResolveInheritedContainment() => InheritedContainment.Resolve(this);
 
     // The containment of the elements that follow another one. Only the ends of the links are looked up, so its size
     // follows their number, not the model's.
@@ -135,12 +136,23 @@ public sealed partial class IfcModel
         private readonly Dictionary<IfcBuildingStorey, (List<SpatialElement> Earlier, List<SpatialElement> Later)> _arrivals = [];
         // The links in use, each after those of its parent
         private readonly List<(IfcElement Child, IfcElement Parent)> _links = [];
-        // The fillings still listed where the file put them
-        private readonly List<IfcElement> _fillings = [];
-
-        internal static InheritedContainment Resolve(IfcModel model)
+        internal static InheritedContainment? Resolve(IfcModel model)
         {
-            var ends = new HashSet<IfcElement>(model._inheritingFillings);
+            Dictionary<IfcElement, IfcElement>? hosts = null;
+            foreach (var storey in model.Storeys)
+                foreach (var element in storey.Elements)
+                    foreach (var opening in element.Openings)
+                        if (opening.Filling is { CanInheritFillingContainer: true, ImportedContainerStorey: { } } filling)
+                            (hosts ??= [])[filling] = element;
+            if (hosts is null && model._inheritedContainers.Count == 0) return null;
+
+            var ends = new HashSet<IfcElement>();
+            if (hosts is not null)
+                foreach (var (filling, host) in hosts)
+                {
+                    ends.Add(filling);
+                    ends.Add(host);
+                }
             foreach (var (child, parent) in model._inheritedContainers)
             {
                 ends.Add(child);
@@ -148,18 +160,9 @@ public sealed partial class IfcModel
             }
 
             var listed = new Dictionary<IfcElement, IfcBuildingStorey>();
-            var hosts = new Dictionary<IfcElement, IfcElement>();
             foreach (var storey in model.Storeys)
                 foreach (var element in storey.Elements)
-                {
                     if (ends.Contains(element)) listed[element] = storey;
-                    foreach (var opening in element.Openings)
-                        if (opening.Filling is { } filling && model._inheritingFillings.Contains(filling))
-                        {
-                            hosts[filling] = element;
-                            listed[element] = storey;
-                        }
-                }
             // An element follows another one only while it is listed where the file put it
             bool Unmoved(IfcElement element) =>
                 listed.TryGetValue(element, out var storey) && ReferenceEquals(storey, element.ImportedContainerStorey);
@@ -167,11 +170,11 @@ public sealed partial class IfcModel
             var parents = new Dictionary<IfcElement, IfcElement>();
             foreach (var (child, parent) in model._inheritedContainers)
                 if (Unmoved(child) && listed.ContainsKey(parent)) parents[child] = parent;
-            foreach (var (filling, host) in hosts)
-                if (Unmoved(filling)) parents[filling] = host;
+            if (hosts is not null)
+                foreach (var (filling, host) in hosts)
+                    if (Unmoved(filling)) parents[filling] = host;
 
             var inherited = new InheritedContainment();
-            inherited._fillings.AddRange(model._inheritingFillings.Where(Unmoved));
             var path = new Stack<IfcElement>();
             var climbed = new HashSet<IfcElement>();
             foreach (var element in parents.Keys)
@@ -200,7 +203,7 @@ public sealed partial class IfcModel
                     if (!inherited._arrivals.TryGetValue(location.Storey, out var arrivals))
                         inherited._arrivals[location.Storey] = arrivals = ([], []);
                     (from < model.Storeys.IndexOf(location.Storey) ? arrivals.Earlier : arrivals.Later)
-                        .Add(SpatialEntry(element, location.Storey, location.Source));
+                        .Add(SpatialEntry(element, location.Storey, location.Source, model.Storeys[from]));
                 }
             return inherited;
         }
@@ -227,14 +230,6 @@ public sealed partial class IfcModel
         internal void CopyTo(IfcModel target,
             IReadOnlyDictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)> copies)
         {
-            // Openings are not copied, so a filling follows the copy of its host until it is put in another opening.
-            foreach (var filling in _fillings)
-                if (copies.TryGetValue(filling, out var copy))
-                {
-                    copy.Clone.ImportedContainerStorey = copy.Storey;
-                    target._inheritingFillings.Add(copy.Clone);
-                }
-
             var hosts = new Dictionary<IfcElement, IfcElement>();
             foreach (var (child, parent) in _links)
             {
@@ -1221,7 +1216,7 @@ public sealed partial class IfcModel
 
             foreach (var entry in ElementsForSave(storey, inheritedContainment))
             {
-                var (element, importedContainer, containerIsWritten) = entry;
+                var (element, importedContainer, containerIsWritten, _) = entry;
                 bool restoreContainer = importedContainer != ImportedSpatialContainer.None && containerIsWritten;
                 bool containerIsSite = importedContainer == ImportedSpatialContainer.Site;
                 int prodPlacementId = PlaceElement(element, ContainerPlacement(entry, storeyPlacementId));
@@ -3702,6 +3697,11 @@ public sealed partial class IfcModel
             else if (!isOpening)
             {
                 targetStorey.Elements.Add(element);
+                if (containerId is null)
+                {
+                    element.CanInheritFillingContainer = true;
+                    element.ImportedContainerStorey = targetStorey;
+                }
                 var container = containerType switch
                 {
                     "IFCSITE" => ImportedSpatialContainer.Site,
@@ -3841,14 +3841,13 @@ public sealed partial class IfcModel
                 parent = inheritedContainersHost.GetValueOrDefault(parentId);
             if (allElementsMap.GetValueOrDefault(childId) is { } child and not IfcSpace and not IfcOpeningElement)
             {
+                child.CanInheritFillingContainer = true;
                 bool fills = step.Find(parentId) is { } above && productTypes.TryGetValue(above.Type, out var aboveType)
                     && aboveType.IsOpening;
-                if (parent is null && !fills) continue;
                 int? containerId = elementToContainer.TryGetValue(childId, out int id) ? id : null;
                 child.ImportedContainerStorey ??= ImportStorey(containerId, step.Find(containerId)?.Type);
                 if (fills)
                 {
-                    model._inheritingFillings.Add(child);
                     // InheritContainers gave it the host's container. The opening it is in gives that again at save
                     // time, so none is left for when it is taken out.
                     if (filled.Contains(child))

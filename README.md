@@ -225,7 +225,7 @@ Ports nested inside another port (for example connector pins) are not imported. 
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
 hierarchy and its connections from the exported file. Merged models retain this export safeguard, and so do
 extracted models that keep an element the nested ports belong to.
-Element types are not imported, so ports nested in a type (its port template) are not written; `SaveWarnings`
+Ports nested in an element type (its port template) are not imported or written; `SaveWarnings`
 names the type and its `IfcRelNests` STEP ID.
 IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
 the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or

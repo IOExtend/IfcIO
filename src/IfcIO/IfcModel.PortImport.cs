@@ -22,7 +22,7 @@ public sealed partial class IfcModel
         foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
         {
             if (StepEntity.ParseRef(nesting.GetToken(4)) is not int ownerId || elementsById.ContainsKey(ownerId)) continue;
-            var portIds = nesting.GetRefList(5, trimSeparators: true).FindAll(IsPort);
+            var portIds = nesting.GetTokenRefList(5).FindAll(IsPort);
             if (portIds.Count > 0) nests.Add((nesting.Id, ownerId, portIds));
         }
         if (nests.Count == 0) return;
@@ -39,11 +39,11 @@ public sealed partial class IfcModel
                 Link(portId, elementId);
         foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
             if (StepEntity.ParseRef(nesting.GetToken(4)) is int holderId)
-                foreach (int id in nesting.GetRefList(5, trimSeparators: true))
+                foreach (int id in nesting.GetTokenRefList(5))
                     if (IsPort(id)) Link(id, holderId);
         foreach (var relation in step.IndexedOfType("IFCRELDEFINESBYTYPE"))
             if (StepEntity.ParseRef(relation.GetToken(5)) is int typeId)
-                foreach (int id in relation.GetRefList(4, trimSeparators: true))
+                foreach (int id in relation.GetTokenRefList(4))
                     Link(typeId, id);
 
         var hosts = model.PortHosts.ToHashSet();
@@ -78,7 +78,7 @@ public sealed partial class IfcModel
             else if (portIds.Exists(id => !ports.TryGetValue(id, out var port) || port.HostElement is null) &&
                 reportedOwners.Add(ownerId) && step.Find(ownerId) is { } owner)
             {
-                string warning = $"Ports nested in {owner.Type} '{owner.GetString(2)}' by source IfcRelNests #{relationId} are not written: that object is not imported.";
+                string warning = $"Ports nested in {owner.Type} '{owner.GetString(2)}' by source IfcRelNests #{relationId} are not written: the port nesting on that object is not imported.";
                 bool held = false;
                 foreach (int id in above.GetValueOrDefault(ownerId) ?? [])
                 {

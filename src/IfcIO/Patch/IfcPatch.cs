@@ -294,6 +294,7 @@ public static class IfcPatch
 
         foreach (var model in modelList)
         {
+            merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -396,6 +397,8 @@ public static class IfcPatch
         {
             Id = newId,
             Name = source.Name,
+            Description = source.Description,
+            ObjectType = source.ObjectType,
             IfcType = source.IfcType,
             GlobalId = source.GlobalId,
             Tag = source.Tag,
@@ -422,12 +425,13 @@ public static class IfcPatch
 
         foreach (var pset in source.PropertySets)
         {
-            var psetClone = new IfcPropertySet(pset.Name);
+            var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
             foreach (var p in pset.Properties)
             {
                 psetClone.Properties.Add(new IfcPropertySingleValue
                 {
                     Name = p.Name,
+                    Description = p.Description,
                     Value = p.Value,
                     Type = p.Type,
                     ImportedNominalType = p.ImportedNominalType,

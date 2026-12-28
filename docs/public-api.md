@@ -26,6 +26,36 @@ Import includes concrete `IfcProduct` occurrences with a `Body` shape in the dec
 are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
 The original element classes, hosts of imported openings and elements with ports can still be read without a
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
+not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
+
+In IFC2x3 and IFC4, `IfcModel.TypeProducts` includes concrete product types even when they have no
+occurrences. Project declarations for IFC4 types, `IfcTypeProduct.ApplicableOccurrence`, and omitted
+imported tags survive an IFC4 round trip. A compatible written occurrence, including an `IfcSpace`, keeps
+its type assignment. Declarations in an `IfcProjectLibrary` are not exported; their omission is reported.
+After serialization, `IfcModel.TypeProductWriteWarnings` lists incompatible links and
+type data left out of the file or changed in it; the CLI prints these warnings (the first 100) to standard error
+after it saves IFC. Type property sets keep supported single values and their descriptions. Across schema changes,
+compatible nominal datatypes are retained with unit conversion where supported; a datatype change is reported.
+No empty property set is written. IFC4 requires unique names among a type's property sets: same-named sets with matching descriptions and
+compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
+warning. IFC4 type dimensions use the written project units when conversion is supported.
+Material and classification associations on a type are not exported, and their omission is reported;
+supported occurrence associations are handled separately.
+
+IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
+even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and
+`ParameterTakesPrecedence`. IFC4 also writes a legacy bare `IfcTypeProduct` as an `IfcBuildingElementProxyType`,
+retaining the assignment only for compatible occurrences. Other product types keep attributes and enumeration values
+supported by the target schema. When mapping `USERDEFINED` to IFC4 requires a missing `ElementType`, export writes
+`NOTDEFINED` and reports the omitted classification.
+Unsupported populated attributes (for example, `SOLIDWALL` on a wall type saved to IFC2x3) and fallback type classes
+are reported in `TypeProductWriteWarnings`.
+
+Types with the same explicit `GlobalId`, as in merged models, are written once if what is written of them agrees.
+If it differs, each later definition is written with a replacement `GlobalId` and keeps its elements, and a warning
+names it. The same applies to a type whose `GlobalId` another object of the model has. Replacement IDs are stable
+across repeated saves of an unchanged model.
 
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.

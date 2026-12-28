@@ -372,6 +372,7 @@ Examples:
             Console.WriteLine($"✓ Exported IFC Zip: {ifczipPath} ({info.Length / 1024.0:F1} KB) in {exportSw.ElapsedMilliseconds} ms");
             Console.ResetColor();
         }
+        WarnOnPartialWrite(model);
 
         sw.Stop();
         Console.WriteLine($"Total elapsed: {sw.ElapsedMilliseconds} ms");
@@ -401,6 +402,7 @@ Examples:
         WarnOnPartialImport(model);
         model.SaveZip(outputPath);
         WarnOnSave(model);
+        WarnOnPartialWrite(model);
         sw.Stop();
 
         var inInfo = new FileInfo(inputPath);
@@ -436,6 +438,7 @@ Examples:
         WarnOnPartialImport(model);
         model.Save(outputPath);
         WarnOnSave(model);
+        WarnOnPartialWrite(model);
         sw.Stop();
 
         Console.ForegroundColor = ConsoleColor.Green;
@@ -669,6 +672,15 @@ Examples:
     // Elements that share one unreadable item would otherwise print a line each.
     private const int MaxSkippedItemLines = 100;
 
+    private static void WarnOnPartialWrite(IfcModel model)
+    {
+        foreach (string warning in model.TypeProductWriteWarnings.Take(MaxSkippedItemLines))
+            Console.Error.WriteLine($"Warning: {warning}");
+        if (model.TypeProductWriteWarnings.Count > MaxSkippedItemLines)
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"Warning: {model.TypeProductWriteWarnings.Count - MaxSkippedItemLines} more element type warnings are not listed."));
+    }
+
     private static void WarnOnPartialImport(IfcModel model)
     {
         foreach (string warning in model.BooleanImportWarnings)
@@ -860,6 +872,7 @@ Examples:
 
         model.Save(outputPath);
         WarnOnSave(model);
+        WarnOnPartialWrite(model);
         sw.Stop();
 
         Console.ForegroundColor = ConsoleColor.Green;
@@ -1031,6 +1044,7 @@ Examples:
         var (elems, props) = model.ImportCsv(csvPath, delimiter);
         model.Save(outPath);
         WarnOnSave(model);
+        WarnOnPartialWrite(model);
         sw.Stop();
 
         Console.ForegroundColor = ConsoleColor.Green;

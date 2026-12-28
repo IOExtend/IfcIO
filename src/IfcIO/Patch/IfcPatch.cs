@@ -358,7 +358,7 @@ public static class IfcPatch
             target.RegisterStorey(targetStorey);
         }
 
-        source.CopyInheritedContainment(target, copies);
+        inherited?.CopyTo(target, copies);
         AssignReplacementGlobalIds(globalIds, replacements);
         CopyPorts([(elementCopies, 1)], source.PortHosts, globalIds, ref nextId);
         return target;
@@ -527,7 +527,7 @@ public static class IfcPatch
                     elementCopies.TryAdd(entry.Element, clone);
                 }
             }
-            model.CopyInheritedContainment(merged, copies);
+            inherited?.CopyTo(merged, copies);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);

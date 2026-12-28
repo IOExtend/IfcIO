@@ -631,16 +631,135 @@ public class SpatialContainerTests
         }
     }
 
-    [Fact]
-    public void Extract_SingleOccurrenceDoesNotAllocateWithTheSizeOfAFlatModel()
+    // A file with a wall in its storey and a door without containment of its own, which fills the wall's opening or
+    // is aggregated in the wall
+    private static string SourceWithInheritedDoor(IfcSchema schema, string link)
     {
-        static long AllocatedByExtracting(int count)
+        var model = IfcModel.Create("Inherited door", schema);
+        var wall = model.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+        var door = model.AddExtrudedRectangle("Door", 1, 4, 2, ifcType: "IFCDOOR");
+        if (link == "filling")
+            model.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: door);
+        string step = model.ToStepString();
+        var file = Read(step);
+        int wallId = Assert.Single(file.OfType("IFCWALL")).Id;
+        int doorId = Assert.Single(file.OfType("IFCDOOR")).Id;
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string history = rel.GetRaw(1) ?? "$";
+        string kept = $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},{history},$,$,(#{wallId}),#{rel.GetRef(5)});";
+        if (link == "part")
+            kept += $"\n#9002=IFCRELAGGREGATES('3vB2YO$MX4xv5uCqZZG05y',{history},$,$,#{wallId},(#{doorId}));";
+        return step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});", kept, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "detach")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "detach")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", "detach")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "attach")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", "attach")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "move the opening")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "assign, then attach")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "attach", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach", "extract the door alone, then add walls")]
+    public void Save_AFillingFollowsTheOpeningItIsInNow(IfcSchema schema, string container, string change, string? patch = null)
+    {
+        var source = IfcModel.Create("Refilled", schema);
+        var wall = source.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+        var door = source.AddExtrudedRectangle("Door", 1, 4, 2, ifcType: "IFCDOOR");
+        source.AddExtrudedRectangle("Other wall", 8, 4, 3, storey: source.AddStorey("Upper", 3000), ifcType: "IFCWALL");
+        source.AddOpening(wall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: door);
+        string step = source.ToStepString();
+        var file = Read(step);
+        int wallId = Assert.Single(file.OfType("IFCWALL"), e => e.GetString(2) == "Wall").Id;
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(wallId));
+        // Only the wall is contained in the site or building; the door has no container of its own
+        var model = Open(step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});",
+            $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},{rel.GetRaw(1) ?? "$"},$,$,(#{wallId}),#{Assert.Single(file.OfType(container)).Id});",
+            StringComparison.Ordinal));
+        if (patch == "extract") model = IfcPatch.Extract(model, _ => true);
+        if (patch == "merge") model = IfcPatch.Merge([model, IfcModel.Create("Other", schema)]);
+        if (patch == "extract the door alone, then add walls")
         {
-            var source = IfcModel.Create("Flat model");
+            model = IfcPatch.Extract(model, e => e.Name == "Door");
+            model.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+            model.AddExtrudedRectangle("Other wall", 8, 4, 3, storey: model.AddStorey("Upper", 3000), ifcType: "IFCWALL");
+        }
+
+        var host = model.AllElements.Single(e => e.Name == "Wall");
+        var otherHost = model.AllElements.Single(e => e.Name == "Other wall");
+        var filling = model.AllElements.Single(e => e.Name == "Door");
+        // Extract and Merge copy no openings, so there the door follows the copy of its wall until it is put in one
+        if (patch is null) Assert.Same(filling, Assert.Single(host.Openings).Filling);
+        if (patch is "extract" or "merge") Assert.Equal(container, ContainerOf(model.ToStepString(), "Door"));
+
+        if (change == "assign, then attach") IfcApi.Spatial.AssignContainer(model.Storeys[0], filling);
+        if (change == "move the opening")
+        {
+            var opening = Assert.Single(host.Openings);
+            host.Openings.Remove(opening);
+            otherHost.Openings.Add(opening);
+        }
+        else
+        {
+            foreach (var opening in host.Openings) opening.Filling = null;
+            if (change != "detach")
+                model.AddOpening(otherHost, "New opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 4), 2), filling: filling);
+        }
+
+        string expected = change is "attach" or "move the opening" ? "Upper" : model.Storeys[0].Name;
+        string saved = model.ToStepString();
+        Check(saved);
+        Check(Open(saved).ToStepString());
+
+        void Check(string written)
+        {
+            Assert.Equal("IFCBUILDINGSTOREY", ContainerOf(written, "Door"));
+            Assert.Equal(expected, ContainerNameOf(written, "Door"));
+            var result = Read(written);
+            var parent = change == "detach"
+                ? Assert.Single(result.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == expected)
+                : Assert.Single(result.OfType("IFCOPENINGELEMENT"), e => e.GetString(2) != "Opening" || change == "move the opening");
+            Assert.Equal(parent.GetRef(5), PlacementParentOf(written, "Door"));
+        }
+    }
+
+    private static string? ContainerNameOf(string step, string element)
+    {
+        var file = Read(step);
+        int id = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCDOOR" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element).Id;
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(id));
+        return file.Find(rel.GetRef(5))!.GetString(2);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("filling")]
+    [InlineData("part")]
+    public void Extract_SingleOccurrenceDoesNotAllocateWithTheSizeOfAFlatModel(string? link)
+    {
+        // The unselected door really follows its wall
+        if (link is not null)
+        {
+            var linked = Open(SourceWithInheritedDoor(IfcSchema.Ifc4, link));
+            var upper = linked.AddStorey("Upper", 3000);
+            var wall = linked.AllElements.Single(e => e.Name == "Wall");
+            linked.Storeys[0].Elements.Remove(wall);
+            IfcApi.Spatial.AssignContainer(upper, wall);
+            Assert.Equal("Upper", ContainerNameOf(linked.ToStepString(), "Door"));
+        }
+
+        long AllocatedByExtracting(int count)
+        {
+            var source = link is null ? IfcModel.Create("Flat model") : Open(SourceWithInheritedDoor(IfcSchema.Ifc4, link));
             var storey = Assert.Single(source.Storeys);
-            for (int i = 1; i <= count; i++)
-                storey.Elements.Add(new IfcElement { Id = i, Name = "Proxy" });
-            var selected = storey.Elements[0];
+            var selected = new IfcElement { Id = 1000, Name = "Selected" };
+            storey.Elements.Add(selected);
+            for (int i = 1; i < count; i++)
+                storey.Elements.Add(new IfcElement { Id = 1000 + i, Name = "Proxy" });
             Func<IfcElement, bool> keep = element => ReferenceEquals(element, selected);
             IfcPatch.Extract(source, keep);
 

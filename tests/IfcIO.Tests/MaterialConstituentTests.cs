@@ -1,5 +1,5 @@
-using System.Xml.Linq;
 using System.Globalization;
+using System.Xml.Linq;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Patch;
@@ -382,6 +382,70 @@ public class MaterialConstituentTests
             var usage = Assert.Single(step.OfType("IFCMATERIALPROFILESETUSAGE"));
             Assert.Equal(usage.Id, association.GetRef(5));
             Assert.Equal(expected?.ToString(CultureInfo.InvariantCulture), usage.GetRaw(1));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Save_RejectsAnIncompleteInheritedProfileSet(bool unsupportedBoundary, bool mixed)
+    {
+        var model = IfcModel.Create("Beam profiles", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
+        var steel = new IfcMaterial { Name = "Steel" };
+        var set = new IfcMaterialProfileSet("Beam profiles", [new(beam.Solid!.Profile, steel, "Replace boundary")]);
+        if (mixed) set.AddProfile(beam.Solid.Profile, steel, "Rectangle");
+        beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(set);
+        string source = model.ToStepString();
+        using var reader = new StringReader(source);
+        var step = StepReader.Read(reader);
+        var occurrence = Assert.Single(step.OfType("IFCBEAM"));
+        var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
+        var setRecord = Assert.Single(step.OfType("IFCMATERIALPROFILESET"));
+        var member = Assert.Single(step.OfType("IFCMATERIALPROFILE"), p => p.GetString(0) == "Replace boundary");
+        int id = step.Entities.Keys.Max() + 1;
+        source = source.Replace(EntityLine(association),
+                $"#{association.Id}=IFCRELASSOCIATESMATERIAL({string.Join(",", association.Arguments.Take(4))},(#{id}),#{setRecord.Id});",
+                StringComparison.Ordinal)
+            .Replace(EntityLine(Assert.Single(step.OfType("IFCMATERIALPROFILESETUSAGE"))), "", StringComparison.Ordinal);
+        string owner = occurrence.Arguments[1];
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #{id}=IFCBEAMTYPE('{IfcGuid.NewGuid()}',{owner},'Beam type',$,$,$,$,$,$,.BEAM.);
+            #{id + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',{owner},$,$,(#{occurrence.Id}),#{id});
+
+            """);
+        if (unsupportedBoundary)
+        {
+            source = source.Replace(EntityLine(member),
+                $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,$);", StringComparison.Ordinal);
+            source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #{id + 2}=IFCCARTESIANPOINT((25.,50.));
+                #{id + 3}=IFCAXIS2PLACEMENT2D(#{id + 2},$);
+                #{id + 4}=IFCCIRCLE(#{id + 3},100.);
+                #{id + 5}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Round boundary',#{id + 4});
+
+                """);
+        }
+
+        var opened = Open(source);
+        foreach (var candidate in new[] { opened, IfcPatch.Merge([opened]), IfcPatch.Extract(opened, _ => true) })
+        {
+            if (unsupportedBoundary)
+            {
+                byte[] sentinel = [1, 2, 3];
+                using var destination = new MemoryStream();
+                destination.Write(sentinel);
+                destination.Position = 0;
+                var error = Assert.Throws<InvalidDataException>(() => candidate.Save(destination));
+                Assert.Contains($"#{member.Id}", error.Message, StringComparison.Ordinal);
+                Assert.Equal(sentinel, destination.ToArray());
+            }
+            else
+            {
+                var usage = Assert.Single(Open(candidate.ToStepString()).AllElements).MaterialProfileSet!;
+                Assert.Equal("Steel", Assert.Single(usage.ForProfileSet.MaterialProfiles).Material?.Name);
+            }
         }
     }
 

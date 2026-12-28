@@ -165,6 +165,7 @@ public sealed class IfcMaterialProfile
 /// </summary>
 public sealed class IfcMaterialProfileSet
 {
+    internal int? UnsupportedMemberId { get; set; }
     public string Name { get; set; } = "Material Profile Set";
     public string? Description { get; set; }
     public List<IfcMaterialProfile> MaterialProfiles { get; } = [];

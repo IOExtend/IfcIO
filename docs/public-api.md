@@ -322,6 +322,9 @@ must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a no
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
 IFC2x3 export rejects a material profile assignment before writing because the schema has no material
 profile entities.
+Saving also refuses an incomplete material profile set, for example when an imported arbitrary
+closed profile has a curved boundary that cannot be written. Extract and Merge carry that refusal
+with the retained assignment instead of writing a partial set or an empty boundary.
 
 `IfcPatch.Merge` converts material layer thicknesses and usage offsets to the first model's length unit.
 It rejects a conversion if those values cannot be represented or if an element with a layer assignment

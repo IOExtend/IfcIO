@@ -1959,11 +1959,20 @@ public sealed partial class IfcModel
         }
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
-        foreach (var ps in MaterialProfileSets)
+        foreach (var ps in MaterialProfileSets) WriteMaterialProfileSet(ps);
+
+        int WriteMaterialProfileSet(IfcMaterialProfileSet ps)
         {
+            if (profileSetMap.TryGetValue(ps, out int existing)) return existing;
+            if (ps.UnsupportedMemberId is int memberId)
+                throw new InvalidDataException($"Material profile set '{ps.Name}' cannot be saved: member #{memberId} has an unsupported profile or is missing.");
+            if (ps.MaterialProfiles.Count == 0)
+                throw new InvalidDataException($"Material profile set '{ps.Name}' cannot be saved without profiles.");
             var mpIds = new List<int>();
             foreach (var mp in ps.MaterialProfiles)
             {
+                if (mp.Profile is IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
+                    throw new InvalidDataException($"Material profile set '{ps.Name}' contains a profile without a complete polygon boundary.");
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
                 int profDefId = WriteProfileDef(w, mp.Profile);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
@@ -1974,6 +1983,7 @@ public sealed partial class IfcModel
             int psId = w.Add("IFCMATERIALPROFILESET",
                 $"{StepWriter.Str(ps.Name)},{StepWriter.Str(ps.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
             profileSetMap[ps] = psId;
+            return psId;
         }
 
         foreach (var elem in AllElements)
@@ -1981,23 +1991,7 @@ public sealed partial class IfcModel
             if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
             {
                 var usage = elem.MaterialProfileSet;
-                if (!profileSetMap.TryGetValue(usage.ForProfileSet, out int psId))
-                {
-                    var mpIds = new List<int>();
-                    foreach (var mp in usage.ForProfileSet.MaterialProfiles)
-                    {
-                        int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                        int profDefId = WriteProfileDef(w, mp.Profile);
-                        string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
-                        int mpId = w.Add("IFCMATERIALPROFILE",
-                            $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,{StepWriter.Str(mp.Category)}");
-                        mpIds.Add(mpId);
-                    }
-                    psId = w.Add("IFCMATERIALPROFILESET",
-                        $"{StepWriter.Str(usage.ForProfileSet.Name)},{StepWriter.Str(usage.ForProfileSet.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
-                    profileSetMap[usage.ForProfileSet] = psId;
-                }
-
+                int psId = WriteMaterialProfileSet(usage.ForProfileSet);
                 int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
                     $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},$");
                 w.Add("IFCRELASSOCIATESMATERIAL",
@@ -3713,7 +3707,7 @@ public sealed partial class IfcModel
             int? matId = StepEntity.ParseRef(mpEnt.GetToken(2));
             int? profId = StepEntity.ParseRef(mpEnt.GetToken(3));
             var prof = ParseProfile(geometry, profId, out _);
-            if (prof is not null)
+            if (prof is not null and not IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
             {
                 IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
                 materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName) { Category = mpEnt.GetTokenString(5) };
@@ -3726,8 +3720,12 @@ public sealed partial class IfcModel
             string psName = psEnt.GetTokenString(0) ?? "Material Profile Set";
             string? psDesc = psEnt.GetTokenString(1);
             var mpIds = psEnt.GetTokenRefList(2);
-            var profiles = mpIds.Where(id => materialProfileMap.ContainsKey(id)).Select(id => materialProfileMap[id]);
-            var ps = new IfcMaterialProfileSet(psName, profiles) { Description = psDesc };
+            var ps = new IfcMaterialProfileSet(psName) { Description = psDesc };
+            foreach (int id in mpIds)
+            {
+                if (materialProfileMap.TryGetValue(id, out var profile)) ps.MaterialProfiles.Add(profile);
+                else ps.UnsupportedMemberId ??= id;
+            }
             profileSetMap[psEnt.Id] = ps;
             model.MaterialProfileSets.Add(ps);
         }

@@ -34,17 +34,40 @@ public class PropertyMeasureUnitTests
         return IfcModel.Open(reader);
     }
 
-    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records, IfcModel? model = null)
+    private static string Source(IfcSchema schema, string nominal, string unit, string projectUnits, string records, IfcModel? model = null, bool withType = false)
     {
         model ??= IfcModel.Create("Units", schema);
         var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
         element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
+        if (withType)
+        {
+            var type = model.GetOrCreateType("Sample type", "IFCBUILDINGELEMENTPROXYTYPE");
+            type.GetOrCreatePropertySet("Pset_Type").Add("Value", "placeholder");
+            element.TypeProduct = type;
+        }
         string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},{unit});", StringComparison.Ordinal);
         Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
         if (projectUnits.Length > 0)
             step = Regex.Replace(step, @"IFCUNITASSIGNMENT\(\((.*?)\)\)", m => $"IFCUNITASSIGNMENT(({m.Groups[1].Value},{projectUnits}))");
         int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
         return step[..end] + records + step[end..];
+    }
+
+    // An opened model whose one type property holds the nominal value with the given unit
+    private static IfcModel OpenedType(IfcSchema schema, string nominal, string unit, string records = "",
+        string? typeGlobalId = null, string wallName = "Wall A")
+    {
+        var model = IfcModel.Create("Units", schema);
+        var wall = model.AddExtrudedRectangle(wallName, 8, 4, 2, ifcType: "IFCWALL");
+        var type = model.GetOrCreateType("Sample type", "IFCWALLTYPE");
+        if (typeGlobalId is not null) type.GlobalId = typeGlobalId;
+        type.GetOrCreatePropertySet("Pset_Type").Add("Value", "placeholder");
+        wall.TypeProduct = type;
+        string step = model.ToStepString().Replace(",IFCTEXT('placeholder'),$);", $",{nominal},{unit});", StringComparison.Ordinal);
+        Assert.DoesNotContain("placeholder", step, StringComparison.Ordinal);
+        int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        using var reader = new StringReader(step[..end] + records + step[end..]);
+        return IfcModel.Open(reader);
     }
 
     private static StepFile Read(string step)
@@ -436,6 +459,68 @@ public class PropertyMeasureUnitTests
         Assert.Equal(units["Load"], units["Tare"]);
         Assert.Equal("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)", Describe(file, units["Load"]));
         Assert.Single(file.OfType("IFCCONVERSIONBASEDUNIT"), u => u.GetString(2) == "pound");
+    }
+
+    // Occurrences and types use the same property writer and keep their explicit units
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsTheExplicitUnitOfAnOccurrenceAndATypeProperty(IfcSchema schema)
+    {
+        const string nominal = "IFCMASSMEASURE(12.5)";
+        using var reader = new StringReader(Source(schema, nominal, "#9010", "", MassUnits, withType: true));
+        var model = IfcModel.Open(reader);
+        for (int round = 0; round < 2; round++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var psets = file.OfType("IFCPROPERTYSET").ToDictionary(pset => pset.GetString(2)!);
+            Assert.Equal(2, psets.Count);
+            foreach (string psetName in new[] { "Pset_Test", "Pset_Type" })
+            {
+                var property = Assert.Single(psets[psetName].GetRefList(4).Select(id => file.Find(id)!));
+                Assert.Equal(nominal, property.GetRaw(2));
+                Assert.Equal("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)", Describe(file, property.GetRef(3)));
+            }
+            Assert.Single(file.OfType("IFCSIUNIT"), unit => unit.GetRaw(1) == ".MASSUNIT.");
+            using var reopened = new StringReader(saved);
+            model = IfcModel.Open(reopened);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessTypeMeasureANewCurrency(IfcSchema schema)
+    {
+        var model = OpenedType(schema, "IFCMONETARYMEASURE(8.)", "$");
+        model.AddCostSchedule("Estimate", "USD");
+        var property = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYSINGLEVALUE"));
+        Assert.Equal("IFCTEXT('8.')", property.GetRaw(2));
+        Assert.True(property.IsNullParameter(3));
+    }
+
+    // Type definitions with the same GlobalId agree only when their effective units agree too
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsDifferentExplicitUnitsOfSameTypeGlobalIdAsSeparateTypes(IfcSchema schema)
+    {
+        var first = OpenedType(schema, "IFCMASSMEASURE(12.5)", "#9010", MassUnits, "2O2Fr$t4X7Zf8NOew3FLOH", "Wall A");
+        var second = OpenedType(schema, "IFCMASSMEASURE(12.5)", "#9013", MassUnits, "2O2Fr$t4X7Zf8NOew3FLOH", "Wall B");
+        var file = Read(IfcPatch.Merge([first, second]).ToStepString());
+        var types = file.OfType("IFCWALLTYPE").ToList();
+        Assert.Equal(2, types.Count);
+        var units = types.Select(type =>
+        {
+            var pset = Assert.Single(type.GetRefList(5));
+            var property = Assert.Single(file.Find(pset)!.GetRefList(4).Select(id => file.Find(id)!));
+            return Describe(file, property.GetRef(3));
+        }).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(
+            "IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT(IFCMASSMEASURE(0.45359237),IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))|" +
+            "IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)",
+            string.Join('|', units));
     }
 
     [Fact]

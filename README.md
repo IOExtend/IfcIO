@@ -178,7 +178,7 @@ a nonzero duration shorter than one .NET tick is not a milestone. Positive compl
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
 IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
 An imported work schedule's own duration is converted from the project time unit to seconds for re-export,
-independently of its tasks, finish date, or total float.
+independently of its tasks, finish date, or total float. Its purpose is kept separately from its name and description.
 The IFC2x3 time control also retains actual and remaining duration, floats, critical status, and status time
 for re-export.
 On import, schedule time measures in an unconvertible project unit are omitted and reported in

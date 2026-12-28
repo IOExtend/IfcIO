@@ -478,6 +478,25 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void SaveAndOpen_KeepWorkSchedulePurposeSeparateFromNameAndDescription()
+    {
+        var model = Open(File("""
+            #7=IFCCALENDARDATE(2,4,2026);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'Handover','Site programme',$,'WS-1',#7,$,'Handover''s baseline',$,$,#7,$,.PLANNED.,$);
+            #11=IFCWORKSCHEDULE('0000000000000000000011',$,'Control','No purpose',$,'WS-2',#7,$,$,$,$,#7,$,.PLANNED.,$);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            string text = model.ToStepString();
+            var schedules = Step(text).Entities.Values.Where(e => e.Type == "IFCWORKSCHEDULE").ToDictionary(e => e.GetString(5)!);
+            Assert.Equal(("Handover", "Site programme", "Handover's baseline"),
+                (schedules["WS-1"].GetString(2), schedules["WS-1"].GetString(3), schedules["WS-1"].GetString(8)));
+            Assert.Null(schedules["WS-2"].GetRaw(8));
+            model = Open(text);
+        }
+    }
+
+    [Fact]
     public void Open_ReportsTimeMeasuresThatCannotBeConvertedToSeconds()
     {
         var model = Open(File("""

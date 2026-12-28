@@ -70,6 +70,7 @@ public sealed partial class IfcModel
             if (Schema == IfcSchema.Ifc2x3 && entity.Arguments.Count == 15)
             {
                 schedule.Ifc2x3Identifier = entity.GetString(5);
+                schedule.Ifc2x3Purpose = entity.GetString(8);
                 schedule.Ifc2x3DurationSeconds = Ifc2x3Seconds(entity, entity.GetReal(9));
                 string? type = entity.GetRaw(13)?.Trim().ToUpperInvariant();
                 if (type is ".ACTUAL." or ".BASELINE." or ".PLANNED." or ".USERDEFINED." or ".NOTDEFINED.")

@@ -309,6 +309,7 @@ public sealed class IfcWorkSchedule
     internal string? Ifc2x3Identifier { get; set; }
     internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
     internal DateTime Ifc2x3ImportedCreationDate { get; set; }
+    internal string? Ifc2x3Purpose { get; set; }
     internal double? Ifc2x3DurationSeconds { get; set; }
     internal string? Ifc2x3ControlType { get; set; }
     internal string? Ifc2x3UserDefinedControlType { get; set; }

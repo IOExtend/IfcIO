@@ -47,6 +47,7 @@ public class WriterSchemaAttributeCountTests
         ["IFCMATERIALLAYERSET"] = (2, 3),
         ["IFCMATERIALLAYERSETUSAGE"] = (4, 5),
         ["IFCMEASUREWITHUNIT"] = (2, 2),
+        ["IFCMEMBER"] = (8, 9),
         ["IFCOPENINGELEMENT"] = (8, 9),
         ["IFCOPENSHELL"] = (1, 1),
         ["IFCORGANIZATION"] = (5, 5),

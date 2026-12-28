@@ -2083,7 +2083,13 @@ public sealed partial class IfcModel
                 continue;
             // The space loop always emits IFCSPACE. Other products can be written as a different class than requested.
             string writtenClass = element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
-            if (writtenClass is "IFCOPENINGELEMENT" or "IFCVIRTUALELEMENT") continue;
+            if (writtenClass == "IFCVIRTUALELEMENT") continue;
+            // IFC2x3 WR21 and IFC4 NoVoidElement exclude subtraction features from material associations.
+            if (writtenClass is "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE")
+            {
+                saveWarnings.Add($"Material '{material.Name}' on {writtenClass} '{element.Name}' is not associated: IFC does not allow material associations with subtraction features.");
+                continue;
+            }
             if (Schema == IfcSchema.Ifc4 && writtenClass == "IFCSPACE")
             {
                 saveWarnings.Add($"Material '{material.Name}' on space '{element.Name}' is not associated: IFC4 does not allow material associations with IFCSPACE.");

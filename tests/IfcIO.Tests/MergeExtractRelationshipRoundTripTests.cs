@@ -216,6 +216,34 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4, "IFCVOIDINGFEATURE", "IFCVOIDINGFEATURE")]
+    [InlineData(IfcSchema.Ifc4, "IFCOPENINGELEMENT", "IFCOPENINGELEMENT")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCVOIDINGFEATURE", "IFCOPENINGELEMENT")]
+    public void SubtractionFeatureDoesNotAssociateMaterial(IfcSchema schema, string requestedClass, string writtenClass)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var feature = source.AddOpening(host, "Cutout", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100));
+        feature.IfcType = requestedClass;
+        var material = new IfcMaterial { Name = "Limestone" };
+        host.Material = material;
+        foreach (bool assigned in new[] { false, true })
+        {
+            feature.Material = assigned ? material : null;
+            foreach (var model in new[] { source, source.Extract(_ => true), IfcModel.Merge([source, IfcModel.Create("Other", schema)]) })
+            {
+                var step = Read(model.ToStepString());
+                var cut = Assert.Single(step.OfType("IFCRELVOIDSELEMENT"));
+                Assert.Equal(writtenClass, step.Find(cut.GetRef(5))!.Type);
+                var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
+                Assert.Equal(cut.GetRef(4), Assert.Single(association.GetRefList(4)));
+                Assert.Equal(assigned, model.SaveWarnings.Any(w => w.Contains("'Cutout'", StringComparison.Ordinal) &&
+                    w.Contains(writtenClass, StringComparison.Ordinal) && w.Contains("Material", StringComparison.Ordinal)));
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

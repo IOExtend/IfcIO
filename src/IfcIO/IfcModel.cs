@@ -25,6 +25,7 @@ public sealed partial class IfcModel
     public string? SourceSchemaIdentifier { get; internal set; }
 
     internal bool IsIfc4x3Subset => Schema == IfcSchema.Ifc4x3 || IsIfc4x3Identifier(SourceSchemaIdentifier);
+    internal int? UnsupportedPortNestingId { get; set; }
     /// <summary>Number of IFC4X3 product representations or ports omitted because their placement is unsupported.</summary>
     public int UnsupportedPlacementCount { get; internal set; }
 
@@ -1569,6 +1570,8 @@ public sealed partial class IfcModel
             throw new NotSupportedException("IFC4X3 is supported for subset import only. Rewriting it as IFC is not supported.");
         if (Schema is not (IfcSchema.Ifc2x3 or IfcSchema.Ifc4))
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
+        if (UnsupportedPortNestingId is int id)
+            throw new NotSupportedException($"Cannot export IFC port-to-port nesting in source IfcRelNests #{id}: only ports attached to elements are supported.");
     }
 
     // A STEP REAL needs a decimal point: "2" and "1E-05" read as an INTEGER or an invalid token. FromReal writes
@@ -2714,9 +2717,18 @@ public sealed partial class IfcModel
         }
 
         // IFC4 nests ports in their element instead; a port that is already on an element stays there
+        bool IsDistributionPort(int id) => step.Find(id)?.Type.Equals("IFCDISTRIBUTIONPORT", StringComparison.OrdinalIgnoreCase) == true;
         foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
         {
-            if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem)) continue;
+            if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId) continue;
+            if (!allElementsMap.TryGetValue(hostId, out var hostElem))
+            {
+                // Check the STEP types even if placement prevented either port from entering the model.
+                if (model.Schema == IfcSchema.Ifc4 && model.UnsupportedPortNestingId is null &&
+                    IsDistributionPort(hostId) && nesting.GetRefList(5, trimSeparators: true).Any(IsDistributionPort))
+                    model.UnsupportedPortNestingId = nesting.Id;
+                continue;
+            }
             foreach (int portId in nesting.GetRefList(5, trimSeparators: true))
             {
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;

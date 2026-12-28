@@ -271,6 +271,7 @@ public static class IfcPatch
             LengthUnit = baseModel.LengthUnit,
             AngleUnit = baseModel.AngleUnit,
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
+            UnsupportedPortNestingId = modelList.Select(m => m.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),

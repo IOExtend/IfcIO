@@ -800,6 +800,60 @@ public sealed class MepPortTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsUnsupportedPortToPortNesting(bool printSeparators)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var first = model.AddExtrudedRectangle("First duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var second = model.AddExtrudedRectangle("Second duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        IfcModel.AddDistributionPort(first, "Connector", IfcFlowDirection.SourceAndSink);
+        var pin = IfcModel.AddDistributionPort(first, "Pin", IfcFlowDirection.Source);
+        var inlet = IfcModel.AddDistributionPort(second, "In", IfcFlowDirection.Sink);
+        pin.ConnectedPort = inlet;
+        inlet.ConnectedPort = pin;
+
+        string direct = model.ToStepString();
+        using var control = new StringReader(direct);
+        var reopened = IfcModel.Open(control);
+        Assert.Equal(3, reopened.AllPorts.Count());
+        Assert.Equal("In", reopened.AllPorts.Single(p => p.Name == "Pin").ConnectedPort?.Name);
+        using var controlExport = new StringReader(reopened.ToStepString());
+        Assert.Single(StepReader.Read(controlExport).OfType("IFCRELCONNECTSPORTS"));
+
+        using var stepReader = new StringReader(direct);
+        var step = StepReader.Read(stepReader);
+        var hostNest = Assert.Single(step.OfType("IFCRELNESTS"), n => n.GetRefList(5).Count == 2);
+        var children = hostNest.GetRefList(5);
+        int connectorId = children[0];
+        int pinId = children[1];
+        var args = hostNest.Arguments.ToArray();
+        args[5] = $"(#{connectorId})";
+        string nested = ReplaceEntity(direct, hostNest, hostNest.Type, args);
+        var pinPlacement = step.Find(step.Find(pinId)!.GetRef(5))!;
+        var connectorPlacement = step.Find(connectorId)!.GetRef(5)!.Value;
+        nested = ReplaceEntity(nested, pinPlacement, pinPlacement.Type,
+            [$"#{connectorPlacement}", pinPlacement.Arguments[1]]);
+        int relationId = step.Entities.Keys.Max() + 1;
+        string parent = printSeparators ? $@"\N\#{connectorId}\F\" : $"#{connectorId}";
+        string parts = printSeparators ? $@"\F\(\N\#{pinId}\F\)\N\" : $"(#{pinId})";
+        nested = nested.Insert(nested.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#{relationId}=IFCRELNESTS('{IfcGuid.NewGuid()}',$,$,$,{parent},{parts});\n");
+
+        using var reader = new StringReader(nested);
+        var imported = IfcModel.Open(reader);
+        using var output = new StringWriter();
+        var error = Assert.Throws<NotSupportedException>(() => imported.Save(output));
+        Assert.Contains("port-to-port nesting", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"#{relationId}", error.Message, StringComparison.Ordinal);
+        Assert.Empty(output.ToString());
+
+        var merged = IfcModel.Merge([model, imported]);
+        Assert.Throws<NotSupportedException>(() => merged.Save(output));
+        Assert.Empty(output.ToString());
+    }
+
     private static string WithDecoratedConnection(string source, int slot)
     {
         using var reader = new StringReader(source);

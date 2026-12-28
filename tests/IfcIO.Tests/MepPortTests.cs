@@ -590,6 +590,11 @@ public sealed class MepPortTests
         var entity = step.Find(id);
         Assert.NotNull(entity);
         Assert.Equal("IFCDIRECTION", entity.Type);
+        return ReadVector(entity);
+    }
+
+    private static IfcVector3 ReadVector(StepEntity entity)
+    {
         var ratios = entity.GetRaw(0)!.Trim('(', ')').Split(',').Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         return new IfcVector3(ratios[0], ratios[1], ratios[2]);
     }
@@ -1705,6 +1710,9 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "(0.,0.,1.)", "(0.,5.E-13,1.)", 0, 1, 0)]
     [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,5.E-13,1.)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,5.E-16,1.)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,5.E-310,1.)", 0, 1, 0)]
+    [InlineData(IfcSchema.Ifc4, "(1.,1.,1.)", "(1.,1.00000000000000001,1.)", -1, 2, -1)]
     [InlineData(IfcSchema.Ifc4, "(0.6,0.,0.8)", "(0.6,5.E-13,0.8)", 0, 1, 0)]
     [InlineData(IfcSchema.Ifc4, "(0.,0.,1.)", "(0.,0.,2.)", 1, 0, 0)]
     [InlineData(IfcSchema.Ifc4, "(0.1,0.2,0.3)", "(0.3,0.6,0.9)", 13, -2, -3)]
@@ -1713,19 +1721,137 @@ public sealed class MepPortTests
     {
         var model = IfcModel.Create("Ports", schema);
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
-        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source);
+        IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, IfcVector3.UnitX);
         string source = WithPortDirections(model.ToStepString(), axis, reference);
         var expected = UnitDirection(x, y, z);
 
         for (int save = 0; save < 2; save++)
         {
             using var reader = new StringReader(source);
-            source = IfcModel.Open(reader).ToStepString();
+            var imported = IfcModel.Open(reader);
+            Assert.Equal(IfcVector3.UnitX, Assert.Single(imported.AllPorts).Position);
+            source = imported.ToStepString();
             var written = PortFrame(source).Reference;
             Assert.Equal(expected.X, written.X, 12);
             Assert.Equal(expected.Y, written.Y, 12);
             Assert.Equal(expected.Z, written.Z, 12);
         }
+    }
+
+    [Theory]
+    [InlineData(false, "RelativePlacement")]
+    [InlineData(false, "RefDirection")]
+    [InlineData(false, "Location")]
+    [InlineData(false, "Axis")]
+    [InlineData(true, "PlacementRelTo")]
+    [InlineData(true, "RelativePlacement")]
+    [InlineData(true, "RefDirection")]
+    [InlineData(true, null)]
+    public void SaveAndOpen_KeepsNestedPortAnchorAndRollThroughItsPlacementChain(bool rotateHost, string? decorated)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var end = IfcModel.AddDistributionPort(duct, "End", IfcFlowDirection.Source, IfcVector3.UnitX);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"));
+        var portPlacement = step.Find(port.GetRef(5))!;
+        var hostPlacement = step.Find(portPlacement.GetRef(0))!;
+        var portFrame = step.Find(portPlacement.GetRef(1))!;
+        var placement = rotateHost ? hostPlacement : portPlacement;
+        var frame = step.Find(placement.GetRef(1))!;
+        int referenceId = step.Entities.Keys.Max() + 1;
+        int frameId = referenceId + 1;
+        string Decorate(string field, string token) => decorated == field ? $"\\N\\{token}\\F\\" : token;
+        string location = Decorate("Location", frame.Arguments[0]);
+        string axis = Decorate("Axis", portFrame.Arguments[1]);
+        string reference = Decorate("RefDirection", $"#{referenceId}");
+        string ratios = decorated == "Axis" ? "(0.,0.,1.)" : rotateHost ? "(0.,5.E-13,1.)" : "(0.,1.,0.)";
+        if (decorated == "Axis") axis = $"\\N\\#{referenceId + 2}\\F\\";
+        string added = $"#{referenceId}=IFCDIRECTION({ratios});\n#{frameId}=IFCAXIS2PLACEMENT3D({location},{axis},{reference});\n";
+        if (decorated == "Axis") added += $"#{referenceId + 2}=IFCDIRECTION((0.,1.,0.));\n";
+        source = ReplaceEntity(source, placement, placement.Type,
+            [placement.Arguments[0], Decorate("RelativePlacement", $"#{frameId}")]);
+        if (decorated == "PlacementRelTo")
+            source = ReplaceEntity(source, portPlacement, portPlacement.Type,
+                [Decorate("PlacementRelTo", portPlacement.Arguments[0]), portPlacement.Arguments[1]]);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), added);
+
+        var expectedPosition = rotateHost ? IfcVector3.UnitY : IfcVector3.UnitX;
+        var expectedAxis = decorated == "Axis" ? IfcVector3.UnitY : IfcVector3.UnitZ;
+        var expectedX = decorated == "Axis" ? IfcVector3.UnitZ : IfcVector3.UnitY;
+        for (int save = 0; save < 2; save++)
+        {
+            using var reader = new StringReader(source);
+            var imported = IfcModel.Open(reader);
+            Assert.Equal(expectedPosition, Assert.Single(imported.AllPorts).Position);
+            source = imported.ToStepString();
+            using var saved = new StringReader(source);
+            var written = StepReader.Read(saved);
+            var writtenPort = Assert.Single(written.OfType("IFCDISTRIBUTIONPORT"));
+            var writtenHost = Assert.Single(written.OfType("IFCDUCTSEGMENT"));
+            var nest = Assert.Single(written.OfType("IFCRELNESTS"));
+            Assert.Equal(end.GlobalId, writtenPort.GetString(0));
+            Assert.Equal(writtenHost.Id, nest.GetRef(4));
+            Assert.Equal(writtenPort.Id, Assert.Single(nest.GetRefList(5)));
+            Assert.Equal(writtenHost.GetRef(5), PlacementParent(written, writtenPort));
+            var writtenFrame = written.Find(written.Find(writtenPort.GetRef(5))!.GetRef(1))!;
+            Assert.Equal(expectedPosition, ReadVector(written.Find(writtenFrame.GetRef(0))!));
+            Assert.Equal(expectedAxis, Direction(written, writtenFrame.GetRef(1)));
+            Assert.Equal(IfcVector3.Cross(expectedAxis, expectedX),
+                IfcVector3.Cross(expectedAxis, Direction(written, writtenFrame.GetRef(2))).Normalized());
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc4)]
+    [InlineData(IfcSchema.Ifc2x3)]
+    public void SaveAndOpen_DistinguishesUnplacedPortsFromPortsAtTheHostOrigin(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var unplaced = IfcModel.AddDistributionPort(duct, "Unplaced", IfcFlowDirection.Source);
+        var placed = IfcModel.AddDistributionPort(duct, "At origin", IfcFlowDirection.Sink);
+        IfcModel.ConnectPorts(unplaced, placed);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var port = Assert.Single(step.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(0) == unplaced.GlobalId);
+        var args = port.Arguments.ToArray();
+        args[5] = "\\N\\$\\F\\";
+        source = ReplaceEntity(source, port, port.Type, args);
+        string hostType = schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT";
+        var host = Assert.Single(step.OfType(hostType));
+        var hostPlacement = step.Find(host.GetRef(5))!;
+        int pointId = step.Entities.Keys.Max() + 1;
+        source = ReplaceEntity(source, hostPlacement, hostPlacement.Type,
+            [hostPlacement.Arguments[0], $"#{pointId + 1}"]);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#{pointId}=IFCCARTESIANPOINT((100.,0.,0.));\n#{pointId + 1}=IFCAXIS2PLACEMENT3D(#{pointId},$,$);\n");
+
+        for (int save = 0; save < 2; save++)
+        {
+            using var reader = new StringReader(source);
+            var imported = IfcModel.Open(reader);
+            var missing = Assert.Single(imported.AllPorts, p => p.GlobalId == unplaced.GlobalId);
+            var atOrigin = Assert.Single(imported.AllPorts, p => p.GlobalId == placed.GlobalId);
+            Assert.Same(atOrigin, missing.ConnectedPort);
+            Assert.Equal(new IfcVector3(100, 0, 0), atOrigin.Position);
+            source = imported.ToStepString();
+            using var output = new StringReader(source);
+            var written = StepReader.Read(output);
+            Assert.Equal("$", Assert.Single(written.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(0) == unplaced.GlobalId).Arguments[5]);
+            var writtenPlaced = Assert.Single(written.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(0) == placed.GlobalId);
+            Assert.Equal(Assert.Single(written.OfType(hostType)).GetRef(5), PlacementParent(written, writtenPlaced));
+        }
+
+        using var editedReader = new StringReader(source);
+        var edited = IfcModel.Open(editedReader);
+        Assert.Single(edited.AllPorts, p => p.GlobalId == unplaced.GlobalId).Position = IfcVector3.Zero;
+        using var editedOutput = new StringReader(edited.ToStepString());
+        Assert.NotNull(Assert.Single(StepReader.Read(editedOutput).OfType("IFCDISTRIBUTIONPORT"),
+            p => p.GetString(0) == unplaced.GlobalId).GetRef(5));
     }
 
     // Resolved placement axes carry the model's length scale, which must not change their directions.

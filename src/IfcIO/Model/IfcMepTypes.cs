@@ -59,8 +59,22 @@ public sealed class IfcDistributionPort
     /// <summary>IFC4 IfcDistributionPortTypeEnum name (for example DUCT). Written to IFC4 files only when it is a member of that enumeration.</summary>
     public string? PredefinedType { get; set; }
 
-    public IfcVector3 Position { get; set; } = IfcVector3.Zero;
-    public IfcVector3 Direction { get; set; } = IfcVector3.UnitZ;
+    private IfcVector3 _position = IfcVector3.Zero;
+    private IfcVector3 _direction = IfcVector3.UnitZ;
+
+    public IfcVector3 Position
+    {
+        get => _position;
+        set { _position = value; HasPlacement = true; }
+    }
+
+    public IfcVector3 Direction
+    {
+        get => _direction;
+        set { _direction = value; HasPlacement = true; }
+    }
+
+    internal bool HasPlacement { get; set; } = true;
     internal IfcVector3? ReferenceDirection { get; init; }
 
     /// <summary>

@@ -1975,26 +1975,7 @@ public sealed partial class IfcModel
                 bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(writtenHostType);
                 foreach (var port in elem.Ports)
                 {
-                    var direction = port.Direction;
-                    if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
-                        throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
-
-                    int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
-                    // One unit axis, from the scale-safe normalization, serves both the written axis and the reference direction
-                    // derived from it, so both fit the same frame. A zero direction gives no axis: the reader's default applies.
-                    string axis = "$", refDirection = "$";
-                    if (NormalizeDirection(direction) is { } unitAxis)
-                    {
-                        axis = StepWriter.Ref(WriteDirection(w, unitAxis));
-                        // Choose the reference from the axis a reader gets back (the digits WriteDirection keeps, normalized):
-                        // the dropped digits can move an axis across a FirstProjAxis limit, and the next save would turn the frame.
-                        var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
-                        refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, port.ReferenceDirection)));
-                    }
-                    int pl3dId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
-                    // PlacementRelTo is the host's placement. Every host placement is the world origin (identity frame), so the
-                    // port frame keeps the world coordinates written above.
-                    int portPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(hostPlacementId)},{StepWriter.Ref(pl3dId)}");
+                    string portPlacement = port.HasPlacement ? WritePortPlacement(w, port, hostPlacementId) : "$";
 
                     string flowDir = port.FlowDirection switch
                     {
@@ -2032,7 +2013,7 @@ public sealed partial class IfcModel
                     {
                         objectType = port.ObjectType;
                     }
-                    string portArgs = $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{StepWriter.Ref(portPlacementId)},$,{flowDir}{typeArgs}";
+                    string portArgs = $"{StepWriter.Str(portGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(port.Name)},{StepWriter.Str(port.Description)},{StepWriter.Str(objectType)},{portPlacement},$,{flowDir}{typeArgs}";
                     int portId = w.Add("IFCDISTRIBUTIONPORT", portArgs);
                     portEntityMap[port] = portId;
 
@@ -3009,7 +2990,7 @@ public sealed partial class IfcModel
             }
 
             // Parse Mesh / Solid Geometry
-            if (shapeDefId.HasValue && ResolveObjectPlacement(geometry, entity.GetRef(5)) is { } placement)
+            if (shapeDefId.HasValue && ResolveObjectPlacement(geometry, entity.GetTokenRef(5)) is { } placement)
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
@@ -3565,7 +3546,10 @@ public sealed partial class IfcModel
             string? objectType = PortString(4);
             string? sysType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(9)) : objectType;
             string? predefinedType = hasNativeTypes ? IfcDistributionSchema.EnumName(portEnt.GetToken(8)) : null;
-            if (ResolveObjectPlacement(geometry, StepEntity.ParseRef(portEnt.GetToken(5))) is not { } portPlacement)
+            var placementToken = portEnt.GetToken(5);
+            bool hasPlacement = placementToken is not ([] or ['$']);
+            var resolvedPlacement = hasPlacement ? ResolveObjectPlacement(geometry, StepEntity.ParseRef(placementToken)) : IfcTransform.Identity;
+            if (resolvedPlacement is not { } portPlacement)
             {
                 model.UnsupportedPlacementCount++;
                 continue;
@@ -3589,7 +3573,9 @@ public sealed partial class IfcModel
                 Description = desc,
                 ObjectType = hasNativeTypes ? objectType : null,
                 PredefinedType = predefinedType,
-                ReferenceDirection = ReadPortReference(geometry, StepEntity.ParseRef(portEnt.GetToken(5)), portPlacement),
+                HasPlacement = hasPlacement,
+                // Resolved axes carry the model's length scale.
+                ReferenceDirection = hasPlacement ? NormalizeDirection(portPlacement.X) : null,
             };
             portMap[portEnt.Id] = port;
         }
@@ -4169,6 +4155,26 @@ public sealed partial class IfcModel
     // The value a reader gets back for a component written by WriteDirection.
     private static double AsWritten(double component) =>
         double.Parse(StepWriter.RealExact(component), CultureInfo.InvariantCulture);
+
+    private static string WritePortPlacement(StepWriter w, IfcDistributionPort port, int hostPlacementId)
+    {
+        var direction = port.Direction;
+        if (!double.IsFinite(direction.X) || !double.IsFinite(direction.Y) || !double.IsFinite(direction.Z))
+            throw new InvalidDataException($"Distribution port '{port.Name}' direction must be finite.");
+
+        int ptId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.Real(port.Position.X), StepWriter.Real(port.Position.Y), StepWriter.Real(port.Position.Z)));
+        string axis = "$", refDirection = "$";
+        if (NormalizeDirection(direction) is { } unitAxis)
+        {
+            axis = StepWriter.Ref(WriteDirection(w, unitAxis));
+            // Choose the reference from the axis a reader gets back: rounding can move it across a default-axis limit.
+            var readAxis = new IfcVector3(AsWritten(unitAxis.X), AsWritten(unitAxis.Y), AsWritten(unitAxis.Z)).Normalized();
+            refDirection = StepWriter.Ref(WriteDirection(w, FirstProjAxis(readAxis, port.ReferenceDirection)));
+        }
+        int frameId = w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(ptId)},{axis},{refDirection}");
+        // Written hosts have identity placements, so the port frame uses its world coordinates relative to the host.
+        return StepWriter.Ref(w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(hostPlacementId)},{StepWriter.Ref(frameId)}"));
+    }
 
     private static bool CanWriteRevolution(IfcRevolvedAreaSolid solid) =>
         solid.Axis.Location.Z == solid.Position.Z && solid.Axis.Axis.Z == 0 && solid.Axis.Axis != IfcVector3.Zero;
@@ -5016,13 +5022,13 @@ public sealed partial class IfcModel
             int? axisId;
             if (ent is not null && ent.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase))
             {
-                axisId = ent.GetRef(1);
+                axisId = ent.GetTokenRef(1);
             }
             else if (ctx.Schema == IfcSchema.Ifc4x3 && ent is not null &&
                 ent.Type.Equals("IFCLINEARPLACEMENT", StringComparison.OrdinalIgnoreCase) &&
-                ctx.Step.Find(ent.GetRef(2)) is { } cartesian &&
+                ctx.Step.Find(ent.GetTokenRef(2)) is { } cartesian &&
                 cartesian.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase) &&
-                ctx.Step.Find(cartesian.GetRef(0)) is { } location &&
+                ctx.Step.Find(cartesian.GetTokenRef(0)) is { } location &&
                 location.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase))
             {
                 // IFC4X3 CartesianPosition is the optional local-coordinate fallback for RelativePlacement.
@@ -5041,12 +5047,12 @@ public sealed partial class IfcModel
             }
 
             chain.Add((ent.Id, axisId));
-            id = ent.GetRef(0);
+            id = ent.GetTokenRef(0);
         }
 
         for (int i = chain.Count - 1; i >= 0; i--)
         {
-            world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].AxisId));
+            world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].AxisId, preserveExplicitReference: true));
             ctx.Placements[chain[i].PlacementId] = world;
         }
         return world;
@@ -5058,26 +5064,31 @@ public sealed partial class IfcModel
         var contexts = step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
         var model = contexts.FirstOrDefault(c => string.Equals(c.GetString(1), "Model", StringComparison.OrdinalIgnoreCase))
             ?? contexts.FirstOrDefault(c => c.GetInt(2) == 3);
-        return model is null ? IfcTransform.Identity : ParseAxis2Placement(step, model.GetRef(4));
+        return model is null ? IfcTransform.Identity : ParseAxis2Placement(step, model.GetTokenRef(4), preserveExplicitReference: true);
     }
 
     /// <summary>IfcAxis2Placement3D / IfcAxis2Placement2D as a rigid transform (identity when absent).</summary>
-    private static IfcTransform ParseAxis2Placement(StepFile step, int? placementId)
+    private static IfcTransform ParseAxis2Placement(StepFile step, int? placementId, bool preserveExplicitReference = false)
     {
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(ent.GetRef(0)));
+        var location = ParseCoordinates(step.Find(ent.GetTokenRef(0)));
         if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetRef(1)));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetTokenRef(1)));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
         if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
 
-        var z = ParseOptionalDirection(step, ent.GetRef(1)) ?? IfcVector3.UnitZ;
-        var x = FirstProjAxis(z, ParseOptionalDirection(step, ent.GetRef(2)));
+        var axis = step.Find(ent.GetTokenRef(1));
+        var reference = step.Find(ent.GetTokenRef(2));
+        var z = NormalizeDirection(ParseCoordinates(axis)) ?? IfcVector3.UnitZ;
+        var refDirection = NormalizeDirection(ParseCoordinates(reference));
+        var x = preserveExplicitReference && reference is not null
+            ? ProjectPlacementReference(z, refDirection, axis, reference)
+            : FirstProjAxis(z, refDirection);
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
     }
 

@@ -17,7 +17,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization 
 
 ## What it does
 
-- Reads and writes ISO 10303-21 STEP physical files compliant with IFC2x3 Coordination View V2.0 and modern compact IFC4 (`IfcTriangulatedFaceSet`).
+- Reads and writes IFC2x3 and IFC4 as ISO 10303-21 STEP physical files, including compact IFC4 meshes (`IfcTriangulatedFaceSet`).
 - Reconstructs complete spatial hierarchy (Project, Site, Building, Storeys), elements, properties, materials, and 3D meshes.
 - Direct conversion to binary glTF 2.0 (`.glb`), Wavefront OBJ, transparent `.ifczip` compression, and structured JSON.
 - Coordinates 4D construction scheduling (`IfcWorkSchedule`) and 5D cost budgeting (`IfcCostSchedule`) with temporal simulation and CBS rollups.
@@ -143,7 +143,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 
 ## Supported files
 
-Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
+Reads and writes ISO 10303-21 STEP physical files for **IFC2x3** and **IFC4**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages. IFC2x3 files written with `IfcFacetedBrepWithVoids` do not declare Coordination View V2.0, which excludes that entity.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

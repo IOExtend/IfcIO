@@ -582,6 +582,135 @@ public class PatchTests
         Assert.Equal(cylinder - 0.06 * 0.06 * 2, SignedVolume(Assert.Single(merged.AllElements).GetEffectiveMesh()!) / 1e9, 6);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 9.995, 0.002)]
+    [InlineData(IfcSchema.Ifc4, 9.995, 0.002)]
+    [InlineData(IfcSchema.Ifc2x3, 9.97, 0.002)]
+    [InlineData(IfcSchema.Ifc4, 9.97, 0.002)]
+    [InlineData(IfcSchema.Ifc4, 9.995, 0.01)]
+    [InlineData(IfcSchema.Ifc4, 10.02, 0.002)]
+    public void Merge_KeepsCutWallsCloseToACylinderBoundary(IfcSchema schema, double radius, double width)
+    {
+        double angle = Math.PI / 64;
+        var centre = new IfcVector3(radius * Math.Cos(angle), radius * Math.Sin(angle), -1);
+        var metres = Reopen(CreateCylinderCut(schema, centre, width));
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        var merged = Reopen(IfcPatch.Merge([millimetres, metres]));
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(merged.AllElements).Mesh);
+        GeometryItemFile.AssertClosed(mesh);
+
+        var wallArea = new double[4];
+        var xy = centre * 1000;
+        double halfWidth = width * 500;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]] - xy;
+            var b = mesh.Vertices[mesh.Indices[i + 1]] - xy;
+            var c = mesh.Vertices[mesh.Indices[i + 2]] - xy;
+            if (Math.Max(Math.Abs(a.X), Math.Max(Math.Abs(b.X), Math.Abs(c.X))) > halfWidth + 1e-6 ||
+                Math.Max(Math.Abs(a.Y), Math.Max(Math.Abs(b.Y), Math.Abs(c.Y))) > halfWidth + 1e-6) continue;
+            var normal = IfcVector3.Cross(b - a, c - a);
+            double area = normal.Length / 2;
+            if (normal.X > 0 && Math.Abs(a.X + halfWidth) < 1e-6) wallArea[0] += area;
+            if (normal.X < 0 && Math.Abs(a.X - halfWidth) < 1e-6) wallArea[1] += area;
+            if (normal.Y > 0 && Math.Abs(a.Y + halfWidth) < 1e-6) wallArea[2] += area;
+            if (normal.Y < 0 && Math.Abs(a.Y - halfWidth) < 1e-6) wallArea[3] += area;
+        }
+
+        if (radius > 10) Assert.All(wallArea, area => Assert.Equal(0, area));
+        else if (width > 0.002) Assert.True(wallArea[0] > 0); // The wider cutter bites into the cylinder from outside.
+        else Assert.All(wallArea, area => Assert.Equal(width * 1000 * 2000, area, 5));
+    }
+
+    [Fact]
+    public void Merge_DoesNotCutACylinderWhenAnObliqueCutterClearsItsBoundary()
+    {
+        double angle = Math.PI / 64;
+        var centre = new IfcVector3(10.00105 * Math.Cos(angle), 10.00105 * Math.Sin(angle), -1);
+        var metres = CreateCylinderCut(IfcSchema.Ifc4, centre, 0.002);
+        // The cutter's nearest side is 0.05 mm outside the analytic circle, even
+        // though the corner of its bounding box is inside the circle.
+        var radial = new IfcVector3(Math.Cos(angle), Math.Sin(angle), 0) * 0.001;
+        var tangent = new IfcVector3(-radial.Y, radial.X, 0);
+        Assert.Single(metres.AllElements).BooleanResult!.SecondSolid!.Profile =
+            new IfcArbitraryClosedProfileDef([-radial - tangent, radial - tangent, radial + tangent, -radial + tangent]);
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var merged = Reopen(IfcPatch.Merge([millimetres, Reopen(metres)]));
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(merged.AllElements).Mesh);
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(128, mesh.Vertices.Count);
+        Assert.Equal(32 * Math.Sin(Math.PI / 32) * 100 * 2, SignedVolume(mesh) / 1e9, 8);
+    }
+
+    [Fact]
+    public void Merge_ReportsACylinderCutBeyondItsRefinementLimit()
+    {
+        double angle = Math.PI / 512;
+        var centre = new IfcVector3(9.99997 * Math.Cos(angle), 9.99997 * Math.Sin(angle), -1);
+        var metres = Reopen(CreateCylinderCut(IfcSchema.Ifc4, centre, 0.00002));
+        var millimetres = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var failure = Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([millimetres, metres]));
+        Assert.Contains("Cut box", failure.Message);
+        Assert.Contains("refinement limit", failure.Message);
+    }
+
+    private static IfcModel CreateCylinderCut(IfcSchema schema, IfcVector3 centre, double width)
+    {
+        var metres = CreateBooleanBox(schema, throughSlot: true);
+        var tree = Assert.Single(metres.AllElements).BooleanResult!;
+        tree.FirstSolid = new IfcExtrudedAreaSolid(new IfcCircleProfileDef(10), 2);
+        tree.SecondSolid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(width, width), 4, centre);
+        return metres;
+    }
+
+    [Theory]
+    [InlineData("IFC2X3", IfcSchema.Ifc2x3, false)]
+    [InlineData("IFC4", IfcSchema.Ifc4, false)]
+    [InlineData("IFC2X3", IfcSchema.Ifc2x3, true)]
+    [InlineData("IFC4", IfcSchema.Ifc4, true)]
+    public void Merge_ConvertsAMultiItemBooleanBodyOnlyWhenFullyEvaluated(string schemaName, IfcSchema schema, bool unevaluated)
+    {
+        var body = new StepBody();
+        int Cut(int x, bool narrow)
+        {
+            int host = Extrude(x, 0, narrow ? "10000." : "8.", "4.", 4);
+            int cutter = Extrude(x, -1, narrow ? "0.0005" : "1.", "6.", 6);
+            return body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{host},#{cutter})");
+        }
+        int Extrude(int x, int z, string width, string height, int depth)
+        {
+            int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{width},{height})");
+            int placement = body.Axis(new(x, 0, z), IfcVector3.UnitZ);
+            int direction = body.Direction(0, 0, 1);
+            return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{direction},{depth}.)");
+        }
+
+        int left = Cut(0, false);
+        int right = Cut(6000, unevaluated);
+        var metres = GeometryItemFile.Open(schemaName, body, "CSG", left, right);
+        Assert.Null(Assert.Single(metres.AllElements).BooleanResult);
+        var millimetres = IfcModel.Create("Millimetres", schema);
+        if (unevaluated)
+        {
+            Assert.Contains("not evaluated", Assert.Single(metres.BooleanImportWarnings));
+            Assert.Throws<InvalidDataException>(() => IfcPatch.Merge([millimetres, metres]));
+            return;
+        }
+
+        Assert.Empty(metres.BooleanImportWarnings);
+        Assert.Empty(metres.SkippedRepresentationItems);
+        Assert.Equal(224, SignedVolume(Assert.IsType<IfcMesh>(Assert.Single(metres.AllElements).Mesh)), 6);
+        var merged = Reopen(IfcPatch.Merge([millimetres, metres]));
+        Assert.Equal(IfcLengthUnit.Millimetre, merged.LengthUnit);
+        var mesh = Assert.IsType<IfcMesh>(Assert.Single(merged.AllElements).Mesh);
+        Assert.Equal(224, SignedVolume(mesh) / 1e9, 6);
+        var parts = IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices);
+        Assert.Equal(4, parts.Count);
+        Assert.All(parts, p => Assert.True(p.Closed));
+        Assert.Equal(new[] { -500d, 500d, 5999500d, 6000500d }, mesh.Vertices.Select(v => v.X)
+            .Where(x => x is -500 or 500 or 5999500 or 6000500).Distinct().Order().ToArray());
+    }
+
     private static IfcModel CreateBooleanBox(IfcSchema schema, bool throughSlot)
     {
         var model = IfcModel.Create("Metres", schema);

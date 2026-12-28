@@ -757,6 +757,9 @@ public sealed partial class IfcModel
         string viewDef = Schema == IfcSchema.Ifc4
             ? "ViewDefinition [DesignTransferView_V1.0]"
             : "ViewDefinition [CoordinationView_V2.0]";
+        // IFC2x3 supports these shells, but Coordination View 2.0 excludes the entity.
+        if (Schema == IfcSchema.Ifc2x3 && step.ContainsEntity("IFCFACETEDBREPWITHVOIDS"))
+            viewDef = "IFC2X3";
         step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
     }
 
@@ -2115,10 +2118,10 @@ public sealed partial class IfcModel
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
-                    out var boolResult, out bool unwritableBooleanBody, out var refinableSweep, bodyOnly: occurrence.NeedsBody);
+                    out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody);
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
-                element.HasUnwritableBooleanBody = unwritableBooleanBody;
+                element.BooleanMeshFallback = booleanMeshFallback;
                 if (mesh is not null)
                 {
                     element.Mesh = mesh;
@@ -2813,7 +2816,7 @@ public sealed partial class IfcModel
 
     private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
     {
-        if (element.HasUnwritableBooleanBody && element.BooleanResult is null)
+        if (element.BooleanMeshFallback != IfcBooleanMeshFallback.None && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
 
         int? styleId = null;
@@ -3423,7 +3426,7 @@ public sealed partial class IfcModel
         out IfcExtrudedAreaSolid? solid,
         out IfcRevolvedAreaSolid? revolvedSolid,
         out IfcBooleanResult? booleanResult,
-        out bool unwritableBooleanBody,
+        out IfcBooleanMeshFallback booleanMeshFallback,
         out StepEntity? refinableSweep,
         bool bodyOnly)
     {
@@ -3431,7 +3434,7 @@ public sealed partial class IfcModel
         solid = null;
         revolvedSolid = null;
         booleanResult = null;
-        unwritableBooleanBody = false;
+        booleanMeshFallback = IfcBooleanMeshFallback.None;
         refinableSweep = null;
         var shapeDef = ctx.Step.Find(shapeDefId);
         if (shapeDef is null) return null;
@@ -3459,7 +3462,7 @@ public sealed partial class IfcModel
         bool hasFallback = reps.Any(IsFallback);
         var candidates = reps.Where(IsBody).Concat(fallbacks);
         if (!bodyOnly) candidates = candidates.Concat(reps.Where(rep => !IsBody(rep) && !IsFallback(rep)));
-        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean)? selected = null, incompleteBody = null;
+        (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean, bool Incomplete)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
@@ -3478,10 +3481,10 @@ public sealed partial class IfcModel
             if (incomplete && hasFallback && (IsBody(rep) || IsFallback(rep)))
             {
                 if (incompleteBody is null) incompleteBodyLog = repLog;
-                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean);
+                incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean, incomplete);
                 continue;
             }
-            selected = (mesh, repMaterial, parametric, hasBoolean);
+            selected = (mesh, repMaterial, parametric, hasBoolean, incomplete);
             selectedLog = repLog;
             break;
         }
@@ -3492,7 +3495,8 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
             ? completeBoolean : null;
-        unwritableBooleanBody = chosen.HasBoolean && booleanResult is null;
+        if (chosen.HasBoolean && booleanResult is null)
+            booleanMeshFallback = chosen.Incomplete ? IfcBooleanMeshFallback.Incomplete : IfcBooleanMeshFallback.Complete;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
         if (chosen.Parametric is { } body && ctx.KeepParametric && placement.IsExactTranslation)
@@ -3821,6 +3825,9 @@ public sealed partial class IfcModel
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
+            // A retained tree can still be written or edited, but the fallback
+            // mesh is not the result of the operation when evaluation failed.
+            incomplete |= unevaluated;
             return placedBoolean;
         }
 

@@ -274,7 +274,7 @@ public class CliTests
     }
 
     [Fact]
-    public void Cli_Patch_RejectsAnOverflowingScaleWithoutReplacingOutput()
+    public void Cli_Patch_RejectsAnInvalidScaleWithoutReplacingOutput()
     {
         var model = IfcModel.Create("Scale", IfcSchema.Ifc4);
         model.AddExtrudedRectangle("Box", 4, 4, 4, ifcType: "IfcBuildingElementProxy");
@@ -285,7 +285,7 @@ public class CliTests
             string output = Path.Combine(dir.FullName, "output.ifc");
             model.Save(input);
             File.WriteAllText(output, "previous file");
-            foreach (string scale in new[] { "1e308", "1e999", "NaN" })
+            foreach (string scale in new[] { "1e308", "1e999", "NaN", "0", "-0" })
             {
                 Assert.Equal(1, Program.Main(["patch", input, "-o", output, "--scale", scale]));
                 Assert.Equal("previous file", File.ReadAllText(output));

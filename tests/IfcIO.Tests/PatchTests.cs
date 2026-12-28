@@ -792,6 +792,19 @@ public class PatchTests
         Assert.Equal(-2, box.Mesh!.BoundingBox.Min.Z);
     }
 
+    [Fact]
+    public void ScaleModel_RejectsZeroWithoutChangingTheModel()
+    {
+        var model = IfcModel.Create("Scale", IfcSchema.Ifc4);
+        var box = model.AddExtrudedRectangle("Box", 1, 1, 1);
+        var extrusion = box.Solid;
+        model.Storeys[0].Elevation = 4;
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => IfcPatch.ScaleModel(model, 0));
+        Assert.Same(extrusion, box.Solid);
+        Assert.Equal(4, model.Storeys[0].Elevation);
+    }
+
     [Theory]
     [InlineData(-2)]
     [InlineData(2)]

@@ -628,13 +628,13 @@ public static class IfcPatch
     /// revolutions stay parametric when their geometry can be preserved, and other bodies become triangulated meshes.
     /// A negative factor mirrors the mesh without reversing the orientation of its shells relative to the material.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">The scaling factor is not finite.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
     /// <exception cref="InvalidDataException">A Boolean body cannot be evaluated or scaling produces non-finite geometry or elevations. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
-        if (!double.IsFinite(scaleFactor))
-            throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite.");
+        if (scaleFactor == 0 || !double.IsFinite(scaleFactor))
+            throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite and nonzero.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
         // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.

@@ -213,6 +213,96 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "IFCOPENINGELEMENT")]
+    [InlineData(IfcSchema.Ifc2x3, null)]
+    public void VirtualOpeningBoundaryUsesOnlyASchemaValidTarget(IfcSchema schema, string? expectedClass)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var host = source.AddExtrudedRectangle("Host", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var opening = source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100));
+        var space = source.AddSpace("Room");
+        space.Boundaries.Add(new() { Name = "Virtual", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual, RelatedBuildingElement = opening });
+        space.Boundaries.Add(new() { Name = "Physical", RelatedBuildingElement = host });
+
+        var input = Open(source.ToStepString());
+        Assert.Same(Assert.Single(input.AllOpenings), Assert.Single(Assert.Single(input.AllSpaces).Boundaries, b => b.Name == "Virtual").RelatedBuildingElement);
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([IfcModel.Create("Other", schema), input]) })
+        {
+            model.Schema = schema;
+            var step = Read(model.ToStepString());
+            var boundaries = step.OfType("IFCRELSPACEBOUNDARY").ToDictionary(r => r.GetString(2)!);
+            Assert.Equal(expectedClass, step.Find(boundaries["Virtual"].GetRef(5))?.Type);
+            Assert.Equal("IFCBUILDINGELEMENTPROXY", step.Find(boundaries["Physical"].GetRef(5))!.Type);
+            Assert.Equal(schema == IfcSchema.Ifc2x3, model.SaveWarnings.Any(w => w.Contains("IFCOPENINGELEMENT", StringComparison.Ordinal)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VirtualSurfaceDelimiterKeepsItsClassGeometryAndSharedIdentity(bool withBody)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        source.AddSpace("A").Boundaries.Add(new() { Name = "A", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual });
+        source.AddSpace("B").Boundaries.Add(new() { Name = "B", PhysicalOrVirtual = IfcPhysicalOrVirtual.Virtual });
+        string text = source.ToStepString();
+        var step = Read(text);
+        var delimiters = step.OfType("IFCVIRTUALELEMENT").ToArray();
+        int id = delimiters[0].Id;
+        string guid = delimiters[0].GetString(0)!;
+        text = text.Replace($",#{delimiters[1].Id},$,.VIRTUAL.", $",#{id},$,.VIRTUAL.", StringComparison.Ordinal);
+        if (withBody)
+        {
+            int placement = step.OfType("IFCSPACE").First().GetRef(5)!.Value;
+            int context = Assert.Single(step.OfType("IFCGEOMETRICREPRESENTATIONSUBCONTEXT"), r => r.GetString(0) == "Body").Id;
+            text = text.Replace($"#{id}=IFCVIRTUALELEMENT({delimiters[0].RawArgs});",
+                $"#{id}=IFCVIRTUALELEMENT('{guid}',#{delimiters[0].GetRef(1)},'Delimiter',$,$,#{placement},#5009,$);", StringComparison.Ordinal);
+            text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #5000=IFCCARTESIANPOINT((10.,20.,30.));
+                #5001=IFCCARTESIANPOINT((10.,120.,30.));
+                #5002=IFCCARTESIANPOINT((10.,20.,230.));
+                #5003=IFCPOLYLOOP((#5000,#5001,#5002));
+                #5004=IFCFACEOUTERBOUND(#5003,.T.);
+                #5005=IFCFACE((#5004));
+                #5006=IFCCONNECTEDFACESET((#5005));
+                #5007=IFCFACEBASEDSURFACEMODEL((#5006));
+                #5008=IFCSHAPEREPRESENTATION(#{context},'Body','SurfaceModel',(#5007));
+                #5009=IFCPRODUCTDEFINITIONSHAPE($,$,(#5008));
+
+                """);
+        }
+
+        var input = Open(text);
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", IfcSchema.Ifc4)]) })
+        {
+            var current = model;
+            for (int round = 0; round < 2; round++)
+            {
+                current.UseTessellationInIfc4 = true;
+                string saved = current.ToStepString();
+                step = Read(saved);
+                var target = step.Find(Assert.Single(step.OfType("IFCRELSPACEBOUNDARY").Select(r => r.GetRef(5)).Distinct()))!;
+                Assert.Equal(2, step.OfType("IFCRELSPACEBOUNDARY").Count());
+                Assert.Equal("IFCVIRTUALELEMENT", target.Type);
+                Assert.Equal(guid, target.GetString(0));
+                Assert.Equal(withBody, target.GetRef(6).HasValue);
+                if (withBody)
+                {
+                    var shape = step.Find(target.GetRef(6))!;
+                    Assert.Equal("SurfaceModel", step.Find(Assert.Single(shape.GetRefList(2)))!.GetString(2));
+                }
+                current = Open(saved);
+                if (withBody)
+                {
+                    var mesh = Assert.Single(current.AllElements, e => e.Name == "Delimiter").GetEffectiveMesh()!;
+                    Assert.Equal(3, mesh.Indices.Count);
+                    Assert.Contains(new IfcVector3(10, 20, 230), mesh.Vertices);
+                }
+            }
+        }
+    }
+
     private static StepFile Read(string text)
     {
         using var reader = new StringReader(text);

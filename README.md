@@ -225,6 +225,8 @@ Extract and Merge copy storey elements and spaces, their openings with the filli
 systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
 If the same host is listed twice, each copy gets its own openings and retained fillings.
 Virtual boundaries that share an imported delimiter keep sharing it after saving, separately for each merge input.
+Imported virtual delimiters with a surface mesh are still written as `IfcVirtualElement`. A virtual boundary can
+reference an opening in IFC4; IFC2x3 export omits that reference and reports it in `SaveWarnings`.
 Copied products, including spaces, openings and fillings, keep their classification associations.
 Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
 

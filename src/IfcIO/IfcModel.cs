@@ -1198,14 +1198,25 @@ public sealed partial class IfcModel
                 foreach (var boundary in space.Boundaries)
                 {
                     string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
+                    bool isVirtual = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual;
                     int? relatedElemId = null;
-                    if (boundary.RelatedBuildingElement is not null && elementEntityMap.TryGetValue(boundary.RelatedBuildingElement, out int rId))
+                    if (boundary.RelatedBuildingElement is { } related && writtenPortHosts.TryGetValue(related, out var written))
                     {
-                        relatedElemId = rId;
+                        // IFC2x3 WR1 accepts only a virtual element (or omission) for a virtual boundary.
+                        // IFC4 CorrectPhysOrVirt also accepts an opening.
+                        bool valid = isVirtual
+                            ? written.Type == "IFCVIRTUALELEMENT" || (Schema == IfcSchema.Ifc4 && written.Type == "IFCOPENINGELEMENT")
+                            : written.Type is not ("IFCVIRTUALELEMENT" or "IFCSPACE");
+                        if (valid) relatedElemId = written.Id;
+                        else
+                        {
+                            saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}' cannot reference written {written.Type} in {Schema}.");
+                            if (!isVirtual) continue;
+                        }
                     }
                     if (relatedElemId is null && boundary.ImportedVirtualTarget is { } target &&
                         virtualTargetGuids.TryGetValue(target, out string? targetGuid) &&
-                        boundary.RelatedBuildingElement is null && boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual)
+                        boundary.RelatedBuildingElement is null && isVirtual)
                     {
                         if (!writtenVirtualTargets.TryGetValue(target, out int virtualId))
                         {
@@ -1218,7 +1229,7 @@ public sealed partial class IfcModel
                     if (relatedElemId is null && Schema == IfcSchema.Ifc4)
                     {
                         // IFC4 requires the bounding element, and has one for a boundary that is only virtual.
-                        if (boundary.PhysicalOrVirtual != IfcPhysicalOrVirtual.Virtual)
+                        if (!isVirtual)
                         {
                             saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}' is not written: IFC4 requires a physical boundary to name its element.");
                             continue;
@@ -1227,7 +1238,7 @@ public sealed partial class IfcModel
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},$,$,$,$,$");
                     }
                     string relatedRef = relatedElemId.HasValue ? StepWriter.Ref(relatedElemId.Value) : "$";
-                    string physVirt = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual ? ".VIRTUAL." : ".PHYSICAL.";
+                    string physVirt = isVirtual ? ".VIRTUAL." : ".PHYSICAL.";
                     string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
 
                     w.Add("IFCRELSPACEBOUNDARY",
@@ -4427,7 +4438,7 @@ public sealed partial class IfcModel
         var mesh = element.Mesh ?? element.RevolvedSolid?.ToMesh();
         if (mesh is not null && mesh.Vertices.Count >= 3 && mesh.Indices.Count >= 3)
         {
-            var (repType, geomIds) = WriteBodyMesh(w, mesh, useTessellation);
+            var (repType, geomIds) = WriteBodyMesh(w, mesh, useTessellation && element.IfcType != "IFCVIRTUALELEMENT");
 
             if (styleId.HasValue)
             {
@@ -6900,6 +6911,7 @@ public sealed partial class IfcModel
             // Both schemas declare IfcFlowSegment, which an IFC2X3 pipe or duct segment reopens as
             "IFCFLOWSEGMENT" => w.Add("IFCFLOWSEGMENT", commonArgs),
             "IFCOPENINGELEMENT" => w.Add("IFCOPENINGELEMENT", ifc4 ? $"{commonArgs},.OPENING." : commonArgs),
+            "IFCVIRTUALELEMENT" => w.Add("IFCVIRTUALELEMENT", commonArgs),
             _ => w.Add("IFCBUILDINGELEMENTPROXY", ifc4
                 ? $"{commonArgs},{Predefined(".NOTDEFINED.", "IFCBUILDINGELEMENTPROXY")}"
                 : $"{commonArgs},.ELEMENT."),

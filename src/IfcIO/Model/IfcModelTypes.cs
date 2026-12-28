@@ -459,6 +459,10 @@ public class IfcElement
         BooleanPreviewWarning = source.BooleanPreviewWarning;
     }
     internal IfcBooleanMeshFallback BooleanMeshFallback { get; set; }
+    // Keep port omissions with the occurrence so extracting it also preserves the diagnostics.
+    internal int? UnsupportedPortNestingId { get; set; }
+    internal HashSet<string>? UnimportedPortWarnings { get; set; }
+    internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
     public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }

@@ -109,6 +109,19 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Preserve inner and outer corner fillets of rectangular hollow profiles in IFC2x3 and IFC4,
   including the opening, profile placement, analytic area and perimeter, and parameterized round trips.
 
+- In IFC4, nest a distribution port in its element with `IFCRELNESTS`, as IFC4 does for ports of any element, instead of `IFCRELCONNECTSPORTTOELEMENT`, which IFC4 allows only for a distribution element, so a port on a proxy or a wall broke the schema. A port dynamically attached to a distribution duct or pipe segment keeps `IFCRELCONNECTSPORTTOELEMENT`. IFC4 ports have their ten attributes, with `PredefinedType` and `SystemType` written as enumerations; the `IfcDistributionPort` model gains `Attachment` and `PredefinedType`. IFC2X3 keeps `IFCRELCONNECTSPORTTOELEMENT`. Opening a file reads ports from either relation, so ports nested by IfcOpenShell or recent exporters are no longer lost.
+  Native IFC4 port `ObjectType` labels are kept separately from those enumerations. Older eight-field IFC4 port
+  records recover their system label; a custom label becomes `ObjectType` with `SystemType` set to `USERDEFINED`.
+  IFC4 duct and pipe segments write the required `PredefinedType` slot, left unset when no value is written.
+  A generic IFC4 `IfcFlowSegment` also keeps its class and dynamic ports.
+  A dynamic port of a distribution element that is written as a proxy, such as a fitting or a tank, is nested in that proxy.
+  An element that fills an opening and also belongs to a storey is written once, placed relative to its opening, and
+  a space boundary keeps its element when that element is on a later storey. Ports of a filling outside the storeys are written too.
+  An element with ports is read even when it has no Body, so its ports are no longer lost.
+  `IfcPatch.Extract` and `Merge` copy the ports of the elements they keep, and `Merge` converts port positions with their hosts.
+  They do not copy spaces, and report the ports of spaces as omitted in `SaveWarnings`.
+  Ports nested in an element type are not imported and are reported in `SaveWarnings`.
+  The CLI now prints `SaveWarnings` on standard error after writing IFC or IFCZIP.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 
 - Z-section profiles preserve both root fillets, with analytic section quantities and IFC2x3/IFC4 round trips.

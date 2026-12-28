@@ -802,12 +802,11 @@ public sealed partial class IfcModel
     private void WriteStep(StepWriter step, TextWriter writer, string fileName)
     {
         string schemaStr = Schema == IfcSchema.Ifc4 ? "IFC4" : "IFC2X3";
-        string viewDef = Schema == IfcSchema.Ifc4
-            ? "ViewDefinition [DesignTransferView_V1.0]"
-            : WorkSchedules.Count > 0 || CostSchedules.Count > 0
-                ? "IFC2X3 schedule or cost data"
-                : "ViewDefinition [CoordinationView_V2.0]";
-        step.WriteTo(writer, fileName, schemaStr, viewDef, Application, Organization);
+        string description = Schema == IfcSchema.Ifc4 ? "ViewDefinition [DesignTransferView_V1.0]"
+            : WorkSchedules.Count > 0 || CostSchedules.Count > 0 ? "IFC2X3 schedule or cost data"
+            : step.HasFullSchemaClassification ? "IFC2X3 classification data"
+            : "ViewDefinition [CoordinationView_V2.0]";
+        step.WriteTo(writer, fileName, schemaStr, description, Application, Organization);
     }
 
     private StepWriter BuildStep()
@@ -970,6 +969,8 @@ public sealed partial class IfcModel
             return placementId;
         }
 
+        // Openings are emitted with their hosts rather than in the ordinary product map.
+        var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
@@ -1010,13 +1011,13 @@ public sealed partial class IfcModel
                         var (openElemId, writtenOpenType) = AddIfcProduct(w, "IFCOPENINGELEMENT", openGuid, ownerHistoryId, opening.Name,
                             openPlacementId, openShapeId, opening.Tag ?? opening.Id.ToString(CultureInfo.InvariantCulture));
                         writtenPortHosts[opening] = (openElemId, writtenOpenType);
+                        if (opening.Classifications.Count != 0) classifiedOpenings.Add(new(opening, openElemId));
 
                         w.Add("IFCRELVOIDSELEMENT",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(elemId)},{StepWriter.Ref(openElemId)}");
 
-                        if (opening.Filling is not null)
+                        if (opening.Filling is { } filling)
                         {
-                            var filling = opening.Filling;
                             if (elementEntityMap.TryGetValue(filling, out int existingId))
                             {
                                 WriteFillingRelation(openElemId, existingId);
@@ -1149,6 +1150,8 @@ public sealed partial class IfcModel
                     $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeEntityId)}");
             }
         }
+
+        WriteClassifications(w, elementEntityMap.Concat(classifiedOpenings), ownerHistoryId);
 
         if (storeyIds.Count > 0)
         {
@@ -2245,6 +2248,227 @@ public sealed partial class IfcModel
         return $"{prop.ImportedNominalType}({converted})";
     }
 
+    // One IFCRELASSOCIATESCLASSIFICATION per target, relating every product that refers to it.
+    private void WriteClassifications(StepWriter w, IEnumerable<KeyValuePair<IfcElement, int>> entities, int ownerHistoryId)
+    {
+        var related = new Dictionary<IfcClassificationReference, List<int>>();
+        foreach (var (element, entityId) in entities)
+        {
+            foreach (var reference in element.Classifications)
+            {
+                if (!related.TryGetValue(reference, out var ids)) related[reference] = ids = [];
+                // Each emitted product is visited once, so a duplicate can only be the last ID.
+                if (ids.Count == 0 || ids[^1] != entityId) ids.Add(entityId);
+            }
+        }
+
+        bool ifc4 = Schema == IfcSchema.Ifc4;
+        var systems = new Dictionary<IfcClassification, int>();
+        var items = new Dictionary<IfcClassificationReference, int>();
+        foreach (var (reference, ids) in related)
+        {
+            int referenceId = WriteTarget(reference);
+            w.Add("IFCRELASSOCIATESCLASSIFICATION",
+                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(ids.Select(StepWriter.Ref))},{StepWriter.Ref(referenceId)}");
+        }
+
+        int WriteTarget(IfcClassificationReference reference)
+        {
+            if (reference.HasInModelNotationItems)
+                throw new InvalidOperationException("Cannot save an IFC2x3 classification notation linked to an in-model classification item hierarchy.");
+            if (reference.IsSystemAssociation)
+            {
+                if (!ifc4) throw new InvalidOperationException("IFC2x3 cannot associate a product directly with a classification system.");
+                if (reference.ParentReference is not null || reference.Classification is not { } system)
+                    throw new InvalidOperationException("A direct classification association requires a classification system.");
+                return WriteSystem(system);
+            }
+            if (reference.NotationFacets is { } facets)
+            {
+                if (ifc4) throw new InvalidOperationException("IFC4 cannot represent an IFC2x3 classification notation.");
+                if (facets.Count == 0) throw new InvalidOperationException("A classification notation requires at least one facet.");
+                w.HasFullSchemaClassification = true;
+                return w.Add("IFCCLASSIFICATIONNOTATION", StepWriter.List(facets.Select(facet =>
+                    StepWriter.Ref(w.Add("IFCCLASSIFICATIONNOTATIONFACET", StepWriter.Str(facet))))));
+            }
+            if (items.TryGetValue(reference, out int id)) return id;
+
+            // Walk to an already emitted ancestor or to the source, then write parents before children.
+            var pending = new List<IfcClassificationReference>();
+            var visited = new HashSet<IfcClassificationReference>();
+            var item = reference;
+            string source;
+            while (!items.TryGetValue(item, out id))
+            {
+                if (!visited.Add(item)) throw new InvalidOperationException("Classification source cycle.");
+                if (item.IsSystemAssociation || item.NotationFacets is not null)
+                    throw new InvalidOperationException("The parent of a classification item must itself be an item reference.");
+                if (item.Identification is null && item.Location is null && item.Name is null)
+                    throw new InvalidOperationException("A classification item needs an identification, location or name.");
+                pending.Add(item);
+                if (item.ParentReference is not { } parent) break;
+                if (!ifc4) throw new InvalidOperationException("IFC2x3 cannot represent parent classification references.");
+                item = parent;
+            }
+            if (id != 0) source = StepWriter.Ref(id);
+            else source = item.Classification is { } system ? StepWriter.Ref(WriteSystem(system)) : "$";
+            for (int i = pending.Count - 1; i >= 0; i--)
+            {
+                item = pending[i];
+                string common = $"{StepWriter.Str(item.Location)},{StepWriter.Str(item.Identification)},{StepWriter.Str(item.Name)},{source}";
+                id = w.Add("IFCCLASSIFICATIONREFERENCE", ifc4 ? $"{common},{StepWriter.Str(item.Description)},{StepWriter.Str(item.Sort)}" : common);
+                items.Add(item, id);
+                source = StepWriter.Ref(id);
+            }
+            return id;
+        }
+
+        int WriteSystem(IfcClassification system)
+        {
+            if (systems.TryGetValue(system, out int id)) return id;
+            string date = ifc4 ? StepWriter.Str(system.EditionDate) : WriteClassificationCalendarDate(w, system.EditionDate);
+            string tokens = system.ReferenceTokens.Count == 0 ? "$" : StepWriter.List(system.ReferenceTokens.Select(StepWriter.Str));
+            // IFC2x3 requires both source and edition.
+            id = ifc4
+                ? w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source)},{StepWriter.Str(system.Edition)},{date},{StepWriter.Str(system.Name)},{StepWriter.Str(system.Description)},{StepWriter.Str(system.Location)},{tokens}")
+                : w.Add("IFCCLASSIFICATION", $"{StepWriter.Str(system.Source ?? string.Empty)},{StepWriter.Str(system.Edition ?? string.Empty)},{date},{StepWriter.Str(system.Name)}");
+            systems.Add(system, id);
+            return id;
+        }
+    }
+
+    private static IfcClassificationReference? ReadClassificationReference(StepFile step, int id, IfcSchema schema,
+        Dictionary<int, IfcClassification> systems, Dictionary<int, IfcClassificationReference> references,
+        HashSet<int> classificationItemFacets)
+    {
+        if (references.TryGetValue(id, out var cached)) return cached;
+        var entity = step.Find(id);
+        if (entity is null) return null;
+        bool ifc2x3 = schema == IfcSchema.Ifc2x3;
+        if (!ifc2x3 && entity.Type.Equals("IFCCLASSIFICATION", StringComparison.OrdinalIgnoreCase))
+            return references[id] = new IfcClassificationReference
+            {
+                IsSystemAssociation = true,
+                Classification = ReadClassification(step, entity, schema, systems),
+            };
+        if (ifc2x3 && entity.Type.Equals("IFCCLASSIFICATIONNOTATION", StringComparison.OrdinalIgnoreCase))
+        {
+            var facets = new List<string>();
+            bool hasInModelItems = false;
+            foreach (int facetId in entity.GetRefList(0))
+            {
+                var facet = step.Find(facetId);
+                if (facet is null || !facet.Type.Equals("IFCCLASSIFICATIONNOTATIONFACET", StringComparison.OrdinalIgnoreCase)
+                    || facet.GetString(0) is not { } value)
+                    throw new InvalidDataException($"Invalid classification notation facet #{facetId}.");
+                facets.Add(value);
+                hasInModelItems |= classificationItemFacets.Contains(facetId);
+            }
+            if (facets.Count == 0) throw new InvalidDataException($"Classification notation #{id} has no facets.");
+            return references[id] = new IfcClassificationReference
+            {
+                NotationFacets = facets.AsReadOnly(),
+                HasInModelNotationItems = hasInModelItems,
+            };
+        }
+        if (!entity.Type.Equals("IFCCLASSIFICATIONREFERENCE", StringComparison.OrdinalIgnoreCase)) return null;
+
+        // Iterative so even long, shared IFC4 chains can be read without recursion or repeated traversal.
+        var pending = new List<StepEntity>();
+        var visited = new HashSet<int>();
+        IfcClassification? system = null;
+        IfcClassificationReference? parent = null;
+        while (!references.TryGetValue(entity.Id, out parent))
+        {
+            if (!visited.Add(entity.Id)) throw new InvalidDataException($"Classification source cycle at #{entity.Id}.");
+            pending.Add(entity);
+            if (entity.GetRaw(3) is null) break;
+            var source = step.Find(entity.GetRef(3));
+            if (source is not null && source.Type.Equals("IFCCLASSIFICATION", StringComparison.OrdinalIgnoreCase))
+            {
+                system = ReadClassification(step, source, schema, systems);
+                break;
+            }
+            if (ifc2x3 || source is null || !source.Type.Equals("IFCCLASSIFICATIONREFERENCE", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Invalid classification source for #{entity.Id}.");
+            entity = source;
+        }
+        for (int i = pending.Count - 1; i >= 0; i--)
+        {
+            entity = pending[i];
+            parent = new IfcClassificationReference
+            {
+                Location = entity.GetString(0),
+                Identification = entity.GetString(1),
+                Name = entity.GetString(2),
+                Description = ifc2x3 ? null : entity.GetString(4),
+                Sort = ifc2x3 ? null : entity.GetString(5),
+                Classification = system,
+                ParentReference = parent,
+            };
+            references.Add(entity.Id, parent);
+            system = null;
+        }
+        return references[id];
+    }
+
+    private static IfcClassification ReadClassification(StepFile step, StepEntity entity, IfcSchema schema,
+        Dictionary<int, IfcClassification> systems)
+    {
+        if (systems.TryGetValue(entity.Id, out var system)) return system;
+        bool ifc2x3 = schema == IfcSchema.Ifc2x3;
+        system = new IfcClassification
+        {
+            Name = entity.GetString(3) ?? string.Empty,
+            Source = entity.GetString(0),
+            Edition = entity.GetString(1),
+            EditionDate = ifc2x3 ? ReadClassificationCalendarDate(step, entity) : entity.GetString(2),
+            Description = ifc2x3 ? null : entity.GetString(4),
+            Location = ifc2x3 ? null : entity.GetString(5),
+        };
+        if (!ifc2x3 && entity.GetRaw(6) is { } tokens)
+        {
+            if (tokens.Length < 3 || tokens[0] != '(' || tokens[^1] != ')')
+                throw new InvalidDataException($"Invalid classification reference tokens on #{entity.Id}.");
+            foreach (string token in StepEntity.ParseArguments(tokens[1..^1]))
+            {
+                if (token.Length < 2 || token[0] != '\'' || token[^1] != '\'')
+                    throw new InvalidDataException($"Invalid classification reference token on #{entity.Id}.");
+                system.ReferenceTokens.Add(StepEntity.DecodeString(token)!);
+            }
+        }
+        systems[entity.Id] = system;
+        return system;
+    }
+
+    private static string? ReadClassificationCalendarDate(StepFile step, StepEntity system)
+    {
+        if (system.GetRaw(2) is null) return null;
+        var date = step.Find(system.GetRef(2));
+        if (date is null || !date.Type.Equals("IFCCALENDARDATE", StringComparison.OrdinalIgnoreCase)
+            || date.GetInt(0) is not int day || date.GetInt(1) is not int month || date.GetInt(2) is not int year
+            || !IsClassificationCalendarDate(year, month, day))
+            throw new InvalidDataException($"Invalid classification edition date on #{system.Id}.");
+        return FormattableString.Invariant($"{year:D4}-{month:D2}-{day:D2}");
+    }
+
+    private static string WriteClassificationCalendarDate(StepWriter w, string? date)
+    {
+        if (date is null) return "$";
+        var text = date.AsSpan();
+        if (text.Length < 10 || text[^6] != '-' || text[^3] != '-'
+            || !int.TryParse(text[..^6], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int year)
+            || !int.TryParse(text[^5..^3], NumberStyles.None, CultureInfo.InvariantCulture, out int month)
+            || !int.TryParse(text[^2..], NumberStyles.None, CultureInfo.InvariantCulture, out int day)
+            || !IsClassificationCalendarDate(year, month, day))
+            throw new InvalidOperationException("The classification edition date cannot be written as an IFC2x3 calendar date.");
+        w.HasFullSchemaClassification = true;
+        return StepWriter.Ref(w.Add("IFCCALENDARDATE", FormattableString.Invariant($"{day},{month},{year}")));
+    }
+
+    private static bool IsClassificationCalendarDate(int year, int month, int day) =>
+        month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(2000 + year % 400, month);
+
     private void WritePropertyAndQuantitySets(StepWriter w, IfcElement element, int entityId, int ownerHistoryId)
     {
         // Property sets
@@ -2847,6 +3071,28 @@ public sealed partial class IfcModel
                 allElementsMap.TryGetValue(fillId.Value, out var fillElem))
             {
                 opening.Filling = fillElem;
+            }
+        }
+
+        // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, openings and spaces.
+        var classificationSystems = new Dictionary<int, IfcClassification>();
+        var classificationReferences = new Dictionary<int, IfcClassificationReference>();
+        var classificationMemberships = new HashSet<(int ProductId, int TargetId)>();
+        var classificationItemFacets = new HashSet<int>();
+        if (schema == IfcSchema.Ifc2x3)
+            foreach (var item in step.IndexedOfType("IFCCLASSIFICATIONITEM"))
+                if (item.GetRef(0) is int facetId) classificationItemFacets.Add(facetId);
+        foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
+        {
+            if (relClass.GetRef(5) is not int referenceId) continue;
+            IfcClassificationReference? reference = null;
+            foreach (int objectId in relClass.GetRefList(4))
+            {
+                if (!allElementsMap.TryGetValue(objectId, out var classified)) continue;
+                reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences, classificationItemFacets);
+                if (reference is null) break;
+                if (classificationMemberships.Add((objectId, referenceId)))
+                    classified.Classifications.Add(reference);
             }
         }
 

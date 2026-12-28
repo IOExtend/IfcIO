@@ -404,6 +404,8 @@ public class IfcElement
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
+    /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
 
     // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
     internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;

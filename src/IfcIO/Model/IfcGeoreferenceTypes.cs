@@ -77,13 +77,13 @@ public sealed class IfcMapConversion
     {
         var delta = point - Frame.Origin;
         double scale = Scale ?? 1;
-        if (scale > 0 && scale < 1 && (!double.IsFinite(delta.X) || !double.IsFinite(delta.Y) || !double.IsFinite(delta.Z)))
+        if (scale > 0 && double.IsFinite(scale * 4) && (!double.IsFinite(delta.X) || !double.IsFinite(delta.Y) || !double.IsFinite(delta.Z)))
         {
             // Leave headroom for the subtraction as well as the two rotations. Restore the
             // power of two in the scale so the unscaled delta never needs to be represented.
-            return Offsets + ToMapVector(point * 0.25 - Frame.Origin * 0.25, scale * 4);
+            return Project(point * 0.25 - Frame.Origin * 0.25, scale * 4, Offsets);
         }
-        return Offsets + ToMapVector(delta);
+        return Project(delta, scale, Offsets);
     }
 
     internal IfcVector3 Offsets
@@ -108,22 +108,32 @@ public sealed class IfcMapConversion
     private IfcVector3 InSourceAxes(IfcVector3 vector) => new(IfcVector3.Dot(Frame.X, vector),
         IfcVector3.Dot(Frame.Y, vector), IfcVector3.Dot(Frame.Z, vector));
 
-    internal IfcVector3 ToMapVector(IfcVector3 vector) => ToMapVector(vector, Scale ?? 1);
+    internal IfcVector3 ToMapVector(IfcVector3 vector) => Project(vector, Scale ?? 1, IfcVector3.Zero);
 
-    private IfcVector3 ToMapVector(IfcVector3 vector, double scale)
+    private IfcVector3 Project(IfcVector3 vector, double scale, IfcVector3 offsets)
     {
         var (x, y) = MapAxis;
         var rotated = Rotate(vector);
-        // Keep ordinary rounding (especially for tiny values), but shrink first if a rotation sum overflows.
-        var scaled = rotated * scale;
-        if (scale > 0 && scale < 1 && (!double.IsFinite(rotated.X) || !double.IsFinite(rotated.Y) || !double.IsFinite(rotated.Z)))
+        var projected = ScaleAndOffset(rotated, scale);
+        if (scale > 0 && double.IsFinite(scale * 4) && (!double.IsFinite(rotated.X) || !double.IsFinite(rotated.Y) || !double.IsFinite(rotated.Z)))
         {
             // Leave headroom through both rotations, not just the final sum.
-            var retry = Rotate(vector * 0.25) * (scale * 4);
-            return new IfcVector3(double.IsFinite(rotated.X) ? scaled.X : retry.X,
-                double.IsFinite(rotated.Y) ? scaled.Y : retry.Y, double.IsFinite(rotated.Z) ? scaled.Z : retry.Z);
+            var retry = ScaleAndOffset(Rotate(vector * 0.25), scale * 4);
+            return new IfcVector3(double.IsFinite(rotated.X) ? projected.X : retry.X,
+                double.IsFinite(rotated.Y) ? projected.Y : retry.Y, double.IsFinite(rotated.Z) ? projected.Z : retry.Z);
         }
-        return scaled;
+        return projected;
+
+        IfcVector3 ScaleAndOffset(IfcVector3 value, double factor) => new(
+            Add(value.X, factor, offsets.X), Add(value.Y, factor, offsets.Y), Add(value.Z, factor, offsets.Z));
+
+        static double Add(double value, double factor, double offset)
+        {
+            double scaled = value * factor;
+            // Preserve ordinary rounding; fuse only when an opposing offset could rescue an overflow.
+            return double.IsInfinity(scaled) && double.IsFinite(value) && double.IsFinite(factor) && double.IsFinite(offset)
+                ? Math.FusedMultiplyAdd(value, factor, offset) : offset + scaled;
+        }
 
         IfcVector3 Rotate(IfcVector3 value)
         {

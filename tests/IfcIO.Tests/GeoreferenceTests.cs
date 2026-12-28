@@ -137,6 +137,19 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void ToMapCoordinates_CombinesScaleAndOffsetBeforeAnOverflow()
+    {
+        var map = Georeferenced().MapConversion!;
+        map.Offsets = new IfcVector3(-1e308, 1e308, -1e308);
+        map.XAxisAbscissa = map.XAxisOrdinate = null;
+        map.Scale = 2;
+        Assert.Equal(new IfcVector3(1e308, -1e308, 1e308),
+            map.ToMapCoordinates(new IfcVector3(1e308, -1e308, 1e308)));
+        Assert.Equal(IfcVector3.Zero, map.ToMapCoordinates(new IfcVector3(5e307, -5e307, 5e307)));
+        Assert.Equal(double.PositiveInfinity, map.ToMapCoordinates(new IfcVector3(double.MaxValue, 0, 0)).X);
+    }
+
+    [Fact]
     public void ToMapCoordinates_ScalesBeforeSubtractingAnOverflowingSourceOrigin()
     {
         var model = Georeferenced();

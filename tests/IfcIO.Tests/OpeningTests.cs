@@ -112,6 +112,9 @@ public class OpeningTests
             Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(80.0, 980.0), depth: 2080.0),
         };
         door.GetOrCreatePropertySet("Pset_DoorCommon").Add("FireRating", "EI30");
+        door.GetOrCreatePropertySet("OptionalMetadata");
+        var doorQuantities = door.GetOrCreateQuantitySet("Qto_DoorBaseQuantities");
+        doorQuantities.AddArea("GrossArea", 1.95);
         model.AddOpening(wall, "DoorOpening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300.0, 1000.0), depth: 2100.0), filling: door);
 
         string saved = model.ToStepString();
@@ -122,7 +125,14 @@ public class OpeningTests
             var filling = Assert.Single(Assert.Single(reopened.AllElements, e => e.Name == "ExteriorWall").Openings).Filling;
             Assert.NotNull(filling);
             Assert.Same(filling, Assert.Single(reopened.AllElements, e => e.Name == "EntranceDoor"));
-            Assert.Equal("EI30", filling.PropertySets.Single().GetValue("FireRating"));
+            var pset = Assert.Single(filling.PropertySets);
+            Assert.Equal("Pset_DoorCommon", pset.Name);
+            Assert.Equal("EI30", pset.GetValue("FireRating"));
+            var quantities = Assert.Single(filling.QuantitySets);
+            Assert.Equal("Qto_DoorBaseQuantities", quantities.Name);
+            var area = Assert.IsType<IfcQuantityArea>(Assert.Single(quantities.Quantities));
+            Assert.Equal("GrossArea", area.Name);
+            Assert.Equal(1.95, area.AreaValue);
 
             saved = reopened.ToStepString();
             using var stepReader = new StringReader(saved);
@@ -132,6 +142,9 @@ public class OpeningTests
             var fills = Assert.Single(file.OfType("IFCRELFILLSELEMENT"));
             Assert.Equal(written.Id, fills.GetRef(5));
             Assert.Equal("IFCOPENINGELEMENT", file.Find(fills.GetRef(4))!.Type);
+            var writtenPsets = file.OfType("IFCPROPERTYSET");
+            Assert.Equal("Pset_DoorCommon", Assert.Single(writtenPsets).GetString(2));
+            Assert.Equal("Qto_DoorBaseQuantities", Assert.Single(file.OfType("IFCELEMENTQUANTITY")).GetString(2));
         }
     }
 }

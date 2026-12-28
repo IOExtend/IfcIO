@@ -394,8 +394,8 @@ public class MaterialConstituentTests
         var model = IfcModel.Create("Beam profiles", IfcSchema.Ifc4);
         var beam = model.AddExtrudedRectangle("Beam", 200, 300, 1500, ifcType: "IFCBEAM");
         var steel = new IfcMaterial { Name = "Steel" };
-        var set = new IfcMaterialProfileSet("Beam profiles", [new(beam.Solid!.Profile, steel, "Replace boundary")]);
-        if (mixed) set.AddProfile(beam.Solid.Profile, steel, "Rectangle");
+        var set = new IfcMaterialProfileSet("Beam profiles", [new(beam.Solid!.Profile, steel, "Replace boundary") { Category = "Structural" }]);
+        if (mixed) set.AddProfile(beam.Solid.Profile, new IfcMaterial { Name = "Aluminium" }, "Rectangle");
         beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(set);
         string source = model.ToStepString();
         using var reader = new StringReader(source);
@@ -418,7 +418,7 @@ public class MaterialConstituentTests
         if (unsupportedBoundary)
         {
             source = source.Replace(EntityLine(member),
-                $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,$);", StringComparison.Ordinal);
+                $"#{member.Id}=IFCMATERIALPROFILE('Replace boundary',$,{member.GetRaw(2)},#{id + 5},$,'Structural');", StringComparison.Ordinal);
             source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
                 #{id + 2}=IFCCARTESIANPOINT((25.,50.));
                 #{id + 3}=IFCAXIS2PLACEMENT2D(#{id + 2},$);
@@ -445,6 +445,15 @@ public class MaterialConstituentTests
             {
                 var usage = Assert.Single(Open(candidate.ToStepString()).AllElements).MaterialProfileSet!;
                 Assert.Equal("Steel", Assert.Single(usage.ForProfileSet.MaterialProfiles).Material?.Name);
+            }
+            foreach (string label in new[] { "Steel", "Replace boundary", "Structural" })
+            {
+                string value = $"<value><simpleValue>{label}</simpleValue></value>";
+                var required = candidate.ValidateIds(MaterialIds("", $"<material>{value}</material>", "IFCBEAM"));
+                Assert.Equal(1, required.TotalApplicableElements);
+                Assert.Empty(required.Failures);
+                var prohibited = candidate.ValidateIds(MaterialIds("", $"<material cardinality='prohibited'>{value}</material>", "IFCBEAM"));
+                Assert.Equal("Beam", Assert.Single(prohibited.Failures).ElementName);
             }
         }
     }
@@ -865,10 +874,10 @@ public class MaterialConstituentTests
             """);
     }
 
-    private static XDocument MaterialIds(string applicability, string requirements) => XDocument.Parse($"""
+    private static XDocument MaterialIds(string applicability, string requirements, string entity = "IFCBUILDINGELEMENTPROXY") => XDocument.Parse($"""
         <ids xmlns="http://standards.buildingsmart.org/IDS"><specifications><specification name="Material">
           <applicability minOccurs="0" maxOccurs="unbounded">
-            <entity><name><simpleValue>IFCBUILDINGELEMENTPROXY</simpleValue></name></entity>
+            <entity><name><simpleValue>{entity}</simpleValue></name></entity>
             {applicability}
           </applicability>
           <requirements>{requirements}</requirements>

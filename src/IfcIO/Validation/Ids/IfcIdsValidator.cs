@@ -357,8 +357,12 @@ public static class IfcIdsValidator
                         layer.Name, layer.Category)) yield return value;
             }
             if (element.MaterialProfileSet is { } profiles)
+            {
                 foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
                     foreach (string value in Values(profile.Material, profile.Name, profile.Category)) yield return value;
+                foreach (var (material, name, category) in profiles.ForProfileSet.UnsupportedMemberMaterials)
+                    foreach (string value in Values(material, name, category)) yield return value;
+            }
         }
         else if (element.GetActiveMaterialConstituentSet(schema) is { } set)
         {

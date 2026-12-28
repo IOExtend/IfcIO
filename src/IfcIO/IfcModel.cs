@@ -3738,17 +3738,19 @@ public sealed partial class IfcModel
 
         // 11. Parse Material Profile Sets (IFCMATERIALPROFILE, IFCMATERIALPROFILESET, IFCMATERIALPROFILESETUSAGE)
         var materialProfileMap = new Dictionary<int, IfcMaterialProfile>();
+        var unsupportedProfileMaterials = new Dictionary<int, (IfcMaterial? Material, string? Name, string? Category)>();
         foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
         {
             string? mpName = mpEnt.GetTokenString(0);
+            string? category = mpEnt.GetTokenString(5);
             int? matId = StepEntity.ParseRef(mpEnt.GetToken(2));
             int? profId = StepEntity.ParseRef(mpEnt.GetToken(3));
+            IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
             var prof = ParseProfile(geometry, profId, out _);
             if (prof is not null and not IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
-            {
-                IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
-                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName) { Category = mpEnt.GetTokenString(5) };
-            }
+                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName) { Category = category };
+            else
+                unsupportedProfileMaterials[mpEnt.Id] = (mat, mpName, category);
         }
 
         var profileSetMap = new Dictionary<int, IfcMaterialProfileSet>();
@@ -3761,7 +3763,11 @@ public sealed partial class IfcModel
             foreach (int id in mpIds)
             {
                 if (materialProfileMap.TryGetValue(id, out var profile)) ps.MaterialProfiles.Add(profile);
-                else ps.UnsupportedMemberId ??= id;
+                else
+                {
+                    ps.UnsupportedMemberId ??= id;
+                    if (unsupportedProfileMaterials.TryGetValue(id, out var material)) ps.UnsupportedMemberMaterials.Add(material);
+                }
             }
             profileSetMap[psEnt.Id] = ps;
             model.MaterialProfileSets.Add(ps);

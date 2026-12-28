@@ -324,7 +324,8 @@ IFC2x3 export rejects a material profile assignment before writing because the s
 profile entities.
 Saving also refuses an incomplete material profile set, for example when an imported arbitrary
 closed profile has a curved boundary that cannot be written. Extract and Merge carry that refusal
-with the retained assignment instead of writing a partial set or an empty boundary.
+with the retained assignment instead of writing a partial set or an empty boundary. IDS still checks
+the imported material, profile member name and category when the profile geometry cannot be saved.
 
 IFC4 saves retain imported layer edge offsets and usage reference extents. IFC2x3 cannot represent
 these fields and export refuses them. Saving also refuses a material layer set with missing or unsupported members.

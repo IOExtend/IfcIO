@@ -169,6 +169,8 @@ public sealed class IfcMaterialProfile
 public sealed class IfcMaterialProfileSet
 {
     internal int? UnsupportedMemberId { get; set; }
+    // IDS needs these labels even when there is no writable profile geometry.
+    internal List<(IfcMaterial? Material, string? Name, string? Category)> UnsupportedMemberMaterials { get; } = [];
     public string Name { get; set; } = "Material Profile Set";
     public string? Description { get; set; }
     public List<IfcMaterialProfile> MaterialProfiles { get; } = [];

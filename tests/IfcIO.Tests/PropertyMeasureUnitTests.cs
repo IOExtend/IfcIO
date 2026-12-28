@@ -141,6 +141,49 @@ public class PropertyMeasureUnitTests
             explicitUnit ? "IFCMONETARYUNIT('USD')" : null);
     }
 
+    // An IFC2X3 work schedule makes the written project declare seconds, which an unitless time measure would inherit
+    [Theory]
+    [InlineData(false, "$")]
+    [InlineData(true, "$")]
+    [InlineData(true, "#9014")]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessTimeMeasureTheTimeUnitOfAWorkSchedule(bool schedule, string unit)
+    {
+        var model = Opened(IfcSchema.Ifc2x3, "IFCTIMEMEASURE(12.5)", unit, records: MassUnits);
+        if (schedule) model.AddWorkSchedule("Plan");
+        var file = Read(model.ToStepString());
+        var assignment = file.Find(Assert.Single(file.OfType("IFCPROJECT")).GetRef(8))!;
+        Assert.Equal(schedule, assignment.GetRefList(0).Any(id => file.Find(id)?.GetRaw(1) == ".TIMEUNIT."));
+        AssertKeeps(model, !schedule || unit != "$" ? "IFCTIMEMEASURE(12.5)" : "IFCTEXT('12.5')",
+            unit == "$" ? null : "IFCSIUNIT(*,.TIMEUNIT.,.MILLI.,.SECOND.)");
+    }
+
+    // A derived unit labelled with the measure's kind is that kind only when its dimensions are those of the kind
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Save_RejectsADerivedUnitWhoseDimensionsAreNotThoseOfItsKind(IfcSchema schema, bool explicitUnit)
+    {
+        string records = ThermalTransmittanceUnit.Replace("(#9002,-2)", "(#9002,-1)", StringComparison.Ordinal);
+        var model = explicitUnit
+            ? Opened(schema, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", "#9007", records: records)
+            : Opened(schema, "IFCTHERMALTRANSMITTANCEMEASURE(0.24)", projectUnits: "#9007", records: records);
+        AssertKeeps(model, "IFCTEXT('0.24')", null);
+    }
+
+    // IfcMeasureWithUnit.UnitComponent gives the factor's unit, so its ValueComponent may be a context-dependent number
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsAConversionFactorGivenAsAContextDependentMeasure(IfcSchema schema)
+    {
+        const string factor = "IFCCONTEXTDEPENDENTMEASURE(0.45359237)";
+        var model = Opened(schema, "IFCMASSMEASURE(3.)", "#9013", records: MassUnits.Replace("IFCMASSMEASURE(0.45359237)", factor, StringComparison.Ordinal));
+        AssertKeeps(model, "IFCMASSMEASURE(3.)",
+            $"IFCCONVERSIONBASEDUNIT(IFCDIMENSIONALEXPONENTS(0,1,0,0,0,0,0),.MASSUNIT.,'pound',IFCMEASUREWITHUNIT({factor},IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)))");
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
@@ -279,20 +322,25 @@ public class PropertyMeasureUnitTests
     }
 
     // Properties that share a unit, their own or the project's, share one copy of it
-    [Fact]
-    public void Save_WritesASharedUnitOnce()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_WritesASharedUnitOnce(IfcSchema schema)
     {
         string records = MassUnits +
             "#9100=IFCPROPERTYSINGLEVALUE('Net',$,IFCMASSMEASURE(2.),#9013);\n" +
-            "#9101=IFCPROPERTYSINGLEVALUE('Load',$,IFCMASSMEASURE(7.),$);\n";
-        string step = Source(IfcSchema.Ifc4, "IFCMASSMEASURE(3.)", "#9013", "#9010", records);
-        step = Regex.Replace(step, @"(IFCPROPERTYSET\([^;]*,\(#\d+)\)\);", "$1,#9100,#9101));");
+            "#9101=IFCPROPERTYSINGLEVALUE('Load',$,IFCMASSMEASURE(7.),$);\n" +
+            "#9102=IFCPROPERTYSINGLEVALUE('Tare',$,IFCMASSMEASURE(1.),#9010);\n";
+        string step = Source(schema, "IFCMASSMEASURE(3.)", "#9013", "#9010", records);
+        step = Regex.Replace(step, @"(IFCPROPERTYSET\([^;]*,\(#\d+)\)\);", "$1,#9100,#9101,#9102));");
         using var reader = new StringReader(step);
         var file = Read(IfcModel.Open(reader).ToStepString());
 
         var units = file.OfType("IFCPROPERTYSINGLEVALUE").ToDictionary(p => p.GetString(0)!, p => p.GetRef(3));
-        Assert.Equal(3, units.Count);
+        Assert.Equal(4, units.Count);
         Assert.Equal(units["Value"], units["Net"]);
+        // The project default and an explicit reference to the same record share its copy too
+        Assert.Equal(units["Load"], units["Tare"]);
         Assert.Equal("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)", Describe(file, units["Load"]));
         Assert.Single(file.OfType("IFCCONVERSIONBASEDUNIT"), u => u.GetString(2) == "pound");
     }

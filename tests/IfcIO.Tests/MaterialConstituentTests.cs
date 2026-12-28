@@ -1,5 +1,6 @@
 using IfcIO.Core;
 using IfcIO.Model;
+using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
 
@@ -188,6 +189,30 @@ public class MaterialConstituentTests
             Assert.Null(elements["Timber override"].MaterialConstituentSet);
             Assert.Equal("Timber", elements["Timber override"].Material?.Name);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_ExtractAndMergeKeepSharedMaterialSets(bool merge)
+    {
+        var model = WindowModel(IfcSchema.Ifc4, out var set);
+        set.Constituents[1].Description = "Laminated safety unit";
+        var timber = model.AddExtrudedRectangle("Timber control", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+        timber.Material = new IfcMaterial { Name = "Timber" };
+        var source = IfcModel.Open(new StringReader(model.ToStepString()));
+
+        var result = merge ? IfcPatch.Merge([IfcModel.Create("Other project", IfcSchema.Ifc4), source])
+            : IfcPatch.Extract(source, _ => true);
+        var reopened = IfcModel.Open(new StringReader(result.ToStepString()));
+        var elements = reopened.AllElements.ToDictionary(e => e.Name);
+        var saved = Assert.IsType<IfcMaterialConstituentSet>(elements["Window A"].MaterialConstituentSet);
+        Assert.Same(saved, elements["Window B"].MaterialConstituentSet);
+        Assert.Equal((set.Name, set.Description), (saved.Name, saved.Description));
+        Assert.Equal(["Aluminium", "Glass"], saved.Constituents.Select(c => c.Material.Name));
+        Assert.Equal("Laminated safety unit", saved.Constituents[1].Description);
+        Assert.Null(elements["Timber control"].MaterialConstituentSet);
+        Assert.Equal("Timber", elements["Timber control"].Material?.Name);
     }
 
     private static string EntityLine(StepEntity entity) => $"#{entity.Id}={entity.Type}({string.Join(",", entity.Arguments)});";

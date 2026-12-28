@@ -251,7 +251,20 @@ public class IdsPropertyKindTests
     {
         var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{nominal},$);\n", 9101);
         Assert.Equal(passes, Passes(model, "Value", null, dataType));
-        Assert.False(Passes(model, "Value", null, cardinality: "prohibited"));
+    }
+
+    [Theory]
+    [InlineData("$", "IFCLABEL", false)]
+    [InlineData("IFCLABEL('')", "IFCLABEL", false)]
+    [InlineData("IFCLOGICAL(.U.)", "IFCLOGICAL", false)]
+    [InlineData("IFCLABEL('Other')", "IFCLABEL", true)]
+    [InlineData("IFCINTEGER(0)", "IFCLABEL", true)]
+    public void PropertyCardinality_DistinguishesUnpopulatedSlotsFromPopulatedMismatches(string nominal, string dataType, bool populated)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{nominal},$);\n", 9101);
+        Assert.Equal(populated, Passes(model, "Value", null));
+        Assert.Equal(!populated, Passes(model, "Value", null, cardinality: "prohibited"));
+        Assert.Equal(!populated, Passes(model, "Value", "Target", dataType, cardinality: "optional"));
     }
 
     [Fact]

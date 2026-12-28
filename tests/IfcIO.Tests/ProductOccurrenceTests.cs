@@ -525,6 +525,53 @@ public class ProductOccurrenceTests
             reopened.AllElements.Select(e => (e.GlobalId, e.Mesh!.BoundingBox)).OrderBy(e => e.GlobalId));
     }
 
+    [Fact]
+    public void Save_Ifc2x3ProxyCompositionDescribesTheWrittenElements()
+    {
+        string ifc = BuildIfc("IFC2X3", """
+            #20=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Parent',$,$,#6,$,$,.COMPLEX.);
+            #21=IFCBUILDINGELEMENTPROXY('2YvctVUKr0kugbFTf53O9L',$,'Child',$,$,#30,#14,$,.partial.);
+            #22=IFCBUILDINGELEMENTPROXY('3YvctVUKr0kugbFTf53O9L',$,'Standalone',$,$,#31,$,$,.ELEMENT.);
+            #23=IFCRELAGGREGATES('0XvctVUKr0kugbFTf53O9L',$,$,$,#20,(#21));
+            #24=IFCBUILDINGSTOREY('1XvctVUKr0kugbFTf53O9L',$,'Storey',$,$,#32,$,$,.ELEMENT.,0.);
+            #25=IFCRELCONTAINEDINSPATIALSTRUCTURE('2XvctVUKr0kugbFTf53O9L',$,$,$,(#20,#22),#24);
+            #30=IFCLOCALPLACEMENT(#6,#5);
+            #31=IFCLOCALPLACEMENT(#32,#5);
+            #32=IFCLOCALPLACEMENT($,#5);
+            """);
+        using var input = new StringReader(ifc);
+        var model = IfcModel.Open(input);
+        var original = model.AllElements.OrderBy(e => e.Name)
+            .Select(e => (e.GlobalId, e.Mesh?.BoundingBox)).ToArray();
+        Assert.Equal(3, original.Length);
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            using var savedInput = new StringReader(saved);
+            var step = StepReader.Read(savedInput);
+            var proxies = step.OfType("IFCBUILDINGELEMENTPROXY").ToDictionary(e => e.GetString(2)!);
+            Assert.Equal(3, proxies.Count);
+            Assert.All(proxies.Values, proxy => Assert.Equal(".ELEMENT.", proxy.GetRaw(8)));
+            var ids = proxies.Values.Select(proxy => proxy.Id).ToHashSet();
+            Assert.DoesNotContain(step.OfType("IFCRELAGGREGATES"), rel =>
+                rel.GetRef(4) is int parent && ids.Contains(parent) || rel.GetRefList(5).Any(ids.Contains));
+            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+            Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGSTOREY")).Id, containment.GetRef(5));
+            Assert.Equal(ids.Order(), containment.GetRefList(4).Order());
+            var warnings = model.SaveWarnings.Where(w => w.Contains("CompositionType", StringComparison.Ordinal)).ToArray();
+            if (save == 0)
+            {
+                Assert.Equal(2, warnings.Length);
+                Assert.Contains(warnings, w => w.Contains("'Parent'", StringComparison.Ordinal) && w.Contains(".COMPLEX.", StringComparison.Ordinal));
+                Assert.Contains(warnings, w => w.Contains("'Child'", StringComparison.Ordinal) && w.Contains(".PARTIAL.", StringComparison.OrdinalIgnoreCase));
+            }
+            else Assert.Empty(warnings);
+            using var reopened = new StringReader(saved);
+            model = IfcModel.Open(reopened);
+            Assert.Equal(original, model.AllElements.OrderBy(e => e.Name).Select(e => (e.GlobalId, e.Mesh?.BoundingBox)));
+        }
+    }
+
     // A ramp without a body is read because it has an opening.
     [Fact]
     public void Save_AHostWithoutABody_KeepsItsClass()

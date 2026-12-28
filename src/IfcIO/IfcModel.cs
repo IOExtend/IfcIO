@@ -6437,6 +6437,13 @@ public sealed partial class IfcModel
         (int Id, string Entity, string Tail)? type, List<string> saveWarnings)
     {
         string tail = element.ImportedTail!;
+        if (Schema == IfcSchema.Ifc2x3 && entityName == "IFCBUILDINGELEMENTPROXY" &&
+            (tail.Equals(",.COMPLEX.", StringComparison.OrdinalIgnoreCase) ||
+                tail.Equals(",.PARTIAL.", StringComparison.OrdinalIgnoreCase)))
+        {
+            saveWarnings.Add($"{entityName} '{element.Name}' was saved with CompositionType .ELEMENT. instead of {tail[1..]} because element aggregation is not written.");
+            return ",.ELEMENT.";
+        }
         bool clearPredefined = WrittenTypeSupplies(entityName, type, "PredefinedType");
         bool missingLabel = string.IsNullOrWhiteSpace(element.ObjectType) &&
             tail.Contains(".USERDEFINED.", StringComparison.OrdinalIgnoreCase);

@@ -212,7 +212,8 @@ An IFC4 wall with exported geometry keeps its material layers but omits their pl
 An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint of its host's void
 relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
-written. `SaveWarnings` reports these class changes.
+written. IFC2x3 proxies marked `COMPLEX` or `PARTIAL` are saved as `ELEMENT` for the same reason.
+`SaveWarnings` reports these changes.
 IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when their required attributes can
 be written in the output units. Otherwise these occurrences are written as building element proxies and
 `SaveWarnings` reports them.

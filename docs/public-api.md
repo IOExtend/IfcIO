@@ -61,6 +61,8 @@ can be associated without an item (`IsSystemAssociation`). `ParentReference` exp
 of an item, while `Classification` resolves the system at the top of the chain. IFC4 also retains the system
 description, URI and ordered reference tokens, and the item's description and sort key. IFC2x3 retains
 `IfcClassificationNotation` associations as `NotationFacets`, distinct from external item references.
+Saving refuses a notation whose source facets are linked to in-model `IfcClassificationItem` records:
+IfcIO exposes the labels on import but does not preserve the connected item hierarchy.
 
 Cyclic classification sources are rejected, and ordinary item references must have an identification, location
 or name before saving. When changing schema, the writer refuses to flatten IFC4 parent chains, replace direct

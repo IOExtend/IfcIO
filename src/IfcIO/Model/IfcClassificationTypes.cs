@@ -38,6 +38,7 @@ public sealed class IfcClassificationReference
     public bool IsSystemAssociation { get; set; }
     /// <summary>The facets of an IFC2x3 IfcClassificationNotation, or null for other associations.</summary>
     public IReadOnlyList<string>? NotationFacets { get; set; }
+    internal bool HasInModelNotationItems { get; init; }
 
     private IfcClassification? _classification;
     private IfcClassificationReference? _parentReference;

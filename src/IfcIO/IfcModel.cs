@@ -2122,6 +2122,8 @@ public sealed partial class IfcModel
 
         int WriteTarget(IfcClassificationReference reference)
         {
+            if (reference.HasInModelNotationItems)
+                throw new InvalidOperationException("Cannot save an IFC2x3 classification notation linked to an in-model classification item hierarchy.");
             if (reference.IsSystemAssociation)
             {
                 if (!ifc4) throw new InvalidOperationException("IFC2x3 cannot associate a product directly with a classification system.");
@@ -2183,7 +2185,8 @@ public sealed partial class IfcModel
     }
 
     private static IfcClassificationReference? ReadClassificationReference(StepFile step, int id, IfcSchema schema,
-        Dictionary<int, IfcClassification> systems, Dictionary<int, IfcClassificationReference> references)
+        Dictionary<int, IfcClassification> systems, Dictionary<int, IfcClassificationReference> references,
+        HashSet<int> classificationItemFacets)
     {
         if (references.TryGetValue(id, out var cached)) return cached;
         var entity = step.Find(id);
@@ -2198,6 +2201,7 @@ public sealed partial class IfcModel
         if (ifc2x3 && entity.Type.Equals("IFCCLASSIFICATIONNOTATION", StringComparison.OrdinalIgnoreCase))
         {
             var facets = new List<string>();
+            bool hasInModelItems = false;
             foreach (int facetId in entity.GetRefList(0))
             {
                 var facet = step.Find(facetId);
@@ -2205,9 +2209,14 @@ public sealed partial class IfcModel
                     || facet.GetString(0) is not { } value)
                     throw new InvalidDataException($"Invalid classification notation facet #{facetId}.");
                 facets.Add(value);
+                hasInModelItems |= classificationItemFacets.Contains(facetId);
             }
             if (facets.Count == 0) throw new InvalidDataException($"Classification notation #{id} has no facets.");
-            return references[id] = new IfcClassificationReference { NotationFacets = facets.AsReadOnly() };
+            return references[id] = new IfcClassificationReference
+            {
+                NotationFacets = facets.AsReadOnly(),
+                HasInModelNotationItems = hasInModelItems,
+            };
         }
         if (!entity.Type.Equals("IFCCLASSIFICATIONREFERENCE", StringComparison.OrdinalIgnoreCase)) return null;
 
@@ -2924,6 +2933,10 @@ public sealed partial class IfcModel
         // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, openings and spaces.
         var classificationSystems = new Dictionary<int, IfcClassification>();
         var classificationReferences = new Dictionary<int, IfcClassificationReference>();
+        var classificationItemFacets = new HashSet<int>();
+        if (schema == IfcSchema.Ifc2x3)
+            foreach (var item in step.IndexedOfType("IFCCLASSIFICATIONITEM"))
+                if (item.GetRef(0) is int facetId) classificationItemFacets.Add(facetId);
         foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
         {
             if (relClass.GetRef(5) is not int referenceId) continue;
@@ -2931,7 +2944,7 @@ public sealed partial class IfcModel
             foreach (int objectId in relClass.GetRefList(4))
             {
                 if (!allElementsMap.TryGetValue(objectId, out var classified)) continue;
-                reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences);
+                reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences, classificationItemFacets);
                 if (reference is null) break;
                 if (!classified.Classifications.Contains(reference))
                     classified.Classifications.Add(reference);

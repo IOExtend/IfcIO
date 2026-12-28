@@ -256,6 +256,35 @@ public class ClassificationTests
     }
 
     [Fact]
+    public void Save_RefusesIfc2x3NotationLinkedToAnInModelClassificationHierarchy()
+    {
+        var source = Source(IfcSchema.Ifc2x3, """
+            #9000=IFCCLASSIFICATIONNOTATIONFACET('A1');
+            #9001=IFCCLASSIFICATIONNOTATION((#9000));
+            #9002=IFCCLASSIFICATIONITEM(#9000,$,'Child title');
+            #9003=IFCCLASSIFICATIONNOTATIONFACET('A');
+            #9004=IFCCLASSIFICATIONITEM(#9003,#9006,'Parent title');
+            #9005=IFCCLASSIFICATIONITEMRELATIONSHIP(#9004,(#9002));
+            #9006=IFCCLASSIFICATION('Source','Edition',$,'System');
+            #9007=IFCCLASSIFICATIONNOTATIONFACET('A1');
+            #9008=IFCCLASSIFICATIONNOTATION((#9007));
+            """, 9001, 9008);
+        var model = IfcModel.Open(new StringReader(source));
+        var first = Assert.Single(model.AllElements, e => e.Name == "First");
+        Assert.Equal(["A1"], Assert.Single(first.Classifications).NotationFacets);
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(destination));
+        Assert.Contains("classification item hierarchy", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+
+        // The other 'A1' facet is an independent STEP entity, not connected to the hierarchy.
+        first.Classifications.Clear();
+        var saved = ReadStep(model.ToStepString());
+        Assert.Equal("A1", saved.Find(Assert.Single(Target(saved, "Second").GetRefList(0)))?.GetString(0));
+    }
+
+    [Fact]
     public void Open_RejectsClassificationSourceCycle()
     {
         string source = Source(IfcSchema.Ifc4, """

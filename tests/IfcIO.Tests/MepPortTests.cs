@@ -1,6 +1,7 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
+using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
 
@@ -536,12 +537,6 @@ public sealed class MepPortTests
         Assert.Equal("IFCTANK", host.IfcType);
         Assert.Equal(attachment, Assert.Single(host.Ports).Attachment);
 
-        if (attachment == IfcPortAttachment.Connected)
-        {
-            using var output = new StringWriter();
-            Assert.Throws<NotSupportedException>(() => imported.Save(output));
-            return;
-        }
         using var resaved = new StringReader(imported.ToStepString());
         Assert.Equal("End", Assert.Single(Assert.Single(IfcModel.Open(resaved).AllElements, e => e.Name == "Host").Ports).Name);
     }
@@ -599,7 +594,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData("IFCTANK")]
     [InlineData("IFCFAN")]
-    public void Save_ReportsUnsupportedDynamicIfc4DistributionHost(string hostType)
+    public void SaveAndOpen_NestsTheDynamicPortOfADistributionHostWrittenAsAProxy(string hostType)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -613,11 +608,39 @@ public sealed class MepPortTests
         Assert.Equal(IfcPortAttachment.Connected, host.Ports.Single(p => p.Name == "Dynamic").Attachment);
         Assert.Equal(IfcPortAttachment.Nested, host.Ports.Single(p => p.Name == "Fixed").Attachment);
 
-        using var output = new StringWriter();
-        var error = Assert.Throws<NotSupportedException>(() => imported.Save(output));
-        Assert.Contains(hostType, error.Message, StringComparison.Ordinal);
-        Assert.Contains("Dynamic", error.Message, StringComparison.Ordinal);
-        Assert.Empty(output.ToString());
+        AssertPortsNestedInTheProxy(imported.ToStepString(), "Dynamic", "Fixed");
+    }
+
+    // IFC2X3 connects every port, also to fittings, which the writer emits as proxies
+    [Fact]
+    public void MigrateSchema_NestsThePortOfAnIfc2x3Fitting()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc2x3);
+        var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCFLOWSEGMENT");
+        IfcModel.AddDistributionPort(segment, "End", IfcFlowDirection.Source);
+        using var reader = new StringReader(model.ToStepString().Replace("=IFCFLOWSEGMENT(", "=IFCFLOWFITTING(", StringComparison.Ordinal));
+        var imported = IfcModel.Open(reader);
+        var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Equal("IFCFLOWFITTING", host.IfcType);
+        Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
+
+        IfcPatch.MigrateSchema(imported, IfcSchema.Ifc4);
+        AssertPortsNestedInTheProxy(imported.ToStepString(), "End");
+    }
+
+    private static void AssertPortsNestedInTheProxy(string saved, params string[] ports)
+    {
+        using var stepReader = new StringReader(saved);
+        var step = StepReader.Read(stepReader);
+        Assert.Empty(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
+        var nesting = Assert.Single(step.OfType("IFCRELNESTS"));
+        Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id, nesting.GetRef(4));
+        Assert.Equal(ports, nesting.GetRefList(5).Select(id => step.Find(id)!.GetString(2)));
+
+        using var reader = new StringReader(saved);
+        var host = Assert.Single(IfcModel.Open(reader).AllElements, e => e.Name == "Host");
+        Assert.Equal(ports, host.Ports.Select(p => p.Name));
+        Assert.All(host.Ports, p => Assert.Equal(IfcPortAttachment.Nested, p.Attachment));
     }
 
     // IFC4 connects a port only to a distribution element, so a connected port on any other element is nested
@@ -642,13 +665,23 @@ public sealed class MepPortTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SaveAndOpen_ReusesTheDuctOccurrenceForItsOpeningAndPort(bool ductFirst)
+    [InlineData(IfcSchema.Ifc4, true, false)]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    [InlineData(IfcSchema.Ifc4, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, true, true)]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    public void SaveAndOpen_ReusesTheDuctOccurrenceForItsOpeningAndPort(IfcSchema schema, bool ductFirst, bool otherStorey)
     {
-        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
-        var first = ductFirst ? AddDuct() : AddWall();
-        var second = ductFirst ? AddWall() : AddDuct();
+        var model = IfcModel.Create("Ports", schema);
+        var firstStorey = model.AddStorey("Ground");
+        var secondStorey = otherStorey ? model.AddStorey("Upper", 3000) : firstStorey;
+        var first = ductFirst ? AddDuct(firstStorey) : AddWall(firstStorey);
+        var second = ductFirst ? AddWall(secondStorey) : AddDuct(secondStorey);
+        string ductStorey = otherStorey && !ductFirst ? "Upper" : "Ground";
+        string wallStorey = otherStorey && ductFirst ? "Upper" : "Ground";
         var duct = ductFirst ? first : second;
         var wall = ductFirst ? second : first;
         duct.GlobalId = IfcGuid.NewGuid();
@@ -671,20 +704,103 @@ public sealed class MepPortTests
         {
             using var stepReader = new StringReader(source);
             var step = StepReader.Read(stepReader);
-            var occurrence = Assert.Single(step.OfType("IFCDUCTSEGMENT"));
+            var occurrence = Assert.Single(step.OfType(schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT"));
             Assert.Equal(duct.GlobalId, occurrence.GetString(0));
             var filling = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
             var connection = Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT"));
             Assert.Equal(occurrence.Id, filling.GetRef(5));
             Assert.Equal(occurrence.Id, connection.GetRef(5));
             var port = step.Find(connection.GetRef(4))!;
-            Assert.Equal(occurrence.GetRef(5), step.Find(port.GetRef(5))!.GetRef(0));
-            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+            Assert.Equal(occurrence.GetRef(5), PlacementParent(step, port));
+            var containment = Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), c => c.GetRefList(4).Contains(occurrence.Id));
             Assert.Single(containment.GetRefList(4), id => id == occurrence.Id);
+            Assert.Equal(ductStorey, step.Find(containment.GetRef(5))!.GetString(2));
+
+            // The filling is placed relative to its opening, the opening to the wall and the wall to its storey
+            var opening = Assert.Single(step.OfType("IFCOPENINGELEMENT"));
+            var host = Assert.Single(step.OfType("IFCWALL"));
+            Assert.Equal(opening.GetRef(5), PlacementParent(step, occurrence));
+            Assert.Equal(host.GetRef(5), PlacementParent(step, opening));
+            Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGSTOREY"), s => s.GetString(2) == wallStorey).GetRef(5), PlacementParent(step, host));
         }
 
-        IfcElement AddDuct() => model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IfcDuctSegment");
-        IfcElement AddWall() => model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+        IfcElement AddDuct(IfcBuildingStorey storey) => model.AddExtrudedRectangle("Duct", 250, 150, 2000, storey: storey, ifcType: "IfcDuctSegment");
+        IfcElement AddWall(IfcBuildingStorey storey) => model.AddExtrudedRectangle("Wall", 300, 4000, 2700, storey: storey, ifcType: "IFCWALL");
+    }
+
+    private static int? PlacementParent(StepFile step, StepEntity product) => step.Find(product.GetRef(5))!.GetRef(0);
+
+    // The space is written before the element on the later storey that bounds it
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void SaveAndOpen_KeepsTheSpaceBoundaryOfAFillingOnALaterStorey(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Ports", schema);
+        var ground = model.AddStorey("Ground");
+        var upper = model.AddStorey("Upper", 3000);
+        var wall = model.AddExtrudedRectangle("Wall", 300, 4000, 2700, storey: ground, ifcType: "IFCWALL");
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, storey: upper, ifcType: "IfcDuctSegment");
+        IfcModel.AddDistributionPort(duct, "Dynamic", IfcFlowDirection.Source).Attachment = IfcPortAttachment.Connected;
+        model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: duct);
+        model.AddSpace("Office", storey: ground).Boundaries.Add(new IfcSpaceBoundary { Name = "Duct boundary", RelatedBuildingElement = duct });
+
+        string saved = model.ToStepString();
+        using var stepReader = new StringReader(saved);
+        var step = StepReader.Read(stepReader);
+        var occurrence = Assert.Single(step.OfType(schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT"));
+        var boundary = Assert.Single(step.OfType("IFCRELSPACEBOUNDARY"));
+        Assert.Equal(Assert.Single(step.OfType("IFCSPACE")).Id, boundary.GetRef(4));
+        Assert.Equal(occurrence.Id, boundary.GetRef(5));
+        Assert.Equal(occurrence.Id, Assert.Single(step.OfType("IFCRELFILLSELEMENT")).GetRef(5));
+        Assert.Equal(occurrence.Id, Assert.Single(step.OfType("IFCRELCONNECTSPORTTOELEMENT")).GetRef(5));
+
+        using var reader = new StringReader(saved);
+        var loaded = IfcModel.Open(reader);
+        Assert.Same(Assert.Single(loaded.AllElements, e => e.Name == "Duct"),
+            Assert.Single(Assert.Single(loaded.AllSpaces).Boundaries).RelatedBuildingElement);
+    }
+
+    // Two walls that fill each other's openings, or one that fills its own, must not be placed relative to themselves
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndOpen_EndsAPlacementCycleOfFillingsAtTheStorey(bool twoWalls)
+    {
+        var model = IfcModel.Create("Cycle", IfcSchema.Ifc4);
+        var first = model.AddExtrudedRectangle("First", 300, 4000, 2700, ifcType: "IFCWALL");
+        var second = twoWalls ? model.AddExtrudedRectangle("Second", 300, 4000, 2700, ifcType: "IFCWALL") : first;
+        model.AddOpening(first, "First opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: second);
+        if (twoWalls) model.AddOpening(second, "Second opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: first);
+
+        string saved = model.ToStepString();
+        using var stepReader = new StringReader(saved);
+        var step = StepReader.Read(stepReader);
+        var storeyPlacement = Assert.Single(step.OfType("IFCBUILDINGSTOREY")).GetRef(5);
+        Assert.Single(step.OfType("IFCWALL"), wall => PlacementParent(step, wall) == storeyPlacement);
+        Assert.Equal(twoWalls ? 2 : 1, step.OfType("IFCRELFILLSELEMENT").Count());
+
+        using var reader = new StringReader(saved);
+        Assert.All(IfcModel.Open(reader).AllElements, wall => Assert.NotNull(wall.GetEffectiveMesh()));
+    }
+
+    // A filling that was not added to a storey is written with its opening, and its ports and their links with it
+    [Fact]
+    public void SaveAndOpen_WritesThePortsOfAFillingOutsideTheStoreys()
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+        var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var damper = new IfcElement { Id = 100, Name = "Damper", IfcType = "IFCDAMPER", Solid = duct.Solid };
+        model.AddOpening(wall, "Service opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: damper);
+        IfcModel.ConnectPorts(IfcModel.AddDistributionPort(damper, "In", IfcFlowDirection.Sink),
+            IfcModel.AddDistributionPort(duct, "Out", IfcFlowDirection.Source));
+
+        using var reader = new StringReader(model.ToStepString());
+        var loaded = IfcModel.Open(reader);
+        var port = Assert.Single(Assert.Single(loaded.AllElements, e => e.Name == "Damper").Ports);
+        Assert.Equal("In", port.Name);
+        Assert.Equal("Out", port.ConnectedPort?.Name);
     }
 
     [Theory]
@@ -746,7 +862,7 @@ public sealed class MepPortTests
     [Theory]
     [InlineData(4)]
     [InlineData(5)]
-    public void Save_RefusesADecoratedDynamicConnectionOnABodilessUnsupportedHost(int slot)
+    public void SaveAndOpen_NestsADecoratedDynamicConnectionOfABodilessHostWrittenAsAProxy(int slot)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var segment = model.AddExtrudedRectangle("Host", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
@@ -760,8 +876,7 @@ public sealed class MepPortTests
         var host = Assert.Single(imported.AllElements, e => e.Name == "Host");
         Assert.Null(host.GetEffectiveMesh());
         Assert.Equal(IfcPortAttachment.Connected, Assert.Single(host.Ports).Attachment);
-        var error = Assert.Throws<NotSupportedException>(() => imported.ToStepString());
-        Assert.Contains("IFCTANK", error.Message, StringComparison.Ordinal);
+        AssertPortsNestedInTheProxy(imported.ToStepString(), "Dynamic");
     }
 
     [Theory]
@@ -849,9 +964,6 @@ public sealed class MepPortTests
         Assert.Contains($"#{relationId}", error.Message, StringComparison.Ordinal);
         Assert.Empty(output.ToString());
 
-        var merged = IfcModel.Merge([model, imported]);
-        Assert.Throws<NotSupportedException>(() => merged.Save(output));
-        Assert.Empty(output.ToString());
     }
 
     private static string WithDecoratedConnection(string source, int slot)

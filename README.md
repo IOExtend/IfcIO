@@ -152,7 +152,8 @@ STEP print-control separators (`\N\` and `\F\`) around port labels, identifiers,
 references, attachment references, and port-to-port connection endpoints do not change the imported values.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
-hierarchy and its connections from the exported file.
+hierarchy and its connections from the exported file. A merged or extracted model is saved without those ports.
+IFC4 export nests a dynamically attached port when its host is not written as a duct, pipe or flow segment.
 
 ## Supported geometry representations
 

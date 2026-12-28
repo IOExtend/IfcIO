@@ -57,8 +57,8 @@ public sealed class IfcDistributionPort
 
     /// <summary>
     /// How the port is attached to <see cref="HostElement"/>. IFC4 writes a nested port with IFCRELNESTS and a
-    /// connected port with IFCRELCONNECTSPORTTOELEMENT on a supported distribution host. IFC4 export rejects other
-    /// distribution hosts with connected ports instead of changing their attachment to nested. IFC2x3 always connects ports.
+    /// connected port with IFCRELCONNECTSPORTTOELEMENT when its host is written as a duct, pipe or flow segment. On any
+    /// other host, such as a fitting written as a proxy, IFC4 nests the port. IFC2x3 always connects ports.
     /// </summary>
     public IfcPortAttachment Attachment { get; set; } = IfcPortAttachment.Nested;
 

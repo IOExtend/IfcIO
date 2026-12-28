@@ -33,7 +33,7 @@ def product_occurrences(path, expected_schema):
         if abstract or "IFCPRODUCT" not in lineage or (lineage & excluded and name != "IFCSITE"):
             continue
         tag_index = 7 if "IFCELEMENT" in lineage else 8 if name == "IFCPROXY" else -1
-        yield name, tag_index, "IFCFEATUREELEMENTSUBTRACTION" in lineage, "IFCDISTRIBUTIONELEMENT" in lineage
+        yield name, tag_index, "IFCFEATUREELEMENTSUBTRACTION" in lineage
 
 
 def main():
@@ -44,15 +44,12 @@ def main():
     args = parser.parse_args()
 
     by_name = {}
-    ifc4_distribution_elements = []
     for path, schema, mask in (
         (args.ifc2x3, "IFC2X3", "V2x3"),
         (args.ifc4, "IFC4", "V4"),
         (args.ifc4x3, "IFC4X3_ADD2", "V4x3"),
     ):
-        for name, tag_index, subtracts, distribution in product_occurrences(path, schema):
-            if mask == "V4" and distribution:
-                ifc4_distribution_elements.append(name)
+        for name, tag_index, subtracts in product_occurrences(path, schema):
             entry = by_name.setdefault(name, ([], tag_index, subtracts))
             if entry[1:] != (tag_index, subtracts):
                 raise ValueError(f"{name}: occurrence metadata changes between schemas")
@@ -84,15 +81,6 @@ def main():
         "        subtracts = occurrence.Subtracts;",
         "        return true;",
         "    }",
-        "",
-        "    public static bool IsIfc4DistributionElement(string type) => Ifc4DistributionElements.Contains(type);",
-        "",
-        "    private static readonly FrozenSet<string> Ifc4DistributionElements = new[]",
-        "    {",
-    ]
-    output.extend(f'        "{name}",' for name in sorted(ifc4_distribution_elements))
-    output += [
-        "    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);",
         "",
         "    private static readonly FrozenDictionary<string, (int Versions, int TagIndex, bool Subtracts)> Types =",
         "        new Dictionary<string, (int, int, bool)>(StringComparer.OrdinalIgnoreCase)",

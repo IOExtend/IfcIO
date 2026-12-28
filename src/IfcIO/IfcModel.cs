@@ -832,7 +832,8 @@ public sealed partial class IfcModel
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<IfcTypeProduct, List<int>>();
         var elementEntityMap = new Dictionary<IfcElement, int>();
-        var elementPlacementMap = new Dictionary<IfcElement, (int PlacementId, string WrittenType)>();
+        var elementPlacementMap = new Dictionary<IfcElement, int>();
+        var writtenElementTypes = new Dictionary<IfcElement, string>();
         HashSet<IfcElement>? storeyElements = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
@@ -852,10 +853,45 @@ public sealed partial class IfcModel
 
         bool useTessellation = (Schema == IfcSchema.Ifc4 && UseTessellationInIfc4);
 
+        var storeyPlacementIds = new int[Storeys.Count];
+        var openingOfFilling = new Dictionary<IfcElement, (IfcOpeningElement Opening, IfcElement Host, int StoreyIndex)>();
+        for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
+        {
+            storeyPlacementIds[sIdx] = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+            foreach (var host in Storeys[sIdx].Elements)
+                foreach (var opening in host.Openings)
+                    if (opening.Filling is { } filling) openingOfFilling.TryAdd(filling, (opening, host, sIdx));
+        }
+
+        int Place(IfcElement product, int parentPlacementId)
+        {
+            if (!elementPlacementMap.TryGetValue(product, out int placementId))
+                elementPlacementMap[product] = placementId = w.Add("IFCLOCALPLACEMENT",
+                    $"{StepWriter.Ref(parentPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+            return placementId;
+        }
+
+        // An element is placed relative to its storey, but one that fills an opening relative to that opening, which is
+        // relative to its host. The host may come later, so climb to the first placed or unfilling host and place down from
+        // it. Each filling is climbed once, so elements that fill each other's openings end at a storey.
+        var climbed = new Stack<(IfcElement Filling, IfcOpeningElement Opening)>();
+        int PlaceElement(IfcElement element, int storeyIndex)
+        {
+            while (!elementPlacementMap.ContainsKey(element) && openingOfFilling.Remove(element, out var filled))
+            {
+                climbed.Push((element, filled.Opening));
+                (element, storeyIndex) = (filled.Host, filled.StoreyIndex);
+            }
+            int placementId = Place(element, storeyPlacementIds[storeyIndex]);
+            while (climbed.TryPop(out var next))
+                placementId = Place(next.Filling, Place(next.Opening, placementId));
+            return placementId;
+        }
+
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
             var storey = Storeys[sIdx];
-            int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+            int storeyPlacementId = storeyPlacementIds[sIdx];
             int storeyId = w.Add("IFCBUILDINGSTOREY",
                 $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.Real(storey.Elevation))}");
             storeyIds.Add(storeyId);
@@ -868,8 +904,7 @@ public sealed partial class IfcModel
             {
                 var element = storey.Elements[eIdx];
 
-                int prodPlacementId = w.Add("IFCLOCALPLACEMENT",
-                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                int prodPlacementId = PlaceElement(element, sIdx);
 
                 int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
 
@@ -879,15 +914,14 @@ public sealed partial class IfcModel
                 var (elemId, writtenType) = AddIfcProduct(w, ifcType, elemGuid, ownerHistoryId, element.Name, prodPlacementId, prodShapeId, element.Tag ?? element.Id.ToString(CultureInfo.InvariantCulture));
                 storeyElementIds.Add(elemId);
                 elementEntityMap[element] = elemId;
-                elementPlacementMap[element] = (prodPlacementId, writtenType);
+                writtenElementTypes[element] = writtenType;
 
                 // Openings (voids) and fillings
                 if (element.Openings.Count > 0)
                 {
                     foreach (var opening in element.Openings)
                     {
-                        int openPlacementId = w.Add("IFCLOCALPLACEMENT",
-                            $"{StepWriter.Ref(prodPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                        int openPlacementId = Place(opening, prodPlacementId);
                         int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
@@ -914,8 +948,7 @@ public sealed partial class IfcModel
                                 continue;
                             }
 
-                            int fillPlacementId = w.Add("IFCLOCALPLACEMENT",
-                                $"{StepWriter.Ref(openPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                            int fillPlacementId = Place(filling, openPlacementId);
                             int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
 
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
@@ -923,7 +956,7 @@ public sealed partial class IfcModel
                             var (fillElemId, writtenFillType) = AddIfcProduct(w, fillType, fillGuid, ownerHistoryId, filling.Name, fillPlacementId, fillShapeId, filling.Tag ?? filling.Id.ToString(CultureInfo.InvariantCulture));
                             storeyElementIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
-                            elementPlacementMap[filling] = (fillPlacementId, writtenFillType);
+                            writtenElementTypes[filling] = writtenFillType;
 
                             WriteFillingRelation(openElemId, fillElemId);
                         }
@@ -977,33 +1010,9 @@ public sealed partial class IfcModel
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
-                elementPlacementMap[space] = (spacePlacementId, "IFCSPACE");
+                elementPlacementMap[space] = spacePlacementId;
 
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId);
-            }
-
-            // Space boundaries
-            for (int spIdx = 0; spIdx < storey.Spaces.Count; spIdx++)
-            {
-                var space = storey.Spaces[spIdx];
-                if (elementEntityMap.TryGetValue(space, out int spaceId))
-                {
-                    foreach (var boundary in space.Boundaries)
-                    {
-                        string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
-                        int? relatedElemId = null;
-                        if (boundary.RelatedBuildingElement is not null && elementEntityMap.TryGetValue(boundary.RelatedBuildingElement, out int rId))
-                        {
-                            relatedElemId = rId;
-                        }
-                        string relatedRef = relatedElemId.HasValue ? StepWriter.Ref(relatedElemId.Value) : "$";
-                        string physVirt = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual ? ".VIRTUAL." : ".PHYSICAL.";
-                        string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
-
-                        w.Add("IFCRELSPACEBOUNDARY",
-                            $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},{StepWriter.Str(boundary.Description)},{StepWriter.Ref(spaceId)},{relatedRef},$,{physVirt},{intExtBound}");
-                    }
-                }
             }
 
             if (storeyElementIds.Count > 0)
@@ -1021,6 +1030,29 @@ public sealed partial class IfcModel
 
         foreach (var (openingId, filling) in pendingFillings)
             WriteFillingRelation(openingId, elementEntityMap[filling]);
+
+        // Space boundaries: the bounding element may be on a later storey than the space
+        foreach (var space in AllSpaces)
+        {
+            if (elementEntityMap.TryGetValue(space, out int spaceId))
+            {
+                foreach (var boundary in space.Boundaries)
+                {
+                    string boundName = string.IsNullOrEmpty(boundary.Name) ? "SpaceBoundary" : boundary.Name;
+                    int? relatedElemId = null;
+                    if (boundary.RelatedBuildingElement is not null && elementEntityMap.TryGetValue(boundary.RelatedBuildingElement, out int rId))
+                    {
+                        relatedElemId = rId;
+                    }
+                    string relatedRef = relatedElemId.HasValue ? StepWriter.Ref(relatedElemId.Value) : "$";
+                    string physVirt = boundary.PhysicalOrVirtual == IfcPhysicalOrVirtual.Virtual ? ".VIRTUAL." : ".PHYSICAL.";
+                    string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
+
+                    w.Add("IFCRELSPACEBOUNDARY",
+                        $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(boundName)},{StepWriter.Str(boundary.Description)},{StepWriter.Ref(spaceId)},{relatedRef},$,{physVirt},{intExtBound}");
+                }
+            }
+        }
 
         void WriteFillingRelation(int openingId, int fillingId) => w.Add("IFCRELFILLSELEMENT",
             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(openingId)},{StepWriter.Ref(fillingId)}");
@@ -1459,17 +1491,13 @@ public sealed partial class IfcModel
         // 10. MEP Distribution Ports & Network Connectivity
         var portEntityMap = new Dictionary<IfcDistributionPort, int>();
         var nestedPortIds = new List<int>();
-        foreach (var elem in AllElements)
+        foreach (var (elem, writtenHostType) in writtenElementTypes)
         {
-            if (elem.Ports.Count > 0 && elementEntityMap.TryGetValue(elem, out int hostElemId)
-                && elementPlacementMap.TryGetValue(elem, out var writtenHost))
+            if (elem.Ports.Count > 0)
             {
-                var (hostPlacementId, writtenHostType) = writtenHost;
+                int hostElemId = elementEntityMap[elem];
+                int hostPlacementId = elementPlacementMap[elem];
                 bool writesDistributionHost = IfcDistributionSchema.IsWrittenDistributionElement(writtenHostType);
-                // A distribution input class may have fallen back to a proxy, which cannot host a dynamic relation in IFC4.
-                string hostType = elem.IfcType ?? writtenHostType;
-                bool unsupportedDistributionHost = Schema == IfcSchema.Ifc4 && !writesDistributionHost &&
-                    IfcProductOccurrences.IsIfc4DistributionElement(hostType);
                 foreach (var port in elem.Ports)
                 {
                     var direction = port.Direction;
@@ -1501,15 +1529,12 @@ public sealed partial class IfcModel
                         _ => ".NOTDEFINED.",
                     };
 
-                    bool dynamicAttachment = port.Attachment == IfcPortAttachment.Connected;
-                    if (dynamicAttachment && unsupportedDistributionHost)
-                        throw new NotSupportedException($"Cannot export IFC4 dynamic port '{port.Name}' on '{elem.Name}' ({hostType}): the writer does not support this distribution host type.");
-
                     string portGuid = port.GlobalId ?? IfcGuid.NewGuid();
                     // IFC2x3 has no nesting: every port is connected. IFC4 connects a port only when it is dynamically
                     // attached to a distribution element that is written as one, since IfcRelConnectsPortToElement takes that
-                    // host type. Fixed ports and ports on non-distribution elements (including legacy proxies) are nested.
-                    bool connect = Schema != IfcSchema.Ifc4 || (dynamicAttachment && writesDistributionHost);
+                    // host type. Fixed ports and ports on elements written as another class, such as a fitting or a tank that
+                    // falls back to a proxy, are nested.
+                    bool connect = Schema != IfcSchema.Ifc4 || (port.Attachment == IfcPortAttachment.Connected && writesDistributionHost);
                     string? objectType = port.SystemType;
                     string typeArgs = "";
                     if (Schema == IfcSchema.Ifc4)
@@ -1542,7 +1567,7 @@ public sealed partial class IfcModel
         }
 
         var connectedPairs = new HashSet<(int, int)>();
-        foreach (var elem in AllElements)
+        foreach (var elem in writtenElementTypes.Keys)
         {
             foreach (var port in elem.Ports)
             {

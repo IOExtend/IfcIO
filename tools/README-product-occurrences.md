@@ -2,8 +2,7 @@
 
 `generate_product_occurrences.py` reads buildingSMART EXPRESS entity declarations and generates
 `src/IfcIO/Schema/IfcProductOccurrences.g.cs`. Only derived entity names, schema membership, STEP
-tag slots, subtraction-feature classification and IFC4 distribution-element membership are checked in.
-No schema file or generator dependency is needed at runtime.
+tag slots and subtraction-feature classification are checked in. No schema file or generator dependency is needed at runtime.
 
 Regenerate using these buildingSMART sources:
 

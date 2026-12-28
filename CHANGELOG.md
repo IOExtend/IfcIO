@@ -98,7 +98,9 @@ All notable changes to the `IfcIO` library are documented in this file.
   records recover their system label; a custom label becomes `ObjectType` with `SystemType` set to `USERDEFINED`.
   IFC4 duct and pipe segments write the required `PredefinedType` slot, left unset when no value is written.
   A generic IFC4 `IfcFlowSegment` also keeps its class and dynamic ports.
-  IFC4 save reports an unsupported distribution host with a dynamic port instead of changing that port to a fixed nest.
+  A dynamic port of a distribution element that is written as a proxy, such as a fitting or a tank, is nested in that proxy.
+  An element that fills an opening and also belongs to a storey is written once, placed relative to its opening, and
+  a space boundary keeps its element when that element is on a later storey. Ports of a filling outside the storeys are written too.
   An element with ports is read even when it has no Body, so its ports are no longer lost.
 - Import, export and measure asymmetric I-section root fillets in IFC2x3 and IFC4.
 

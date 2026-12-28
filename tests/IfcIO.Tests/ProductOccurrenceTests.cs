@@ -463,6 +463,36 @@ public class ProductOccurrenceTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IfcOpeningElement")]
+    [InlineData(IfcSchema.Ifc4, "IFCOPENINGELEMENT")]
+    [InlineData(IfcSchema.Ifc4, "IfcOpeningStandardCase")]
+    [InlineData(IfcSchema.Ifc4, "IfcVoidingFeature")]
+    public void Save_AStandaloneSubtractionFeature_KeepsAContainedProxy(IfcSchema schema, string sourceClass)
+    {
+        var model = IfcModel.Create("Features", schema);
+        var original = model.AddExtrudedRectangle("Standalone", 500, 400, 300, ifcType: sourceClass);
+        var bounds = original.GetEffectiveMesh()!.BoundingBox;
+        string? globalId = null;
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            using var reader = new StringReader(saved);
+            var step = StepReader.Read(reader);
+            Assert.Empty(step.OfType("IFCOPENINGELEMENT"));
+            Assert.Empty(step.OfType("IFCVOIDINGFEATURE"));
+            Assert.Empty(step.OfType("IFCRELVOIDSELEMENT"));
+            var proxy = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+            Assert.Contains(proxy.Id, Assert.Single(step.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE")).GetRefList(4));
+            using var reopenReader = new StringReader(saved);
+            model = IfcModel.Open(reopenReader);
+            var reopened = Assert.Single(model.AllElements);
+            globalId ??= proxy.GetString(0);
+            Assert.Equal(globalId, reopened.GlobalId);
+            Assert.Equal(bounds, reopened.Mesh!.BoundingBox);
+        }
+    }
+
+    [Theory]
     [InlineData("IFCOPENINGELEMENT")]
     [InlineData("IFCOPENINGSTANDARDCASE")]
     public void Save_ARecess_StaysARecess(string sourceClass)

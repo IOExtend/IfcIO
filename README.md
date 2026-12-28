@@ -211,6 +211,7 @@ Exports write standard-case elements as their ordinary parent class, for example
 the writer does not emit their required representations.
 An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint of its host's void
 relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
+Standalone subtraction features are saved as building element proxies because they have no host void relationship.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
 written. IFC2x3 proxies marked `COMPLEX` or `PARTIAL` are saved as `ELEMENT` for the same reason.
 `SaveWarnings` reports these changes.

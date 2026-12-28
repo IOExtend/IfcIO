@@ -1049,7 +1049,7 @@ public sealed partial class IfcModel
                         if (isVoidingFeature && !keepFeature)
                             saveWarnings.Add($"IfcVoidingFeature '{opening.Name}' was saved as IfcOpeningElement because its schema, body or filling cannot be retained as a voiding feature.");
                         int openElemId = AddIfcProduct(w, keepFeature ? "IFCVOIDINGFEATURE" : "IFCOPENINGELEMENT", openGuid,
-                            ownerHistoryId, opening, openPlacementId, openShapeId, saveWarnings, writeVoidingFeature: keepFeature);
+                            ownerHistoryId, opening, openPlacementId, openShapeId, saveWarnings, writeSubtractionFeature: true);
                         TrackTypeAssignment(opening, openElemId);
                         if (opening.Classifications.Count != 0) classifiedOpenings.Add(new(opening, openElemId));
 
@@ -6588,10 +6588,10 @@ public sealed partial class IfcModel
         int shapeId,
         List<string> saveWarnings,
         (int Id, string Entity, string Tail)? type = null,
-        bool writeVoidingFeature = false)
+        bool writeSubtractionFeature = false)
     {
         string entityName = WrittenClass(ifcType.ToUpperInvariant());
-        if (entityName == "IFCVOIDINGFEATURE" && !writeVoidingFeature)
+        if (!writeSubtractionFeature && entityName is "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE")
             entityName = "IFCBUILDINGELEMENTPROXY";
         bool ifc4 = Schema == IfcSchema.Ifc4;
         bool keepTail = element.ImportedSchema == Schema && element.ImportedTail is not null &&

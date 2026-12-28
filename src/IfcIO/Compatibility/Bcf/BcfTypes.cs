@@ -22,6 +22,10 @@ public sealed class BcfViewpoint
     public Geometry.IfcVector3? CameraPosition { get; set; }
     public Geometry.IfcVector3? CameraDirection { get; set; }
     public Geometry.IfcVector3? CameraUpVector { get; set; }
+    /// <summary>
+    /// Field of view of the perspective camera in degrees, greater than 0 and less than 180; 60 is written when unset.
+    /// The BCF 2.1 schema itself names 45 to 60 degrees and announces the end of that limit.
+    /// </summary>
     public double? FieldOfView { get; set; }
     public string? SnapshotFileName { get; set; }
     public byte[]? SnapshotData { get; set; }

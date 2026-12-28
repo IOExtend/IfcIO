@@ -67,8 +67,10 @@ public static class BcfZipExporter
                     throw new InvalidDataException($"BCF 2.1 topic {topic.TopicGuid:D}: viewpoint GUID {vp.ViewpointGuid:D} is used by more than one viewpoint.");
                 if (vp.CameraPosition is { } position)
                 {
-                    if (vp.FieldOfView is { } angle && !(angle >= 45 && angle <= 60))
-                        throw new InvalidDataException($"BCF 2.1 viewpoint {vp.ViewpointGuid:D}: FieldOfView must be between 45 and 60 degrees inclusive.");
+                    // The BCF 2.1 schema still names 45 to 60 degrees, but says that the limit goes and that programs
+                    // should expect other values. BCF 3.0 allows every angle that a perspective view can have.
+                    if (vp.FieldOfView is { } angle && !(angle > 0 && angle < 180))
+                        throw new InvalidDataException($"BCF 2.1 viewpoint {vp.ViewpointGuid:D}: FieldOfView must be greater than 0 and less than 180 degrees.");
                     ValidateCameraVector(position, "CameraViewPoint", vp.ViewpointGuid);
                     if (vp.CameraDirection is { } direction)
                         ValidateCameraVector(direction, "CameraDirection", vp.ViewpointGuid);

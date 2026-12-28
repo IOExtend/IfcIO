@@ -68,8 +68,10 @@ public sealed class IfcTaskTime
     /// <summary>The original or explicit IFC duration lexeme. Saving IFC4 rejects invalid duration strings.</summary>
     public string? ScheduleDuration { get; set; }
     internal string? Ifc4DurationType { get; set; }
-    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
+    internal Dictionary<int, Ifc2x3ScheduleDate>? Ifc2x3Dates { get; set; }
     internal bool Ifc2x3DurationNotImported { get; set; }
+    internal (TimeSpan Projection, double Seconds)? Ifc2x3Duration { get; set; }
+    internal double? UneditedIfc2x3DurationSeconds => Ifc2x3Duration is { } original && Duration == original.Projection ? original.Seconds : null;
     internal Ifc2x3TaskStatus? Ifc2x3Status { get; set; }
     internal TimeSpan? Ifc4InferredDuration { get; set; }
     public DateTime? EarlyStartDate { get; set; }
@@ -86,7 +88,7 @@ public sealed class IfcTaskTime
 
     /// <summary>True if this task represents a zero-duration project milestone.</summary>
     public bool IsMilestone => ScheduleDuration is { } text ? IfcLagTime.IsValidDuration(text) && IfcLagTime.IsZeroDuration(text)
-        : Duration == TimeSpan.Zero;
+        : UneditedIfc2x3DurationSeconds is double seconds ? seconds == 0 : Duration == TimeSpan.Zero;
 
     public IfcTaskTime() { }
 
@@ -130,6 +132,7 @@ public sealed class IfcLagTime
     public double? Ratio { get; }
 
     public IfcLagDurationType DurationType { get; }
+    internal double? Ifc2x3Seconds { get; init; }
 
     /// <summary>Creates a lag from a valid IFC duration string.</summary>
     /// <exception cref="ArgumentException">The duration string does not conform to IfcDuration syntax.</exception>
@@ -307,8 +310,7 @@ public sealed class IfcTask
 public sealed class IfcWorkSchedule
 {
     internal string? Ifc2x3Identifier { get; set; }
-    internal Dictionary<int, Ifc2x3DateSelect>? Ifc2x3LocalDates { get; set; }
-    internal DateTime Ifc2x3ImportedCreationDate { get; set; }
+    internal Dictionary<int, Ifc2x3ScheduleDate>? Ifc2x3Dates { get; set; }
     internal string? Ifc2x3Purpose { get; set; }
     internal double? Ifc2x3DurationSeconds { get; set; }
     internal string? Ifc2x3ControlType { get; set; }

@@ -181,14 +181,16 @@ IFC4 task times retain their working or elapsed duration type. If an imported ta
 its milestone flag is kept rather than inferred from its dates. Saving rejects invalid explicit duration strings;
 a nonzero duration shorter than one .NET tick is not a milestone. Positive completion is written at round-trip
 precision; a zero completion is omitted and reopens as unset because IFC4 requires a positive ratio.
-IFC2x3 writes task durations as fixed seconds and reports durations it cannot convert in `SaveWarnings`.
+IFC2x3 writes task durations and elapsed lags as fixed seconds, retaining fractional seconds even when they
+are shorter than a .NET tick, and reports unrepresentable durations in `SaveWarnings`.
 An imported work schedule's own duration is converted from the project time unit to seconds for re-export,
 independently of its tasks, finish date, or total float. Its purpose is kept separately from its name and description.
 The IFC2x3 time control also retains actual and remaining duration, floats, critical status, and status time
 for re-export.
 On import, schedule time measures in an unconvertible project unit are omitted and reported in
-`ScheduleImportWarnings`, not interpreted as seconds. IFC2x3 time-only schedule dates are saved without
-inventing a calendar day; they are not exposed as dated values for scheduling calculations.
+`ScheduleImportWarnings`, not interpreted as seconds. IFC2x3 work schedule and task dates retain their
+original date selection, clock precision and zone until edited. Time-only values are not exposed as dated
+values for scheduling calculations.
 
 `IfcIO.Scene` (a separate package released with `IfcIO`, from `IOScene` 0.1.0 on) converts IFC models into `IOScene` scene documents for viewers and coordination tools; see the [scene adapter](docs/scene-adapter.md) page for usage and limits.
 

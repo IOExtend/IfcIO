@@ -1161,16 +1161,16 @@ public sealed partial class IfcModel
 
         // 4D Construction Work Schedules (IFCWORKSCHEDULE, IFCTASK, IFCTASKTIME, IFCRELASSIGNSTOPROCESS, IFCRELSEQUENCE)
         // A task in several schedules is written once, with its declaration, nesting and sequences, and assigned to each
-        var taskEntityMap = new Dictionary<Model.Sequence.IfcTask, (int Id, TimeSpan? Duration)>();
+        var taskEntityMap = new Dictionary<Model.Sequence.IfcTask, (int Id, double? DurationSeconds)>();
         // IFC2X3 dates are IFCDATEANDTIME entities, shared by equal dates
         var dates = new Ifc2x3Dates(w);
         var declaredTaskIds = new HashSet<int>();
         var nestedTasks = new HashSet<Model.Sequence.IfcTask>();
         static string Measure(double? seconds) => seconds is double value ? StepWriter.RealRoundTrip(value) : "$";
         // An IFC2X3 time control belongs to one assignment, so a task in several schedules gets one in each
-        int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time, TimeSpan? duration)
+        int Ifc2x3TimeControl(Model.Sequence.IfcTaskTime time, double? durationSeconds)
         {
-            string Date(DateTime? value, int index) => dates.ScheduleRef(value, time.Ifc2x3LocalDates, index);
+            string Date(DateTime? value, int index) => dates.ScheduleRef(value, time.Ifc2x3Dates, index);
             var status = time.Ifc2x3Status;
             string critical = status?.IsCritical is bool flag ? (flag ? ".T." : ".F.") : "$";
             string completion = time.Completion is > 0 and var ratio && double.IsFinite(ratio) ? StepWriter.RealRoundTrip(ratio) : "$";
@@ -1178,7 +1178,7 @@ public sealed partial class IfcModel
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(time.Name)},$,$," +
                 $"{Date(time.ActualStartDate, 5)},{Date(time.EarlyStartDate, 6)},{Date(time.LateStartDate, 7)},{Date(time.PlannedStartDate, 8)}," +
                 $"{Date(time.ActualFinishDate, 9)},{Date(time.EarlyFinishDate, 10)},{Date(time.LateFinishDate, 11)},{Date(time.PlannedFinishDate, 12)}," +
-                $"{Seconds(duration)},{Measure(status?.ActualDuration)},{Measure(status?.RemainingTime)},{Measure(status?.FreeFloat)},{Measure(status?.TotalFloat)}," +
+                $"{Measure(durationSeconds)},{Measure(status?.ActualDuration)},{Measure(status?.RemainingTime)},{Measure(status?.FreeFloat)},{Measure(status?.TotalFloat)}," +
                 $"{critical},{dates.SelectRef(status?.StatusTime)},{Measure(status?.StartFloat)},{Measure(status?.FinishFloat)},{completion}");
         }
         foreach (var ws in WorkSchedules)
@@ -1197,10 +1197,10 @@ public sealed partial class IfcModel
                 controlType = null;
             }
             string Ifc2x3ScheduleDate(DateTime? value, int index, DateTime? fallback = null) =>
-                dates.ScheduleRef(value, ws.Ifc2x3LocalDates, index, fallback);
+                dates.ScheduleRef(value, ws.Ifc2x3Dates, index, fallback);
             int wsId = (Schema == IfcSchema.Ifc4)
                 ? w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},{StepWriter.Str(ws.Ifc4ObjectType)},$,{StepWriter.Str(Ifc4DateTime(ws.CreationDate))},$,$,$,{totalFloat},{ifc4Start},{wsFinStr},{ws.Ifc4PredefinedType ?? "$"}")
-                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate == ws.Ifc2x3ImportedCreationDate ? null : ws.CreationDate, 6, ws.CreationDate)},$,{StepWriter.Str(ws.Ifc2x3Purpose)},{Measure(ws.Ifc2x3DurationSeconds)},{Seconds(ws.TotalFloat)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
+                : w.Add("IFCWORKSCHEDULE", $"{StepWriter.Str(wsGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ws.Name)},{StepWriter.Str(ws.Description)},$,{StepWriter.Str(ws.Ifc2x3Identifier ?? string.Empty)},{Ifc2x3ScheduleDate(ws.CreationDate, 6)},$,{StepWriter.Str(ws.Ifc2x3Purpose)},{Measure(ws.Ifc2x3DurationSeconds)},{Seconds(ws.TotalFloat)},{Ifc2x3ScheduleDate(ws.StartTime, 11, earliestStart ?? ws.CreationDate)},{Ifc2x3ScheduleDate(ws.FinishTime, 12)},{controlType ?? "$"},{StepWriter.Str(ws.Ifc2x3UserDefinedControlType)}");
 
             foreach (var task in ws.AllTasks)
             {
@@ -1210,7 +1210,7 @@ public sealed partial class IfcModel
                     if (Schema == IfcSchema.Ifc2x3)
                         w.Add("IFCRELASSIGNSTASKS",
                             $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(writtenTask.Id)}),$,{StepWriter.Ref(wsId)}," +
-                            $"{(task.Time is { } sharedTime ? StepWriter.Ref(Ifc2x3TimeControl(sharedTime, writtenTask.Duration)) : "$")}");
+                            $"{(task.Time is { } sharedTime ? StepWriter.Ref(Ifc2x3TimeControl(sharedTime, writtenTask.DurationSeconds)) : "$")}");
                     continue;
                 }
                 string tGuid = task.GlobalId ?? IfcGuid.NewGuid();
@@ -1233,12 +1233,17 @@ public sealed partial class IfcModel
                     : keepIfc2x3Timing && task.Time?.Ifc2x3DurationNotImported == true ? null
                     : keepIfc4Flag ? (task.Time?.Duration == task.Time?.Ifc4InferredDuration ? null : task.Time?.Duration)
                     : task.Time?.Duration ?? Model.Sequence.IfcTaskTime.DurationBetween(task.Time?.PlannedStartDate, task.Time?.PlannedFinishDate);
-                if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && fixedDuration is null)
+                double? durationSeconds = null;
+                if (Schema == IfcSchema.Ifc2x3)
+                    durationSeconds = explicitDuration is not null ? ReadIfc2x3DurationSeconds(explicitDuration, fixedDuration)
+                        : task.Time?.UneditedIfc2x3DurationSeconds ?? fixedDuration?.TotalSeconds;
+                if (Schema == IfcSchema.Ifc2x3 && explicitDuration is not null && durationSeconds is null)
                     saveWarnings.Add($"The duration '{explicitDuration}' of task '{task.Name}' is omitted because IFC2X3 requires a fixed number of seconds.");
                 // IFC2X3's explicit flag is independent of the duration until the task's timing is edited. Otherwise an
                 // explicit duration decides, and a task whose time gives none keeps the IFC4 flag it was read with.
                 bool isMilestone = keepIfc2x3Timing && task.ImportedIsMilestone is bool kept ? kept
                     : explicitDuration is not null ? task.Time!.IsMilestone
+                    : durationSeconds is double seconds ? seconds == 0
                     : fixedDuration is null ? Schema == IfcSchema.Ifc4 && task.ImportedIsMilestone == true
                     : fixedDuration == TimeSpan.Zero;
                 string isMileStr = isMilestone ? ".T." : ".F.";
@@ -1262,7 +1267,7 @@ public sealed partial class IfcModel
                     }
                     else
                     {
-                        timeId = Ifc2x3TimeControl(task.Time, fixedDuration);
+                        timeId = Ifc2x3TimeControl(task.Time, durationSeconds);
                     }
                 }
 
@@ -1274,7 +1279,7 @@ public sealed partial class IfcModel
                     ? w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{taskObjectType},{StepWriter.Str(task.Identification)},$,{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr},{timeRef},{tTypeStr}")
                     : w.Add("IFCTASK", $"{StepWriter.Str(tGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(task.Name)},{StepWriter.Str(task.Description)},{StepWriter.Str(ifc2x3ObjectType)},{StepWriter.Str(task.Identification ?? string.Empty)},{StepWriter.Str(task.Status)},$,{isMileStr},{prioStr}");
 
-                taskEntityMap[task] = (taskId, fixedDuration);
+                taskEntityMap[task] = (taskId, durationSeconds);
                 // IFC2X3 assigns each task, with its time if it has one, to the schedule in a relation of its own
                 if (Schema == IfcSchema.Ifc2x3)
                     w.Add("IFCRELASSIGNSTASKS",
@@ -1364,12 +1369,12 @@ public sealed partial class IfcModel
                         else
                         {
                             // IFC2X3 requires the lag, as elapsed seconds, and has no user-defined sequence
-                            TimeSpan? lag = Ifc2x3Lag(predecessor.Duration, succ, out string? unwritable);
+                            double? lag = Ifc2x3Lag(predecessor.DurationSeconds, succ, out string? unwritable);
                             if (unwritable is not null)
                                 saveWarnings.Add($"The lag from task '{task.Name}' to '{succ.RelatedProcess.Name}' is written as no lag, since {unwritable}.");
                             string seq2x3 = succ.SequenceType is Model.Sequence.IfcSequenceType.UserDefined or Model.Sequence.IfcSequenceType.NotDefined ? ".NOTDEFINED." : seqEnum;
                             w.Add("IFCRELSEQUENCE",
-                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,{StepWriter.Str(succ.Description)},{StepWriter.Ref(relProcId)},{StepWriter.Ref(succId)},{StepWriter.RealRoundTrip((lag ?? TimeSpan.Zero).TotalSeconds)},{seq2x3}");
+                                $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,{StepWriter.Str(succ.Description)},{StepWriter.Ref(relProcId)},{StepWriter.Ref(succId)},{StepWriter.RealRoundTrip(lag ?? 0)},{seq2x3}");
                         }
                     }
                 }

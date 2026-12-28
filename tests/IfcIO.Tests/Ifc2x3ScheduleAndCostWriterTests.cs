@@ -38,6 +38,38 @@ public class Ifc2x3ScheduleAndCostWriterTests
     }
 
     [Fact]
+    public void SaveAndOpen_KeepsSubTickTaskDurationAndElapsedLag()
+    {
+        var model = IfcModel.Create("Schedules", IfcSchema.Ifc2x3);
+        var schedule = model.AddWorkSchedule("Works");
+        var task = schedule.AddTask("Build");
+        task.Time = new IfcTaskTime { ScheduleDuration = "PT0.000000001S" };
+        var milestone = schedule.AddTask("Milestone");
+        milestone.Time = new IfcTaskTime { ScheduleDuration = "PT0S" };
+        task.AddSuccessor(milestone).Lag = new IfcLagTime("-PT0.000000002S", IfcLagDurationType.ElapsedTime);
+
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            Assert.Equal([1e-9, 0d], step.Entities.Values.Where(e => e.Type == "IFCSCHEDULETIMECONTROL").Select(e => e.GetReal(13)!.Value));
+            Assert.Equal(-2e-9, Assert.Single(step.Entities.Values, e => e.Type == "IFCRELSEQUENCE").GetReal(6));
+            Assert.Empty(model.SaveWarnings);
+            model = Open(saved);
+            Assert.Empty(model.ScheduleImportWarnings);
+            Assert.False(model.WorkSchedules[0].RootTasks[0].Time!.IsMilestone);
+            Assert.True(model.WorkSchedules[0].RootTasks[1].Time!.IsMilestone);
+        }
+
+        task = model.WorkSchedules[0].RootTasks[0];
+        task.Time!.Duration = TimeSpan.FromSeconds(1);
+        Assert.Single(task.Successors).TimeLag = TimeSpan.FromSeconds(2);
+        var edited = Step(model.ToStepString());
+        Assert.Equal(1d, edited.Entities.Values.First(e => e.Type == "IFCSCHEDULETIMECONTROL").GetReal(13));
+        Assert.Equal(2d, Assert.Single(edited.Entities.Values, e => e.Type == "IFCRELSEQUENCE").GetReal(6));
+    }
+
+    [Fact]
     public void Save_WritesScheduleAndCostEntitiesWithTheirIfc2x3Attributes()
     {
         using var reader = new StringReader(Model().ToStepString());
@@ -740,10 +772,56 @@ public class Ifc2x3ScheduleAndCostWriterTests
             var step = Step(saved);
             var written = Assert.Single(step.Entities.Values, e => e.Type == "IFCWORKSCHEDULE");
             StepEntity LocalTime(int index) => step.Find(step.Find(written.GetRef(index))!.GetRef(1))!;
-            Assert.Null(LocalTime(6).GetRaw(3));
+            Assert.Equal("IFCCALENDARDATE", step.Find(written.GetRef(6))!.Type);
             Assert.Null(LocalTime(11).GetRaw(3));
-            Assert.Equal(["0", "$", ".AHEAD."], step.Find(LocalTime(12).GetRef(3))!.Arguments);
+            Assert.Equal(["3", "$", ".AHEAD."], step.Find(LocalTime(12).GetRef(3))!.Arguments);
             model = Open(saved);
+        }
+    }
+
+    [Fact]
+    public void SaveAndOpen_KeepsScheduleDateSelectionsAndOptionalClockFieldsUntilEdited()
+    {
+        var model = Open(File("""
+            #4=IFCCALENDARDATE(2,4,2050);
+            #5=IFCLOCALTIME(10,$,$,$,1);
+            #6=IFCDATEANDTIME(#4,#5);
+            #7=IFCCOORDINATEDUNIVERSALTIMEOFFSET(3,30,.AHEAD.);
+            #8=IFCLOCALTIME(13,25,0.125,#7,$);
+            #9=IFCDATEANDTIME(#4,#8);
+            #10=IFCWORKSCHEDULE('0000000000000000000010',$,'WS',$,$,'WS-1',#9,$,$,$,$,#6,#4,.PLANNED.,$);
+            #11=IFCTASK('0000000000000000000011',$,'Build',$,$,'A',$,$,.F.,$);
+            #12=IFCSCHEDULETIMECONTROL('0000000000000000000012',$,$,$,$,$,$,$,#6,$,$,$,#4,$,$,$,$,$,$,$,$,$,$);
+            #13=IFCRELASSIGNSTASKS('0000000000000000000013',$,$,$,(#11),$,#10,#12);
+            """));
+        for (int i = 0; i < 2; i++)
+        {
+            string saved = model.ToStepString();
+            var step = Step(saved);
+            var work = Assert.Single(step.Entities.Values, e => e.Type == "IFCWORKSCHEDULE");
+            var time = Assert.Single(step.Entities.Values, e => e.Type == "IFCSCHEDULETIMECONTROL");
+            foreach (var (owner, start, finish) in new[] { (work, 11, 12), (time, 8, 12) })
+            {
+                Assert.Equal(["10", "$", "$", "$", "1"], step.Find(step.Find(owner.GetRef(start))!.GetRef(1))!.Arguments);
+                Assert.Equal("IFCCALENDARDATE", step.Find(owner.GetRef(finish))!.Type);
+            }
+            var zoned = step.Find(step.Find(work.GetRef(6))!.GetRef(1))!;
+            Assert.Equal(["13", "25", "0.125"], zoned.Arguments.Take(3));
+            Assert.Equal(["3", "30", ".AHEAD."], step.Find(zoned.GetRef(3))!.Arguments);
+            model = Open(saved);
+        }
+
+        var schedule = Assert.Single(model.WorkSchedules);
+        schedule.StartTime = DateTime.SpecifyKind(schedule.StartTime!.Value, DateTimeKind.Utc);
+        schedule.RootTasks[0].Time!.PlannedStartDate = schedule.StartTime.Value.AddHours(2);
+        var edited = Step(model.ToStepString());
+        foreach (var (type, field, hour) in new[] { ("IFCWORKSCHEDULE", 11, 9), ("IFCSCHEDULETIMECONTROL", 8, 11) })
+        {
+            var owner = Assert.Single(edited.Entities.Values, e => e.Type == type);
+            var clock = edited.Find(edited.Find(owner.GetRef(field))!.GetRef(1))!;
+            Assert.Equal(hour, clock.GetInt(0));
+            Assert.Equal(["0", "$", ".AHEAD."], edited.Find(clock.GetRef(3))!.Arguments);
+            Assert.Null(clock.GetRaw(4));
         }
     }
 
@@ -1400,7 +1478,7 @@ public class Ifc2x3ScheduleAndCostWriterTests
     [InlineData("PT2H", false, "7200.", ".F.", false)]
     [InlineData("PT2H", true, "7200.", ".F.", false)]
     [InlineData("P1M", false, "$", ".F.", true)]
-    [InlineData("PT0.00000001S", false, "0.", ".F.", false)]
+    [InlineData("PT0.00000001S", false, "1.E-08", ".F.", false)]
     public void Save_UsesTheWrittenDurationForTheMilestoneFlag(string? duration, bool zero, string seconds, string milestone, bool warn)
     {
         var model = IfcModel.Create("P", IfcSchema.Ifc2x3);

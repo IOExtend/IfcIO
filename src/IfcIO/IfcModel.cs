@@ -2934,6 +2934,7 @@ public sealed partial class IfcModel
         // Classifications (IFCRELASSOCIATESCLASSIFICATION) of elements, openings and spaces.
         var classificationSystems = new Dictionary<int, IfcClassification>();
         var classificationReferences = new Dictionary<int, IfcClassificationReference>();
+        var classificationMemberships = new HashSet<(int ProductId, int TargetId)>();
         var classificationItemFacets = new HashSet<int>();
         if (schema == IfcSchema.Ifc2x3)
             foreach (var item in step.IndexedOfType("IFCCLASSIFICATIONITEM"))
@@ -2947,7 +2948,7 @@ public sealed partial class IfcModel
                 if (!allElementsMap.TryGetValue(objectId, out var classified)) continue;
                 reference ??= ReadClassificationReference(step, referenceId, schema, classificationSystems, classificationReferences, classificationItemFacets);
                 if (reference is null) break;
-                if (!classified.Classifications.Contains(reference))
+                if (classificationMemberships.Add((objectId, referenceId)))
                     classified.Classifications.Add(reference);
             }
         }

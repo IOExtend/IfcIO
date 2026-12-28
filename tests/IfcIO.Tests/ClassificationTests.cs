@@ -59,6 +59,33 @@ public class ClassificationTests
         Assert.Same(read.Classification, room.Classification);
     }
 
+    [Fact]
+    public void Open_DeduplicatesByTargetIdAndKeepsFirstAssociationOrder()
+    {
+        var source = Source(IfcSchema.Ifc4, """
+            #9000=IFCCLASSIFICATIONREFERENCE($,'Same code',$,$,$,$);
+            #9001=IFCCLASSIFICATIONREFERENCE($,'Other code',$,$,$,$);
+            #9002=IFCCLASSIFICATIONREFERENCE($,'Same code',$,$,$,$);
+            """, 9000, 9000);
+        var step = ReadStep(source);
+        int owner = Assert.Single(step.OfType("IFCOWNERHISTORY")).Id;
+        int first = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "First").Id;
+        int second = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Second").Id;
+        source = InsertRecords(source, $"""
+            #9040=IFCRELASSOCIATESCLASSIFICATION('2YvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{first},#{second}),#9001);
+            #9030=IFCRELASSOCIATESCLASSIFICATION('3YvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{first}),#9000);
+            #9020=IFCRELASSOCIATESCLASSIFICATION('0AvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{first}),#9002);
+            """);
+        var model = IfcModel.Open(new StringReader(source));
+        var codes = Assert.Single(model.AllElements, e => e.Name == "First").Classifications;
+        var other = Assert.Single(model.AllElements, e => e.Name == "Second").Classifications;
+        Assert.Equal(["Same code", "Other code", "Same code"], codes.Select(r => r.Identification));
+        Assert.Equal(2, other.Count);
+        Assert.Same(codes[0], other[0]);
+        Assert.Same(codes[1], other[1]);
+        Assert.NotSame(codes[0], codes[2]);
+    }
+
     // IFC4 lets a reference refer to a broader reference, and a classification be associated without an item
     [Fact]
     public void Open_FollowsAReferenceChainToItsSystemAndReadsADirectClassification()

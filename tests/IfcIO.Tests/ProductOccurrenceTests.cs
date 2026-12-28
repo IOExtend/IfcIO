@@ -1039,6 +1039,39 @@ public class ProductOccurrenceTests
         Assert.Equal(original.Mesh.BoundingBox.Max, reopened.Mesh.BoundingBox.Max);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_MixedUnitsKeepsTheWarningForALostWallLayerPlane(bool rotated)
+    {
+        string input = BuildIfc("IFC4", $$"""
+            #20=IFCWALL('1YvctVUKr0kugbFTf53O9L',$,'Layered wall',$,$,#40,#14,$,.STANDARD.);
+            #22=IFCCARTESIANPOINT((0.,0.));
+            #23=IFCCARTESIANPOINT((2.,0.));
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,0.1,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Wall layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS2.,.POSITIVE.,-0.05,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            #29=IFCSHAPEREPRESENTATION(#7,'Axis','Curve2D',(#30));
+            #30=IFCPOLYLINE((#22,#23));
+            #40=IFCLOCALPLACEMENT($,#41);
+            #41=IFCAXIS2PLACEMENT3D(#4,#11,#42);
+            #42=IFCDIRECTION(({{(rotated ? "0.,1.,0." : "1.,0.,0.")}}));
+            """).Replace("$,$,(#13)", "$,$,(#29,#13)", StringComparison.Ordinal)
+            .Replace("IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)", "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)", StringComparison.Ordinal);
+        var source = IfcModel.Open(new StringReader(input));
+        var original = Assert.Single(source.AllElements);
+        source.ToStepString();
+        Assert.Equal(rotated, source.SaveWarnings.Any(w => w.Contains("'Layered wall' keeps its values")));
+        var merged = Patch.IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), source]);
+        var reopened = Assert.Single(IfcModel.Open(new StringReader(merged.ToStepString())).AllElements);
+        Assert.Equal(-50, reopened.MaterialLayerSet!.OffsetFromReferenceLine);
+        Assert.Equal(original.Mesh!.BoundingBox.Min * 1000, reopened.Mesh!.BoundingBox.Min);
+        Assert.Equal(original.Mesh.BoundingBox.Max * 1000, reopened.Mesh.BoundingBox.Max);
+        Assert.Equal(rotated, merged.SaveWarnings.Any(w => w.Contains("'Layered wall' keeps its values")));
+    }
+
     // A layer set associated without a usage stays bare until its placement is edited
     [Theory]
     [InlineData("IFC2X3", "IFCWALL", "$")]

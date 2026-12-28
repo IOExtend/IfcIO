@@ -566,9 +566,13 @@ public static class IfcPatch
                     {
                         if (elem.TypeProduct is { } type) clone.TypeProduct = ConvertType(type);
                         if (elem.MaterialLayerSet is { } usage)
+                        {
                             clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
                                 ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, elem.Name), usage.LayerSetDirection, usage.DirectionSense)
                             { IsInventoryOnly = usage.IsInventoryOnly };
+                            if (ReferenceEquals(usage, elem.LayerUsageWithLostPlanes))
+                                clone.LayerUsageWithLostPlanes = clone.MaterialLayerSet;
+                        }
                         if (elem.MaterialProfileSet is { } profileUsage)
                             clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet))
                             {
@@ -790,6 +794,7 @@ public static class IfcPatch
             Material = source.AssignedMaterial,
             RetainedMaterialList = source.RetainedMaterialList,
             MaterialLayerSet = source.MaterialLayerSet,
+            LayerUsageWithLostPlanes = source.LayerUsageWithLostPlanes,
             MaterialProfileSet = source.MaterialProfileSet,
             OmittedMaterialWarnings = source.OmittedMaterialWarnings,
             SurfaceMaterial = source.SurfaceMaterial,

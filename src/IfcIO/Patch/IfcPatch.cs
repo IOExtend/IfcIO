@@ -514,9 +514,13 @@ public static partial class IfcPatch
 
     private static void FinishCopies(List<ModelCopy> copies, List<IfcModel> sources, IfcModel target, CopyOutput output, bool keepEmptyGroups)
     {
+        var repeatedGraphs = copies.SelectMany(copy => copy.CopyRepeatedOpeningGraphs()).ToArray();
         AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
         CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.PortHosts),
             output.GlobalIds, ref output.NextId);
+        // Only ports within a repeated host's graph can link to one another. External links keep the first copies.
+        foreach (var graph in repeatedGraphs)
+            CopyPorts([graph], [], output.GlobalIds, ref output.NextId);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
     }
 

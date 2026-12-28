@@ -20,6 +20,7 @@ public static partial class IfcPatch
     {
         internal readonly Dictionary<IfcElement, IfcElement> Elements = [];
         internal double Scale => scale;
+        private readonly List<(IfcElement Source, IfcElement Copy)> _repeatedHosts = [];
 
         // A filling that a storey lists is copied as that storey's element; any other is held only by its opening.
         private readonly HashSet<IfcElement> _listed = source.AllElements.ToHashSet();
@@ -28,16 +29,52 @@ public static partial class IfcPatch
         // gets two copies, so that each has its own GlobalId; links go to the first.
         internal IfcElement Copy(IfcElement element)
         {
-            var copy = scale == 1
-                ? CloneElement(element, output.NextId++, output.GlobalIds, output.Replacements)
-                : ScaledClone(element, output.NextId++, output.GlobalIds, output.Replacements, scale, schema);
-            Elements.TryAdd(element, copy);
+            var copy = CopyOccurrence(element);
+            if (!Elements.TryAdd(element, copy) && element.Openings.Count > 0)
+            {
+                // A second host owns a second opening and filling, even when the original filling is listed.
+                // Keep the first-copy map for groups, boundaries and links outside this graph.
+                _repeatedHosts.Add((element, copy));
+                return copy;
+            }
             foreach (var opening in element.Openings)
             {
                 copy.Openings.Add((IfcOpeningElement)(Elements.GetValueOrDefault(opening) ?? Copy(opening)));
                 if (opening.Filling is { } filling && !_listed.Contains(filling) && !Elements.ContainsKey(filling)) Copy(filling);
             }
             return copy;
+        }
+
+        private IfcElement CopyOccurrence(IfcElement element) => scale == 1
+            ? CloneElement(element, output.NextId++, output.GlobalIds, output.Replacements)
+            : ScaledClone(element, output.NextId++, output.GlobalIds, output.Replacements, scale, schema);
+
+        internal IEnumerable<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> CopyRepeatedOpeningGraphs()
+        {
+            // At this point Elements also tells us whether Extract kept a listed filling.
+            foreach (var (element, copy) in _repeatedHosts)
+            {
+                var graph = new Dictionary<IfcElement, IfcElement> { [element] = copy };
+                CopyOwnedOpenings(element, copy, graph);
+                yield return (graph, scale);
+            }
+        }
+
+        private void CopyOwnedOpenings(IfcElement element, IfcElement copy, Dictionary<IfcElement, IfcElement> graph)
+        {
+            foreach (var opening in element.Openings)
+                copy.Openings.Add((IfcOpeningElement)CopyOwned(opening));
+            if (element is IfcOpeningElement { Filling: { } filling } && Elements.ContainsKey(filling))
+                ((IfcOpeningElement)copy).Filling = CopyOwned(filling);
+
+            IfcElement CopyOwned(IfcElement owned)
+            {
+                if (graph.TryGetValue(owned, out var existing)) return existing;
+                var ownedCopy = CopyOccurrence(owned);
+                graph.Add(owned, ownedCopy);
+                CopyOwnedOpenings(owned, ownedCopy, graph);
+                return ownedCopy;
+            }
         }
 
         // Links the copies once every element of the input is copied. Links to what was not copied are left out.

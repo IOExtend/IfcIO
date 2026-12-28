@@ -6428,11 +6428,10 @@ public sealed partial class IfcModel
         _ => null,
     };
 
-    // Door operations and window partitionings are read along the product's local axes: a door swings towards +Y
-    // with its left and right on X, and a window's panels are laid out on X and Z. A revolving or rolling door and a
-    // single panel have no side to lose.
+    // Door operations and window partitionings are read along the product's local axes: a door's +Y determines
+    // which side it opens (including rolling up), and window panels are laid out on X and Z.
     private static bool DependsOnLocalAxes(string value) => value.ToUpperInvariant() is not
-        ("$" or ".NOTDEFINED." or ".REVOLVING." or ".ROLLINGUP." or ".SINGLE_PANEL.");
+        ("$" or ".NOTDEFINED." or ".REVOLVING." or ".SINGLE_PANEL.");
 
     private string? WrittenOccurrenceTail(IfcElement element, string entityName,
         (int Id, string Entity, string Tail)? type, List<string> saveWarnings)

@@ -945,6 +945,38 @@ public class ProductOccurrenceTests
         else Assert.Contains("'Wall A' and 1 more keeps", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("0.", "6400000.", true, false)]
+    [InlineData("5.E-10", "0.", true, false)]
+    [InlineData("5.E-10", "6400000.", true, true)]
+    [InlineData("5.E-10", "0.", false, true)]
+    public void Save_LayerUsageWithoutAxis_ReportsTiltAcrossTheBody(string tilt, string centerX, bool hasBody, bool lost)
+    {
+        string ifc = BuildIfc("IFC4", $$"""
+            #20=IFCSLAB('1YvctVUKr0kugbFTf53O9L',$,'Slab',$,$,#40,{{(hasBody ? "#14" : "$")}},$,.FLOOR.);
+            #24=IFCMATERIAL('Concrete',$,$);
+            #25=IFCMATERIALLAYER(#24,0.1,.F.,$,$,$,$);
+            #26=IFCMATERIALLAYERSET((#25),'Slab layers',$);
+            #27=IFCMATERIALLAYERSETUSAGE(#26,.AXIS3.,.POSITIVE.,0.,$);
+            #28=IFCRELASSOCIATESMATERIAL('2YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#27);
+            #40=IFCLOCALPLACEMENT(#6,#41);
+            #41=IFCAXIS2PLACEMENT3D(#4,#43,#44);
+            #43=IFCDIRECTION(({{tilt}},0.,1.));
+            #44=IFCDIRECTION((1.,0.,-{{tilt}}));
+            """).Replace("#8=IFCCARTESIANPOINT((0.,0.))", $"#8=IFCCARTESIANPOINT(({centerX},0.))", StringComparison.Ordinal)
+            .Replace("IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)", "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)", StringComparison.Ordinal);
+        using var reader = new StringReader(ifc);
+        var model = IfcModel.Open(reader);
+        string saved = model.ToStepString();
+        using var reopenReader = new StringReader(saved);
+        var slab = Assert.Single(IfcModel.Open(reopenReader).AllElements);
+        Assert.Equal((".AXIS3.", 0.0), (slab.MaterialLayerSet!.LayerSetDirection, slab.MaterialLayerSet.OffsetFromReferenceLine));
+        if (hasBody) Assert.Equal(lost ? -0.0032 : 0, slab.Mesh!.BoundingBox.Min.Z, 7);
+        else Assert.Null(slab.Mesh);
+        if (lost) Assert.Contains("'Slab' keeps its values", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+        else Assert.Empty(model.SaveWarnings);
+    }
+
     // A layer set associated without a usage stays bare until its placement is edited
     [Theory]
     [InlineData("IFC2X3", "IFCWALL", "$")]

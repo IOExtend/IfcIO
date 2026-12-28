@@ -3840,7 +3840,7 @@ public sealed partial class IfcModel
                     if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
                     {
                         elem.MaterialLayerSet = lu;
-                        if (!KeepsLayerPlanes(geometry, step.Find(eId), step.Find(eId)?.GetRef(5), lu.LayerSetDirection))
+                        if (!KeepsLayerPlanes(geometry, step.Find(eId), elem.Mesh, lu.LayerSetDirection))
                             elem.LayerUsageWithLostPlanes = lu;
                     }
                     else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
@@ -5339,8 +5339,9 @@ public sealed partial class IfcModel
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
-    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, int? placementId, string direction)
+    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcMesh? body, string direction)
     {
+        int? placementId = element?.GetRef(5);
         if (LocalFrame(ctx, placementId) is not { } frame) return false;
         var (axis, world) = direction switch
         {
@@ -5348,10 +5349,22 @@ public sealed partial class IfcModel
             ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
             _ => (frame.Y, IfcVector3.UnitY),
         };
-        if ((axis - world).Length > 1e-9 || Math.Abs(IfcVector3.Dot(frame.Origin, world)) > 1e-6) return false;
+        var tilt = world - axis;
+        double originOffset = Math.Abs(IfcVector3.Dot(frame.Origin, world));
+        if (!(tilt.Length <= 1e-9 && originOffset <= 1e-6)) return false;
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
         var axisPoints = ReadAxisCurvePoints(ctx, element?.GetRef(6), out bool hasAxis);
-        if (!hasAxis) return true;
+        if (!hasAxis)
+        {
+            if (tilt == IfcVector3.Zero) return true;
+            if (body is not { BoundingBox: { IsEmpty: false } bounds }) return false;
+            // Bound the difference between the old and new signed plane coordinates over the world-space body.
+            var min = bounds.Min - frame.Origin;
+            var max = bounds.Max - frame.Origin;
+            return originOffset + Math.Abs(tilt.X) * Math.Max(Math.Abs(min.X), Math.Abs(max.X))
+                                + Math.Abs(tilt.Y) * Math.Max(Math.Abs(min.Y), Math.Abs(max.Y))
+                                + Math.Abs(tilt.Z) * Math.Max(Math.Abs(min.Z), Math.Abs(max.Z)) <= 1e-6;
+        }
         if (axisPoints is not { Count: >= 2 }) return false;
         // A rotation below the angular tolerance still moves a distant reference point off the written plane.
         if (ResolveObjectPlacement(ctx, placementId) is not { } placement) return false;

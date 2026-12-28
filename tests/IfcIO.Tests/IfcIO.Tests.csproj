@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\IfcIO\IfcIO.csproj" />
     <ProjectReference Include="..\..\src\IfcIO.Cli\IfcIO.Cli.csproj" />
     <EmbeddedResource Include="..\IfcIO.Scene.Tests\Fixtures\placement.ifc" LogicalName="IfcIO.Tests.placement.ifc" />
+    <EmbeddedResource Include="Schemas\Bcf21\*.xsd" LogicalName="IfcIO.Tests.Schemas.Bcf21.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

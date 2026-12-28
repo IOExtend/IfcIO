@@ -213,16 +213,21 @@ references, attachment references, and port-to-port connection endpoints do not 
 Port placements retain their resolved reference direction as well as their position and connector axis on export.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
-Export may reverse a link created by `ConnectPorts` when both ports have the same flow priority, so each port
-uses each endpoint role at most once. It keeps imported links and links with a direction determined by the port flows.
+Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
+priority, so each port uses each endpoint role at most once. It keeps imported links and links with a direction
+determined by the port flows.
 The model keeps all links for tracing, but export refuses a port graph that cannot fit one link in each role.
 `AllPorts` includes ports attached to openings and to the elements that fill them.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
 such nesting throws `NotSupportedException` with the source `IfcRelNests` STEP ID rather than dropping the
-hierarchy and its connections from the exported file. Extracted and merged models retain this export safeguard.
+hierarchy and its connections from the exported file. Merged models retain this export safeguard, and so do
+extracted models that keep an element the nested ports belong to.
+Element types are not imported, so ports nested in a type (its port template) are not written; `SaveWarnings`
+names the type and its `IfcRelNests` STEP ID.
 IFC4 export nests a dynamically attached port when its host is not written as a distribution element and identifies
-the affected host and port in `SaveWarnings`.
+the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
+IFCZIP.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
 parent's storey unless their own spatial containment assigns them to a storey.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.

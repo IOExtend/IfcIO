@@ -19,21 +19,34 @@ public sealed partial class IfcModel
             || ReadBoundary2D(ctx, step.Find(entity.GetTokenRef(3)), out bool closed2D) is not { Count: >= 3 } boundary)
             return null;
 
-        return new IfcPolygonalBoundedHalfSpace(halfSpace, ParseAxis2Placement(step, position.Id), boundary)
+        var frame = ParseAxis2Placement(step, position.Id, preserveExplicitReference: true);
+        var planePosition = FindBaseSurfacePlacement(step, entity.GetTokenRef(0));
+        return new IfcPolygonalBoundedHalfSpace(halfSpace, frame, boundary)
         {
             HasClosed2DSource = closed2D,
-            HasValidPlacements = IsValidAxis2Placement3D(step, position.Id)
-                && HasValidBaseSurfacePlacement(step, entity.GetTokenRef(0)),
+            HasValidSourceFrame = IsValidAxis2Placement3D(step, position)
+                && IsValidAxis2Placement3D(step, planePosition)
+                && HasNonPerpendicularAxes(step, position, planePosition!, frame.Z, halfSpace.BaseSurface.Normal),
         };
+    }
+
+    private static bool HasNonPerpendicularAxes(StepFile step, StepEntity position, StepEntity plane,
+        IfcVector3 axis, IfcVector3 normal)
+    {
+        // Normalization can round an exact zero dot product away from zero, or lose a small nonzero one.
+        if (Math.Abs(IfcVector3.Dot(axis, normal)) >= 1e-5) return true;
+        return ReadPlacementRatios(step.Find(position.GetTokenRef(1))) is { } a
+            && ReadPlacementRatios(step.Find(plane.GetTokenRef(1))) is { } b
+            && a.X.Multiply(b.X).Add(a.Y.Multiply(b.Y)) is { } xy
+            && xy.Add(a.Z.Multiply(b.Z)) is { Significand.IsZero: false };
     }
 
     /// <summary>
     /// Checks a stored IfcAxis2Placement3D strictly: the location and directions need three finite components, and
     /// the optional directions must be either two valid, non-parallel direction references or two explicit '$' tokens.
     /// </summary>
-    private static bool IsValidAxis2Placement3D(StepFile step, int? placementId)
+    private static bool IsValidAxis2Placement3D(StepFile step, StepEntity? ent)
     {
-        var ent = step.Find(placementId);
         if (ent is null || !ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return false;
         if (step.Find(ent.GetTokenRef(0)) is not { } point
             || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase)
@@ -43,34 +56,27 @@ public sealed partial class IfcModel
         bool referenceOmitted = IsNullToken(ent.GetToken(2));
         if (axisOmitted || referenceOmitted) return axisOmitted && referenceOmitted;
 
-        if (!TryReadPlacementDirection(step, ent, 1, out var axis)) return false;
-        if (!TryReadPlacementDirection(step, ent, 2, out var reference)) return false;
-        return axis.HasValue && reference.HasValue
-            && IfcVector3.Cross(axis.Value, reference.Value).Length > 0;
+        var axisEntity = step.Find(ent.GetTokenRef(1));
+        var referenceEntity = step.Find(ent.GetTokenRef(2));
+        if (ReadDirection(axisEntity) is not { } axis || ReadDirection(referenceEntity) is not { } reference)
+            return false;
+        var cross = IfcVector3.Cross(axis, reference);
+        if (cross.Length >= 1e-5) return true;
+        return ReadPlacementCross(axisEntity, referenceEntity!) is { } precise && precise != IfcVector3.Zero;
+
+        static IfcVector3? ReadDirection(StepEntity? direction) =>
+            direction is not null && direction.Type.Equals("IFCDIRECTION", StringComparison.OrdinalIgnoreCase)
+            && TryReadVector(direction, out var ratios) ? NormalizeDirection(ratios) : null;
     }
 
-    private static bool HasValidBaseSurfacePlacement(StepFile step, int? baseSurfaceId)
-    {
-        if (step.Find(baseSurfaceId) is not { } surface
-            || !surface.Type.Equals("IFCPLANE", StringComparison.OrdinalIgnoreCase)) return false;
-        return IsValidAxis2Placement3D(step, surface.GetTokenRef(0));
-    }
-
-    private static bool TryReadPlacementDirection(StepFile step, StepEntity placement, int index, out IfcVector3? direction)
-    {
-        direction = null;
-        if (step.Find(placement.GetTokenRef(index)) is not { } ent
-            || !ent.Type.Equals("IFCDIRECTION", StringComparison.OrdinalIgnoreCase)
-            || !TryReadVector(ent, out var values)) return false;
-        direction = NormalizeDirection(values);
-        return direction.HasValue;
-    }
+    private static StepEntity? FindBaseSurfacePlacement(StepFile step, int? baseSurfaceId) =>
+        step.Find(baseSurfaceId) is { } surface && surface.Type.Equals("IFCPLANE", StringComparison.OrdinalIgnoreCase)
+            ? step.Find(surface.GetTokenRef(0)) : null;
 
     private static bool TryReadVector(StepEntity entity, out IfcVector3 vector)
     {
         vector = default;
-        var values = ParseStepList(entity.GetToken(0).ToString());
-        if (values.Count != 3) return false;
+        if (ReadHalfSpaceList(entity.GetToken(0)) is not { Count: 3 } values) return false;
         if (!TryReadComponent(values[0], out double x)
             || !TryReadComponent(values[1], out double y)
             || !TryReadComponent(values[2], out double z)) return false;
@@ -83,6 +89,14 @@ public sealed partial class IfcModel
         && double.IsFinite(value);
 
     private static bool IsNullToken(ReadOnlySpan<char> token) => token.Length == 1 && token[0] == '$';
+
+    private static List<string>? ReadHalfSpaceList(ReadOnlySpan<char> raw)
+    {
+        raw = StepWriter.TrimSeparators(raw);
+        if (raw.Length < 2 || raw[0] != '(' || raw[^1] != ')') return null;
+        var inner = StepWriter.TrimSeparators(raw[1..^1]);
+        return inner.EndsWith(",", StringComparison.Ordinal) ? null : StepEntity.ParseArguments(inner.ToString());
+    }
 
     /// <param name="closed2D">True when the curve is continuous, ends where it starts and has only 2D points.</param>
     private static List<IfcVector3>? ReadBoundary2D(GeometryReadContext ctx, StepEntity? curve, out bool closed2D)

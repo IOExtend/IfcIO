@@ -101,6 +101,8 @@ public sealed partial class IfcBooleanResult
     internal IfcMesh? SecondBakedSweep { get; set; }
     // An operand could not be read, so the tree does not describe the whole body.
     internal bool LostOperandsOnImport { get; set; }
+    // The ordinary half-space reader can substitute a default for a malformed plane placement.
+    internal bool HasValidHalfSpaceSource { get; set; } = true;
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 
@@ -131,7 +133,7 @@ public sealed partial class IfcBooleanResult
     /// </summary>
     internal bool HasValidSourceOperands()
     {
-        if (LostOperandsOnImport || !HasRequiredOperands()) return false;
+        if (LostOperandsOnImport || !HasValidHalfSpaceSource || !HasRequiredOperands()) return false;
         if (SecondBoundedHalfSpace is { } bounded && !IfcHalfSpaceBody.IsValidBoundedCutter(bounded)) return false;
         return (FirstBoolean is null || FirstBoolean.HasValidSourceOperands())
             && (SecondBoolean is null || SecondBoolean.HasValidSourceOperands());
@@ -204,7 +206,7 @@ public sealed partial class IfcBooleanResult
             moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary)
             {
                 HasClosed2DSource = bounded.HasClosed2DSource,
-                HasValidPlacements = bounded.HasValidPlacements,
+                HasValidSourceFrame = bounded.HasValidSourceFrame,
             };
             moved.SecondBoundedHalfSpace.Place(translation);
         }

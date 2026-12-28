@@ -22,10 +22,9 @@ internal sealed class IfcPolygonalBoundedHalfSpace(IfcHalfSpaceSolid halfSpace, 
     public bool HasClosed2DSource { get; init; }
 
     /// <summary>
-    /// True when the stored Position and BaseSurface placements are well formed: required references and values
-    /// resolve, and the optional directions are either omitted or valid and not parallel.
+    /// True when both stored placements are well formed and the extrusion axis is not perpendicular to the plane normal.
     /// </summary>
-    public bool HasValidPlacements { get; init; }
+    public bool HasValidSourceFrame { get; init; }
 
     /// <summary>Moves the half-space and its boundary into the coordinate system the transform maps to.</summary>
     public void Place(IfcTransform placement)
@@ -126,18 +125,14 @@ internal static class IfcHalfSpaceBody
     /// <summary>Validates the bounded cutter without using the first operand's dimensions.</summary>
     internal static bool IsValidBoundedCutter(IfcPolygonalBoundedHalfSpace bounds)
     {
-        if (!bounds.HasClosed2DSource || !bounds.HasValidPlacements) return false;
+        if (!bounds.HasClosed2DSource || !bounds.HasValidSourceFrame) return false;
         var plane = bounds.HalfSpace.BaseSurface;
         var normal = plane.Normal.Normalized();
         if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;
 
-        // Source validation only rejects an exactly perpendicular extrusion axis; building a prism for a
-        // nonempty result has its own numerical limit in TryPrepareRing.
+        // Source angles were checked before placement; building a prism has its own numerical limit.
         double axisLength = bounds.Position.Z.Length;
         if (!(axisLength > 0) || !double.IsFinite(axisLength)) return false;
-        var axis = bounds.Position.Z * (1 / axisLength);
-        double slope = IfcVector3.Dot(normal, axis);
-        if (!double.IsFinite(slope) || slope == 0) return false;
 
         var ring = Simplify(bounds.Boundary);
         if (ring.Count < 3) return false;

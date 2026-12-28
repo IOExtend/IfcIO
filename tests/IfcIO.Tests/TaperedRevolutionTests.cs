@@ -1454,6 +1454,105 @@ public sealed class TaperedRevolutionTests
         AssertBox(reopenedMesh, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
     }
 
+    [Theory]
+    [InlineData("0.,0.,1.", false)]
+    [InlineData("0.,1.,5.E-14", false)]
+    [InlineData("0.,1.,1.E-170", true)]
+    public void Open_FirstBoundedCutterUsesExplicitProjectedReference(string ratios, bool tessellation)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        var origin = new IfcVector3(0, -2, 0);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(origin, IfcVector3.UnitY)})");
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, -2, 0)},"
+            + $"#{body.Direction(0, 1, 0)},#{body.Add($"IFCDIRECTION(({ratios}))")})");
+        int a = body.Point(-1, -1), b = body.Point(6, -1), c = body.Point(6, 6), d = body.Point(-1, 6);
+        int boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        int first = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.F.,#{position},#{boundary})");
+        int clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, new(0, 10, 0), IfcVector3.UnitY, false);
+        clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clip},#{second})");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clip},#{Cube(body, 10, 0, 0, 0.5)})");
+        var model = Open("IFC4", body, "CSG", union);
+        model.UseTessellationInIfc4 = tessellation;
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.InRange(SignedVolume(mesh), 11.059, 11.060);
+        var reopened = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(SaveText(model)))));
+        Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 8);
+        AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    [Theory]
+    [InlineData(false, 0.125)]
+    [InlineData(true, 1)]
+    public void Open_EmptyOrdinaryClipNeedsValidSourcePlane(bool zeroAxis, double expectedVolume)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(new(0, 0, -10), zeroAxis ? IfcVector3.Zero : IfcVector3.UnitZ)})");
+        int first = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        int empty = body.Add($"IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{Cube(body, 10, 0, 0, 0.5)})");
+        AssertRepeatedClip(body, union, expectedVolume);
+    }
+
+    [Theory]
+    [InlineData("1.,1.,1.", "1.,4.,-5.", "1.,0.,0.", 1)]
+    [InlineData("1.,1.,1.", "1.,4.,-4.99", "1.,0.,0.", 0.125)]
+    [InlineData("1.,1.,1.", "1.,4.,-5.00000000000000001", "1.,0.,0.", 0.125)]
+    [InlineData("0.,1.,0.", "0.3,0.4,0.", "3.,4.,0.", 1)]
+    [InlineData("0.,1.,0.", "0.,1.,0.", "0.,1.,1.E-170", 0.125)]
+    public void Open_EmptyBoundedClipChecksStoredPlacementRatios(string normal, string axis, string reference, double expectedVolume)
+    {
+        var body = new StepBody();
+        int point = body.Point(0, 0, 0);
+        int plane = body.Add($"IFCPLANE(#{Placement(normal, "1.,0.,0.")})");
+        int position = Placement(axis, reference);
+        int a = body.Point(-20, -20), b = body.Point(20, -20), c = body.Point(20, 20), d = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        AssertRepeatedClip(body, RepeatedClipUnion(body, plane, position, boundary), expectedVolume);
+
+        int Direction(string ratios) => body.Add($"IFCDIRECTION(({ratios}))");
+        int Placement(string z, string x) => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{Direction(z)},#{Direction(x)})");
+    }
+
+    private static int RepeatedClipUnion(StepBody body, int plane, int position, int boundary)
+    {
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        return body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{Cube(body, 10, 0, 0, 0.5)})");
+    }
+
+    private static void AssertRepeatedClip(StepBody body, int union, double expectedVolume)
+    {
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(expectedVolume, SignedVolume(mesh), 9);
+        if (expectedVolume == 1)
+        {
+            Assert.NotEmpty(model.BooleanImportWarnings);
+            AssertBox(mesh, new(19.5, -0.5, 0), new(20.5, 0.5, 1));
+        }
+        else
+        {
+            Assert.Empty(model.BooleanImportWarnings);
+            Assert.Empty(model.SkippedRepresentationItems);
+            AssertBox(mesh, new(9.75, -0.25, 0), new(10.25, 0.25, 0.5));
+        }
+        var reopened = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(SaveText(model)))));
+        Assert.Equal(expectedVolume, SignedVolume(reopened), 9);
+        AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
     // At 2^40 the shoelace sum of the raw boundary coordinates rounds to zero.
     [Theory]
     [InlineData(false, false)]
@@ -1823,7 +1922,7 @@ public sealed class TaperedRevolutionTests
                 IfcTransform.Identity, [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)])
             {
                 HasClosed2DSource = true,
-                HasValidPlacements = true,
+                HasValidSourceFrame = true,
             },
         };
         var warnings = new List<string>();

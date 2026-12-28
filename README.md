@@ -315,6 +315,10 @@ Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 it
 - Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
   `UNION` with a half-space is not evaluated.
 
+When a tapered Boolean can be saved as an evaluated mesh, repeated bounded half-space clips preserve an
+already empty result only if the source cutters are valid. The boundary uses the cutter's projected reference
+direction, even when it is nearly parallel to the axis.
+
 Ordinary extrusions of untapered `IfcTShapeProfileDef` sections retain the web, flange, section placement
 and both web-to-flange root fillets. Section area and perimeter include the fillets analytically.
 Sections with an unfitting root radius, nonzero edge radii or slopes are not imported by this path.

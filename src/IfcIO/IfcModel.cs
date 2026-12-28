@@ -856,6 +856,11 @@ public sealed partial class IfcModel
         // GlobalIds of the other objects are reserved first, so that no type repeats one
         var productGuids = new HashSet<string>(StringComparer.Ordinal);
         var duplicatedProductIds = ReserveProductIdentities(productGuids);
+        var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
+                e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
+            .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
+        var typesToWrite = TypeProducts.Concat(assignedTypes).Distinct().ToArray();
+        var originalTypeGuids = typesToWrite.Select(type => type.GlobalId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var typeWriteWarnings = new List<string>();
         var typeIdMap = new Dictionary<IfcTypeProduct, (int Id, string Entity, string Tail)>();
         var typesByGuid = new Dictionary<string, List<(IfcTypeProduct Type, List<string> Warnings)>>(StringComparer.Ordinal);
@@ -880,17 +885,17 @@ public sealed partial class IfcModel
                 if (!productGuids.Add(guid))
                 {
                     warnings.Add($"Type '{type.Name}' ({entity}): written with a new GlobalId, because {(sameGuid.Count > 0 ? "a type with a different definition" : "another object")} has '{guid}'.");
-                    guid = IfcGuid.NewGuid();
+                    int suffix = sameGuid.Count;
+                    do
+                        guid = IfcGuid.FromKey(FormattableString.Invariant($"type-replacement:{type.GlobalId}:{++suffix}"));
+                    while (originalTypeGuids.Contains(guid) || !productGuids.Add(guid));
                 }
                 sameGuid.Add((type, warnings));
             }
             typeWriteWarnings.AddRange(warnings);
             typeIdMap[type] = (WriteTypeProduct(w, type, guid, entity, tail, ownerHistoryId), entity, tail);
         }
-        var assignedTypes = Storeys.SelectMany(s => s.Elements.SelectMany(e =>
-                e.Openings.SelectMany(o => new[] { o.TypeProduct, o.Filling?.TypeProduct }).Prepend(e.TypeProduct))
-            .Concat(s.Spaces.Select(space => space.TypeProduct))).OfType<IfcTypeProduct>().ToHashSet();
-        foreach (var type in TypeProducts.Concat(assignedTypes)) WriteType(type);
+        foreach (var type in typesToWrite) WriteType(type);
         // 6. Storeys & Elements
         var storeyIds = new List<int>();
         var typeToElementsMap = new Dictionary<int, List<int>>();

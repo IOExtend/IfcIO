@@ -42,8 +42,9 @@ Unsupported populated attributes (for example, `SOLIDWALL` on a wall type saved 
 are reported in `TypeProductWriteWarnings`.
 
 Types with the same explicit `GlobalId`, as in merged models, are written once if what is written of them agrees.
-If it differs, each later definition is written with a new `GlobalId` and keeps its elements, and a warning names it.
-So does a type whose `GlobalId` another object of the model has.
+If it differs, each later definition is written with a replacement `GlobalId` and keeps its elements, and a warning
+names it. The same applies to a type whose `GlobalId` another object of the model has. Replacement IDs are stable
+across repeated saves of an unchanged model.
 
 `IfcModel.LengthUnit` controls the declared unit of geometry and storey elevations. IFC import keeps recognised
 millimetres, metres, feet and inches in the model; other supported length scales are converted to metres.

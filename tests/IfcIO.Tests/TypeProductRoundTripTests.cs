@@ -356,7 +356,8 @@ public class TypeProductRoundTripTests
     [Fact]
     public void Save_WritesDifferentDefinitionsOfOneTypeGlobalIdAsSeparateTypes()
     {
-        var merged = IfcPatch.Merge([SharedWallTypeModel("Wall A", "EI60"), SharedWallTypeModel("Wall B", "EI90"), SharedWallTypeModel("Wall C", "EI90")]);
+        var second = SharedWallTypeModel("Wall B", "EI90");
+        var merged = IfcPatch.Merge([SharedWallTypeModel("Wall A", "EI60"), second, SharedWallTypeModel("Wall C", "EI90")]);
         var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
         Assert.Equal(2, reopened.TypeProducts.Count);
         string Rating(string wall) => Assert.Single(reopened.AllElements, e => e.Name == wall).TypeProduct!
@@ -365,6 +366,17 @@ public class TypeProductRoundTripTests
         Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(reopened.AllElements, e => e.Name == "Wall A").TypeProduct!.GlobalId);
         Assert.NotEqual(reopened.TypeProducts[0].GlobalId, reopened.TypeProducts[1].GlobalId);
         Assert.Contains("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(merged.TypeProductWriteWarnings), StringComparison.Ordinal);
+        var savedAgain = IfcModel.Open(new StringReader(merged.ToStepString()));
+        Assert.Equal(reopened.AllElements.Select(e => (e.Name, e.TypeProduct?.GlobalId)),
+            savedAgain.AllElements.Select(e => (e.Name, e.TypeProduct?.GlobalId)));
+        Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", Assert.Single(second.TypeProducts).GlobalId);
+
+        // A later catalogue type with its own authored GlobalId takes priority over a replacement.
+        string replacement = Assert.Single(reopened.AllElements, e => e.Name == "Wall B").TypeProduct!.GlobalId!;
+        merged.GetOrCreateType("Reserved identity", "IFCWALLTYPE").GlobalId = replacement;
+        var withReservation = IfcModel.Open(new StringReader(merged.ToStepString()));
+        Assert.Equal(replacement, Assert.Single(withReservation.TypeProducts, t => t.Name == "Reserved identity").GlobalId);
+        Assert.NotEqual(replacement, Assert.Single(withReservation.AllElements, e => e.Name == "Wall B").TypeProduct!.GlobalId);
     }
 
     [Fact]

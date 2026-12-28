@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Schema;
 using Xunit;
@@ -24,6 +25,7 @@ public class ClassificationTests
         var b = model.AddExtrudedRectangle("Wall B", 1000, 200, 3000, ifcType: "IFCWALL");
         a.Classifications.Add(walls);
         a.Classifications.Add(omniclass);
+        a.Classifications.Add(walls);
         b.Classifications.Add(walls);
         model.AddExtrudedRectangle("Unclassified", 1000, 200, 3000, ifcType: "IFCWALL");
         var office = new IfcClassificationReference { Identification = "SL_20_15", Name = "Office spaces", Classification = uniclass };
@@ -34,6 +36,8 @@ public class ClassificationTests
         Assert.All(step.OfType("IFCCLASSIFICATIONREFERENCE"), r => Assert.Equal(referenceAttributes, r.Arguments.Count));
         Assert.Equal(systemAttributes, Assert.Single(step.OfType("IFCCLASSIFICATION")).Arguments.Count);
         Assert.Equal(3, step.OfType("IFCRELASSOCIATESCLASSIFICATION").Count());
+        var shared = Assert.Single(step.OfType("IFCRELASSOCIATESCLASSIFICATION"), r => r.GetRefList(4).Count == 2);
+        Assert.Equal(["Wall A", "Wall B"], shared.GetRefList(4).Select(id => step.Find(id)!.GetString(2)));
 
         var reopened = IfcModel.Open(new StringReader(saved));
         var readA = Assert.Single(reopened.AllElements, e => e.Name == "Wall A");
@@ -91,8 +95,200 @@ public class ClassificationTests
             """));
         var wall = Assert.Single(Assert.Single(model.AllElements, e => e.Name == "Wall").Classifications);
         Assert.Equal(("EF_25_10", "Walls", "Uniclass"), (wall.Identification, wall.Name, wall.Classification?.Name));
+        Assert.Equal("EF_25", wall.ParentReference?.Identification);
         var slab = Assert.Single(Assert.Single(model.AllElements, e => e.Name == "Slab").Classifications);
         Assert.Null(slab.Identification);
+        Assert.True(slab.IsSystemAssociation);
         Assert.Same(wall.Classification, slab.Classification);
+
+        var saved = ReadStep(model.ToStepString());
+        var system = Assert.Single(saved.OfType("IFCCLASSIFICATION"));
+        Assert.Equal(system.Id, Target(saved, "Slab").Id);
+        Assert.Equal(2, saved.OfType("IFCCLASSIFICATIONREFERENCE").Count());
+        var leaf = Target(saved, "Wall");
+        var parent = Assert.Single(saved.OfType("IFCCLASSIFICATIONREFERENCE"), r => r.GetString(1) == "EF_25");
+        Assert.Equal(parent.Id, leaf.GetRef(3));
+        Assert.Equal(system.Id, parent.GetRef(3));
+    }
+
+    [Fact]
+    public void Save_KeepsSharedParentsEvenWithoutASystem()
+    {
+        string source = Source(IfcSchema.Ifc4, """
+            #9000=IFCCLASSIFICATIONREFERENCE($,'Parent',$,$,$,$);
+            #9001=IFCCLASSIFICATIONREFERENCE($,'First',$,#9000,$,$);
+            #9002=IFCCLASSIFICATIONREFERENCE($,'Second',$,#9000,$,$);
+            """, 9001, 9002);
+        var model = IfcModel.Open(new StringReader(source));
+        var saved = ReadStep(model.ToStepString());
+        var parent = Assert.Single(saved.OfType("IFCCLASSIFICATIONREFERENCE"), r => r.GetString(1) == "Parent");
+        Assert.Null(parent.GetRef(3));
+        Assert.Equal(parent.Id, Target(saved, "First").GetRef(3));
+        Assert.Equal(parent.Id, Target(saved, "Second").GetRef(3));
+        Assert.Empty(saved.OfType("IFCCLASSIFICATION"));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsEditionDateAndSchemaSpecificMetadata(IfcSchema schema)
+    {
+        string records = schema == IfcSchema.Ifc4 ? """
+            #9000=IfcClassification('NBS','2015','2025-04-02','Uniclass','System description','https://example.org/system',('_','A,B','L''é'));
+            #9001=IFCCLASSIFICATIONREFERENCE($,'EF_25',$,#9000,'Item description','0025');
+            """ : """
+            #9000=IFCCLASSIFICATION('NBS','2015',#9002,'Uniclass');
+            #9001=IFCCLASSIFICATIONREFERENCE($,'EF_25',$,#9000);
+            #9002=IfcCalendarDate(2,4,2025);
+            """;
+        var model = IfcModel.Open(new StringReader(Source(schema, records, 9001)));
+        var saved = ReadStep(model.ToStepString());
+        var item = Target(saved, "First");
+        var system = Assert.Single(saved.OfType("IFCCLASSIFICATION"));
+        Assert.Equal(system.Id, item.GetRef(3));
+        if (schema == IfcSchema.Ifc4)
+        {
+            Assert.Equal("2025-04-02", system.GetString(2));
+            Assert.Equal("System description", system.GetString(4));
+            Assert.Equal("https://example.org/system", system.GetString(5));
+            var tokens = system.GetRaw(6);
+            Assert.NotNull(tokens);
+            Assert.Equal(["_", "A,B", "L'é"], StepEntity.ParseArguments(tokens[1..^1]).Select(token => StepEntity.DecodeString(token)));
+            Assert.Equal("Item description", item.GetString(4));
+            Assert.Equal("0025", item.GetString(5));
+        }
+        else
+        {
+            var date = Assert.Single(saved.OfType("IFCCALENDARDATE"));
+            Assert.Equal(date.Id, system.GetRef(2));
+            Assert.Equal((2, 4, 2025), (date.GetInt(0), date.GetInt(1), date.GetInt(2)));
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsOpeningInItsHostsClassificationGroup(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Classified opening", schema);
+        var host = model.AddExtrudedRectangle("Host", 1000, 200, 3000, ifcType: "IFCWALL");
+        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 200), depth: 1000));
+        string source = model.ToStepString();
+        var step = ReadStep(source);
+        int hostId = Assert.Single(step.OfType("IFCWALL")).Id;
+        int openingId = Assert.Single(step.OfType("IFCOPENINGELEMENT")).Id;
+        int ownerId = Assert.Single(step.OfType("IFCOWNERHISTORY")).Id;
+        string tail = schema == IfcSchema.Ifc4 ? ",$,$" : "";
+        source = InsertRecords(source, $"""
+            #9000=IFCCLASSIFICATIONREFERENCE($,'EF_25',$,${tail});
+            #9001=IFCRELASSOCIATESCLASSIFICATION('0YvctVUKr0kugbFTf53O9L',#{ownerId},$,$,(#{hostId},#{openingId}),#9000);
+            """);
+        var imported = IfcModel.Open(new StringReader(source));
+        var importedHost = Assert.Single(imported.AllElements, e => e.Name == "Host");
+        Assert.Same(Assert.Single(importedHost.Classifications), Assert.Single(Assert.Single(importedHost.Openings).Classifications));
+        var saved = ReadStep(imported.ToStepString());
+        var voids = Assert.Single(saved.OfType("IFCRELVOIDSELEMENT"));
+        var relationship = Assert.Single(saved.OfType("IFCRELASSOCIATESCLASSIFICATION"));
+        Assert.Equal(new[] { voids.GetRef(4)!.Value, voids.GetRef(5)!.Value }.Order(), relationship.GetRefList(4).Order());
+        Assert.Equal("EF_25", saved.Find(relationship.GetRef(5))?.GetString(1));
+    }
+
+    [Fact]
+    public void Save_KeepsIfc2x3ClassificationNotationFacets()
+    {
+        var model = IfcModel.Open(new StringReader(Source(IfcSchema.Ifc2x3, """
+            #9000=IFCCLASSIFICATIONNOTATIONFACET('A_1');
+            #9001=IFCCLASSIFICATIONNOTATIONFACET('B_2');
+            #9002=IFCCLASSIFICATIONNOTATION((#9000,#9001));
+            """, 9002, 9002)));
+        var saved = ReadStep(model.ToStepString());
+        var notation = Target(saved, "First");
+        Assert.Equal("IFCCLASSIFICATIONNOTATION", notation.Type);
+        Assert.Equal(notation.Id, Target(saved, "Second").Id);
+        Assert.Equal(["A_1", "B_2"], notation.GetRefList(0).Select(id => saved.Find(id)!.GetString(0)));
+        Assert.Empty(saved.OfType("IFCCLASSIFICATIONREFERENCE"));
+    }
+
+    [Fact]
+    public void Open_RejectsClassificationSourceCycle()
+    {
+        string source = Source(IfcSchema.Ifc4, """
+            #9000=IFCCLASSIFICATIONREFERENCE($,'First',$,#9001,$,$);
+            #9001=IFCCLASSIFICATIONREFERENCE($,'Second',$,#9000,$,$);
+            """, 9000);
+        Assert.Contains("cycle", Assert.Throws<InvalidDataException>(() => IfcModel.Open(new StringReader(source))).Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Save_RejectsClassificationSourceCycle()
+    {
+        var model = IfcModel.Create("Classified", IfcSchema.Ifc4);
+        var first = new IfcClassificationReference { Identification = "First" };
+        var second = new IfcClassificationReference { Identification = "Second", ParentReference = first };
+        first.ParentReference = second;
+        model.AddExtrudedRectangle("First", 1000, 200, 3000).Classifications.Add(first);
+        Assert.Contains("cycle", Assert.Throws<InvalidOperationException>(() => model.ToStepString()).Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Save_KeepsClassificationChainsBeyond64Items()
+    {
+        const int bottom = 9100, top = 9170;
+        string records = string.Join('\n', Enumerable.Range(bottom, top - bottom)
+            .Select(id => $"#{id}=IFCCLASSIFICATIONREFERENCE($,'Item',$,#{id + 1},$,$);"));
+        records += $"\n#{top}=IFCCLASSIFICATION($,$,$,'System',$,$,$);";
+        var model = IfcModel.Open(new StringReader(Source(IfcSchema.Ifc4, records, bottom)));
+        Assert.Equal("System", Assert.Single(Assert.Single(model.AllElements, e => e.Name == "First").Classifications).Classification?.Name);
+        var saved = ReadStep(model.ToStepString());
+        var source = Target(saved, "First");
+        for (int i = bottom; i < top; i++)
+        {
+            Assert.Equal("IFCCLASSIFICATIONREFERENCE", source.Type);
+            source = saved.Find(source.GetRef(3))!;
+        }
+        Assert.Equal("IFCCLASSIFICATION", source.Type);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_RejectsItemWithoutAnyExternalReferenceAttribute(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Classified", schema);
+        model.AddExtrudedRectangle("First", 1000, 200, 3000).Classifications.Add(new IfcClassificationReference
+        {
+            Classification = new IfcClassification { Name = "Uniclass" },
+        });
+        Assert.Throws<InvalidOperationException>(() => model.ToStepString());
+    }
+
+    private static StepFile ReadStep(string text) => StepReader.Read(new StringReader(text));
+
+    private static StepEntity Target(StepFile step, string name)
+    {
+        int product = Assert.Single(step.Entities.Values,
+            e => (e.Type is "IFCBUILDINGELEMENTPROXY" or "IFCWALL" or "IFCSLAB") && e.GetString(2) == name).Id;
+        return step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESCLASSIFICATION"), r => r.GetRefList(4).Contains(product)).GetRef(5))!;
+    }
+
+    private static string InsertRecords(string source, string records) =>
+        source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), records + Environment.NewLine);
+
+    private static string Source(IfcSchema schema, string records, int firstTarget, int? secondTarget = null)
+    {
+        var model = IfcModel.Create("Classified", schema);
+        model.AddExtrudedRectangle("First", 1000, 200, 3000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        model.AddExtrudedRectangle("Second", 1000, 200, 3000, ifcType: "IFCBUILDINGELEMENTPROXY");
+        string source = model.ToStepString();
+        var step = ReadStep(source);
+        int owner = Assert.Single(step.OfType("IFCOWNERHISTORY")).Id;
+        int first = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "First").Id;
+        int second = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e => e.GetString(2) == "Second").Id;
+        records += $"\n#9010=IFCRELASSOCIATESCLASSIFICATION('0YvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{first}),#{firstTarget});";
+        if (secondTarget is int target)
+            records += $"\n#9011=IFCRELASSOCIATESCLASSIFICATION('1YvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{second}),#{target});";
+        return InsertRecords(source, records);
     }
 }

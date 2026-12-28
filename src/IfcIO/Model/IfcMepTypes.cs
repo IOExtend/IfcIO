@@ -125,6 +125,21 @@ public sealed class IfcDistributionPort
     internal IReadOnlyList<Connection> Connections =>
         _connections is { } links ? links : [];
 
+    internal void CopyConnectionsFrom(IfcDistributionPort source,
+        Func<Connection, Connection?> remapLink, Func<IfcDistributionPort, IfcDistributionPort?> remapPeer)
+    {
+        // Each endpoint keeps its own incident order, including the peer exposed by ConnectedPort.
+        if (source._connections is { Count: > 0 } links)
+        {
+            foreach (var link in links)
+                if (remapLink(link) is { } copy) (_connections ??= []).Add(copy);
+        }
+        else if (source._connectedPort is { } peer)
+        {
+            _connectedPort = remapPeer(peer);
+        }
+    }
+
     internal void AddConnection(IfcDistributionPort related, bool imported,
         IfcElement? realizingElement = null, int? realizingElementSourceId = null)
     {

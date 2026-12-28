@@ -400,6 +400,111 @@ public sealed class MepPortTests
         }
     }
 
+    [Theory]
+    [InlineData("extract")]
+    [InlineData("extract without sink")]
+    [InlineData("extract without coupling")]
+    [InlineData("merge same")]
+    [InlineData("merge reopened")]
+    public void Copy_KeepsPortNetworksOnRetainedHosts(string mode)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        IfcDistributionPort Port(string name, IfcFlowDirection flow) => IfcModel.AddDistributionPort(
+            model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT"), name, flow, new IfcVector3(2, 3, 4));
+        var a = Port("A", IfcFlowDirection.Source);
+        var b = Port("B", IfcFlowDirection.SourceAndSink);
+        var c = Port("C", IfcFlowDirection.Sink);
+        model.AddExtrudedRectangle("Coupling", 250, 150, 50, ifcType: "IFCBUILDINGELEMENTPROXY");
+        IfcModel.ConnectPorts(a, b);
+        IfcModel.ConnectPorts(b, c);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        var first = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"), r => step.Find(r.GetRef(4))!.GetString(2) == "A");
+        var args = first.Arguments.ToArray();
+        var coupling = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+        args[6] = $"#{coupling.Id}";
+        source = ReplaceEntity(source, first, first.Type, args);
+
+        using var reader = new StringReader(source);
+        using var independent = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        var copy = mode switch
+        {
+            "extract" => imported.Extract(_ => true),
+            "extract without sink" => imported.Extract(e => e.Name != "C"),
+            "extract without coupling" => imported.Extract(e => e.Name != "Coupling"),
+            "merge same" => IfcModel.Merge([imported, imported]),
+            _ => IfcModel.Merge([imported, IfcModel.Open(independent)]),
+        };
+        bool omitSink = mode == "extract without sink";
+        bool omitCoupling = mode == "extract without coupling";
+        int copies = mode.StartsWith("merge", StringComparison.Ordinal) ? 2 : 1;
+        Assert.Equal(2, ReadPortLinks(imported.ToStepString()).Length);
+        Assert.Equal((omitSink ? 2 : 3) * copies, copy.AllPorts.Count());
+        Assert.All(copy.AllPorts, port =>
+        {
+            Assert.DoesNotContain(port, imported.AllPorts);
+            Assert.Contains(port.HostElement!, copy.AllElements);
+            Assert.Equal(new IfcVector3(2, 3, 4), port.Position);
+        });
+
+        using var saved = new StringReader(copy.ToStepString());
+        var written = StepReader.Read(saved);
+        var ids = written.Entities.Values.Select(e => e.GetString(0)).OfType<string>().Where(id => IfcGuid.Parse(id).HasValue).ToArray();
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+        var links = written.OfType("IFCRELCONNECTSPORTS").ToArray();
+        Assert.Equal((omitSink ? 1 : 2) * copies, links.Length);
+        Assert.All(links.GroupBy(link => link.GetRef(4)), group => Assert.Single(group));
+        Assert.All(links.GroupBy(link => link.GetRef(5)), group => Assert.Single(group));
+        var nests = written.OfType("IFCRELNESTS").ToDictionary(r => Assert.Single(r.GetRefList(5)));
+        Assert.Equal((omitSink ? 2 : 3) * copies, nests.Count);
+        foreach (var chain in links.GroupBy(r => written.Find(r.GetRef(4))!.GetString(2)))
+            Assert.Equal(copies, chain.Count());
+        foreach (var link in links)
+        {
+            var from = written.Find(link.GetRef(4))!;
+            var to = written.Find(link.GetRef(5))!;
+            bool firstLink = from.GetString(2) == "A";
+            Assert.Equal(firstLink ? "B" : "C", to.GetString(2));
+            Assert.Equal(from.GetString(0) == (firstLink ? a.GlobalId : b.GlobalId),
+                to.GetString(0) == (firstLink ? b.GlobalId : c.GlobalId));
+            Assert.Equal(from.GetString(2), written.Find(nests[from.Id].GetRef(4))!.GetString(2));
+            Assert.Equal(to.GetString(2), written.Find(nests[to.Id].GetRef(4))!.GetString(2));
+            if (firstLink && !omitCoupling)
+            {
+                var realizing = written.Find(link.GetRef(6))!;
+                Assert.Equal("Coupling", realizing.GetString(2));
+                Assert.Equal(from.GetString(0) == a.GlobalId, realizing.GetString(0) == coupling.GetString(0));
+            }
+            else Assert.Null(link.GetRef(6));
+        }
+        if (omitSink) Assert.Contains(copy.SaveWarnings, w => w.Contains("connection") && w.Contains("'C'"));
+        else if (omitCoupling) Assert.Contains(copy.SaveWarnings, w => w.Contains("RealizingElement") && w.Contains("Coupling"));
+        else Assert.Empty(copy.SaveWarnings);
+    }
+
+    [Fact]
+    public void Copy_ReportsPortsOnOpeningsAndOpeningOnlyFillingsItDoesNotRetain()
+    {
+        var model = IfcModel.Create("Opening ports", IfcSchema.Ifc4);
+        var wall = Assert.Single(model.Storeys).AddWall("Wall");
+        var filling = model.AddExtrudedRectangle("Opening-only duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var opening = model.AddOpening(wall, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(250, 150), 300), filling: filling);
+        Assert.True(Assert.Single(model.Storeys).Elements.Remove(filling));
+        IfcModel.AddDistributionPort(opening, "Opening port");
+        IfcModel.AddDistributionPort(filling, "Filling port");
+        Assert.Equal(2, model.AllPorts.Count());
+
+        foreach (var copy in new[] { model.Extract(_ => true), IfcModel.Merge([model, IfcModel.Create("Unrelated")]) })
+        {
+            Assert.Empty(copy.AllPorts);
+            _ = copy.ToStepString();
+            Assert.Contains(copy.SaveWarnings, w => w.Contains("'Opening'") && w.Contains("not copied"));
+            Assert.Contains(copy.SaveWarnings, w => w.Contains("'Opening-only duct'") && w.Contains("not copied"));
+        }
+    }
+
     private static (string?, string?)[] ReadPortLinks(string saved)
     {
         using var reader = new StringReader(saved);

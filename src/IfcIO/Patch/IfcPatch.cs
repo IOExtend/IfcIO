@@ -208,6 +208,7 @@ public static class IfcPatch
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
 
+        var elementCopies = new Dictionary<IfcElement, IfcElement>();
         foreach (var srcStorey in source.Storeys)
         {
             var matchedElements = srcStorey.Elements.Where(predicate).ToList();
@@ -224,12 +225,16 @@ public static class IfcPatch
             {
                 var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
+                elementCopies.TryAdd(elem, clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
+        var portWarnings = new List<string>();
+        CopyPorts(elementCopies, globalIds, ref nextId, portWarnings);
+        target.UnimportedPortWarnings = portWarnings;
         return target;
     }
 
@@ -292,8 +297,11 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
+        var elementCopiesByInput = new List<Dictionary<IfcElement, IfcElement>>();
         foreach (var model in modelList)
         {
+            var elementCopies = new Dictionary<IfcElement, IfcElement>();
+            elementCopiesByInput.Add(elementCopies);
             merged.TypeProducts.AddRange(model.TypeProducts);
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
@@ -369,11 +377,16 @@ public static class IfcPatch
                 {
                     var clone = CloneElement(elem, nextId++, globalIds, replacements);
                     merged.AddElement(clone, targetStorey);
+                    elementCopies.TryAdd(elem, clone);
                 }
             }
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
+        var portWarnings = merged.UnimportedPortWarnings.ToList();
+        foreach (var elementCopies in elementCopiesByInput)
+            CopyPorts(elementCopies, globalIds, ref nextId, portWarnings);
+        merged.UnimportedPortWarnings = portWarnings;
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         return merged;
@@ -389,6 +402,81 @@ public static class IfcPatch
             while (!globalIds.Add(id));
             element.GlobalId = id;
         }
+    }
+
+    private static void CopyPorts(Dictionary<IfcElement, IfcElement> elements, HashSet<string> globalIds,
+        ref int nextId, List<string> warnings)
+    {
+        var ports = new Dictionary<IfcDistributionPort, IfcDistributionPort>();
+        var omittedHosts = new HashSet<IfcElement>();
+        foreach (var (source, host) in elements)
+        {
+            foreach (var port in source.Ports)
+            {
+                string guid = port.GlobalId;
+                if (string.IsNullOrEmpty(guid) || !globalIds.Add(guid))
+                {
+                    do { guid = IfcGuid.NewGuid(); } while (!globalIds.Add(guid));
+                }
+                var copy = new IfcDistributionPort(port.Name, port.FlowDirection, port.Position, port.Direction, port.SystemType)
+                {
+                    Id = nextId++,
+                    GlobalId = guid,
+                    Description = port.Description,
+                    ObjectType = port.ObjectType,
+                    PredefinedType = port.PredefinedType,
+                    ReferenceDirection = port.ReferenceDirection,
+                    HasPlacement = port.HasPlacement,
+                    Attachment = port.Attachment,
+                    ImportedNest = port.ImportedNest,
+                    HostElement = host,
+                };
+                host.Ports.Add(copy);
+                ports.Add(port, copy);
+            }
+            // These operations do not copy openings, or fillings that are reachable only through openings.
+            foreach (var opening in source.Openings)
+            {
+                ReportOmittedHost(opening);
+                if (opening.Filling is { } filling && !elements.ContainsKey(filling)) ReportOmittedHost(filling);
+            }
+        }
+
+        void ReportOmittedHost(IfcElement host)
+        {
+            if (host.Ports.Count > 0 && omittedHosts.Add(host))
+                warnings.Add($"IFC ports and connections on '{host.Name}' were omitted because their host was not copied.");
+        }
+
+        var omittedLinks = new HashSet<IfcDistributionPort.Connection>();
+        var omittedRealizingElements = new HashSet<IfcDistributionPort.Connection>();
+        foreach (var (source, copy) in ports)
+            copy.CopyConnectionsFrom(source, RemapLink, peer =>
+            {
+                if (ports.TryGetValue(peer, out var mapped)) return mapped;
+                WarnOmittedLink(source, peer);
+                return null;
+            });
+
+        IfcDistributionPort.Connection? RemapLink(IfcDistributionPort.Connection link)
+        {
+            if (ports.TryGetValue(link.Relating, out var relating) && ports.TryGetValue(link.Related, out var related))
+            {
+                var realizing = link.RealizingElement is { } element ? elements.GetValueOrDefault(element) : null;
+                if (realizing is null && link.RealizingElementSourceId is int id && omittedRealizingElements.Add(link))
+                {
+                    string label = link.RealizingElement is { } omitted ? $"'{omitted.Name}' (source #{id})" : $"source #{id}";
+                    warnings.Add($"IFC port connection '{relating.Name}' to '{related.Name}' omits RealizingElement {label} because it was not copied.");
+                }
+                return link with { Relating = relating, Related = related, RealizingElement = realizing,
+                    RealizingElementSourceId = realizing is not null ? link.RealizingElementSourceId : null };
+            }
+            if (omittedLinks.Add(link)) WarnOmittedLink(link.Relating, link.Related);
+            return null;
+        }
+
+        void WarnOmittedLink(IfcDistributionPort first, IfcDistributionPort second) =>
+            warnings.Add($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
     }
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements)

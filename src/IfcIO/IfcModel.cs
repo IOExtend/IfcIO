@@ -593,8 +593,8 @@ public sealed partial class IfcModel
     /// Connects two distribution ports to model fluid, airflow, or electrical continuity between MEP elements.
     /// By their flow directions when the model is saved, a source is the relating port and a sink is the related port.
     /// When the directions do not distinguish the ports, the first argument is preferred as the relating port, but export
-    /// may reverse the link so that each port has at most one connection in each role. IFC allows no more, but further
-    /// links of a port are saved too, and <see cref="SaveWarnings"/> reports the port.
+    /// may reverse the link so that each port has at most one connection in each role. Saving refuses a graph
+    /// that cannot meet this limit.
     /// </summary>
     public static void ConnectPorts(IfcDistributionPort portA, IfcDistributionPort portB)
     {

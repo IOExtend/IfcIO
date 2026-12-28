@@ -466,7 +466,7 @@ public static class IfcPatch
     // are in square and cubic metres whatever the length unit
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements, double scale)
     {
-        if (source.BooleanMeshFallback == IfcBooleanMeshFallback.Incomplete && source.BooleanResult is null)
+        if (source.BooleanMeshFallback is IfcBooleanMeshFallback.Incomplete or IfcBooleanMeshFallback.PreviewOnly && source.BooleanResult is null)
             throw new InvalidDataException($"Element '{source.Name}' has a Boolean body that cannot be converted without losing operands.");
 
         // Prefer the sweeps the writer would use over imported display meshes, which may be coarse or stale.

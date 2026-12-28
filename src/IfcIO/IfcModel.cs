@@ -2804,7 +2804,7 @@ public sealed partial class IfcModel
 
     private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
     {
-        if (element.BooleanMeshFallback != IfcBooleanMeshFallback.None && element.BooleanResult is null)
+        if (element.BooleanMeshFallback is IfcBooleanMeshFallback.Complete or IfcBooleanMeshFallback.Incomplete && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
 
         int? styleId = null;
@@ -3461,7 +3461,9 @@ public sealed partial class IfcModel
         material = chosen.Material;
         booleanResult = chosen.Parametric is { WriteBooleanAsMesh: false, Boolean: { HasReducedOperands: false } completeBoolean }
             ? completeBoolean : null;
-        if (chosen.HasBoolean && booleanResult is null)
+        if (booleanResult is null && (selectedLog ?? incompleteBodyLog)?.HasBooleanPreview == true)
+            booleanMeshFallback = chosen.HasBoolean ? IfcBooleanMeshFallback.Incomplete : IfcBooleanMeshFallback.PreviewOnly;
+        else if (chosen.HasBoolean && booleanResult is null)
             booleanMeshFallback = chosen.Incomplete ? IfcBooleanMeshFallback.Incomplete : IfcBooleanMeshFallback.Complete;
         // The items already carry the product placement (see ParseRepresentationItems). A retained solid stores only
         // the translation, so keep it when the mesh used nothing more than that translation.
@@ -3788,9 +3790,10 @@ public sealed partial class IfcModel
             // or repaired triangulation.
             parametric = new ParametricBody(null, null, boolRes, rebase?.Remaining.Origin,
                 WriteBooleanAsMesh: unsafeTaperOperand || halfSpaceMeshExport || removedSeams || repairedSlivers || (boolRes.HasReducedOperands && !unevaluated && !incomplete && boolRes.HasRequiredOperands()));
-            // A retained tree can still be written or edited, but the fallback
-            // mesh is not the result of the operation when evaluation failed.
-            incomplete |= unevaluated;
+            // A preview does not make the Body incomplete for Open/Save. A mixed-unit
+            // conversion must still check the current operands rather than trust it.
+            if (unevaluated && ctx.ItemLog is { } log)
+                log.HasBooleanPreview = true;
             return placedBoolean;
         }
 

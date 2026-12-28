@@ -369,7 +369,7 @@ public sealed class IfcTypeProduct
     }
 }
 
-internal enum IfcBooleanMeshFallback { None, Complete, Incomplete }
+internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
 
 /// <summary>
 /// Base class for physical BIM elements (Wall, Slab, Column, Beam, Proxy, etc.).

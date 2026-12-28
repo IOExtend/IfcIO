@@ -196,8 +196,6 @@ public static class IfcPatch
             Schema = source.Schema,
             SourceSchemaIdentifier = source.SourceSchemaIdentifier,
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
-            // The unsupported hierarchy was not imported, so a predicate cannot prove it was deliberately excluded.
-            UnsupportedPortNestingId = source.UnsupportedPortNestingId,
             BooleanImportWarnings = source.BooleanImportWarnings,
             GeometryImportWarnings = source.GeometryImportWarnings,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
@@ -274,6 +272,7 @@ public static class IfcPatch
             AngleUnit = baseModel.AngleUnit,
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
             UnsupportedPortNestingId = modelList.Select(m => m.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
+            UnimportedPortWarnings = modelList.SelectMany(m => m.UnimportedPortWarnings).ToArray(),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
@@ -412,6 +411,10 @@ public static class IfcPatch
             RevolvedSolid = source.RevolvedSolid,
             BooleanResult = source.BooleanResult,
             HasUnwritableBooleanBody = source.HasUnwritableBooleanBody,
+            // Openings are not cloned, so their unsupported ports go with the element they void.
+            UnsupportedPortNestingId = source.UnsupportedPortNestingId ??
+                source.Openings.Select(opening => opening.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
+            UnimportedPortWarning = source.UnimportedPortWarning,
         };
 
         if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))

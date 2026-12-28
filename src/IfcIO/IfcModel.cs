@@ -26,6 +26,7 @@ public sealed partial class IfcModel
 
     internal bool IsIfc4x3Subset => Schema == IfcSchema.Ifc4x3 || IsIfc4x3Identifier(SourceSchemaIdentifier);
     internal int? UnsupportedPortNestingId { get; set; }
+    internal IReadOnlyList<string> UnimportedPortWarnings { get; set; } = [];
     /// <summary>Number of IFC4X3 product representations or ports omitted because their placement is unsupported.</summary>
     public int UnsupportedPlacementCount { get; internal set; }
 
@@ -96,8 +97,7 @@ public sealed partial class IfcModel
     public IEnumerable<IfcSpace> AllSpaces => Storeys.SelectMany(s => s.Spaces);
     public IEnumerable<IfcOpeningElement> AllOpenings => AllElements.SelectMany(e => e.Openings);
     /// <summary>Distribution ports on model elements, their openings and the elements that fill those.</summary>
-    public IEnumerable<IfcDistributionPort> AllPorts => AllElements.Concat(AllOpenings)
-        .Concat(AllOpenings.Select(o => o.Filling).OfType<IfcElement>()).Distinct().SelectMany(e => e.Ports);
+    public IEnumerable<IfcDistributionPort> AllPorts => PortHosts.Distinct().SelectMany(e => e.Ports);
 
     private bool _hasCustomStorey;
     private readonly HashSet<int> _reservedElementIds = [];
@@ -815,6 +815,10 @@ public sealed partial class IfcModel
         var w = new StepWriter();
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;
+        // Each occurrence of a type names the same omitted ports.
+        saveWarnings.AddRange(UnimportedPortWarnings
+            .Concat(PortHosts.Select(element => element.UnimportedPortWarning).OfType<string>())
+            .Distinct(StringComparer.Ordinal));
 
         // One IFC2X3 cost item is shared by all its owning schedules; its rate can name only one currency.
         if (Schema == IfcSchema.Ifc2x3 && CostSchedules.Count > 1)
@@ -2160,7 +2164,8 @@ public sealed partial class IfcModel
             throw new NotSupportedException("IFC4X3 is supported for subset import only. Rewriting it as IFC is not supported.");
         if (Schema is not (IfcSchema.Ifc2x3 or IfcSchema.Ifc4))
             throw new NotSupportedException($"Writing IFC schema '{Schema}' is not supported.");
-        if (UnsupportedPortNestingId is int id)
+        if ((UnsupportedPortNestingId ??
+            PortHosts.Select(element => element.UnsupportedPortNestingId).FirstOrDefault(nest => nest.HasValue)) is int id)
             throw new NotSupportedException($"Cannot export IFC port-to-port nesting in source IfcRelNests #{id}: only ports attached to elements are supported.");
     }
 
@@ -3608,18 +3613,10 @@ public sealed partial class IfcModel
         }
 
         // IFC4 nests ports in their element instead; a port that is already on an element stays there
-        bool IsDistributionPort(int id) => step.Find(id)?.Type.Equals("IFCDISTRIBUTIONPORT", StringComparison.OrdinalIgnoreCase) == true;
         foreach (var nesting in step.IndexedOfType("IFCRELNESTS"))
         {
-            if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId) continue;
-            if (!allElementsMap.TryGetValue(hostId, out var hostElem))
-            {
-                // Check the STEP types even if placement prevented either port from entering the model.
-                if (model.Schema == IfcSchema.Ifc4 && model.UnsupportedPortNestingId is null &&
-                    IsDistributionPort(hostId) && nesting.GetRefList(5, trimSeparators: true).Any(IsDistributionPort))
-                    model.UnsupportedPortNestingId = nesting.Id;
+            if (StepEntity.ParseRef(nesting.GetToken(4)) is not int hostId || !allElementsMap.TryGetValue(hostId, out var hostElem))
                 continue;
-            }
             foreach (int portId in nesting.GetRefList(5, trimSeparators: true))
             {
                 if (!portMap.TryGetValue(portId, out var port) || port.HostElement is not null) continue;
@@ -3628,6 +3625,7 @@ public sealed partial class IfcModel
                 hostElem.Ports.Add(port);
             }
         }
+        if (model.Schema == IfcSchema.Ifc4) RecordUnimportedPortNests(step, model, allElementsMap, portMap);
 
         foreach (var relPorts in step.IndexedOfType("IFCRELCONNECTSPORTS"))
         {

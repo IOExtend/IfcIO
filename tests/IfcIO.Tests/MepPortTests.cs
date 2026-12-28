@@ -1494,6 +1494,9 @@ public sealed class MepPortTests
         var unrelated = IfcModel.Create("Other", IfcSchema.Ifc4);
         unrelated.AddExtrudedRectangle("Other duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
         Assert.NotEmpty(IfcModel.Merge([reopened, unrelated]).ToStepString());
+        // The refusal goes with the duct whose port holds the pin, not with the duct whose port is only linked to it.
+        Assert.Throws<NotSupportedException>(() => imported.Extract(e => e.Name == "First duct").ToStepString());
+        Assert.NotEmpty(imported.Extract(e => e.Name == "Second duct").ToStepString());
         string path = Path.GetTempFileName();
         try
         {
@@ -1746,6 +1749,73 @@ public sealed class MepPortTests
         var (axis, reference) = PortFrame(imported.ToStepString());
         Assert.Equal(1, axis.Y, 12);
         Assert.Equal(1, reference.Z, 12);
+    }
+
+    // Element types are not imported, so ports nested in one are reported by the exports that keep its occurrences.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Save_ReportsPortsNestedInAnElementType(bool hasOccurrences, bool nestedPin)
+    {
+        var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
+        IfcElement AddDuct(string name) => model.AddExtrudedRectangle(name, 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var first = AddDuct("First duct");
+        AddDuct("Second duct");
+        AddDuct("Untyped duct");
+        var template = IfcModel.AddDistributionPort(first, "Template", IfcFlowDirection.Source);
+        var pin = IfcModel.AddDistributionPort(first, "Pin", IfcFlowDirection.Source);
+        string source = model.ToStepString();
+        using var generated = new StringReader(source);
+        var step = StepReader.Read(generated);
+        int Id(string type, string name) => Assert.Single(step.OfType(type), e => e.GetString(2) == name).Id;
+        int templateId = Id("IFCDISTRIBUTIONPORT", template.Name);
+        int pinId = Id("IFCDISTRIBUTIONPORT", pin.Name);
+        int typeId = step.Entities.Keys.Max() + 1;
+        string added = $"#{typeId}=IFCDUCTSEGMENTTYPE('{IfcGuid.NewGuid()}',$,'Rect duct',$,$,$,$,$,$,.RIGIDSEGMENT.);\n";
+        if (hasOccurrences)
+            added += $"#{typeId + 1}=IFCRELDEFINESBYTYPE('{IfcGuid.NewGuid()}',$,$,$,(#{Id("IFCDUCTSEGMENT", "First duct")},#{Id("IFCDUCTSEGMENT", "Second duct")}),#{typeId});\n";
+        if (nestedPin)
+            added += $"#{typeId + 2}=IFCRELNESTS('{IfcGuid.NewGuid()}',$,$,$,#{templateId},(#{pinId}));\n";
+        var nest = Assert.Single(step.OfType("IFCRELNESTS"));
+        var args = nest.Arguments.ToArray();
+        args[4] = $"#{typeId}";
+        args[5] = nestedPin ? $"(#{templateId})" : $"(#{templateId},#{pinId})";
+        source = ReplaceEntity(source, nest, nest.Type, args);
+        source = source.Insert(source.LastIndexOf("ENDSEC;", StringComparison.Ordinal), added);
+
+        using var reader = new StringReader(source);
+        var imported = IfcModel.Open(reader);
+        Assert.Empty(imported.AllPorts);
+        var other = IfcModel.Create("Other", IfcSchema.Ifc4);
+        other.AddExtrudedRectangle("Other duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");
+        var whole = new[] { imported, IfcModel.Merge([other, imported]) };
+        var copies = new[] { imported.Extract(_ => true), imported.Extract(e => e.Name == "Second duct") };
+        // With no occurrence to carry them, an extracted model holds nothing of the type.
+        var losing = hasOccurrences ? [.. whole, .. copies] : whole;
+        var clean = hasOccurrences
+            ? [imported.Extract(e => e.Name == "Untyped duct")]
+            : copies;
+
+        foreach (var candidate in losing)
+        {
+            if (nestedPin)
+            {
+                var error = Assert.Throws<NotSupportedException>(() => candidate.ToStepString());
+                Assert.Contains($"#{typeId + 2}", error.Message, StringComparison.Ordinal);
+                continue;
+            }
+            candidate.ToStepString();
+            var warning = Assert.Single(candidate.SaveWarnings);
+            Assert.Contains("IFCDUCTSEGMENTTYPE 'Rect duct'", warning, StringComparison.Ordinal);
+            Assert.Contains($"#{nest.Id}", warning, StringComparison.Ordinal);
+        }
+        foreach (var candidate in clean)
+        {
+            candidate.ToStepString();
+            Assert.Empty(candidate.SaveWarnings);
+        }
     }
 
     private static string WithPortDirections(string source, string axis, string reference)

@@ -203,17 +203,24 @@ The documentation site with API references and guides is at <https://ioextend.gi
 ## Supported files
 
 Reads and writes ISO 10303-21 STEP physical files conforming to **IFC2x3 Coordination View V2.0** and **IFC4 Design Transfer / Reference View**, compressed PKZip `.ifczip` archives, and buildingSMART BCF 2.1 `.bcfzip` packages.
-IFC2x3 exports that include work or cost schedules declare the full schema without claiming Coordination View 2.0.
+IFC2x3 exports that include work or cost schedules or an `IfcElectricDistributionPoint` declare the full schema
+without claiming Coordination View 2.0.
 Exports write standard-case elements as their ordinary parent class, for example `IfcWall` or `IfcBeam`, because
 the writer does not emit their required representations.
+An IFC4 wall with exported geometry keeps its material layers but not their axis-dependent placement; `SaveWarnings`
+reports the omitted usage. An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint
+of its host's void relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
 written. `SaveWarnings` reports these class changes.
 IFC2x3 saves keep imported reinforcing bars, reinforcing meshes and tendons when their required attributes can
 be written in the output units. Otherwise these occurrences are written as building element proxies and
 `SaveWarnings` reports them.
 When import converts project lengths, dimensionless occurrence attributes such as a slab's predefined type
-are retained independently of the converted measures. `IfcPatch.ScaleModel` discards potentially stale imported
-lengths and areas but keeps dimensionless attributes where the class does not require those measures.
+are retained independently of the converted measures. Changing `LengthUnit` also converts retained occurrence
+lengths to the unit the file declares. User-defined predefined types need a valid `ObjectType`; without one,
+the writer omits or resets that enum without discarding other attributes. `IfcPatch.ScaleModel` discards
+potentially stale imported lengths and areas but keeps dimensionless attributes where the class does not
+require those measures.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

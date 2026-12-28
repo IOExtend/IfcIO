@@ -411,19 +411,31 @@ public class TypeProductRoundTripTests
         }
     }
 
-    [Fact]
-    public void Save_OmitsAnIncompatibleCoveringTypeAssignmentButKeepsTheDefinition()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_AssignsTheCoveringTypeOnlyToACompatibleOccurrence(bool covering)
     {
         var model = IfcModel.Open(new StringReader(Fixture(
             "#20=IFCCOVERINGTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Cladding type',$,$,$,$,$,$,.CLADDING.);")
-            .Replace("=IFCWALL(", "=IFCCOVERING(").Replace(".SOLIDWALL.", ".CLADDING.")));
+            .Replace("IFCWALL", covering ? "IFCCOVERING" : "IFCWALL")
+            .Replace(".SOLIDWALL.", covering ? ".CLADDING." : ".SOLIDWALL.")));
         Assert.Equal("IFCCOVERINGTYPE", Assert.Single(model.AllElements).TypeProduct?.IfcType);
         var step = StepReader.Read(new StringReader(model.ToStepString()));
-        var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
-        Assert.Single(step.OfType("IFCCOVERINGTYPE"));
-        Assert.DoesNotContain(step.OfType("IFCRELDEFINESBYTYPE"), rel =>
-            rel.GetRefList(4).Contains(product.Id) && step.Find(rel.GetRef(5))?.Type != "IFCBUILDINGELEMENTPROXYTYPE");
-        Assert.Contains("IFCCOVERINGTYPE", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+        var product = Assert.Single(step.OfType(covering ? "IFCCOVERING" : "IFCWALL"));
+        var type = Assert.Single(step.OfType("IFCCOVERINGTYPE"));
+        if (covering)
+        {
+            var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(product.Id, Assert.Single(assignment.GetRefList(4)));
+            Assert.Equal(type.Id, assignment.GetRef(5));
+            Assert.Empty(model.TypeProductWriteWarnings);
+        }
+        else
+        {
+            Assert.Empty(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Contains("IFCCOVERINGTYPE", Assert.Single(model.TypeProductWriteWarnings), StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -763,7 +775,10 @@ public class TypeProductRoundTripTests
         var model = IfcModel.Open(new StringReader(Fixture(
             $"#20=IFCBUILDINGELEMENTPROXYTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Proxy type',$,$,$,$,$,$,{predefined});")
             .Replace("=IFCWALL(", "=IFCBUILDINGELEMENTPROXY(").Replace("$,$,.SOLIDWALL.", "$,$,$")));
-        if (fallback) Assert.Single(model.AllElements).IfcType = "IFCMEMBER";
+        var typeProduct = Assert.Single(model.TypeProducts);
+        Assert.Single(model.Storeys).Elements.Clear();
+        var authored = model.AddExtrudedRectangle("Proxy", 1, 1, 1, ifcType: fallback ? "IFCNOSUCHELEMENT" : "IFCBUILDINGELEMENTPROXY");
+        authored.TypeProduct = typeProduct;
         var step = StepReader.Read(new StringReader(model.ToStepString()));
         var proxy = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
         Assert.Equal(expected, proxy.Arguments[8]);
@@ -854,8 +869,11 @@ public class TypeProductRoundTripTests
         var model = IfcModel.Open(new StringReader(Fixture(
             $"#20=IFCSLABTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Slab type',$,$,$,$,$,$,{typePredefined});")
             .Replace("=IFCWALL(", "=IFCSLAB(").Replace("$,$,.SOLIDWALL.", "$,$,$")));
-        var slab = Assert.Single(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCSLAB"));
+        model.AddExtrudedRectangle("Authored slab", 1, 1, 1, ifcType: "IFCSLAB").TypeProduct = Assert.Single(model.TypeProducts);
+        var slabs = StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCSLAB").ToArray();
+        var slab = Assert.Single(slabs, s => s.GetString(2) == "Authored slab");
         Assert.Equal(slabPredefined, slab.Arguments[8]);
+        Assert.Equal("$", Assert.Single(slabs, s => s.Id != slab.Id).Arguments[8]);
         Assert.Empty(model.TypeProductWriteWarnings);
     }
     private static IfcModel SharedWallTypeModel(string wallName, string fireRating)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using IfcIO.Schema;
 
 namespace IfcIO.Model;
@@ -212,6 +213,25 @@ public sealed class IfcPropertyTableValue : IfcProperty
 }
 
 /// <summary>
+/// Limits for property graphs displayed as text or projected into a scene. A shared property graph is expanded
+/// within the same budget everywhere so that repeated references cannot grow the display without bound.
+/// </summary>
+public static class IfcPropertyDisplayLimits
+{
+    /// <summary>
+    /// The most property entries visited when formatting a complex property's contents or projecting a property
+    /// set. A shared child counts each time a path reaches it.
+    /// </summary>
+    public const int MaxEntries = 10_000;
+
+    /// <summary>The most complex property levels followed on one path; the root complex property is level 1.</summary>
+    public const int MaxDepth = 32;
+
+    /// <summary>The text appended when <see cref="IfcComplexProperty.ToString"/> stops at a display limit.</summary>
+    internal const string OmittedText = "... (display limit reached)";
+}
+
+/// <summary>
 /// A property made of other properties, such as the panes of a glazing unit. Conforms to buildingSMART
 /// IFCCOMPLEXPROPERTY. Traversals skip members that refer to a complex property already on the current path.
 /// </summary>
@@ -223,20 +243,49 @@ public sealed class IfcComplexProperty : IfcProperty
     public List<IfcProperty> Properties { get; } = [];
     internal List<string>? OmittedChildren { get; set; }
 
-    /// <summary>The nested properties as text: "name: text", separated by "; ".</summary>
-    public override string ToString() => Format([]);
-
-    private string Format(HashSet<IfcComplexProperty> active)
+    /// <summary>
+    /// The nested properties as text: "name: text", separated by "; ". Shared children are expanded once for
+    /// each path that reaches them, skipping edges back to an ancestor. At most
+    /// <see cref="IfcPropertyDisplayLimits.MaxEntries"/> entries and
+    /// <see cref="IfcPropertyDisplayLimits.MaxDepth"/> complex property levels are rendered; when a limit is
+    /// reached, the text ends with <see cref="IfcPropertyDisplayLimits.OmittedText"/>.
+    /// </summary>
+    public override string ToString()
     {
-        active.Add(this);
-        var text = new List<string>(Properties.Count);
-        foreach (var property in Properties)
+        int remaining = IfcPropertyDisplayLimits.MaxEntries;
+        var text = new StringBuilder();
+        var active = new HashSet<IfcComplexProperty> { this };
+        if (!AppendChildren(this, 1))
         {
-            if (property is not IfcComplexProperty complex) text.Add($"{property.Name}: {property}");
-            else if (!active.Contains(complex)) text.Add($"{complex.Name}: {complex.Format(active)}");
+            if (text.Length != 0) text.Append("; ");
+            text.Append(IfcPropertyDisplayLimits.OmittedText);
         }
-        active.Remove(this);
-        return string.Join("; ", text);
+        return text.ToString();
+
+        bool AppendChildren(IfcComplexProperty parent, int depth)
+        {
+            bool first = true;
+            foreach (var property in parent.Properties)
+            {
+                if (remaining-- == 0) return false;
+                var complex = property as IfcComplexProperty;
+                if (complex is not null)
+                {
+                    if (!active.Add(complex)) continue;
+                    if (depth == IfcPropertyDisplayLimits.MaxDepth) return false;
+                }
+                if (!first) text.Append("; ");
+                first = false;
+                text.Append(property.Name).Append(": ");
+                if (complex is null) text.Append(property.ToString());
+                else
+                {
+                    if (!AppendChildren(complex, depth + 1)) return false;
+                    active.Remove(complex);
+                }
+            }
+            return true;
+        }
     }
 
     internal override IfcProperty Clone() => new IfcComplexProperty

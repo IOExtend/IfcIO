@@ -122,8 +122,9 @@ rebases them, for example on `ComputeBounds().Center`, before narrowing them to 
   `ifc:` keys and come after the occurrence sets in `PropertySetIds`, so a lookup by key finds the occurrence value
   first.
 - Property values are text even when the IFC value is a number or a boolean: IfcIO keeps only the text.
-- Scene projection omits a whole property set with a `property-set-omitted` warning if expanding it would visit more
-  than 10,000 entries or descend beyond 32 complex property levels. A shared child counts at each path that reaches it.
+- Scene projection omits a whole property set with a `property-set-omitted` warning if expanding complex properties
+  would visit more than 10,000 entries or descend beyond 32 complex property levels. A shared child counts at each
+  path that reaches it. Flat property sets do not use this expansion budget.
 - Length quantities are text in the model's length unit, which may be metres for a file in a different length
   unit (for example centimetres). Area, volume and weight quantities retain the file's values.
 - An element without a GlobalId in the file gets a new random GlobalId from IfcIO each time it is read, so its

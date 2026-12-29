@@ -220,7 +220,7 @@ public static class IfcPropertyDisplayLimits
 {
     /// <summary>
     /// The most property entries visited when formatting a complex property's contents or projecting a property
-    /// set. A shared child counts each time a path reaches it.
+    /// set that contains complex properties. A shared child counts each time a path reaches it.
     /// </summary>
     public const int MaxEntries = 10_000;
 

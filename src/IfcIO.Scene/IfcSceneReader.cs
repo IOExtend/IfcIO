@@ -287,8 +287,8 @@ public static class IfcSceneReader
     // Stop before allocating flattened keys, paths or values for an over-budget set.
     private static bool FitsPropertyDisplayBudget(List<IfcProperty> properties)
     {
-        if (properties.Count > IfcPropertyDisplayLimits.MaxEntries) return false;
         if (!properties.Exists(p => p is IfcComplexProperty)) return true;
+        if (properties.Count > IfcPropertyDisplayLimits.MaxEntries) return false;
         var active = new HashSet<IfcComplexProperty>();
         int remaining = IfcPropertyDisplayLimits.MaxEntries;
         return Visit(properties, 1);

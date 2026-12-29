@@ -11,6 +11,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 ### Fixed
 
 - Read an entity reference with a STEP print control `\N\` or `\F\` beside it. It was taken as omitted, which could move the profile of a composite section.
+- Read a trim of an `IfcTrimmedCurve` with a STEP print control `\N\` or `\F\` inside it. A swept disk along such a directrix was skipped.
 - Check IDS material facets as IDS defines them. A material value matches a whole name or category, case-sensitively, instead of any part of the material's name; it is looked for in every assigned layer, profile and constituent, with their names and categories, instead of only in a single material; and several material facets in one applicability must all match instead of any one of them. An unsupported material restriction makes `IsCompliant` false and is listed in `UnsupportedSpecifications`.
 - `IfcPatch.Extract` and `IfcPatch.Merge` keep the material layer sets and profile sets of elements, which they dropped. `Merge` converts layer lengths and profile dimensions to the first model's length unit, together with the element's geometry.
 - Write a material profile set that cannot be written whole as the materials of its members, with a `SaveWarnings` entry: a constituent set in IFC4 when a member is missing or unsupported, such as an `IFCMATERIALPROFILEWITHOFFSETS`, and an `IFCMATERIALLIST` in IFC2X3. IFC2X3 files contained profile entities that the schema does not have.

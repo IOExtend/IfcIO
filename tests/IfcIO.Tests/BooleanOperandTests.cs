@@ -202,6 +202,40 @@ public class BooleanOperandTests
         }
     }
 
+    // Print controls between the tokens of a trim are not part of its point or its parameter value.
+    [Theory]
+    [InlineData("(#117)", "(\\N\\#117)")]
+    [InlineData("(#118)", "(#118\\F\\)")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(\\N\\IFCPARAMETERVALUE(0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE\\N\\(0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE(\\F\\0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE(0.\\N\\)\\F\\)")]
+    public void Clip_ReadsConicTrimsBesidePrintControls(string trim, string separated)
+    {
+        string source = ConicClip("IFCCOMPOSITECURVE((#115,#116),.F.)", "$")
+            .Replace("#103=", """
+                #112=IFCCIRCLE(#101,1000.);
+                #113=IFCTRIMMEDCURVE(#112,(#117),(#118),.T.,.CARTESIAN.);
+                #114=IFCTRIMMEDCURVE(#112,(IFCPARAMETERVALUE(3.141592653589793)),(IFCPARAMETERVALUE(0.)),.T.,.PARAMETER.);
+                #115=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#113);
+                #116=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#114);
+                #117=IFCCARTESIANPOINT((1200.,-300.));
+                #118=IFCCARTESIANPOINT((-800.,-300.));
+                #103=
+                """, StringComparison.Ordinal);
+        Assert.Contains(trim, source, StringComparison.Ordinal);
+
+        var (model, mesh) = Open(source.Replace(trim, separated, StringComparison.Ordinal));
+
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Equal(new IfcVector3(-800, -1300, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(1200, 700, 1000), mesh.BoundingBox.Max);
+        (model, var saved) = Open(model.ToStepString());
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Equal(mesh.BoundingBox.Min, saved.BoundingBox.Min);
+        Assert.Equal(mesh.BoundingBox.Max, saved.BoundingBox.Max);
+    }
+
     internal static void AssertUnreadableFirstOperandCanBeSaved(IfcModel model)
     {
         Assert.Contains(model.BooleanImportWarnings, w => w.Contains("skipped first operand", StringComparison.Ordinal));

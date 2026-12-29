@@ -301,6 +301,17 @@ public partial class SweptDiskImportTests
     }
 
     [Fact]
+    public void Open_TrimmedCircle_ReadsTrimsBesidePrintControls()
+    {
+        var separated = Required(Open("IFC4",
+            "IFCTRIMMEDCURVE(#40,(\\N\\IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE\\N\\(\\F\\90.)),.T.,.PARAMETER.)",
+            XyCircle, "$,$", degrees: true));
+        var plain = Required(Open("IFC4", QuarterByAngle, XyCircle, "$,$", degrees: true));
+
+        Assert.Equal(plain.Vertices, separated.Vertices);
+    }
+
+    [Fact]
     public void Open_TrimmedCircleWithBothFormsAndTheMasterRepresentation_UsesTheMaster()
     {
         // The parameters say 0 to 90 degrees, the points say 0 to 180: the master representation decides.

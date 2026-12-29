@@ -233,8 +233,10 @@ public sealed partial class IfcModel
         if (items.Count is < 1 or > 2) return null;
         double? parameter = null;
         IfcVector3? point = null;
-        foreach (string item in items)
+        foreach (string token in items)
         {
+            // Print controls may stand between an item, its type name and its number.
+            string item = StepWriter.TrimSeparators(token).ToString();
             if (item.StartsWith('#'))
             {
                 if (point is not null || !int.TryParse(item.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id))
@@ -245,9 +247,10 @@ public sealed partial class IfcModel
             }
             else if (item.StartsWith(parameterValue, StringComparison.OrdinalIgnoreCase))
             {
-                var inner = ParseStepList(item[parameterValue.Length..].TrimStart());
+                var inner = ParseStepList(StepWriter.TrimSeparators(item.AsSpan(parameterValue.Length)).ToString());
                 if (parameter is not null || inner.Count != 1
-                    || !double.TryParse(inner[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    || !double.TryParse(StepWriter.TrimSeparators(inner[0]), NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out double value)
                     || !double.IsFinite(value)) return null;
                 parameter = value;
             }

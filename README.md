@@ -414,7 +414,8 @@ triangulate the resulting simple, nonzero-area ring within its face limits. Othe
 as skipped. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported by this path.
 Closed 2D `IfcCompositeCurve` outlines made of joined polylines are also written as equivalent polylines,
 including in Boolean operands. A closed composite of trimmed arcs on one circle or ellipse is also supported
-when the arcs join and cover the basis curve exactly once without reversing. Other curved composites, open
+when the arcs join and cover the basis curve exactly once without reversing. The arcs may reference separate
+records with the same radii, centre and parameter axes. Other curved composites, open
 outlines and disconnected outlines are not supported by this path.
 An arbitrary closed area profile bounded by a full 2D `IfcCircle` or `IfcEllipse` is written as an equivalent
 `IfcCircleProfileDef` or `IfcEllipseProfileDef`, including in Boolean operands. For unsupported outline curve types,

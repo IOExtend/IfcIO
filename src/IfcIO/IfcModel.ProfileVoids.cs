@@ -133,7 +133,17 @@ public sealed partial class IfcModel
                 frame = ParseAxis2Placement(ctx.Step, basis.GetTokenRef(0));
                 increasing = forward;
             }
-            else if (basisId != basis.Id || forward != increasing) return null;
+            else
+            {
+                if (forward != increasing) return null;
+                // Separate records may describe the same conic. Keep the parameter axes as well as
+                // the radii and centre: a rotated circle has the same locus but different trims.
+                if (basisId != basis.Id &&
+                    (ctx.Step.Find(basisId) is not { } other || !IsEntity(other, basis.Type) ||
+                     other.GetTokenReal(1) != axis1 || (!IsEntity(basis, "IFCCIRCLE") && other.GetTokenReal(2) != axis2) ||
+                     !HasValidCompositePlacement(ctx.Step, other, 0, dimensions: 2, allowOmitted: false) ||
+                     ParseAxis2Placement(ctx.Step, other.GetTokenRef(0)) != frame)) return null;
+            }
 
             var preference = arc.GetToken(4);
             bool pointFirst = preference.Equals(".CARTESIAN.", StringComparison.OrdinalIgnoreCase);

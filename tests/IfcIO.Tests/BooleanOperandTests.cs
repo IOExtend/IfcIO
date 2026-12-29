@@ -156,10 +156,14 @@ public class BooleanOperandTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void Clip_RecognizesTrimmedCirclesWhoseEndpointsDifferByRoundoff(bool degrees, bool gap)
+    [InlineData(false, false, 0, true)]
+    [InlineData(true, false, 0, true)]
+    [InlineData(true, false, 1, true)]
+    [InlineData(true, false, 2, true)]
+    [InlineData(true, false, 3, false)]
+    [InlineData(true, false, 4, false)]
+    [InlineData(true, true, 1, false)]
+    public void Clip_RecognizesJoinedArcsWithEquivalentCircleBases(bool degrees, bool gap, int basisVariant, bool supported)
     {
         string source = ConicClip("IFCCOMPOSITECURVE((#115,#116),.F.)", "$")
             .Replace("#103=", $$"""
@@ -172,6 +176,24 @@ public class BooleanOperandTests
                 #118=IFCCARTESIANPOINT((-400.,-1100.));
                 #103=
                 """, StringComparison.Ordinal);
+        if (basisVariant != 0)
+        {
+            string basis = basisVariant switch
+            {
+                1 => "IFCCIRCLE(#101,1000.)",
+                2 => "IFCCIRCLE(#120,1000.)",
+                3 => "IFCCIRCLE(#101,1001.)",
+                _ => "IFCCIRCLE(#121,1000.)",
+            };
+            source = source.Replace("#114=IFCTRIMMEDCURVE(#112,", $"""
+                #119={basis};
+                #120=IFCAXIS2PLACEMENT2D(#100,#122);
+                #121=IFCAXIS2PLACEMENT2D(#100,#123);
+                #122=IFCDIRECTION((2.,0.));
+                #123=IFCDIRECTION((0.,1.));
+                #114=IFCTRIMMEDCURVE(#119,
+                """, StringComparison.Ordinal);
+        }
         if (degrees)
             source = source.Replace("#2=IFCUNITASSIGNMENT((#3));", """
                 #2=IFCUNITASSIGNMENT((#3,#204));
@@ -181,7 +203,7 @@ public class BooleanOperandTests
                 #204=IFCCONVERSIONBASEDUNIT(#202,.PLANEANGLEUNIT.,'DEGREE',#203);
                 """, StringComparison.Ordinal);
         var model = IfcModel.Open(new StringReader(source));
-        if (gap)
+        if (!supported)
         {
             AssertUnreadableFirstOperandCanBeSaved(model);
             return;

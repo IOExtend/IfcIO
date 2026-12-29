@@ -186,7 +186,8 @@ among generated product GlobalIds and does not rewrite explicit GlobalIds.
 ### Converting model length units with materials
 
 `IfcPatch.ScaleModel` scales geometry but leaves material layer thicknesses, profile dimensions, and usage lengths
-unchanged. `SaveWarnings` flags this on the scaled model. Do not use `ScaleModel(0.001)` followed by setting
+unchanged. `SaveWarnings` flags this on the scaled model, and on `Extract` and `Merge` results that keep those
+materials. Do not use `ScaleModel(0.001)` followed by setting
 `LengthUnit` to convert a model with those materials. Instead, merge the unscaled model into a first model that
 uses the desired unit:
 

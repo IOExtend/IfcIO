@@ -497,6 +497,8 @@ public static partial class IfcPatch
                 retainedSiteId: modelIndex == 0 ? null : merged.SiteGlobalId);
             copies.Add(copy);
             merged.TypeProducts.AddRange(model.TypeProducts.Select(copy.ConvertType));
+            if (model.ScaledWithoutMaterialLengths && model.TypeProducts.Any(HasMaterialLengths))
+                merged.ScaledWithoutMaterialLengths = true;
             var elevations = model.Storeys.Select(storey =>
             {
                 double elevation = storey.Elevation * scale;
@@ -655,6 +657,10 @@ public static partial class IfcPatch
         foreach (var (graph, input) in repeatedGraphs)
             CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements, primaryInputs);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
+        // Material lengths that ScaleModel left unchanged stay so in the copies that keep them.
+        if (copies.Zip(sources).Any(input =>
+            input.Second.ScaledWithoutMaterialLengths && input.First.Elements.Keys.Any(HasMaterialLengths)))
+            target.ScaledWithoutMaterialLengths = true;
         // As on save, anything else with the retained site's ID keeps it, and the site's terrain gets a new one.
         if (target.AllElements.FirstOrDefault(target.SharesSiteIdentity) is { GlobalId: { } siteGuid } terrain &&
             !output.GlobalIds.Add(siteGuid))
@@ -1104,8 +1110,9 @@ public static partial class IfcPatch
     /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
     /// and retained reference directions without changing their flow roles.
     /// Material layer thicknesses, profile dimensions and usage lengths are not scaled. Saving warns when they
-    /// were left unchanged; for unit conversion with those materials use <see cref="Merge"/> with the target unit
-    /// on the first model and pass the unscaled source as a later input.
+    /// were left unchanged, also from <see cref="Extract(IfcModel, Func{IfcElement, bool}, string)"/> and
+    /// <see cref="Merge"/> results that keep them; for unit conversion with those materials use <see cref="Merge"/>
+    /// with the target unit on the first model and pass the unscaled source as a later input.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
     /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
@@ -1163,12 +1170,8 @@ public static partial class IfcPatch
         model.BuildingElevationOfTerrain = buildingTerrain;
 
         if (Math.Abs(scaleFactor) != 1 && (model.MaterialLayerSets.Count > 0 || model.MaterialProfileSets.Count > 0 ||
-            model.TypeProducts.Any(HasMaterialLengths) || scaled.Any(item =>
-                item.Element.MaterialLayerSet is not null || item.Element.MaterialProfileSet is not null ||
-                item.Element.TypeProduct is { } type && HasMaterialLengths(type))))
+            model.TypeProducts.Any(HasMaterialLengths) || scaled.Any(item => HasMaterialLengths(item.Element))))
             model.ScaledWithoutMaterialLengths = true;
-
-        static bool HasMaterialLengths(IfcTypeProduct type) => type.MaterialLayerSet is not null || type.MaterialProfileSet is not null;
 
         IfcVector3 ScalePortPosition(IfcDistributionPort port)
         {
@@ -1188,6 +1191,13 @@ public static partial class IfcPatch
             return result;
         }
     }
+
+    private static bool HasMaterialLengths(IfcTypeProduct type) =>
+        type.MaterialLayerSet is not null || type.MaterialProfileSet is not null;
+
+    private static bool HasMaterialLengths(IfcElement element) =>
+        element.MaterialLayerSet is not null || element.MaterialProfileSet is not null ||
+        element.TypeProduct is { } type && HasMaterialLengths(type);
 
     // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.
     private static void DiscardImportedOccurrenceDimensions(IfcElement element)

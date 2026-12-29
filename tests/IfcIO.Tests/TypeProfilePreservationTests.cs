@@ -48,6 +48,82 @@ public class TypeProfilePreservationTests
     }
 
     [Theory]
+    [InlineData("type profile set")]
+    [InlineData("type layer set")]
+    [InlineData("occurrence profile set")]
+    [InlineData("occurrence layer set")]
+    public void ExtractAndMerge_KeepTheScaleWarningWithTheMaterialLengths(string assignment)
+    {
+        var model = IfcModel.Create("Millimetre sections", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        model.AddExtrudedRectangle("Plain", 200, 100, 1500, ifcType: "IFCBEAM");
+        var steel = new IfcMaterial { Name = "Steel" };
+        var profiles = new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, steel)]);
+        var layers = new IfcMaterialLayerSet("Build-up", [new IfcMaterialLayer(steel, 20)]);
+        if (assignment.StartsWith("type", StringComparison.Ordinal))
+        {
+            var type = model.GetOrCreateType("Beam type", "IFCBEAMTYPE");
+            if (assignment == "type profile set") type.MaterialProfileSet = profiles;
+            else type.MaterialLayerSet = layers;
+            beam.TypeProduct = type;
+        }
+        else if (assignment == "occurrence profile set") beam.MaterialProfileSet = new IfcMaterialProfileSetUsage(profiles);
+        else beam.MaterialLayerSet = new IfcMaterialLayerSetUsage(layers);
+        var unscaled = IfcPatch.Extract(model, element => element.Name == "Beam");
+        unscaled.ToStepString();
+        Assert.DoesNotContain(unscaled.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+        IfcPatch.ScaleModel(model, 0.001);
+        model.LengthUnit = IfcLengthUnit.Metre;
+
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        var extracted = IfcPatch.Extract(model, element => element.Name == "Beam");
+        foreach (var copy in new[]
+        {
+            extracted,
+            IfcPatch.Merge([target, model]),
+            IfcPatch.Merge([model, target]),
+            IfcPatch.Extract(extracted, _ => true),
+            IfcPatch.Merge([target, extracted]),
+        })
+        {
+            copy.ToStepString();
+            Assert.Single(copy.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+        }
+
+        var plain = IfcPatch.Extract(model, element => element.Name == "Plain");
+        plain.ToStepString();
+        Assert.DoesNotContain(plain.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Merge_KeepsTheScaleWarningOnlyForTheCatalogueItKeeps()
+    {
+        var steel = new IfcMaterial { Name = "Steel" };
+        var layers = new IfcMaterialLayerSet("Build-up", [new IfcMaterialLayer(steel, 20)]);
+
+        // A merge keeps unused types, but not the model's own list of sets.
+        var typed = IfcModel.Create("Catalogue types", IfcSchema.Ifc4);
+        typed.GetOrCreateType("Beam type", "IFCBEAMTYPE").MaterialLayerSet = layers;
+        var untyped = IfcModel.Create("Catalogue sets", IfcSchema.Ifc4);
+        untyped.MaterialLayerSets.Add(layers);
+        untyped.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        IfcPatch.ScaleModel(typed, 0.001);
+        IfcPatch.ScaleModel(untyped, 0.001);
+
+        var kept = IfcPatch.Merge([IfcModel.Create("Millimetres", IfcSchema.Ifc4), typed]);
+        kept.ToStepString();
+        Assert.Single(kept.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+
+        var other = IfcModel.Create("Unscaled", IfcSchema.Ifc4);
+        var type = other.GetOrCreateType("Wall type", "IFCWALLTYPE");
+        type.MaterialLayerSet = layers;
+        other.AddExtrudedRectangle("Wall", 1000, 20, 300, ifcType: "IFCWALL").TypeProduct = type;
+        var dropped = IfcPatch.Merge([untyped, other]);
+        dropped.ToStepString();
+        Assert.DoesNotContain(dropped.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

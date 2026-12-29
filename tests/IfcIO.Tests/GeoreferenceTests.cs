@@ -1141,6 +1141,63 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData("EPSG:32634", "UTM", "34N", IfcLengthUnit.Metre, true)]
+    [InlineData("EPSG:32734", "utm", "34s", IfcLengthUnit.Metre, true)]
+    [InlineData("EPSG:32634", null, "34", IfcLengthUnit.Metre, true)]
+    [InlineData("EPSG:32634", "UTM", "34S", IfcLengthUnit.Metre, false)]
+    [InlineData("EPSG:32634", "UTM", "35N", IfcLengthUnit.Metre, false)]
+    [InlineData("EPSG:32634", "Other", "34N", IfcLengthUnit.Metre, false)]
+    [InlineData("EPSG:32634", "UTM", "34N", IfcLengthUnit.Foot, false)]
+    [InlineData("Local grid", "UTM", "34N", IfcLengthUnit.Metre, false)]
+    public void Merge_MatchesOnlyProjectionMetadataEstablishedByTheNamedCrs(
+        string name, string? projection, string zone, IfcLengthUnit unit, bool compatible)
+    {
+        var model = LocalModel();
+        var crs = model.MapConversion!.TargetCrs;
+        crs.Name = name;
+        crs.MapUnit = IfcLengthUnit.Metre;
+        crs.MapProjection = crs.MapZone = null;
+        string plainStep = model.ToStepString();
+        var first = Open(plainStep);
+        Assert.Null(first.MapConversion!.TargetCrs.MapProjection);
+        Assert.Null(first.MapConversion.TargetCrs.MapZone);
+        crs.MapProjection = projection;
+        crs.MapZone = zone;
+        crs.MapUnit = unit;
+        var second = Open(model.ToStepString());
+
+        foreach (var inputs in new[] { new[] { first, second }, new[] { second, first } })
+        {
+            if (!compatible)
+            {
+                Assert.Throws<InvalidOperationException>(() => IfcPatch.Merge(inputs));
+                continue;
+            }
+
+            string saved = IfcPatch.Merge(inputs).ToStepString();
+            var reopened = Open(saved);
+            var expectedCrs = inputs[0].MapConversion!.TargetCrs;
+            var actualCrs = reopened.MapConversion!.TargetCrs;
+            Assert.Equal(expectedCrs.MapProjection, actualCrs.MapProjection);
+            Assert.Equal(expectedCrs.MapZone, actualCrs.MapZone);
+            Assert.Equal(IfcLengthUnit.Metre, actualCrs.MapUnit);
+            Assert.Equal(2, reopened.AllElements.Count());
+            var vertices = WallVertices(first);
+            foreach (var wall in reopened.AllElements)
+            {
+                var actual = wall.GetEffectiveMesh()!.Vertices;
+                Assert.Equal(vertices.Count, actual.Count);
+                foreach (var vertex in vertices)
+                {
+                    var closest = actual.MinBy(v => (v - vertex).Length);
+                    AssertPoint(vertex, closest);
+                    AssertPoint(MapPoint(plainStep, vertex), MapPoint(saved, closest));
+                }
+            }
+        }
+    }
+
     [Fact]
     public void Merge_DoesNotEquateAPartialAxisWithAnExplicitDiagonal()
     {

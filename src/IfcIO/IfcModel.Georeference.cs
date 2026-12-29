@@ -375,21 +375,35 @@ public sealed partial class IfcModel
         var crsA = a.TargetCrs;
         var crsB = b.TargetCrs;
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
-            && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
+            && SameMapProjection(crsA, crsB)
             && EffectiveMapUnit(crsA) == EffectiveMapUnit(crsB)
             && IsSameMapOperation(a, b, MapTolerance(crsA));
     }
 
-    private static double? EffectiveMapUnit(IfcProjectedCrs crs)
+    private static bool SameMapProjection(IfcProjectedCrs first, IfcProjectedCrs second)
     {
-        if (crs.MetresPerMapUnit is double explicitUnit) return explicitUnit;
-        // EPSG WGS 84 / UTM zones 1–60 (north and south) have metre axes.
-        // An unrecognized CRS supplies no evidence that the map uses the project unit.
-        if (crs.Name is { Length: 10 } name && name.StartsWith("EPSG:", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(name.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int code)
-            && code is (>= 32601 and <= 32660) or (>= 32701 and <= 32760))
-            return 1.0;
-        return null;
+        if (first.MapProjection == second.MapProjection && first.MapZone == second.MapZone) return true;
+        if (!TryGetWgs84UtmCode(first.Name, out int code)) return false;
+        string zoneNumber = (code % 100).ToString(CultureInfo.InvariantCulture);
+        string zoneWithHemisphere = zoneNumber + (code < 32700 ? "N" : "S");
+        return IsRedundant(first) && IsRedundant(second);
+
+        bool IsRedundant(IfcProjectedCrs crs) =>
+            (crs.MapProjection is null || string.Equals(crs.MapProjection, "UTM", StringComparison.OrdinalIgnoreCase))
+            && (crs.MapZone is null || crs.MapZone == zoneNumber
+                || string.Equals(crs.MapZone, zoneWithHemisphere, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static double? EffectiveMapUnit(IfcProjectedCrs crs) =>
+        crs.MetresPerMapUnit ?? (TryGetWgs84UtmCode(crs.Name, out _) ? 1.0 : null);
+
+    // EPSG WGS 84 / UTM zones 1–60 (north and south) have metre axes.
+    private static bool TryGetWgs84UtmCode(string name, out int code)
+    {
+        code = 0;
+        return name is { Length: 10 } && name.StartsWith("EPSG:", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(name.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out code)
+            && code is (>= 32601 and <= 32660) or (>= 32701 and <= 32760);
     }
 
     // Compares what two operations do; SameMapParameters below also sees how they are written, to find an edit.

@@ -49,8 +49,10 @@ length units, and rejects mixing mapped and unmapped inputs. Map operations are 
 an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre
 (or by `0.000001` in target coordinates when the map unit is omitted).
 Merge treats an omitted map unit as equivalent to an explicit metre for WGS 84 / UTM zones
-(`EPSG:32601`–`32660` and `EPSG:32701`–`32760`). It does not substitute the project length unit for an
-unknown map unit. The output keeps the first input's map unit declaration, including omission.
+(`EPSG:32601`–`32660` and `EPSG:32701`–`32760`). For those same identifiers, omitted projection and zone
+labels are equivalent to `UTM` and the corresponding zone number, with or without its hemisphere suffix.
+Other CRS identifiers still require matching projection and zone labels. Merge does not substitute the project
+length unit for an unknown map unit. The output keeps the first input's CRS declarations, including omissions.
 Storeys with different effective mapped placements remain separate even if their names or elevations agree;
 origins within a micrometre count as equal. The storey given to a file without storeys has no placement of its
 own, so it joins a storey of its name or elevation, adopting that storey's placement and recorded or omitted elevation.

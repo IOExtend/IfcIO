@@ -23,7 +23,10 @@ public static partial class IfcPatch
         private readonly List<(IfcElement Source, IfcElement Copy)> _repeatedHosts = [];
 
         // A filling that a storey lists is copied as that storey's element; any other is held only by its opening.
-        private readonly HashSet<IfcElement> _listed = source.AllElements.ToHashSet();
+        // Built only for an input that has fillings, so that copying from a flat model does not grow with its size.
+        private HashSet<IfcElement>? _listed;
+
+        private bool IsListed(IfcElement element) => (_listed ??= source.AllElements.ToHashSet()).Contains(element);
 
         // Copies an element or a space with its openings and the fillings that only they hold. An element listed twice
         // gets two copies, so that each has its own GlobalId; links go to the first.
@@ -40,7 +43,7 @@ public static partial class IfcPatch
             foreach (var opening in element.Openings)
             {
                 copy.Openings.Add((IfcOpeningElement)(Elements.GetValueOrDefault(opening) ?? Copy(opening)));
-                if (opening.Filling is { } filling && !_listed.Contains(filling) && !Elements.ContainsKey(filling)) Copy(filling);
+                if (opening.Filling is { } filling && !IsListed(filling) && !Elements.ContainsKey(filling)) Copy(filling);
             }
             return copy;
         }
@@ -77,7 +80,13 @@ public static partial class IfcPatch
                 var ownedCopy = CopyOccurrence(owned);
                 graph.Add(owned, ownedCopy);
                 // The element loop writes a listed filling's own openings. Keep it on its original target storey.
-                if (storey is not null) target.AddElement(ownedCopy, storey);
+                if (storey is not null)
+                {
+                    target.AddElement(ownedCopy, storey);
+                    // Contained as the first copy is. Putting it into its opening then treats a retained container
+                    // as it does for the first copy, so that this one follows its own host.
+                    KeepContainerOfFirstCopy(Elements[owned], ownedCopy);
+                }
                 CopyOwnedOpenings(owned, ownedCopy, graph, target, listedCopies);
                 return ownedCopy;
             }

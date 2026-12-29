@@ -332,9 +332,10 @@ public static partial class IfcPatch
 
         var output = new CopyOutput();
         var copy = new ModelCopy(source, output, target.Schema);
+        var inherited = source.ResolveInheritedContainment();
         foreach (var srcStorey in source.Storeys)
         {
-            var matchedElements = srcStorey.Elements.Where(predicate).ToList();
+            var matchedElements = IfcModel.ElementsForSave(srcStorey, inherited).Where(entry => predicate(entry.Element)).ToList();
             var matchedSpaces = srcStorey.Spaces.Where(predicate).Distinct().Where(space => !copy.Elements.ContainsKey(space)).ToList();
             if (matchedElements.Count == 0 && matchedSpaces.Count == 0) continue;
 
@@ -345,12 +346,18 @@ public static partial class IfcPatch
                 ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
-            targetStorey.Elements.AddRange(matchedElements.Select(copy.Copy));
+            foreach (var entry in matchedElements)
+            {
+                var clone = copy.Copy(entry.Element);
+                KeepSpatialContainer(entry, clone, targetStorey);
+                targetStorey.Elements.Add(clone);
+            }
             targetStorey.Spaces.AddRange(matchedSpaces.Select(space => (IfcSpace)copy.Copy(space)));
 
             target.RegisterStorey(targetStorey);
         }
 
+        inherited?.CopyTo(target, copy.Elements);
         FinishCopies([copy], [source], target, output, keepEmptyGroups: false);
         return target;
     }
@@ -370,6 +377,8 @@ public static partial class IfcPatch
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// The merged model has one site and one building. Elements that an input contains directly in the site or building
+    /// it writes are contained in those of the merged model, whatever the names of the inputs' buildings.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -421,6 +430,7 @@ public static partial class IfcPatch
         var copies = new List<ModelCopy>();
         foreach (var model in modelList)
         {
+            var inherited = model.ResolveInheritedContainment();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
@@ -501,15 +511,35 @@ public static partial class IfcPatch
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
-                foreach (var elem in storey.Elements) merged.AddElement(copy.Copy(elem), targetStorey);
+                foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
+                {
+                    var clone = copy.Copy(entry.Element);
+                    merged.AddElement(clone, targetStorey);
+                    KeepSpatialContainer(entry, clone, targetStorey);
+                }
                 foreach (var space in storey.Spaces)
                     if (!copy.Elements.ContainsKey(space)) targetStorey.AddExistingSpace((IfcSpace)copy.Copy(space));
             }
+            inherited?.CopyTo(merged, copy.Elements);
         }
 
-        FinishCopies(copies, modelList, merged, output, keepEmptyGroups: true);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
+        if (merged.Storeys.Count > 1)
+        {
+            // A restored site/building member is listed in the first written storey when reopened.
+            var first = merged.Storeys[0];
+            for (int i = 1; i < merged.Storeys.Count; i++)
+                merged.Storeys[i].Elements.RemoveAll(element =>
+                {
+                    if (!element.ImportedContainerIsWritten) return false;
+                    first.Elements.Add(element);
+                    element.ImportedContainerStorey = first;
+                    return true;
+                });
+        }
+        // The clones still have their containers here. Putting a filling into its copied opening takes that back.
+        FinishCopies(copies, modelList, merged, output, keepEmptyGroups: true);
         return merged;
     }
 
@@ -536,6 +566,28 @@ public static partial class IfcPatch
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
         // Linking can make additional openings and fillings reachable without changing any storey list.
         target.ReserveReachableElementIds();
+    }
+
+    // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
+    private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
+    {
+        clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
+        if (source.CanInheritFillingContainer && source.Element.HasCopiedFillingContainer)
+            clone.HasCopiedFillingContainer = true;
+        if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
+        clone.ImportedContainer = source.Container;
+        clone.ImportedContainerIsWritten = source.IsWritten;
+        clone.ImportedContainerStorey = targetStorey;
+    }
+
+    // A second copy in the same storey as the first is contained as the first one is
+    private static void KeepContainerOfFirstCopy(IfcElement first, IfcElement clone)
+    {
+        clone.CanInheritFillingContainer = first.CanInheritFillingContainer;
+        clone.HasCopiedFillingContainer = first.HasCopiedFillingContainer;
+        clone.ImportedContainer = first.ImportedContainer;
+        clone.ImportedContainerIsWritten = first.ImportedContainerIsWritten;
+        clone.ImportedContainerStorey = first.ImportedContainerStorey;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
@@ -636,6 +688,8 @@ public static partial class IfcPatch
         }
 
         // ConnectedPort links one end only. No copy visits such a link when the port that holds it was not copied.
+        // Without a copied port there is nothing to report, and the source is not walked.
+        if (ports.Count == 0) return;
         foreach (var port in sourceHosts.SelectMany(host => host.Ports).Distinct())
         {
             // A peer that holds the link too has already been reported above.

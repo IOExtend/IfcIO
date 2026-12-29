@@ -23,9 +23,31 @@ Unknown, missing or multiple schema identifiers fail model import.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
-are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
+are not occurrences. On save, product aggregations and nests are flattened: parts without direct containment use
+their parent's current container, even after a storey reassignment, also in the results of `IfcPatch.Extract` and
+`IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
+explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
+not in its assembly's container. Explicit containment in an unsupported spatial entity, such as an
+`IfcExternalSpatialElement`, also blocks inheritance from the assembly; the element uses the first storey on import
+and `IfcModel.SaveWarnings` reports the remapping on export.
 The original element classes, hosts of imported openings and elements with ports can still be read without a
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+An imported occurrence without direct containment uses the container of the element whose opening it fills,
+including when it is attached for the first time after import. Explicit containment takes precedence.
+An imported filling taken out of its opening is saved where the model lists it. A filling that `Extract` copies
+without the element whose opening it filled keeps that element's container until it is attached to a new opening.
+A filling that no storey lists is contained with the listed element above it, and a listed filling without its own
+containment in such a filling's opening follows that element too.
+An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
+in that site or building again while it stays there, with its placement relative to the same spatial element, or to
+its opening for a filling, also in the `IfcPatch.Extract` and `IfcPatch.Merge` results that keep its host.
+`IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
+is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
+an element read from another site or building of the file is saved in its storey and reported in
+`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
+or inherited containment of elements in an input's written site or building. Those elements are listed in the
+merged model's first storey, as they will be when the result is reopened.
+
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 

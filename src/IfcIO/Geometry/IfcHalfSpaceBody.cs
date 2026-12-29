@@ -15,6 +15,17 @@ internal sealed class IfcPolygonalBoundedHalfSpace(IfcHalfSpaceSolid halfSpace, 
     /// <summary>The boundary polygon in the XY plane of <see cref="Position"/>, without a repeated closing point.</summary>
     public IReadOnlyList<IfcVector3> Boundary { get; } = boundary;
 
+    /// <summary>
+    /// True when the source curve was closed and two-dimensional, as IFC requires. Other boundaries are still clipped
+    /// with, but do not show the cutter to be valid when there is nothing left to cut.
+    /// </summary>
+    public bool HasClosed2DSource { get; init; }
+
+    /// <summary>
+    /// True when both stored placements are well formed and the extrusion axis is not perpendicular to the plane normal.
+    /// </summary>
+    public bool HasValidSourceFrame { get; init; }
+
     /// <summary>Moves the half-space and its boundary into the coordinate system the transform maps to.</summary>
     public void Place(IfcTransform placement)
     {
@@ -75,31 +86,14 @@ internal static class IfcHalfSpaceBody
             if (ring.Count < 3) return null;
         }
 
-        double axisLength = frame.Z.Length;
-        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return null;
-        var axis = frame.Z * (1 / axisLength);
-        double slope = IfcVector3.Dot(normal, axis);
-        // IFC requires the plane normal not to be perpendicular to the extrusion axis.
-        if (Math.Abs(slope) < 1e-9) return null;
+        if (!TryPrepareRing(planePoint, normal, frame, ring, out var axis, out var onPlane, out var triangles))
+            return null;
 
-        if (SignedArea(ring) < 0) ring.Reverse();
-        var triangles = TriangulateRing(ring);
-        if (triangles is null) return null;
-
-        // Lift every boundary point along the axis onto the plane, then extrude into the material far enough to pass
-        // through the whole region.
-        int n = ring.Count;
-        var onPlane = new IfcVector3[n];
+        int n = onPlane.Length;
         // Every point of the region lies within size / 2 of its centre.
         double reach = 0;
-        for (int i = 0; i < n; i++)
-        {
-            var point = frame.Origin + frame.X * ring[i].X + frame.Y * ring[i].Y;
-            double lift = -IfcVector3.Dot(normal, point - planePoint) / slope;
-            onPlane[i] = point + axis * lift;
-            if (!IsFinite(onPlane[i])) return null;
-            reach = Math.Max(reach, (centre - onPlane[i]).Length + size * Margin);
-        }
+        foreach (var point in onPlane)
+            reach = Math.Max(reach, (centre - point).Length + size * Margin);
         double direction = IfcVector3.Dot(material, axis) > 0 ? 1 : -1;
         var depth = axis * (direction * reach);
 
@@ -128,6 +122,58 @@ internal static class IfcHalfSpaceBody
         return IfcMesh.Create(0, "HalfSpace", vertices, indices);
     }
 
+    /// <summary>Validates the bounded cutter without using the first operand's dimensions.</summary>
+    internal static bool IsValidBoundedCutter(IfcPolygonalBoundedHalfSpace bounds)
+    {
+        if (!bounds.HasClosed2DSource || !bounds.HasValidSourceFrame) return false;
+        var plane = bounds.HalfSpace.BaseSurface;
+        var normal = plane.Normal.Normalized();
+        if (!IsFinite(normal) || normal.Length < 0.5 || !IsFinite(plane.Location)) return false;
+
+        // Source angles were checked before placement; building a prism has its own numerical limit.
+        double axisLength = bounds.Position.Z.Length;
+        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return false;
+
+        var ring = Simplify(bounds.Boundary);
+        if (ring.Count < 3) return false;
+        double area = SignedArea(ring);
+        if (!double.IsFinite(area) || area == 0) return false;
+        if (area < 0) ring.Reverse();
+        return TriangulateRing(ring) is { Count: >= 3 };
+    }
+
+    private static bool TryPrepareRing(IfcVector3 planePoint, IfcVector3 normal, IfcTransform frame,
+        List<(double X, double Y)> ring, out IfcVector3 axis, out IfcVector3[] onPlane, out List<int> triangles)
+    {
+        axis = default;
+        onPlane = [];
+        triangles = [];
+        if (ring.Count < 3) return false;
+        double axisLength = frame.Z.Length;
+        if (!(axisLength > 0) || !double.IsFinite(axisLength)) return false;
+        axis = frame.Z * (1 / axisLength);
+        double slope = IfcVector3.Dot(normal, axis);
+        // IFC requires the plane normal not to be perpendicular to the extrusion axis.
+        if (!double.IsFinite(slope) || Math.Abs(slope) < 1e-9) return false;
+
+        double area = SignedArea(ring);
+        if (!double.IsFinite(area) || area == 0) return false;
+        if (area < 0) ring.Reverse();
+        if (TriangulateRing(ring) is not { } indices) return false;
+        triangles = indices;
+
+        // Lift the boundary onto the cutting plane; no arbitrary prism depth is needed for validation.
+        onPlane = new IfcVector3[ring.Count];
+        for (int i = 0; i < ring.Count; i++)
+        {
+            var point = frame.Origin + frame.X * ring[i].X + frame.Y * ring[i].Y;
+            double lift = -IfcVector3.Dot(normal, point - planePoint) / slope;
+            onPlane[i] = point + axis * lift;
+            if (!IsFinite(onPlane[i])) return false;
+        }
+        return true;
+    }
+
     private static bool IsFinite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
 
     private static IfcVector3 AnyPerpendicular(IfcVector3 normal)
@@ -151,13 +197,15 @@ internal static class IfcHalfSpaceBody
         return ring;
     }
 
+    // Measured from the first point: products of coordinates far from the origin can cancel to nothing.
     private static double SignedArea(List<(double X, double Y)> ring)
     {
+        var (x, y) = ring[0];
         double sum = 0;
-        for (int i = 0; i < ring.Count; i++)
+        for (int i = 1; i + 1 < ring.Count; i++)
         {
-            var (x0, y0) = ring[i];
-            var (x1, y1) = ring[(i + 1) % ring.Count];
+            double x0 = ring[i].X - x, y0 = ring[i].Y - y;
+            double x1 = ring[i + 1].X - x, y1 = ring[i + 1].Y - y;
             sum += x0 * y1 - x1 * y0;
         }
         return sum / 2;

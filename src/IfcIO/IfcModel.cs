@@ -53,7 +53,8 @@ public sealed partial class IfcModel
     /// What the last save could not write as the model holds it, such as an IFC2X3 sequence lag in work time or as a
     /// ratio of a predecessor without a duration, which IFC2X3 gives only as elapsed time.
     /// </summary>
-    public IReadOnlyList<string> SaveWarnings { get; private set; } = [];
+    public IReadOnlyList<string> SaveWarnings => _saveWarnings;
+    private List<string> _saveWarnings = [];
     internal IReadOnlyList<string> QuantityImportWarnings { get; private set; } = [];
 
     /// <summary>
@@ -977,8 +978,7 @@ public sealed partial class IfcModel
     {
         EnsureWritableSchema();
         var w = new StepWriter();
-        var saveWarnings = new List<string>();
-        SaveWarnings = saveWarnings;
+        var saveWarnings = _saveWarnings = [];
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
             .Concat(OmittedSpacePortWarnings)

@@ -415,16 +415,15 @@ public sealed partial class IfcModel
                 openComplexProperties.Add(complex);
                 height = 1;
                 var ids = new List<int>();
-                var members = new Dictionary<string, IfcProperty>(StringComparer.Ordinal);
+                var members = new HashSet<IfcProperty>(ReferenceEqualityComparer.Instance);
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var nested in complex.Properties)
                 {
-                    members.TryGetValue(nested.Name, out var prior);
-                    if (ReferenceEquals(prior, nested)) continue;
+                    if (!members.Add(nested)) continue;
                     if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes, depth + 1, out int nestedHeight) is not int id)
                         continue;
-                    if (prior is not null)
-                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': its children contain the duplicate name '{nested.Name}' (IfcComplexProperty.WR22).");
-                    members.Add(nested.Name, nested);
+                    if (!names.Add(nested.Name))
+                        _saveWarnings.Add($"Complex property '{complex.Name}' keeps distinct children named '{nested.Name}' (IfcComplexProperty.WR22).");
                     ids.Add(id);
                     height = Math.Max(height, 1 + nestedHeight);
                 }

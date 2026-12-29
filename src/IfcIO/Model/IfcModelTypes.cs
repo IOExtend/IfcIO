@@ -311,14 +311,33 @@ public sealed class IfcBuildingStorey
         if (ReferenceEquals(Model, model)) RecordSnapshot(model);
     }
 
+    // Whether this assignment replaces the imported site, building or inherited containment.
+    // Another model that also lists the element keeps its own containment.
+    internal bool ReplacesImportedContainer(IfcElement element) =>
+        element.ImportedContainerStorey?.Model is { } source
+        && (Model is null || ReferenceEquals(source, Model))
+        && source.Storeys.Contains(this);
+
     internal void AddExistingElement(IfcElement element)
     {
+        bool alreadyHere = false;
+        if (ReplacesImportedContainer(element))
+        {
+            // Reuse or remove the list entry that stood in for the imported containment.
+            if (element.ImportedContainerStorey is { } fallback && !ReferenceEquals(fallback, this))
+                fallback.Elements.Remove(element);
+            alreadyHere = Elements.Contains(element);
+            element.ImportedContainer = ImportedSpatialContainer.None;
+            element.ImportedContainerStorey = null;
+            element.ImportedContainerIsWritten = false;
+            element.CopiedFillingContainer = null;
+        }
         if (Model is { } model)
         {
             SynchronizeIds(model);
             model.ReserveElementIds(element);
         }
-        Elements.Add(element);
+        if (!alreadyHere) Elements.Add(element);
         if (Model is not null) RecordSnapshot(Model);
     }
 
@@ -408,6 +427,14 @@ public sealed class IfcTypeProduct
     }
 }
 
+internal enum ImportedSpatialContainer
+{
+    None,
+    Site,
+    Building,
+    Unsupported,
+}
+
 internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
 
 /// <summary>
@@ -426,6 +453,17 @@ public class IfcElement
     public string? GlobalId { get; set; }
     public string? Tag { get; set; }
     public string? GridLocation { get; set; }
+
+    // Source containment that cannot be represented by a storey alone, and the storey used in memory. While the
+    // element stays there, save restores its site or building if written, or warns about the storey fallback.
+    internal ImportedSpatialContainer ImportedContainer { get; set; }
+    internal bool ImportedContainerIsWritten { get; set; }
+    internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
+    // The importer (or copy) listed the element in a storey without an explicit spatial assignment.
+    internal bool CanInheritFillingContainer { get; set; }
+    // The container snapshot retained by Extract or Merge, with a live fallback when the host was copied too.
+    internal readonly record struct FillingContainerFallback(IfcElement? Host);
+    internal FillingContainerFallback? CopiedFillingContainer { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     private IfcMesh? _mesh;
@@ -483,6 +521,10 @@ public class IfcElement
         BooleanPreviewWarning = source.BooleanPreviewWarning;
     }
     internal IfcBooleanMeshFallback BooleanMeshFallback { get; set; }
+    // Keep port omissions with the occurrence so extracting it also preserves the diagnostics.
+    internal int? UnsupportedPortNestingId { get; set; }
+    internal HashSet<string>? UnimportedPortWarnings { get; set; }
+    internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
     public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }
@@ -497,6 +539,18 @@ public class IfcElement
     public List<IfcOpeningElement> Openings { get; } = [];
     /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
     public List<IfcClassificationReference> Classifications { get; } = [];
+
+    // The attributes after Tag, as read, so that an element saved again in its file's schema and entity keeps its
+    // predefined type and the other values IfcIO does not model
+    internal string? ImportedEntity { get; set; }
+    internal IfcSchema? ImportedSchema { get; set; }
+    internal string? ImportedTail { get; set; }
+    // A door's or window's operation would read along different axes after the writer flattens the placement.
+    internal bool ImportedLocalAxesChanged { get; set; }
+    // A negative scale mirrors the body, but not the world axes the writer places it on.
+    internal bool LocalAxesMirrored { get; set; }
+    // The imported usage whose offset is measured from a placement that the writer does not keep.
+    internal IfcMaterialLayerSetUsage? LayerUsageWithLostPlanes { get; set; }
 
     // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
     internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;
@@ -580,11 +634,25 @@ public class IfcElement
 /// </summary>
 public sealed class IfcOpeningElement : IfcElement
 {
+    private IfcElement? _filling;
+
     /// <summary>
     /// An optional filling element (e.g. Window or Door) installed inside this opening.
-    /// Maps to buildingSMART IFCRELFILLSELEMENT.
+    /// Maps to buildingSMART IFCRELFILLSELEMENT. Assigning a filling replaces any containment
+    /// fallback retained when copying that filling without its original opening.
     /// </summary>
-    public IfcElement? Filling { get; set; }
+    public IfcElement? Filling
+    {
+        get => _filling;
+        set
+        {
+            _filling = value;
+            if (value is not { CopiedFillingContainer: not null }) return;
+            value.CopiedFillingContainer = null;
+            value.ImportedContainer = ImportedSpatialContainer.None;
+            value.ImportedContainerIsWritten = false;
+        }
+    }
 
     public IfcOpeningElement()
     {

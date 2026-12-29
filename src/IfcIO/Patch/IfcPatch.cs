@@ -318,6 +318,7 @@ public static class IfcPatch
             Schema = source.Schema,
             SourceSchemaIdentifier = source.SourceSchemaIdentifier,
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
+            OmittedSpacePortWarnings = SpacePortWarnings([source]),
             BooleanImportWarnings = source.BooleanImportWarnings,
             GeometryImportWarnings = source.GeometryImportWarnings,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
@@ -331,9 +332,12 @@ public static class IfcPatch
         var replacements = new List<IfcElement>();
         var properties = new PropertyCopies();
 
+        var inherited = source.ResolveInheritedContainment();
+        var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
+        var elementCopies = new Dictionary<IfcElement, IfcElement>();
         foreach (var srcStorey in source.Storeys)
         {
-            var matchedElements = srcStorey.Elements.Where(predicate).ToList();
+            var matchedElements = IfcModel.ElementsForSave(srcStorey, inherited).Where(entry => predicate(entry.Element)).ToList();
             if (matchedElements.Count == 0) continue;
 
             var targetStorey = new IfcBuildingStorey
@@ -343,16 +347,21 @@ public static class IfcPatch
                 ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
-            foreach (var elem in matchedElements)
+            foreach (var entry in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++, globalIds, replacements, properties);
+                var clone = CloneElement(entry.Element, nextId++, globalIds, replacements, properties);
+                KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
+                copies[entry.Element] = (clone, targetStorey);
+                elementCopies.TryAdd(entry.Element, clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
+        inherited?.CopyTo(target, copies);
         AssignReplacementGlobalIds(globalIds, replacements);
+        CopyPorts([(elementCopies, 1)], source.PortHosts, globalIds, ref nextId);
         return target;
     }
 
@@ -362,14 +371,16 @@ public static class IfcPatch
     /// </summary>
     /// <remarks>
     /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
-    /// it: their geometry, their storeys' elevations and their length quantities. Extrusions and revolutions stay
+    /// it: their geometry, their ports' positions, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric when their geometry can be preserved and their profiles can be written in the merged schema; otherwise
     /// they become meshes with 64 segments around a full turn. A Boolean result keeps its converted operands. A complete
     /// mesh from a multi-item Boolean body can also be converted. A body that would lose operands or its shape, or a
-    /// conversion that produces a non-finite elevation or length quantity, is rejected.
+    /// conversion that produces a non-finite elevation, port position or length quantity, is rejected.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
+    /// The merged model has one site and one building. Elements that an input contains directly in the site or building
+    /// it writes are contained in those of the merged model, whatever the names of the inputs' buildings.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -400,6 +411,9 @@ public static class IfcPatch
             LengthUnit = baseModel.LengthUnit,
             AngleUnit = baseModel.AngleUnit,
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
+            UnsupportedPortNestingId = modelList.Select(m => m.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
+            UnimportedPortWarnings = modelList.SelectMany(m => m.UnimportedPortWarnings).ToArray(),
+            OmittedSpacePortWarnings = SpacePortWarnings(modelList),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
@@ -418,12 +432,17 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
+        var elementCopiesByInput = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
         foreach (var model in modelList)
         {
             var properties = new PropertyCopies();
+            var inherited = model.ResolveInheritedContainment();
+            var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
+            var elementCopies = new Dictionary<IfcElement, IfcElement>();
+            elementCopiesByInput.Add((elementCopies, scale));
             var elevations = model.Storeys.Select(storey =>
             {
                 double elevation = storey.Elevation * scale;
@@ -499,20 +518,50 @@ public static class IfcPatch
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
-                foreach (var elem in storey.Elements)
+                foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
                     var clone = scale == 1
-                        ? CloneElement(elem, nextId++, globalIds, replacements, properties)
-                        : ScaledClone(elem, nextId++, globalIds, replacements, properties, scale, merged.Schema);
+                        ? CloneElement(entry.Element, nextId++, globalIds, replacements, properties)
+                        : ScaledClone(entry.Element, nextId++, globalIds, replacements, properties, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
+                    KeepSpatialContainer(entry, clone, targetStorey);
+                    copies[entry.Element] = (clone, targetStorey);
+                    elementCopies.TryAdd(entry.Element, clone);
                 }
             }
+            inherited?.CopyTo(merged, copies);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
+        CopyPorts(elementCopiesByInput, modelList.SelectMany(model => model.PortHosts), globalIds, ref nextId);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
+        if (merged.Storeys.Count > 1)
+        {
+            // A restored site/building member is listed in the first written storey when reopened.
+            var first = merged.Storeys[0];
+            for (int i = 1; i < merged.Storeys.Count; i++)
+                merged.Storeys[i].Elements.RemoveAll(element =>
+                {
+                    if (!element.ImportedContainerIsWritten) return false;
+                    first.Elements.Add(element);
+                    element.ImportedContainerStorey = first;
+                    return true;
+                });
+        }
         return merged;
+    }
+
+    // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
+    private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
+    {
+        clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
+        if (source.CanInheritFillingContainer && source.Element.CopiedFillingContainer is not null)
+            clone.CopiedFillingContainer = new(null); // CopyTo resolves the host separately if it was retained.
+        if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
+        clone.ImportedContainer = source.Container;
+        clone.ImportedContainerIsWritten = source.IsWritten;
+        clone.ImportedContainerStorey = targetStorey;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
@@ -526,6 +575,170 @@ public static class IfcPatch
             element.GlobalId = id;
         }
     }
+
+    private readonly record struct PortCopy(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input);
+
+    private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput,
+        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId)
+    {
+        var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
+        foreach (var (elements, scale) in elementsByInput)
+            CopyPortHosts(elements, scale, globalIds, ref nextId, ports);
+
+        var copiesByInput = new Dictionary<IfcDistributionPort, Dictionary<Dictionary<IfcElement, IfcElement>, PortCopy>>();
+        var unmatchedPairs = new Dictionary<(IfcDistributionPort, IfcDistributionPort), Dictionary<IfcDistributionPort, PortCopy>>();
+        // Copies of both endpoints from one input belong together, so supplying the same input twice creates two
+        // independent networks. The nth copy left without its peer is matched to the nth such copy of the peer.
+        foreach (var (source, copies) in ports)
+        {
+            foreach (var current in copies)
+            {
+                var (copy, input) = current;
+                copy.CopyConnectionsFrom(source, link =>
+                {
+                    if (Find(link.Relating) is not { } relating || Find(link.Related) is not { } related)
+                    {
+                        WarnOmittedLink(copy.HostElement!, link.Relating, link.Related);
+                        return null;
+                    }
+                    IfcElement? realizing = null;
+                    bool severalCopies = false;
+                    if (link.RealizingElement is { } element)
+                    {
+                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element);
+                        if (realizing is null)
+                        {
+                            var retained = elementsByInput.Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
+                            severalCopies = retained.Length > 1;
+                            if (retained.Length == 1) realizing = retained[0].Elements[element];
+                        }
+                    }
+                    if (realizing is null && link.RealizingElementSourceId is int id)
+                    {
+                        string label = link.RealizingElement is { } omitted ? $"'{omitted.Name}' (source #{id})" : $"source #{id}";
+                        copy.HostElement!.AddUnimportedPortWarning(
+                            $"IFC port connection '{relating.Copy.Name}' to '{related.Copy.Name}' omits RealizingElement {label} because it " +
+                            (severalCopies ? "has several copies." : "was not copied."));
+                    }
+                    return link with { Relating = relating.Copy, Related = related.Copy, RealizingElement = realizing,
+                        RealizingElementSourceId = realizing is not null ? link.RealizingElementSourceId : null };
+                }, peer =>
+                {
+                    if (Find(peer) is { } mapped) return mapped.Copy;
+                    WarnOmittedLink(copy.HostElement!, source, peer);
+                    return null;
+                });
+
+                PortCopy? Find(IfcDistributionPort port)
+                {
+                    if (ReferenceEquals(port, source)) return current;
+                    if (!ports.TryGetValue(port, out var peers)) return null;
+                    if (copies.Count == 1 && peers.Count == 1) return peers[0];
+                    var peerIndex = IndexCopies(port, peers);
+                    if (peerIndex.TryGetValue(input, out var local)) return local;
+
+                    if (!unmatchedPairs.TryGetValue((source, port), out var pairs))
+                    {
+                        var sourceIndex = IndexCopies(source, copies);
+                        pairs = [];
+                        // Iterate the ordered lists once for the edge; share the matches with the opposite endpoint.
+                        var unmatched = copies.Where(candidate => !peerIndex.ContainsKey(candidate.Input));
+                        var unmatchedPeers = peers.Where(candidate => !sourceIndex.ContainsKey(candidate.Input));
+                        foreach (var (left, right) in unmatched.Zip(unmatchedPeers))
+                        {
+                            pairs.Add(left.Copy, right);
+                            pairs.Add(right.Copy, left);
+                        }
+                        unmatchedPairs.Add((source, port), pairs);
+                        unmatchedPairs.Add((port, source), pairs);
+                    }
+                    return pairs.TryGetValue(copy, out var matched) ? matched : null;
+                }
+            }
+        }
+
+        // ConnectedPort links one end only. No copy visits such a link when the port that holds it was not copied.
+        foreach (var port in sourceHosts.SelectMany(host => host.Ports).Distinct())
+        {
+            // A peer that holds the link too has already been reported above.
+            if (ports.ContainsKey(port) || port.Connections.Count != 0 || port.ConnectedPort is not { } peer ||
+                ReferenceEquals(peer.ConnectedPort, port) || !ports.TryGetValue(peer, out var copies))
+                continue;
+            foreach (var (copy, _) in copies) WarnOmittedLink(copy.HostElement!, port, peer);
+        }
+
+        Dictionary<Dictionary<IfcElement, IfcElement>, PortCopy> IndexCopies(IfcDistributionPort port, List<PortCopy> copies)
+        {
+            if (copiesByInput.TryGetValue(port, out var index)) return index;
+            index = new(ReferenceEqualityComparer.Instance);
+            foreach (var copy in copies) index.TryAdd(copy.Input, copy);
+            copiesByInput.Add(port, index);
+            return index;
+        }
+
+        static void WarnOmittedLink(IfcElement host, IfcDistributionPort first, IfcDistributionPort second) =>
+            host.AddUnimportedPortWarning($"IFC port connection between '{first.Name}' and '{second.Name}' was omitted because an endpoint was not copied.");
+    }
+
+    private static void CopyPortHosts(Dictionary<IfcElement, IfcElement> elements, double scale, HashSet<string> globalIds,
+        ref int nextId,
+        Dictionary<IfcDistributionPort, List<PortCopy>> ports)
+    {
+        foreach (var (source, host) in elements)
+        {
+            foreach (var port in source.Ports)
+            {
+                string guid = port.GlobalId;
+                if (string.IsNullOrEmpty(guid) || !globalIds.Add(guid))
+                {
+                    do { guid = IfcGuid.NewGuid(); } while (!globalIds.Add(guid));
+                }
+                var position = port.Position * scale;
+                if (scale != 1 && !(double.IsFinite(position.X) && double.IsFinite(position.Y) && double.IsFinite(position.Z)))
+                    throw new InvalidDataException($"Converting element '{source.Name}' produces a non-finite position of port '{port.Name}'.");
+                var copy = new IfcDistributionPort(port.Name, port.FlowDirection, position, port.Direction, port.SystemType)
+                {
+                    Id = nextId++,
+                    GlobalId = guid,
+                    Description = port.Description,
+                    ObjectType = port.ObjectType,
+                    PredefinedType = port.PredefinedType,
+                    ReferenceDirection = port.ReferenceDirection,
+                    HasPlacement = port.HasPlacement,
+                    Attachment = port.Attachment,
+                    ImportedNest = port.ImportedNest,
+                    HostElement = host,
+                };
+                host.Ports.Add(copy);
+                if (!ports.TryGetValue(port, out var copies)) ports[port] = copies = [];
+                copies.Add(new(copy, elements));
+            }
+            // These operations do not copy openings, or fillings that are reachable only through openings.
+            foreach (var opening in source.Openings)
+            {
+                ReportOmittedHost(opening, host);
+                if (opening.Filling is { } filling && !elements.ContainsKey(filling)) ReportOmittedHost(filling, host);
+            }
+        }
+
+        static void ReportOmittedHost(IfcElement omitted, IfcElement retained)
+        {
+            foreach (var warning in OmittedHostWarnings(omitted)) retained.AddUnimportedPortWarning(warning);
+        }
+    }
+
+    private static IEnumerable<string> OmittedHostWarnings(IfcElement omitted)
+    {
+        foreach (var warning in omitted.UnimportedPortWarnings ?? []) yield return warning;
+        if (omitted.Ports.Count > 0)
+            yield return $"IFC ports and connections on '{omitted.Name}' were omitted because their host was not copied.";
+    }
+
+    // These operations copy no spaces, whether or not anything connected to their ports is kept.
+    private static string[] SpacePortWarnings(IReadOnlyList<IfcModel> sources) =>
+        sources.SelectMany(source => source.OmittedSpacePortWarnings
+                .Concat(source.AllSpaces.SelectMany(OmittedHostWarnings)))
+            .Distinct(StringComparer.Ordinal).ToArray();
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         PropertyCopies properties, IfcMesh? convertedBody = null)
@@ -550,6 +763,10 @@ public static class IfcPatch
             Solid = convertedBody is null ? source.Solid : null,
             RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null,
             BooleanMeshFallback = convertedBody is null ? source.BooleanMeshFallback : IfcBooleanMeshFallback.None,
+            // Openings are not cloned, so their unsupported ports go with the element they void.
+            UnsupportedPortNestingId = source.UnsupportedPortNestingId ??
+                source.Openings.Select(opening => opening.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
+            UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null,
         };
         if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
@@ -762,12 +979,34 @@ public static class IfcPatch
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
+            DiscardImportedOccurrenceDimensions(element);
+            if (scaleFactor < 0)
+                element.LocalAxesMirrored = !element.LocalAxesMirrored;
             element.SetBooleanDisplay(boolean, mesh, current: true, warning);
             element.Solid = solid;
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+    }
+
+    // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.
+    private static void DiscardImportedOccurrenceDimensions(IfcElement element)
+    {
+        if (element.ImportedTail is not { } tail || element.ImportedSchema is not { } schema ||
+            element.ImportedEntity is not { } entity || IfcOccurrenceAttributes.Marks(schema, entity) is not { } marks)
+            return;
+        if (marks.AsSpan().IndexOfAny('l', 'a') >= 0)
+        {
+            element.ImportedTail = null;
+        }
+        else if (marks.AsSpan().IndexOfAny('L', 'A') >= 0)
+        {
+            var attributes = StepEntity.ParseArguments(tail[1..]);
+            for (int i = 0; i < marks.Length; i++)
+                if (marks[i] is 'L' or 'A') attributes[i] = StepWriter.Null;
+            element.ImportedTail = "," + string.Join(",", attributes);
+        }
     }
 
     /// <summary>

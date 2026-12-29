@@ -101,6 +101,8 @@ public sealed partial class IfcBooleanResult
     internal IfcMesh? SecondBakedSweep { get; set; }
     // An operand could not be read, so the tree does not describe the whole body.
     internal bool LostOperandsOnImport { get; set; }
+    // The ordinary half-space reader can substitute a default for a malformed plane placement.
+    internal bool HasValidHalfSpaceSource { get; set; } = true;
     /// <summary>A polygonal bounded half-space second operand, read from IFC; it cannot be written back.</summary>
     internal IfcPolygonalBoundedHalfSpace? SecondBoundedHalfSpace { get; set; }
 
@@ -123,6 +125,27 @@ public sealed partial class IfcBooleanResult
         return hasFirst && (SeparatedAfterPlacementRejection || (SecondBoolean?.HasRequiredOperands() ??
             (SecondMesh is not null || SecondSolid is not null || SecondRevolved is not null ||
              SecondHalfSpace is not null || SecondBoundedHalfSpace is not null)));
+    }
+
+    /// <summary>
+    /// True when this operation and every nested operation have well-formed source operands, so an evaluated empty
+    /// result can be relied on rather than being a remnant of a malformed cutter or a missing operand.
+    /// </summary>
+    private bool HasValidSourceOperands(Dictionary<IfcBooleanResult, bool> validated)
+    {
+        if (validated.TryGetValue(this, out bool valid)) return valid;
+        // Check presence at this node; each nested node will check its own operands and cutter.
+        valid = !LostOperandsOnImport && HasValidHalfSpaceSource
+            && (SeparatedAfterPlacementRejection && Operator == IfcBooleanOperator.Intersection
+                || (FirstBoolean is not null || FirstMesh is not null || FirstSolid is not null || FirstRevolved is not null)
+                && (SeparatedAfterPlacementRejection || SecondBoolean is not null || SecondMesh is not null
+                    || SecondSolid is not null || SecondRevolved is not null || SecondHalfSpace is not null
+                    || SecondBoundedHalfSpace is not null))
+            && (FirstBoolean is null || FirstBoolean.HasValidSourceOperands(validated))
+            && (SecondBoolean is null || SecondBoolean.HasValidSourceOperands(validated))
+            && (SecondBoundedHalfSpace is not { } bounded || IfcHalfSpaceBody.IsValidBoundedCutter(bounded));
+        validated.Add(this, valid);
+        return valid;
     }
 
     /// <summary>
@@ -189,7 +212,11 @@ public sealed partial class IfcBooleanResult
         }
         if (SecondBoundedHalfSpace is { } bounded)
         {
-            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary);
+            moved.SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(bounded.HalfSpace, bounded.Position, bounded.Boundary)
+            {
+                HasClosed2DSource = bounded.HasClosed2DSource,
+                HasValidSourceFrame = bounded.HasValidSourceFrame,
+            };
             moved.SecondBoundedHalfSpace.Place(translation);
         }
         return moved;
@@ -262,8 +289,19 @@ public sealed partial class IfcBooleanResult
     /// <param name="reportUnevaluated">Called with a description of each operation in the tree that is not applied.</param>
     /// <param name="consumeEvaluationMeshes">False to leave the meshes that import kept for the first evaluation.</param>
     /// <param name="useWrittenOperands">Evaluate the geometry selected for export instead of imported display meshes.</param>
+    /// <param name="allowEmptyBoundedClip">True when import can write the evaluated mesh rather than the bounded Boolean tree.</param>
     internal IfcMesh ToMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
-        bool consumeEvaluationMeshes = true, bool useWrittenOperands = false)
+        bool consumeEvaluationMeshes = true, bool useWrittenOperands = false, bool allowEmptyBoundedClip = false)
+    {
+        // Source validation is only needed for empty clips. Keep its memo local to this evaluation.
+        Dictionary<IfcBooleanResult, bool>? validated = null;
+        return EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+            useWrittenOperands, allowEmptyBoundedClip, ref validated);
+    }
+
+    private IfcMesh EvaluateMesh(string meshName, Action<int>? chargeVertices, Action<string>? reportUnevaluated,
+        bool consumeEvaluationMeshes, bool useWrittenOperands, bool allowEmptyBoundedClip,
+        ref Dictionary<IfcBooleanResult, bool>? validated)
     {
         var firstEvaluation = FirstEvaluationMesh;
         var secondEvaluation = SecondEvaluationMesh;
@@ -276,7 +314,8 @@ public sealed partial class IfcBooleanResult
             return IfcMesh.Create(0, meshName, [], []);
         var baseMesh = useWrittenOperands ? FirstWrittenMesh(meshName, chargeVertices, reportUnevaluated)
             : firstEvaluation ?? FirstMesh ?? FirstSolid?.ToMesh() ?? FirstRevolved?.ToMesh()
-                ?? FirstBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
+                ?? FirstBoolean?.EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+                    useWrittenOperands, allowEmptyBoundedClip, ref validated);
         if (baseMesh is null)
         {
             return IfcMesh.Create(0, meshName, Array.Empty<IfcVector3>(), Array.Empty<int>());
@@ -293,6 +332,13 @@ public sealed partial class IfcBooleanResult
                 reportUnevaluated?.Invoke($"{label}: Union with a half-space is not evaluated in the mesh.");
                 return baseMesh;
             }
+
+            // Only the evaluated-mesh export path can preserve a result with a bounded cutter.
+            // Validate the cutter itself even when there is no volume left to cut.
+            if (allowEmptyBoundedClip && baseMesh.TriangleCount == 0 &&
+                FirstBoolean is not null && SecondBoundedHalfSpace is not null &&
+                HasValidSourceOperands(validated ??= new()))
+                return baseMesh;
 
             var body = baseMesh.Vertices.Count == 0
                 ? null
@@ -314,7 +360,8 @@ public sealed partial class IfcBooleanResult
         var second = useWrittenOperands ? WrittenMesh(SecondSolid, SecondRevolved, SecondMesh, SecondBoolean,
             meshName, chargeVertices, reportUnevaluated)
             : secondEvaluation ?? SecondMesh ?? SecondSolid?.ToMesh() ?? SecondRevolved?.ToMesh()
-                ?? SecondBoolean?.ToMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes);
+                ?? SecondBoolean?.EvaluateMesh(meshName, chargeVertices, reportUnevaluated, consumeEvaluationMeshes,
+                    useWrittenOperands, allowEmptyBoundedClip, ref validated);
         if (second is null)
         {
             // A missing second operand is reported when it is read.

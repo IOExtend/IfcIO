@@ -38,18 +38,22 @@ public sealed class StepEntity
             return true;
         }
 
-        var ranges = _argumentRanges;
-        if (ranges is null)
-        {
-            // Numeric and reference accessors can use slices of RawArgs without retaining a string per field.
-            ranges = new List<Range>();
-            var scanner = new ArgumentScanner(RawArgs);
-            while (scanner.Next(out var range)) ranges.Add(range);
-            _argumentRanges = ranges;
-        }
+        var ranges = GetArgumentRanges();
         if (index >= ranges.Count) return false;
         arg = RawArgs.AsSpan(ranges[index]);
         return true;
+    }
+
+    internal int ArgumentCount => _arguments?.Count ?? GetArgumentRanges().Count;
+
+    private List<Range> GetArgumentRanges()
+    {
+        if (_argumentRanges is { } ranges) return ranges;
+        // Accessors can use slices of RawArgs without retaining a string per field.
+        ranges = new List<Range>();
+        var scanner = new ArgumentScanner(RawArgs);
+        while (scanner.Next(out var range)) ranges.Add(range);
+        return _argumentRanges = ranges;
     }
 
     public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg, Revision) : null;
@@ -136,6 +140,8 @@ public sealed class StepEntity
     // The argument without the spaces and print control directives around it, '$' included; empty when there is none
     internal ReadOnlySpan<char> GetToken(int index) =>
         TryGetArgument(index, out var arg) ? StepWriter.TrimSeparators(arg) : default;
+
+    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
 
     public static List<string> ParseArguments(string args)
     {

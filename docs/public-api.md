@@ -23,9 +23,30 @@ Unknown, missing or multiple schema identifiers fail model import.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
-are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+are not occurrences. On save, product aggregations and nests are flattened: parts without direct containment use
+their parent's current container, even after a storey reassignment, also in the results of `IfcPatch.Extract` and
+`IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
+explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
+not in its assembly's container. Explicit containment in an unsupported spatial entity, such as an
+`IfcExternalSpatialElement`, also blocks inheritance from the assembly; the element uses the first storey on import
+and `IfcModel.SaveWarnings` reports the remapping on export.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+An imported occurrence without direct containment uses the container of the element whose opening it fills,
+including when it is attached for the first time after import. Explicit containment takes precedence.
+An imported filling taken out of its opening is saved where the model lists it. Extract and Merge retain a copied
+filling's inherited container only until the filling is attached to a new opening.
+An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
+in that site or building again while it stays there, with its placement relative to the same spatial element, or to
+its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep
+the link between a filling and its opening, so they place the filling relative to the spatial element.
+`IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
+is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
+an element read from another site or building of the file is saved in its storey and reported in
+`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
+or inherited containment of elements in an input's written site or building. Those elements are listed in the
+merged model's first storey, as they will be when the result is reopened.
+
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 
@@ -310,8 +331,9 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 
 An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
 Lengths, areas, volumes and plane angles are converted to the written project unit. `IfcNumericMeasure`,
-`IfcContextDependentMeasure` and `IfcReal` can keep a validated explicit unit without implying a project default.
+`IfcCountMeasure`, `IfcContextDependentMeasure` and `IfcReal` can keep a validated explicit unit without implying a project default.
 A schema change keeps a copied unit when its definition is valid and its meaning is unchanged in the target schema.
+Monetary units translate between IFC2X3 currency enum members and IFC4 labels where the target can represent the currency.
 Imported `IfcValue.Type` identifies the original
 wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
 keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
@@ -397,8 +419,11 @@ has the image but it is damaged. An unreadable or truncated snapshot is skipped 
 the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 
-BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
-inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` greater than 0 and less than
+180 degrees (60 when omitted), as in BCF 3.0. The BCF 2.1 schema limits the angle to 45 to 60 degrees, but its
+documentation tells programs to expect other values, and other programs write them. IfcIO keeps such a value as it
+is, so a strict check against the 2.1 schema reports it. Component IDs written for selection and visibility
+exceptions must be
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
 Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit

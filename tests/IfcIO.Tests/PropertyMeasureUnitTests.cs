@@ -438,17 +438,29 @@ public class PropertyMeasureUnitTests
         Assert.Single(file.OfType("IFCDERIVEDUNIT"));
     }
 
-    // The copied unit is checked against the schema it was read in. Another schema may spell a currency differently, have
-    // no unit with an offset, or measure sound power in decibels instead of watts.
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT(.EUR.);\n")]
-    [InlineData(IfcSchema.Ifc4, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT('EUR');\n")]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4, ".EUR.", "'EUR'")]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3, "'EUR'", ".EUR.")]
+    public void MigrateAndMerge_KeepTheMonetaryMeasureInAnotherSchema(IfcSchema schema, IfcSchema other, string from, string to)
+    {
+        const string nominal = "IFCMONETARYMEASURE(99.5)";
+        IfcModel Source() => Opened(schema, nominal, "#9020", records: $"#9020=IFCMONETARYUNIT({from});\n");
+        AssertKeeps(Source(), nominal, $"IFCMONETARYUNIT({from})");
+
+        var migrated = Source();
+        IfcPatch.MigrateSchema(migrated, other);
+        AssertKeeps(migrated, nominal, $"IFCMONETARYUNIT({to})");
+        AssertKeeps(IfcPatch.Merge([Source(), IfcModel.Create("Other", IfcSchema.Ifc4)]), nominal, "IFCMONETARYUNIT('EUR')");
+    }
+
+    // The target schema may have no unit with an offset or measure sound power in decibels instead of watts.
+    [Theory]
     [InlineData(IfcSchema.Ifc4, "IFCTHERMODYNAMICTEMPERATUREMEASURE(99.5)", "#9020",
         "#9020=IFCCONVERSIONBASEDUNITWITHOFFSET(#9021,.THERMODYNAMICTEMPERATUREUNIT.,'fahrenheit',#9022,-459.67);\n" +
         "#9021=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
         "#9022=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(0.5555555555555556),#9003);\n")]
     [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERMEASURE(99.5)", "$", "")]
-    public void MigrateAndMerge_WriteAMeasureWithAUnitAsTextInAnotherSchema(IfcSchema schema, string nominal, string unit, string records)
+    public void MigrateAndMerge_WriteAMeasureAsTextWhenTheTargetCannotKeepItsUnit(IfcSchema schema, string nominal, string unit, string records)
     {
         IfcModel Source() => Opened(schema, nominal, unit, records: ThermalTransmittanceUnit + records);
         Assert.Equal(nominal, SavedProperty(Read(Source().ToStepString())).GetRaw(2));

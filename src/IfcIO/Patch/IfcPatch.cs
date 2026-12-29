@@ -494,7 +494,8 @@ public static partial class IfcPatch
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
-            var copy = new ModelCopy(model, output, merged.Schema, scale);
+            var copy = new ModelCopy(model, output, merged.Schema, scale,
+                retainedSiteId: modelIndex == 0 ? null : merged.SiteGlobalId);
             copies.Add(copy);
             var elevations = model.Storeys.Select(storey =>
             {
@@ -573,12 +574,9 @@ public static partial class IfcPatch
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
-                    // The retained site's terrain in a later input gives way to the first one, with a new GlobalId.
-                    var clone = copy.Copy(entry.Element,
-                        keepSiteIdentity: modelIndex == 0 || (output.HasSiteTerrain && model.SiteGlobalId == merged.SiteGlobalId));
+                    var clone = copy.Copy(entry.Element, keepSiteIdentity: modelIndex == 0);
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
-                    // Terrain of a later input keeps its own identity, not the retained site's.
                     if (modelIndex == 0) merged.CopySiteTerrain(model, entry.Element, clone);
                     // A site-free first input leaves no site to contain another input's site elements in.
                     if (!merged.WritesSite && clone.ImportedContainer == ImportedSpatialContainer.Site)

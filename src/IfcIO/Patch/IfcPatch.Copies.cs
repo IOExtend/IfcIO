@@ -17,7 +17,8 @@ public static partial class IfcPatch
 
     // The copies of one input. A model passed twice gets two, so that the links of each stay within it. The scale converts
     // the input's lengths to the output's length unit.
-    private sealed class ModelCopy(IfcModel source, CopyOutput output, IfcSchema schema, double scale = 1)
+    private sealed class ModelCopy(IfcModel source, CopyOutput output, IfcSchema schema, double scale = 1,
+        string? retainedSiteId = null)
     {
         internal readonly Dictionary<IfcElement, IfcElement> Elements = [];
         internal double Scale => scale;
@@ -58,7 +59,11 @@ public static partial class IfcPatch
                 if (output.HasSiteTerrain) output.Replacements.Add(copy);
                 output.HasSiteTerrain = true;
             }
-            else if (string.IsNullOrEmpty(copy.GlobalId) || !output.GlobalIds.Add(copy.GlobalId))
+            // A later input's native terrain of the same site needs its own ID, even if the first input has no Body.
+            // Do not reserve the site's ID here: a real occurrence with that ID still takes precedence.
+            else if (string.IsNullOrEmpty(copy.GlobalId) ||
+                (copy.GlobalId == retainedSiteId && source.SharesSiteIdentity(element)) ||
+                !output.GlobalIds.Add(copy.GlobalId))
                 output.Replacements.Add(copy);
             return copy;
         }

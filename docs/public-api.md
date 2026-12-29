@@ -34,9 +34,9 @@ written directly under the project, beside the site if there is one. If the inpu
 saving does not add a site unless site metadata has been supplied.
 The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving writes the terrain
 as a separate `IfcBuildingElementProxy` in that site. If the site or another output object keeps the original GlobalId,
-the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Terrain from other merge inputs does
-not share the retained site's identity. In an `Extract` or `Merge` result, the terrain gets a new GlobalId when another
-copied object has the site's.
+the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Native terrain from a later merge
+input with the same site GlobalId gets a separate occurrence ID, even if the first input has no native terrain.
+In an `Extract` or `Merge` result, the retained site's terrain also gets a new GlobalId when another copied object has the site's.
 A merge uses the first input's site and building metadata.
 When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
 inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with

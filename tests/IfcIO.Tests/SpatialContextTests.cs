@@ -2406,19 +2406,56 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_KeepsTheSiteIdWhenNativeTerrainOnlyComesFromALaterInput(IfcSchema schema, bool firstHasProxy)
+    {
+        string step = TranslatedSite(schema);
+        string nativeTerrain = WithTerrain(step);
+        string otherSite = IfcGuid.NewGuid();
+        var first = Open(firstHasProxy ? Open(nativeTerrain).ToStepString() : step);
+        var second = Open(nativeTerrain);
+        var expected = Assert.Single(second.AllElements, element => element.IfcType == "IFCSITE").Mesh!.Vertices.ToArray();
+        var model = IfcPatch.Merge([first, second, Open(nativeTerrain.Replace(SiteGuid, otherSite, StringComparison.Ordinal))]);
+        string sameSiteTerrainId = Assert.Single(model.AllElements, element =>
+            element.IfcType == "IFCSITE" && element.GlobalId != otherSite).GlobalId!;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            AssertUniqueRootIds(written);
+            var site = Assert.Single(written.OfType("IFCSITE"));
+            Assert.Equal("IFCSITE", Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+            var terrain = written.OfType("IFCBUILDINGELEMENTPROXY").ToArray();
+            Assert.Equal(firstHasProxy ? 3 : 2, terrain.Length);
+            Assert.All(terrain, proxy => AssertContainer(written, proxy, site));
+            Assert.Single(terrain, proxy => proxy.GetString(0) == otherSite);
+
+            model = Open(saved);
+            Assert.Equal(SiteGuid, model.SiteGlobalId);
+            Assert.Equal(expected, Assert.Single(model.AllElements, element => element.GlobalId == sameSiteTerrainId).Mesh!.Vertices.ToArray());
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Merge_DoesNotGiveForeignTerrainIdentityToTheRetainedSite(IfcSchema schema)
+    public void Merge_GivesTheWallIdPrecedenceOverLaterTerrainOfTheRetainedSite(IfcSchema schema)
     {
         string step = Described(schema).ToStepString();
         var incoming = IfcModel.Create("Third", schema);
         incoming.AddExtrudedRectangle("Incoming wall", 300, 4000, 2700, ifcType: "IFCWALL").GlobalId = SiteGuid;
         var merged = IfcPatch.Merge([Open(step), Open(WithTerrain(step)), incoming]);
         AssertUniqueElementIds(merged);
-        var written = Read(merged.ToStepString());
+        string saved = merged.ToStepString();
+        var written = Read(saved);
         AssertUniqueRootIds(written);
         Assert.NotEqual(SiteGuid, Assert.Single(written.OfType("IFCSITE")).GetString(0));
-        Assert.Equal(SiteGuid, Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")).GetString(0));
+        Assert.Equal("IFCWALL", Assert.Single(written.Entities.Values, entity => entity.GetString(0) == SiteGuid).Type);
+        Assert.Equal("IFCWALL", Assert.Single(Open(saved).AllElements, element => element.GlobalId == SiteGuid).IfcType);
     }
 
     [Theory]

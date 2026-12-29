@@ -227,11 +227,13 @@ public sealed partial class IfcModel
             storey.ImportedMapPlacement = Placement(step.Find(id));
     }
 
+    private bool MappedBuildingUnderSite => WritesSite && !BuildingOutsideSite;
+
     private (IfcTransform Site, IfcTransform Building, IfcTransform UnshiftedBuilding, IfcVector3 Shift) MapSpatialRootPlacements(
         IfcTransform context, IfcVector3 spatialOffset)
     {
         var site = MapSpatialPlacement(_mapSitePlacement, IfcTransform.Identity, context);
-        bool buildingUnderSite = WritesSite && !BuildingOutsideSite;
+        bool buildingUnderSite = MappedBuildingUnderSite;
         var building = MapSpatialPlacement(_mapBuildingPlacement, buildingUnderSite ? site : IfcTransform.Identity, context);
         var shiftInContext = MapPlacementRelativeTo(context with { Origin = IfcVector3.Zero },
             IfcTransform.Translation(spatialOffset)).Origin;
@@ -362,7 +364,8 @@ public sealed partial class IfcModel
     {
         // A storey that no file names or places, such as the one given to a file without storeys, has no datum of its own.
         if (MapConversion is null || (storey.GlobalId is null && storey.ImportedMapPlacement is null)) return null;
-        var frame = storey.ImportedMapPlacement ?? source._mapBuildingPlacement ?? source._mapSitePlacement ?? IfcTransform.Identity;
+        var frame = storey.ImportedMapPlacement ?? source._mapBuildingPlacement
+            ?? (source.MappedBuildingUnderSite ? source._mapSitePlacement : null) ?? IfcTransform.Identity;
         // Merge has already checked that the source context axes and units match.
         var offset = MapPlacementRelativeTo(_mapConversionWorldFrame with { Origin = IfcVector3.Zero },
             IfcTransform.Translation(source.MapSpatialOffset - MapSpatialOffset)).Origin;

@@ -97,8 +97,10 @@ labels are equivalent to `UTM` and the corresponding zone number, with or withou
 Other CRS identifiers still require matching projection and zone labels. Merge does not substitute the project
 length unit for an unknown map unit. The output keeps the first input's CRS declarations, including omissions.
 Storeys with different effective mapped placements remain separate even if their names or elevations agree;
-origins within a micrometre count as equal. The storey given to a file without storeys has no placement of its
-own, so it joins a storey of its name or elevation, adopting that storey's placement and recorded or omitted elevation.
+origins within a micrometre count as equal. A storey with an omitted placement follows its building's frame,
+which falls back to the site only when the building belongs to that site, or to the project frame otherwise.
+The storey given to a file without storeys has no placement of its own, so it joins a storey of its name or
+elevation, adopting that storey's placement and recorded or omitted elevation.
 To merge using local coordinates only,
 explicitly clear the map conversion on every input first.
 `IfcPatch.ScaleModel` leaves the map conversion and the placement frames retained for mapped sites, buildings

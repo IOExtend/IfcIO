@@ -1318,6 +1318,68 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Merge_UsesTheBuildingsEffectiveFrameForAnUnplacedMappedStorey(bool buildingUnderSite, bool placeStorey)
+    {
+        string step = WithLocalDatum(MakeWallPlacementAbsolute(LocalModel().ToStepString()), "IFCSITE", 25);
+        var file = Read(step);
+        var project = Assert.Single(file.OfType("IFCPROJECT"));
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var building = Assert.Single(file.OfType("IFCBUILDING"));
+        var storey = Assert.Single(file.OfType("IFCBUILDINGSTOREY"));
+        var buildingPlacement = file.Find(building.GetRef(5))!;
+        var storeyPlacement = file.Find(storey.GetRef(5))!;
+        if (!buildingUnderSite)
+        {
+            var projectAggregation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == project.Id);
+            var siteAggregation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == site.Id);
+            var children = projectAggregation.Arguments.ToArray();
+            children[5] = $"(#{site.Id},#{building.Id})";
+            step = ReplaceEntity(step, projectAggregation, children)
+                .Replace($"#{siteAggregation.Id}={siteAggregation.Type}({siteAggregation.RawArgs});", "", StringComparison.Ordinal);
+        }
+        var buildingArgs = building.Arguments.ToArray();
+        buildingArgs[5] = "$";
+        step = ReplaceEntity(step, building, buildingArgs)
+            .Replace($"#{buildingPlacement.Id}={buildingPlacement.Type}({buildingPlacement.RawArgs});", "", StringComparison.Ordinal);
+        if (placeStorey)
+            step = ReplaceEntity(step, storeyPlacement, ["$", storeyPlacement.Arguments[1]]);
+        else
+        {
+            var storeyArgs = storey.Arguments.ToArray();
+            storeyArgs[5] = "$";
+            step = ReplaceEntity(step, storey, storeyArgs)
+                .Replace($"#{storeyPlacement.Id}={storeyPlacement.Type}({storeyPlacement.RawArgs});", "", StringComparison.Ordinal);
+        }
+
+        var source = Open(step);
+        string standalone = source.ToStepString();
+        double expectedEasting = buildingUnderSite ? 458025 : 458000;
+        Assert.Equal(expectedEasting, SpatialDatum(standalone, "IFCBUILDINGSTOREY").X, 8);
+        foreach (var other in new[] { Open(step), Open(standalone) })
+        {
+            var merged = IfcPatch.Merge([source, other]);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = merged.ToStepString();
+                var written = Read(saved);
+                var level = Assert.Single(written.OfType("IFCBUILDINGSTOREY"));
+                Assert.Equal(expectedEasting, SpatialDatum(saved, level.Type).X, 8);
+                Assert.Equal(458025, SpatialDatum(saved, "IFCSITE").X, 8);
+                var walls = written.OfType("IFCWALL").ToArray();
+                Assert.Equal(2, walls.Length);
+                var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+                Assert.Equal(level.Id, containment.GetRef(5));
+                Assert.All(walls, wall => Assert.Contains(wall.Id, containment.GetRefList(4)));
+                merged = Open(saved);
+                Assert.All(merged.AllElements, wall => AssertPoint(Bounds(source).Max, wall.GetEffectiveMesh()!.BoundingBox.Max));
+            }
+        }
+    }
+
     [Fact]
     public void Merge_RefusesToSaveWhenReparentingErasesAMappedStoreyDatum()
     {

@@ -69,12 +69,13 @@ The original element classes, hosts of imported openings and elements with ports
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An imported occurrence without direct containment uses the container of the element whose opening it fills,
 including when it is attached for the first time after import. Explicit containment takes precedence.
-An imported filling taken out of its opening is saved where the model lists it. Extract and Merge retain a copied
-filling's inherited container only until the filling is attached to a new opening.
+An imported filling taken out of its opening is saved where the model lists it. A filling that `Extract` copies
+without the element whose opening it filled keeps that element's container until it is attached to a new opening.
+A filling that no storey lists is contained with the listed element above it, and a listed filling without its own
+containment in such a filling's opening follows that element too.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
-its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep
-the link between a filling and its opening, so they place the filling relative to the spatial element. The terrain
+its opening for a filling, also in the `IfcPatch.Extract` and `IfcPatch.Merge` results that keep its host. The terrain
 read from the body of the kept site is contained in that site, and the products that the site itself aggregates or
 nests follow it.
 `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that

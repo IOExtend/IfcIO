@@ -20,7 +20,7 @@ public sealed record IfcPurgeStats
 /// Provides powerful model repair, cleanup, coordinate shifting, extraction, and merging recipes
 /// for Industry Foundation Classes (IFC) models, conforming to the IfcOpenShell `ifcpatch` recipe architecture.
 /// </summary>
-public static class IfcPatch
+public static partial class IfcPatch
 {
     /// <summary>
     /// Purges unreferenced, empty, or duplicate property sets, quantity sets, and empty building storeys.
@@ -327,9 +327,9 @@ public static class IfcPatch
     }
 
     /// <summary>
-    /// Extracts a subset of elements matching an <see cref="IfcSelector"/> query string into a new, self-contained IFC model.
+    /// Extracts a subset of elements and spaces matching an <see cref="IfcSelector"/> query string into a new, self-contained IFC model.
     /// </summary>
-    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
+    /// <remarks>What goes with them is the same as in <see cref="Extract(IfcModel, Func{IfcElement, bool}, string)"/>.</remarks>
     public static IfcModel Extract(IfcModel source, string query, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -340,10 +340,14 @@ public static class IfcPatch
     }
 
     /// <summary>
-    /// Extracts a subset of elements matching a predicate function into a new, self-contained IFC model.
+    /// Extracts a subset of elements and spaces matching a predicate function into a new, self-contained IFC model.
     /// Preserves spatial storeys, project units, materials, and property sets of extracted elements.
     /// </summary>
-    /// <remarks>Missing, empty, and repeated element GlobalIds are replaced in the extracted model.</remarks>
+    /// <remarks>
+    /// The predicate is called for the elements and the spaces of each storey. Openings go with their host, with the
+    /// filling unless a storey lists it and the predicate rejects it. Groups, systems and zones are kept when one of
+    /// their members is. Missing, empty, and repeated GlobalIds are replaced in the extracted model.
+    /// </remarks>
     public static IfcModel Extract(IfcModel source, Func<IfcElement, bool> predicate, string? newProjectName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -361,7 +365,6 @@ public static class IfcPatch
             Schema = source.Schema,
             SourceSchemaIdentifier = source.SourceSchemaIdentifier,
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
-            OmittedSpacePortWarnings = SpacePortWarnings([source]),
             BooleanImportWarnings = source.BooleanImportWarnings,
             GeometryImportWarnings = source.GeometryImportWarnings,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
@@ -371,17 +374,14 @@ public static class IfcPatch
         target.Storeys.Clear();
         CopySiteAndBuilding(source, target);
 
-        int nextId = 1;
-        var globalIds = new HashSet<string>(StringComparer.Ordinal);
-        var replacements = new List<IfcElement>();
-
+        var output = new CopyOutput();
+        var copy = new ModelCopy(source, output, target.Schema);
         var inherited = source.ResolveInheritedContainment();
-        var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
-        var elementCopies = new Dictionary<IfcElement, IfcElement>();
         foreach (var srcStorey in source.Storeys)
         {
             var matchedElements = IfcModel.ElementsForSave(srcStorey, inherited).Where(entry => predicate(entry.Element)).ToList();
-            if (matchedElements.Count == 0) continue;
+            var matchedSpaces = srcStorey.Spaces.Where(predicate).Distinct().Where(space => !copy.Elements.ContainsKey(space)).ToList();
+            if (matchedElements.Count == 0 && matchedSpaces.Count == 0) continue;
 
             var targetStorey = new IfcBuildingStorey
             {
@@ -392,20 +392,18 @@ public static class IfcPatch
 
             foreach (var entry in matchedElements)
             {
-                var clone = CloneElement(entry.Element, nextId++, globalIds, replacements);
+                var clone = copy.Copy(entry.Element);
                 KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
                 target.CopySiteTerrain(source, entry.Element, clone);
-                copies[entry.Element] = (clone, targetStorey);
-                elementCopies.TryAdd(entry.Element, clone);
             }
+            targetStorey.Spaces.AddRange(matchedSpaces.Select(space => (IfcSpace)copy.Copy(space)));
 
             target.RegisterStorey(targetStorey);
         }
 
-        inherited?.CopyTo(target, copies);
-        AssignReplacementGlobalIds(globalIds, replacements);
-        CopyPorts([(elementCopies, 1)], source.PortHosts, globalIds, ref nextId);
+        inherited?.CopyTo(target, copy.Elements);
+        FinishCopies([copy], [source], target, output, keepEmptyGroups: false);
         return target;
     }
 
@@ -414,7 +412,8 @@ public static class IfcPatch
     /// and assigning unique, non-colliding entity IDs.
     /// </summary>
     /// <remarks>
-    /// The merged model has the first model's length unit. Elements of a model in another length unit are converted to
+    /// The merged model has every model's elements, spaces, openings with their fillings, groups, systems and zones.
+    /// It has the first model's length unit. Elements of a model in another length unit are converted to
     /// it: their geometry, their ports' positions, their storeys' elevations and their length quantities. Extrusions and revolutions stay
     /// parametric when their geometry can be preserved and their profiles can be written in the merged schema; otherwise
     /// they become meshes with 64 segments around a full turn. A Boolean result keeps its converted operands. A complete
@@ -461,7 +460,6 @@ public static class IfcPatch
             Schema = modelList.Any(m => m.Schema == Schema.IfcSchema.Ifc4) ? Schema.IfcSchema.Ifc4 : Schema.IfcSchema.Ifc2x3,
             UnsupportedPortNestingId = modelList.Select(m => m.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
             UnimportedPortWarnings = modelList.SelectMany(m => m.UnimportedPortWarnings).ToArray(),
-            OmittedSpacePortWarnings = SpacePortWarnings(modelList),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
@@ -480,9 +478,7 @@ public static class IfcPatch
             merged.ModelTrueNorth = null;
         }
 
-        int nextId = 1;
-        var globalIds = new HashSet<string>(StringComparer.Ordinal);
-        var replacements = new List<IfcElement>();
+        var output = new CopyOutput();
 
         double metresPerMergedUnit = merged.LengthUnit.MetresPerUnit();
         double tolerance = 0.05 / metresPerMergedUnit;
@@ -490,17 +486,16 @@ public static class IfcPatch
         // Names of the input storeys put on each merged storey, so that later inputs find it by any of them.
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
-        var elementCopiesByInput = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
+        var copies = new List<ModelCopy>();
         for (int modelIndex = 0; modelIndex < modelList.Count; modelIndex++)
         {
             var model = modelList[modelIndex];
             var inherited = model.ResolveInheritedContainment();
-            var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
-            var elementCopies = new Dictionary<IfcElement, IfcElement>();
-            elementCopiesByInput.Add((elementCopies, scale));
+            var copy = new ModelCopy(model, output, merged.Schema, scale);
+            copies.Add(copy);
             var elevations = model.Storeys.Select(storey =>
             {
                 double elevation = storey.Elevation * scale;
@@ -578,9 +573,7 @@ public static class IfcPatch
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
-                    var clone = scale == 1
-                        ? CloneElement(entry.Element, nextId++, globalIds, replacements)
-                        : ScaledClone(entry.Element, nextId++, globalIds, replacements, scale, merged.Schema);
+                    var clone = copy.Copy(entry.Element);
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
                     // Terrain of a later input keeps its own identity, not the retained site's.
@@ -588,15 +581,13 @@ public static class IfcPatch
                     // A site-free first input leaves no site to contain another input's site elements in.
                     if (!merged.WritesSite && clone.ImportedContainer == ImportedSpatialContainer.Site)
                         clone.ImportedContainerIsWritten = false;
-                    copies[entry.Element] = (clone, targetStorey);
-                    elementCopies.TryAdd(entry.Element, clone);
                 }
+                foreach (var space in storey.Spaces)
+                    if (!copy.Elements.ContainsKey(space)) targetStorey.AddExistingSpace((IfcSpace)copy.Copy(space));
             }
-            inherited?.CopyTo(merged, copies);
+            inherited?.CopyTo(merged, copy.Elements);
         }
 
-        AssignReplacementGlobalIds(globalIds, replacements);
-        CopyPorts(elementCopiesByInput, modelList.SelectMany(model => model.PortHosts), globalIds, ref nextId);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
         if (merged.Storeys.Count > 1)
@@ -612,6 +603,8 @@ public static class IfcPatch
                     return true;
                 });
         }
+        // The clones still have their containers here. Putting a filling into its copied opening takes that back.
+        FinishCopies(copies, modelList, merged, output, keepEmptyGroups: true);
         return merged;
     }
 
@@ -641,16 +634,51 @@ public static class IfcPatch
         target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
     }
 
+    private static void FinishCopies(List<ModelCopy> copies, List<IfcModel> sources, IfcModel target, CopyOutput output, bool keepEmptyGroups)
+    {
+        var repeatedGraphs = new List<(Dictionary<IfcElement, IfcElement> Elements, ModelCopy Input)>();
+        if (copies.Any(copy => copy.HasRepeatedOpeningGraphs))
+        {
+            var listedCopies = new Dictionary<IfcElement, IfcBuildingStorey>();
+            foreach (var storey in target.Storeys)
+                foreach (var element in storey.Elements)
+                    listedCopies.Add(element, storey);
+            foreach (var copy in copies)
+                foreach (var graph in copy.CopyRepeatedOpeningGraphs(target, listedCopies))
+                    repeatedGraphs.Add((graph, copy));
+        }
+        AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
+        var primaryInputs = copies.ConvertAll(copy => (copy.Elements, copy.Scale));
+        CopyPorts(primaryInputs, sources.SelectMany(source => source.ReachableOccurrences),
+            output.GlobalIds, ref output.NextId);
+        // Only ports within a repeated host's graph can link to one another. External links keep the first copies.
+        foreach (var (graph, input) in repeatedGraphs)
+            CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements, primaryInputs);
+        foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
+        // Linking can make additional openings and fillings reachable without changing any storey list.
+        target.ReserveReachableElementIds();
+    }
+
     // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
     private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
     {
         clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
-        if (source.CanInheritFillingContainer && source.Element.CopiedFillingContainer is not null)
-            clone.CopiedFillingContainer = new(null); // CopyTo resolves the host separately if it was retained.
+        if (source.CanInheritFillingContainer && source.Element.HasCopiedFillingContainer)
+            clone.HasCopiedFillingContainer = true;
         if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
         clone.ImportedContainer = source.Container;
         clone.ImportedContainerIsWritten = source.IsWritten;
         clone.ImportedContainerStorey = targetStorey;
+    }
+
+    // A second copy in the same storey as the first is contained as the first one is
+    private static void KeepContainerOfFirstCopy(IfcElement first, IfcElement clone)
+    {
+        clone.CanInheritFillingContainer = first.CanInheritFillingContainer;
+        clone.HasCopiedFillingContainer = first.HasCopiedFillingContainer;
+        clone.ImportedContainer = first.ImportedContainer;
+        clone.ImportedContainerIsWritten = first.ImportedContainerIsWritten;
+        clone.ImportedContainerStorey = first.ImportedContainerStorey;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)
@@ -668,7 +696,9 @@ public static class IfcPatch
     private readonly record struct PortCopy(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input);
 
     private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput,
-        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId)
+        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId,
+        Dictionary<IfcElement, IfcElement>? realizingFallback = null,
+        IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>? realizingInputs = null)
     {
         var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
         foreach (var (elements, scale) in elementsByInput)
@@ -694,10 +724,12 @@ public static class IfcPatch
                     bool severalCopies = false;
                     if (link.RealizingElement is { } element)
                     {
-                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element);
+                        // A realizing element need not host either port; keep the input's primary copy if it is outside the graph.
+                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element) ??
+                            realizingFallback?.GetValueOrDefault(element);
                         if (realizing is null)
                         {
-                            var retained = elementsByInput.Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
+                            var retained = (realizingInputs ?? elementsByInput).Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
                             severalCopies = retained.Length > 1;
                             if (retained.Length == 1) realizing = retained[0].Elements[element];
                         }
@@ -747,6 +779,8 @@ public static class IfcPatch
         }
 
         // ConnectedPort links one end only. No copy visits such a link when the port that holds it was not copied.
+        // Without a copied port there is nothing to report, and the source is not walked.
+        if (ports.Count == 0) return;
         foreach (var port in sourceHosts.SelectMany(host => host.Ports).Distinct())
         {
             // A peer that holds the link too has already been reported above.
@@ -802,87 +836,91 @@ public static class IfcPatch
                 if (!ports.TryGetValue(port, out var copies)) ports[port] = copies = [];
                 copies.Add(new(copy, elements));
             }
-            // These operations do not copy openings, or fillings that are reachable only through openings.
-            foreach (var opening in source.Openings)
-            {
-                ReportOmittedHost(opening, host);
-                if (opening.Filling is { } filling && !elements.ContainsKey(filling)) ReportOmittedHost(filling, host);
-            }
-        }
-
-        static void ReportOmittedHost(IfcElement omitted, IfcElement retained)
-        {
-            foreach (var warning in OmittedHostWarnings(omitted)) retained.AddUnimportedPortWarning(warning);
         }
     }
 
-    private static IEnumerable<string> OmittedHostWarnings(IfcElement omitted)
+    private static IfcPropertySet ClonePropertySet(IfcPropertySet pset)
     {
-        foreach (var warning in omitted.UnimportedPortWarnings ?? []) yield return warning;
-        if (omitted.Ports.Count > 0)
-            yield return $"IFC ports and connections on '{omitted.Name}' were omitted because their host was not copied.";
+        var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
+        foreach (var p in pset.Properties)
+        {
+            psetClone.Properties.Add(new IfcPropertySingleValue
+            {
+                Name = p.Name,
+                Description = p.Description,
+                Value = p.Value,
+                Type = p.Type,
+                ImportedNominalType = p.ImportedNominalType,
+                ImportedStepValue = p.ImportedStepValue,
+                ImportedValue = p.ImportedValue,
+                ImportedSchema = p.ImportedSchema,
+                ImportedUnitFactor = p.ImportedUnitFactor,
+                ImportedUnit = p.ImportedUnit,
+            });
+        }
+        return psetClone;
     }
-
-    // These operations copy no spaces, whether or not anything connected to their ports is kept.
-    private static string[] SpacePortWarnings(IReadOnlyList<IfcModel> sources) =>
-        sources.SelectMany(source => source.OmittedSpacePortWarnings
-                .Concat(source.AllSpaces.SelectMany(OmittedHostWarnings)))
-            .Distinct(StringComparer.Ordinal).ToArray();
 
     private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         IfcMesh? convertedBody = null)
     {
-        var clone = new IfcElement
+        var clone = source switch
         {
-            Id = newId,
-            Name = source.Name,
-            Description = source.Description,
-            ObjectType = source.ObjectType,
-            IfcType = source.IfcType,
-            GlobalId = source.GlobalId,
-            Tag = source.Tag,
-            TypeProduct = source.TypeProduct,
-            Material = source.AssignedMaterial,
-            SurfaceMaterial = source.SurfaceMaterial,
-            Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
-                newId,
-                source.Mesh.Name,
-                new List<IfcVector3>(source.Mesh.Vertices),
-                new List<int>(source.Mesh.Indices)) : null),
-            Solid = convertedBody is null ? source.Solid : null,
-            RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null,
-            BooleanMeshFallback = convertedBody is null ? source.BooleanMeshFallback : IfcBooleanMeshFallback.None,
-            // Openings are not cloned, so their unsupported ports go with the element they void.
-            UnsupportedPortNestingId = source.UnsupportedPortNestingId ??
-                source.Openings.Select(opening => opening.UnsupportedPortNestingId).FirstOrDefault(id => id.HasValue),
-            UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null,
+            IfcSpace space => new IfcSpace
+            {
+                Id = newId,
+                Name = space.Name,
+                LongName = space.LongName,
+                InteriorOrExteriorSpace = space.InteriorOrExteriorSpace,
+                // Setting InteriorOrExteriorSpace clears the imported type.
+                ImportedIfc4PredefinedType = space.ImportedIfc4PredefinedType,
+                GrossFloorArea = space.GrossFloorArea,
+                NetFloorArea = space.NetFloorArea,
+                GrossPerimeter = space.GrossPerimeter,
+                Height = space.Height,
+                GrossVolume = space.GrossVolume,
+            },
+            IfcOpeningElement => new IfcOpeningElement { Id = newId, Name = source.Name },
+            _ => new IfcElement { Id = newId, Name = source.Name },
         };
+        clone.Description = source.Description;
+        clone.ObjectType = source.ObjectType;
+        clone.IfcType = source.IfcType;
+        clone.ImportedEntity = source.ImportedEntity;
+        clone.ImportedSchema = source.ImportedSchema;
+        clone.ImportedTail = source.ImportedTail;
+        clone.ImportedLocalAxesChanged = source.ImportedLocalAxesChanged;
+        clone.LocalAxesMirrored = source.LocalAxesMirrored;
+        clone.GlobalId = source.GlobalId;
+        clone.Tag = source.Tag;
+        clone.GridLocation = source.GridLocation;
+        clone.TypeProduct = source.TypeProduct;
+        clone.Material = source.AssignedMaterial;
+        clone.SurfaceMaterial = source.SurfaceMaterial;
+        clone.Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
+            newId,
+            source.Mesh.Name,
+            new List<IfcVector3>(source.Mesh.Vertices),
+            new List<int>(source.Mesh.Indices)) : null);
+        if (convertedBody is null && source.Solid is { } solid)
+        {
+            // Repeated hosts must have independently editable opening extrusions and profiles.
+            clone.Solid = source is IfcOpeningElement
+                ? new IfcExtrudedAreaSolid(IfcGeometryScaling.Scale(solid.Profile, 1) ?? solid.Profile,
+                    solid.Depth, solid.Position, solid.Direction)
+                : solid;
+        }
+        clone.RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null;
+        clone.BooleanMeshFallback = convertedBody is null ? source.BooleanMeshFallback : IfcBooleanMeshFallback.None;
+        clone.UnsupportedPortNestingId = source.UnsupportedPortNestingId;
+        clone.UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null;
         if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
         if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
             replacements.Add(clone);
 
-        foreach (var pset in source.PropertySets)
-        {
-            var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
-            foreach (var p in pset.Properties)
-            {
-                psetClone.Properties.Add(new IfcPropertySingleValue
-                {
-                    Name = p.Name,
-                    Description = p.Description,
-                    Value = p.Value,
-                    Type = p.Type,
-                    ImportedNominalType = p.ImportedNominalType,
-                    ImportedStepValue = p.ImportedStepValue,
-                    ImportedValue = p.ImportedValue,
-                    ImportedSchema = p.ImportedSchema,
-                    ImportedUnitFactor = p.ImportedUnitFactor,
-                    ImportedUnit = p.ImportedUnit,
-                });
-            }
-            clone.PropertySets.Add(psetClone);
-        }
+        clone.PropertySets.AddRange(source.PropertySets.Select(ClonePropertySet));
+        clone.Classifications.AddRange(source.Classifications);
 
         foreach (var qto in source.QuantitySets)
         {
@@ -909,11 +947,12 @@ public static class IfcPatch
     private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
         double scale, IfcSchema schema)
     {
-        var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema);
+        var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema, source.TakesPartInCut);
         var clone = CloneElement(source, newId, globalIds, replacements, mesh);
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
         clone.SetBooleanDisplay(boolean, mesh, current: true, warning);
+        ScaleImportedOccurrenceLengths(clone, scale);
         foreach (var length in clone.QuantitySets.SelectMany(q => q.Quantities).OfType<IfcQuantityLength>())
         {
             double value = length.LengthValue * scale;
@@ -922,6 +961,26 @@ public static class IfcPatch
             length.LengthValue = value;
         }
         return clone;
+    }
+
+    private static void ScaleImportedOccurrenceLengths(IfcElement element, double scale)
+    {
+        if (element.ImportedTail is not { } tail || element.ImportedSchema is not { } schema ||
+            element.ImportedEntity is not { } entity || IfcOccurrenceAttributes.Marks(schema, entity) is not { } marks ||
+            marks.AsSpan().IndexOfAny('L', 'l') < 0)
+            return;
+
+        var attributes = StepEntity.ParseArguments(tail[1..]);
+        var factor = PropertyDecimal.Parse(StepWriter.RealRoundTrip(scale));
+        // Imported areas already use square metres, independent of the project length unit.
+        for (int i = 0; i < marks.Length; i++)
+        {
+            if (marks[i] is not ('L' or 'l') || attributes[i] == StepWriter.Null) continue;
+            if (IfcModel.ReadSiQuantity(attributes[i], factor) is not (> 0 and double length))
+                throw new InvalidDataException($"Converting element '{element.Name}' cannot preserve retained occurrence length {attributes[i]}.");
+            attributes[i] = StepWriter.RealQuantity(length);
+        }
+        element.ImportedTail = "," + string.Join(',', attributes);
     }
 
     // The body with its lengths multiplied by the scale: a mesh, and the Boolean operands or the sweep where it still

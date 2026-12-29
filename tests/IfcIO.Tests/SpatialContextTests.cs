@@ -714,7 +714,7 @@ public class SpatialContextTests
         model.AddElement(previousHost, model.Storeys.Single(s => s.Name == "Upper"));
         AssertWritten(model.ToStepString(), "Original opening", explicitContainer ? "Ground" : "Upper");
 
-        // Extraction drops openings, so the copy keeps the container the filling had there.
+        // Extracted without its host, the filling loses the opening, so the copy keeps the container it had there.
         string copied = explicitContainer ? "Ground" : "Upper";
         var copy = model.Extract(e => e == filling).Extract(_ => true);
         var copiedFilling = Assert.Single(copy.AllElements);
@@ -1060,48 +1060,62 @@ public class SpatialContextTests
         }
     }
 
-    // Parts of a filling that only its opening holds are contained where the filling is, with its host
+    // Parts of a filling that only its opening holds are contained where the filling is, with its host, also when
+    // that filling fills an opening of another such filling
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void Save_PartsOfAnOpeningOnlyFillingFollowItsHost(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_PartsOfAnOpeningOnlyFillingFollowItsHost(IfcSchema schema, bool nested)
     {
         var authored = Described(schema, metres: true);
         authored.AddExtrudedRectangle("Door", 1, 1, 2, ifcType: "IFCDOOR");
+        if (nested) authored.AddExtrudedRectangle("Glazing", 1, 1, 1, ifcType: "IFCWINDOW");
         authored.AddExtrudedRectangle("Part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
         string step = authored.ToStepString();
         var input = Read(step);
         var wall = Assert.Single(input.OfType("IFCWALL"));
-        var door = Assert.Single(input.OfType("IFCDOOR"));
+        var whole = Assert.Single(input.OfType(nested ? "IFCWINDOW" : "IFCDOOR"));
         var part = Assert.Single(input.OfType("IFCBUILDINGELEMENTPROXY"));
         var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
         string owner = relation.Arguments[1];
         step = ReplaceEntity(step, relation,
             $"{relation.Arguments[0]},{owner},$,$,(#{wall.Id}),#{Assert.Single(input.OfType("IFCSITE")).Id}");
         step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
-            $"#900001=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{door.Id},(#{part.Id}));\n");
+            $"#900001=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{whole.Id},(#{part.Id}));\n");
 
         var model = Open(step);
         var host = Assert.Single(model.AllElements, element => element.IfcType == "IFCWALL");
-        var filling = Assert.Single(model.AllElements, element => element.IfcType == "IFCDOOR");
-        Assert.True(model.Storeys[0].Elements.Remove(filling));
-        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 2), filling: filling);
+        var door = Assert.Single(model.AllElements, element => element.IfcType == "IFCDOOR");
+        var glazing = model.AllElements.SingleOrDefault(element => element.IfcType == "IFCWINDOW");
+        Assert.True(model.Storeys[0].Elements.Remove(door));
+        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 2), filling: door);
+        if (glazing is not null)
+        {
+            Assert.True(model.Storeys[0].Elements.Remove(glazing));
+            model.AddOpening(door, "Inner opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 1),
+                filling: glazing);
+        }
         Check(model.ToStepString(), "IFCSITE");
-        Check(IfcPatch.Extract(model, _ => true).ToStepString(), "IFCSITE", withFilling: false);
+        Check(IfcPatch.Extract(model, _ => true).ToStepString(), "IFCSITE");
 
         IfcApi.Spatial.AssignContainer(model.AddStorey("Upper", 3), host);
         Check(model.ToStepString(), "IFCBUILDINGSTOREY");
+        Check(IfcPatch.Extract(model, _ => true).ToStepString(), "IFCBUILDINGSTOREY");
 
-        void Check(string saved, string containerType, bool withFilling = true)
+        void Check(string saved, string containerType)
         {
             var written = Read(saved);
             var container = Assert.Single(written.OfType(containerType),
                 entity => containerType != "IFCBUILDINGSTOREY" || entity.GetString(2) == "Upper");
             AssertContainer(written, Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")), container);
-            if (!withFilling) return;
-            var written1 = Assert.Single(written.OfType("IFCDOOR"));
-            Assert.Equal(container.Id, Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
-                rel => rel.GetRefList(4).Contains(written1.Id)).GetRef(5));
+            // A filling is placed from its opening, so only its containment follows the host
+            var fillings = written.OfType("IFCDOOR").Concat(written.OfType("IFCWINDOW")).ToList();
+            Assert.Equal(nested ? 2 : 1, fillings.Count);
+            foreach (var id in fillings.Select(filling => filling.Id))
+                Assert.Equal(container.Id, Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
+                    rel => rel.GetRefList(4).Contains(id)).GetRef(5));
         }
     }
 

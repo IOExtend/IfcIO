@@ -637,7 +637,7 @@ public sealed class MepPortTests
     }
 
     [Fact]
-    public void Copy_ReportsPortsOnOpeningsAndOpeningOnlyFillingsItDoesNotRetain()
+    public void Copy_KeepsPortsOnOpeningsAndOpeningOnlyFillings()
     {
         var model = IfcModel.Create("Opening ports", IfcSchema.Ifc4);
         var wall = Assert.Single(model.Storeys).AddWall("Wall");
@@ -650,17 +650,18 @@ public sealed class MepPortTests
 
         foreach (var copy in new[] { model.Extract(_ => true), IfcModel.Merge([model, IfcModel.Create("Unrelated")]) })
         {
-            Assert.Empty(copy.AllPorts);
-            _ = copy.ToStepString();
-            Assert.Contains(copy.SaveWarnings, w => w.Contains("'Opening'") && w.Contains("not copied"));
-            Assert.Contains(copy.SaveWarnings, w => w.Contains("'Opening-only duct'") && w.Contains("not copied"));
+            using var saved = new StringReader(copy.ToStepString());
+            Assert.Empty(copy.SaveWarnings);
+            var copiedOpening = Assert.Single(IfcModel.Open(saved).AllOpenings);
+            Assert.Equal("Opening port", Assert.Single(copiedOpening.Ports).Name);
+            Assert.Equal("Filling port", Assert.Single(copiedOpening.Filling!.Ports).Name);
         }
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Copy_ReportsThePortNetworkOfTheSpacesItDoesNotRetain(bool inSpaces)
+    public void Copy_KeepsThePortNetworkOfSpacesAndElements(bool inSpaces)
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         IfcElement Host(string name) => inSpaces
@@ -684,20 +685,9 @@ public sealed class MepPortTests
             string saved = copy.ToStepString();
             using var savedReader = new StringReader(saved);
             var reopened = IfcModel.Open(savedReader);
-            if (inSpaces)
-            {
-                Assert.Empty(reopened.AllPorts);
-                Assert.Empty(ReadPortLinks(saved));
-                Assert.Equal(2, copy.SaveWarnings.Count);
-                Assert.Contains(copy.SaveWarnings, w => w.Contains("'First host'") && w.Contains("not copied"));
-                Assert.Contains(copy.SaveWarnings, w => w.Contains("'Second host'") && w.Contains("not copied"));
-            }
-            else
-            {
-                Assert.Equal(2, reopened.AllPorts.Count());
-                Assert.Single(ReadPortLinks(saved));
-                Assert.Empty(copy.SaveWarnings);
-            }
+            Assert.Equal(2, reopened.AllPorts.Count());
+            Assert.Single(ReadPortLinks(saved));
+            Assert.Empty(copy.SaveWarnings);
         }
     }
 
@@ -718,20 +708,15 @@ public sealed class MepPortTests
         omitted.ConnectedPort = retained;
         if (heldByBothPorts) retained.ConnectedPort = omitted;
 
-        var copies = new List<IfcModel> { model.Extract(e => e.Name == "Duct") };
-        // Merge keeps every element, so it leaves out only the space.
-        if (inSpace) copies.Add(IfcModel.Merge([IfcModel.Create("Unrelated"), model, model]));
-        foreach (var copy in copies)
-        {
-            _ = copy.ToStepString();
-            var link = Assert.Single(copy.SaveWarnings, w => w.Contains("IFC port connection"));
-            Assert.Contains("'Retained port'", link);
-            Assert.Contains("'Omitted port'", link);
-        }
+        var copy = model.Extract(e => e.Name == "Duct");
+        _ = copy.ToStepString();
+        var link = Assert.Single(copy.SaveWarnings, w => w.Contains("IFC port connection"));
+        Assert.Contains("'Retained port'", link);
+        Assert.Contains("'Omitted port'", link);
     }
 
     [Fact]
-    public void Copy_KeepsAnEarlierPortOmissionOfASpaceItDoesNotRetain()
+    public void Copy_KeepsAnEarlierPortOmissionOfASpace()
     {
         var model = IfcModel.Create("Ports", IfcSchema.Ifc4);
         var duct = model.AddExtrudedRectangle("Duct", 250, 150, 2000, ifcType: "IFCDUCTSEGMENT");

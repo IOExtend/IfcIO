@@ -370,15 +370,20 @@ public class GeoreferenceTests
     [Theory]
     [InlineData("Identity")]
     [InlineData("Sloped")]
-    public void Save_PreservesProjectedWallVerticesAfterAssigningAnImportedConversion(string placement)
+    [InlineData("Oblique")]
+    public void Save_PreservesProjectedWallAndSpatialDatumsAfterAssigningAnImportedConversion(string placement)
     {
-        string localStep = LocalModel().ToStepString();
+        string localStep = WithSpatialPlacements(LocalModel().ToStepString());
         string step = WithWorldFrame(localStep, placement);
         var file = Read(step);
         var operation = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+        var crs = file.Find(operation.GetRef(1))!;
+        var spatialTypes = new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" };
+        var datums = spatialTypes.Select(type => SpatialDatum(step, type)).ToArray();
         var projected = WallVertices(Open(localStep)).Select(v => MapPlacementPoint(file, v)).ToArray();
         var source = Open(step);
-        var target = Open(step.Replace($"#{operation.Id}={operation.Type}({operation.RawArgs});", "", StringComparison.Ordinal));
+        var target = Open(step.Replace($"#{operation.Id}={operation.Type}({operation.RawArgs});", "", StringComparison.Ordinal)
+            .Replace($"#{crs.Id}={crs.Type}({crs.RawArgs});", "", StringComparison.Ordinal));
         Assert.Null(target.MapConversion);
         target.MapConversion = source.MapConversion;
 
@@ -403,6 +408,8 @@ public class GeoreferenceTests
                     AssertPoint(projected[i], MapPoint(saved, vertex));
                     AssertPoint(projected[i], reopened.MapConversion!.ToMapCoordinates(vertex));
                 }
+                for (int i = 0; i < spatialTypes.Length; i++)
+                    AssertPoint(datums[i], SpatialDatum(saved, spatialTypes[i]));
                 saved = reopened.ToStepString();
             }
         }

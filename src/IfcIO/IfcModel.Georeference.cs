@@ -28,7 +28,6 @@ public sealed partial class IfcModel
 
     private void SetImportedMapConversion(IfcMapConversion conversion, IfcTransform frame)
     {
-        _mapConversionWorldFrame = frame;
         conversion.SetImportedContext(frame);
         if (!frame.IsExactIdentity && TryRebaseMap(conversion, IfcTransform.Identity) is { } rebased)
         {
@@ -201,7 +200,7 @@ public sealed partial class IfcModel
 
     // Spatial placements are composed without the WCS so a small local datum is not rounded away by a large WCS origin.
     private void ReadMapSpatialPlacements(StepFile step, Dictionary<int, IfcBuildingStorey> storeys, double geometryScale,
-        ICollection<string> warnings)
+        ICollection<string>? warnings)
     {
         var placements = new Dictionary<int, (IfcTransform World, bool Complete)>();
         IfcTransform? Placement(StepEntity? spatial)
@@ -212,7 +211,7 @@ public sealed partial class IfcModel
                     omitUnsupportedPlacements: true, requireComplete: true) : null;
             if (frame is { } value && IsFiniteMapVector(value.Origin * geometryScale))
                 return value with { Origin = value.Origin * geometryScale };
-            warnings.Add($"The mapped spatial placement of {spatial.Type} #{spatial.Id} was omitted: it cannot be resolved.");
+            warnings?.Add($"The mapped spatial placement of {spatial.Type} #{spatial.Id} was omitted: it cannot be resolved.");
             return null;
         }
 

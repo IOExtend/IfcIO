@@ -3409,13 +3409,13 @@ public sealed partial class IfcModel
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
         if (schema == IfcSchema.Ifc4)
         {
+            // Spatial placements belong to the receiving model, even if its map operation is assigned later.
+            model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
             var conversion = model.ReadMapConversion(step, projectContext?.Id, geometryScale, fileMetresPerUnit,
                 geometry.GeometryWarnings);
             if (conversion is not null)
-            {
-                model.SetImportedMapConversion(conversion, worldFrame with { Origin = worldFrame.Origin * geometryScale });
-                model.ReadMapSpatialPlacements(step, storeyMap, geometryScale, geometry.GeometryWarnings);
-            }
+                model.SetImportedMapConversion(conversion, model._mapConversionWorldFrame);
+            model.ReadMapSpatialPlacements(step, storeyMap, geometryScale, conversion is null ? null : geometry.GeometryWarnings);
         }
         var defaultStorey = model.Storeys[0];
         var allElementsMap = new Dictionary<int, IfcElement>();

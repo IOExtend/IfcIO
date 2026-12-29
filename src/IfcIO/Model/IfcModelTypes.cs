@@ -10,6 +10,8 @@ namespace IfcIO.Model;
 public sealed class IfcMaterial
 {
     public required string Name { get; set; }
+    /// <summary>The optional IFC4 material category.</summary>
+    public string? Category { get; set; }
     public double R { get; set; } = 0.8;
     public double G { get; set; } = 0.8;
     public double B { get; set; } = 0.8;
@@ -508,6 +510,15 @@ public class IfcElement
     internal IfcMaterial? AssignedMaterial => _material;
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
+    internal IfcMaterialProfileSetUsage? ActiveMaterialProfileSet => MaterialLayerSet is null ? MaterialProfileSet : null;
+    /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>
+    public IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
+
+    internal IfcMaterialConstituentSet? GetActiveMaterialConstituentSet(IfcSchema schema) =>
+        MaterialLayerSet is null && MaterialProfileSet is null &&
+        MaterialConstituentSet is { } set && (schema != IfcSchema.Ifc2x3 || set.Constituents.Count > 0)
+            ? set : null;
+
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];

@@ -224,9 +224,9 @@ are retained independently of the converted measures. An occurrence's retained p
 when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
 reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
 against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
-it. Door and window width and height are kept. Material layer set usages keep their values. `SaveWarnings` reports
-when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
-a body but without the extrusion that defines its reference plane.
+it. Door and window width and height are kept. `SaveWarnings` reports when the placement or `Axis` that
+locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with a body but without the
+extrusion that defines its reference plane.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
@@ -235,6 +235,8 @@ where the class does not require those measures. A negative factor mirrors the b
 mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
 scaling by a negative factor again restores the bodies and the operation.
 `ScaleModel` also scales placed port positions, the retained site origin, and the site and building elevations.
+Material layer thicknesses, usage and edge offsets, and reference extents scale by the factor's magnitude.
+If a layer length cannot be represented after scaling, the operation leaves the model unchanged.
 Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
 Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
 and then set `LengthUnit` to `IfcLengthUnit.Metre`.
@@ -304,6 +306,17 @@ parent's storey unless their own spatial containment assigns them to a storey. A
 explicit spatial containment saves in the opening host's storey, site, or building when that container is kept.
 A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
+If normalizing the project's length unit would make a material layer's thickness or edge offsets non-finite,
+or round a nonzero value to zero, the layer is omitted. If this happens to a layer usage's offset, export
+keeps the bare layer set without alignment; if it happens only to the optional reference extent, export
+omits that extent. `SaveWarnings` identifies the affected source records.
+The same length check applies to a material profile usage's optional reference extent. Import keeps an
+occurrence's layer usage values even if flattening the product placement cannot preserve its layer direction.
+Export keeps the usage values and warns once if flattening loses the reference plane or changes the direction of
+nonzero layer edge offsets. When an occurrence has
+both layers and profiles, the layer assignment takes precedence in IFC export and IDS. IFC2x3 cannot
+store a zero-thickness membrane as a layer: export warns and retains the assigned materials as a list,
+without inventing thickness.
 
 ## Supported geometry representations
 
@@ -401,6 +414,16 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 `IfcLineIndex` segments. If the final point does not repeat the first, import closes the boundary only if it can
 triangulate the resulting simple, nonzero-area ring within its face limits. Otherwise the swept item is reported
 as skipped. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported by this path.
+Closed 2D `IfcCompositeCurve` outlines made of joined polylines are also written as equivalent polylines,
+including in Boolean operands. A closed composite of trimmed arcs on one circle or ellipse is also supported
+when the arcs join and cover the basis curve exactly once without reversing. The arcs may reference separate
+records with the same radii, centre and parameter axes. Other curved composites, open
+outlines and disconnected outlines are not supported by this path.
+An arbitrary closed area profile bounded by a full 2D `IfcCircle` or `IfcEllipse` is written as an equivalent
+`IfcCircleProfileDef` or `IfcEllipseProfileDef`, including in Boolean operands. For unsupported outline curve types,
+disconnected composite outlines and unreadable conics, the Boolean operand keeps a zero-area placeholder so
+the file can still be saved. `BooleanImportWarnings` reports the missing geometry; the placeholder does not
+reconstruct the original outline.
 
 Ordinary extrusions support `IfcRectangleHollowProfileDef` sections with sharp or independently rounded
 inner and outer corners. Wall thickness, both radii, the interior opening and profile placement are preserved,

@@ -494,6 +494,47 @@ public class MirroredISectionProfileTests
     }
 
     [Theory]
+    [InlineData(false, false, -1)]
+    [InlineData(false, false, 0)]
+    [InlineData(false, false, 1)]
+    [InlineData(false, false, 2)]
+    [InlineData(false, false, 3)]
+    [InlineData(false, true, 3)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, false, 3)]
+    public void ImportAndReopen_MirroredSweepPlacementAcceptsPrintSeparators(bool composite, bool omitReference, int decoratedSlot)
+    {
+        var body = new StepBody();
+        int parent = body.Add("IFCISHAPEPROFILEDEF(.AREA.,$,$,8.,4.,0.5,0.5,$,$,$)");
+        int mirrored = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int profile = composite ? Composite(body, mirrored, 20) : mirrored;
+        int location = body.Point(10, 20, 30);
+        int z = body.Direction(0, 0, 1);
+        int y = body.Direction(0, 1, 0);
+        int axis = decoratedSlot == 2 ? body.Direction(0, 0, -1) : z;
+        int placement = body.Add($"IFCAXIS2PLACEMENT3D({Decorate(1, $"#{location}")}," +
+            $"{Decorate(2, omitReference ? "$" : $"#{axis}")},{Decorate(3, omitReference ? "$" : $"#{y}")})");
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},{Decorate(0, $"#{placement}")},#{z},5.)");
+        var model = GeometryItemFile.Open("IFC4", body, "SweptSolid", sweep);
+
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        string Decorate(int slot, string token) => slot == decoratedSlot ? @"\N\" + token : token;
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.SkippedRepresentationItems);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            var min = omitReference ? new IfcVector3(6, 18, 30) : new IfcVector3(8, 16, decoratedSlot == 2 ? 25 : 30);
+            var max = omitReference ? new IfcVector3(14, 22, 35) : new IfcVector3(12, composite ? 41 : 24, decoratedSlot == 2 ? 30 : 35);
+            GeometryItemFile.AssertBox(mesh, min, max);
+            Assert.Equal(composite ? 67.5 : 47.5, GeometryItemFile.SignedVolume(mesh), 9);
+            GeometryItemFile.AssertClosed(mesh);
+        }
+    }
+
+    [Theory]
     [InlineData("IFC4", "3.,4.,0.5,0.5,1.251,$,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,-0.25,$,$", "*")]
     [InlineData("IFC4", "3.,4.,0.5,0.5,1.E-12,$,$", "*")]

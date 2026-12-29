@@ -386,6 +386,66 @@ solids. IFC4.3 import is read-only. Validation reports authored revolutions with
 write the typed profile when it can be retained as a parametric extrusion. Model validation reports revolutions
 of circular hollow profiles as unsupported.
 
+### Materials
+
+`IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
+or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
+the material assignment (single material, layer set, profile set, constituent set or list) on its type
+and saves the resulting assignment on the occurrence; an explicit occurrence assignment takes precedence.
+A bare layer or profile set stays bare until alignment is explicitly assigned.
+An imported profile usage with no cardinal point writes it as omitted until `CardinalPoint` is set,
+even though the getter returns the default `5`.
+IFC4 saves retain the reference extent of an imported profile usage, including omission. An extent that is
+not positive is omitted with a warning in `IfcModel.SaveWarnings`.
+The 2D placement of a supported material profile is preserved on save.
+When an imported extrusion and its material reference the same supported profile, an IFC4 parametric save
+uses that shared definition even when the extrusion is an operand in a Boolean tree. Extracting the element or
+merging it into a model with a different length unit preserves the link. In the model each extrusion has its own
+profile object: editing or replacing it changes that extrusion only, which is then saved with its own definition.
+Polyline boundaries are read as complete point lists, including STEP print separators. A missing point
+or coordinate makes the boundary unsupported; the reader does not drop vertices or substitute zero.
+A third coordinate in the points of an ordinary closed profile is ignored.
+IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
+must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
+`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members. `SaveWarnings`
+reports lost details once per converted set. A list that only contains a material inventory stays quiet.
+IFC2x3 can associate materials with a space. IFC4 export omits material assignments on spaces and
+reports the omission in `SaveWarnings`, including when migrating an IFC2x3 material list.
+A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
+the set. In IFC4 this applies to sets with missing members, unrepresentable dimensions or placements,
+unsupported profiles (such as an arbitrary closed profile with an unsupported boundary curve or an
+`IfcMaterialProfileWithOffsets`), or a composite profile reference. Their elements get a constituent set
+with the members' materials, names and categories. IFC2x3 has no material profile entities, so every
+profile set becomes an `IfcMaterialList`. Members without a material are left out of these fallbacks, and a set
+without any material leaves no association. `SaveWarnings` lists the omitted names and categories of those members.
+IDS matches those labels in the imported profile set but cannot match them through the reduced association after
+reopening: a required match may fail and a prohibited match may pass. When an IFC4 profile set can be written whole,
+its members without a material and their labels are retained.
+An authored profile set without profiles is still refused in IFC4.
+For an IFC4 tapered profile usage, IDS sees the material inventory of both end sets. Export keeps that
+inventory as constituents (or an IFC2x3 material list) and warns that the tapered profile placement was lost.
+IDS also sees the names and categories of end profiles without a material; export leaves them out and says so in the warning.
+
+IFC4 saves retain imported layer edge offsets and usage reference extents, except an extent that is not
+positive, which is omitted with a warning in `SaveWarnings`. IFC2x3 cannot represent
+these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
+A material layer set with missing or unsupported members is written with the layers that were read, and a set without
+any layer is left out together with its associations. `SaveWarnings` names the set in both cases.
+`IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
+and reference extents to the first model's length unit, together with the element's geometry, including
+fillings held only by their opening. Extract and Merge preserve warnings for mirrored layer reference planes.
+It rejects a conversion if a layer length, material profile length or placement coordinate, or a reference
+extent cannot be represented.
+An imported layer's unknown or omitted ventilation stays distinct from explicit false on export until
+`IsVentilated` is edited.
+Elements that share a layer or profile set still share it after conversion. In IFC4, layer and profile categories are
+retained. An omitted layer set name stays omitted on export, even though `LayerSetName` supplies a display label.
+
+Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
+When an input `IfcShapeAspect` shares a name with a constituent assigned to its owning product,
+`IfcModel.GeometryImportWarnings` and `Validate()` report that the named shape group is not retained.
+For aspects on a representation map, the name is matched against the active constituents of the occurrences using that map.
+
 ## Coordination & Validation
 
 | Type | Description |
@@ -398,6 +458,11 @@ of circular hollow profiles as unsupported.
 
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
+
+IDS material values match case-sensitive literals and XML Schema string enumerations against stored material
+names, layer set names, and member names and categories. All material applicability facets must match.
+A value-less facet checks for an actual material, not a generated placeholder or an unassigned layer.
+Other material restrictions are reported in `UnsupportedSpecifications` and receive no compliance verdict.
 
 BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
 BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy

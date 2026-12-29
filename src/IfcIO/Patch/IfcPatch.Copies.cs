@@ -12,6 +12,8 @@ public static partial class IfcPatch
         internal int NextId = 1;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
+        internal Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>? ScaledLayerSets;
+        internal Dictionary<(IfcMaterialProfileSet Set, IfcLengthUnit Unit), IfcMaterialProfileSet>? ScaledProfileSets;
         internal bool HasSiteTerrain;
     }
 
@@ -50,9 +52,45 @@ public static partial class IfcPatch
             return copy;
         }
 
+        private IfcElement CloneOccurrence(IfcElement element)
+        {
+            int id = output.NextId++;
+            if (scale == 1) return CloneElement(element, id);
+            var clone = ScaledClone(element, id, scale, schema);
+            if (element.MaterialLayerSet is { } usage)
+            {
+                var sets = output.ScaledLayerSets ??= [];
+                var key = (usage.ForLayerSet, source.LengthUnit);
+                if (!sets.TryGetValue(key, out var set))
+                {
+                    set = ScaleMaterialLayerSet(usage.ForLayerSet, scale);
+                    sets.Add(key, set);
+                }
+                ReplaceScaledLayerUsage(clone, usage, ScaleMaterialLayerUsage(usage, set, scale));
+            }
+            if (element.MaterialProfileSet is { } profileUsage)
+            {
+                var sets = output.ScaledProfileSets ??= [];
+                var key = (profileUsage.ForProfileSet, source.LengthUnit);
+                if (!sets.TryGetValue(key, out var set))
+                {
+                    set = ScaleMaterialProfileSet(profileUsage.ForProfileSet, scale);
+                    sets.Add(key, set);
+                }
+                clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(set, profileUsage.CardinalPoint)
+                {
+                    CardinalPointOmitted = profileUsage.CardinalPointOmitted,
+                    IsBareSet = profileUsage.IsBareSet,
+                    ReferenceExtent = profileUsage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "profile reference extent") : null,
+                    LengthNormalizationWarning = profileUsage.LengthNormalizationWarning,
+                };
+            }
+            return clone;
+        }
+
         private IfcElement CopyOccurrence(IfcElement element, bool sharesSiteIdentity = false)
         {
-            var copy = scale == 1 ? CloneElement(element, output.NextId++) : ScaledClone(element, output.NextId++, scale, schema);
+            var copy = CloneOccurrence(element);
             if (sharesSiteIdentity)
             {
                 // Only the first copy represents the retained site's terrain. FinishCopies settles its ID.

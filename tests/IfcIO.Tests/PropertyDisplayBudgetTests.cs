@@ -61,6 +61,68 @@ public class PropertyDisplayBudgetTests
         Assert.Contains(Omitted, html.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(14)]
+    public void Diff_DetectsAChangedLeafAfterSharedBranches(int depth)
+    {
+        var authored = IfcModel.Create("Display", IfcSchema.Ifc4);
+        var element = authored.AddExtrudedRectangle("Proxy", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.GlobalId = IfcGuid.NewGuid();
+        var root = SharedDiamond(depth);
+        var tail = IfcPropertySingleValue.FromText("Tail", "before");
+        root.Properties.Add(tail);
+        element.GetOrCreatePropertySet("Pset_Display").Properties.Add(root);
+        using var input = new StringReader(authored.ToStepString());
+        var baseline = IfcModel.Open(input);
+        using var unchangedInput = new StringReader(authored.ToStepString());
+        var unchanged = IfcModel.Open(unchangedInput);
+        var same = Assert.IsType<IfcComplexProperty>(Assert.Single(Assert.Single(unchanged.AllElements.Single().PropertySets).Properties));
+        var first = Assert.IsType<IfcComplexProperty>(same.Properties[0]);
+        var second = Assert.IsType<IfcComplexProperty>(same.Properties[1]);
+        Assert.Same(first.Properties[0], second.Properties[0]);
+        Assert.Single(IfcDiffEngine.Compare(baseline, unchanged).Unchanged);
+
+        tail.Value = "after";
+        using var revisedInput = new StringReader(authored.ToStepString());
+        var revision = IfcModel.Open(revisedInput);
+        var change = Assert.Single(Assert.Single(IfcDiffEngine.Compare(baseline, revision).Modified).PropertyChanges);
+        Assert.Equal("Modified", change.ChangeType);
+        if (depth == 14)
+        {
+            Assert.EndsWith(Omitted, change.OldValue, StringComparison.Ordinal);
+            Assert.Equal(change.OldValue, change.NewValue);
+        }
+        else
+        {
+            Assert.Contains("Tail: before", change.OldValue, StringComparison.Ordinal);
+            Assert.Contains("Tail: after", change.NewValue, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Diff_ReportsIncompleteWhenDistinctPropertyWorkExceedsTheLimit()
+    {
+        var baseline = CreateWideModel();
+        var revision = CreateWideModel();
+        var report = IfcDiffEngine.Compare(baseline, revision);
+
+        Assert.Empty(report.Unchanged);
+        var change = Assert.Single(Assert.Single(report.Modified).PropertyChanges);
+        Assert.Equal("Incomplete", change.ChangeType);
+
+        static IfcModel CreateWideModel()
+        {
+            var model = IfcModel.Create("Display", IfcSchema.Ifc4);
+            var element = model.AddExtrudedRectangle("Proxy", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+            element.GlobalId = "1111111111111111111111";
+            var root = new IfcComplexProperty { Name = "Group", UsageName = "Group" };
+            for (int i = 0; i < 100_001; i++) root.Properties.Add(IfcPropertySingleValue.FromText($"Leaf{i}", "value"));
+            element.GetOrCreatePropertySet("Pset_Display").Properties.Add(root);
+            return model;
+        }
+    }
+
     private static IfcComplexProperty SharedDiamond(int depth)
     {
         IfcProperty left = IfcPropertySingleValue.FromText("LeafL", "value");

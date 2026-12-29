@@ -332,9 +332,11 @@ holds it; `IfcPatch.SetProperties` and CSV import change only the elements they 
 complex properties on a path and refuse deeper trees rather than truncating them. Saving refuses distinct children with
 the same name in one complex property, as required by IFC2X3 and IFC4. Type comparison ignores the order of each complex property's children, not the order
 of list or table values.
-Display text, including the HTML viewer and the text-based diff, visits at most 10,000 nested entries per complex
+Display text, including the HTML viewer and the old/new values in the diff, visits at most 10,000 nested entries per complex
 property. Shared children count each time they are reached. A limit ends the text with `... (display limit reached)`;
-this does not remove properties from the model or its STEP export.
+this does not remove properties from the model or its STEP export. Diff compares property values separately, visiting
+each pair of shared nodes once. If a comparison exceeds 100,000 child edges across those pairs, the diff includes the
+element under `Modified` with an `Incomplete` property result rather than treating it as unchanged.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
 `IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are

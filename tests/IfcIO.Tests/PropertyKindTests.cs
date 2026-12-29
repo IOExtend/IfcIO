@@ -607,6 +607,34 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void Save_PreparesASharedEnumerationOnce()
+    {
+        static long AllocatedBySaving(int options)
+        {
+            var model = IfcModel.Create("Options", IfcSchema.Ifc4);
+            var pset = NewSet(model);
+            var enumeration = new IfcPropertyEnumeration { Name = "Options" };
+            enumeration.Values.AddRange(Enumerable.Range(0, options).Select(IfcValue.FromInt));
+            for (int i = 0; i < 1_000; i++)
+                pset.Properties.Add(new IfcPropertyEnumeratedValue
+                {
+                    Name = FormattableString.Invariant($"Choice {i}"), Enumeration = enumeration, Values = { IfcValue.FromInt(0) },
+                });
+            model.ToStepString();
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            string step = model.ToStepString();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Single(Read(step).OfType("IFCPROPERTYENUMERATION"));
+            return bytes;
+        }
+
+        long one = AllocatedBySaving(1);
+        long many = AllocatedBySaving(1_000);
+        Assert.True(many <= one + 4 * 1024 * 1024, $"Saving allocated {one:N0} bytes with one option and {many:N0} with a thousand.");
+    }
+
+    [Fact]
     public void Save_WritesAComplexPropertyThatContainsItselfOnce()
     {
         var model = IfcModel.Create("Cycle", IfcSchema.Ifc4);

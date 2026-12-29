@@ -5,6 +5,18 @@ using IfcIO.Schema;
 
 namespace IfcIO;
 
+// What a writer works out about an enumeration the first time a property refers to it, so that each further
+// reference only processes its own selections
+internal sealed class PreparedEnumeration
+{
+    // The first value with each type, value and unit, and the units described while making those keys
+    internal Dictionary<(string Type, string Value, string? Unit), int> Members { get; } = [];
+    internal Dictionary<ImportedPropertyUnit, string> Units { get; } = [];
+
+    // The enumeration's entity and the literal of each of its values, once written
+    internal (int Id, List<string> Literals)? Written { get; set; }
+}
+
 // Reading and writing the kinds of IFCPROPERTY other than a reference value. The values of one attribute (a list, the
 // bounds of a range, one table column, the values of an enumeration) share one Unit attribute and, by the schema's rules,
 // one value type, so they are written together. Compatible imported values keep their type and unit.
@@ -191,12 +203,20 @@ public sealed partial class IfcModel
     private static bool HasImportedUnit(IfcValue value) => value.ImportedNominalType is not null
         && (value.ImportedUnit is not null || value.ImportedUnitFactor.HasValue);
 
-    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members)
+    private static PreparedEnumeration PrepareEnumeration(StepWriter w, IfcPropertyEnumeration enumeration)
     {
-        var units = new Dictionary<ImportedPropertyUnit, string>();
-        var indices = new Dictionary<(string Type, string Value, string? Unit), int>();
-        for (int i = 0; i < members.Count; i++)
-            if (InputValueKey(members[i], units) is { } key) indices.TryAdd(key, i);
+        if (w.PreparedEnumerations.TryGetValue(enumeration, out var prepared)) return prepared;
+        prepared = new PreparedEnumeration();
+        for (int i = 0; i < enumeration.Values.Count; i++)
+            if (InputValueKey(enumeration.Values[i], prepared.Units) is { } key) prepared.Members.TryAdd(key, i);
+        w.PreparedEnumerations.Add(enumeration, prepared);
+        return prepared;
+    }
+
+    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
+    {
+        var units = enumeration.Units;
+        var indices = enumeration.Members;
         var matches = new List<int>(selections.Count);
         foreach (var selection in selections)
         {
@@ -257,9 +277,10 @@ public sealed partial class IfcModel
     // The enumeration's entity and the literal written for each of its values, or null when it has no values. A value
     // that repeats an earlier one is written once; an enumeration whose name another one with other values already took
     // in this file is written under that name with " (2)", " (3)" and so on after it, as its name is unique in a file
-    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration, HashSet<string> projectOtherUnitTypes)
+    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration,
+        PreparedEnumeration prepared, HashSet<string> projectOtherUnitTypes)
     {
-        if (enumeration.Values.Count == 0) return null;
+        if (prepared.Written is not null || enumeration.Values.Count == 0) return prepared.Written;
         var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
         var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
@@ -268,7 +289,6 @@ public sealed partial class IfcModel
             if (firstIndices[i] == i) uniqueLiterals.Add(literals[i]);
             else literals[i] = literals[firstIndices[i]];
         }
-        if (w.WrittenObjects.TryGetValue(enumeration, out int written)) return (written, literals);
 
         string attributes = $"{StepWriter.List(uniqueLiterals)},{unit}";
         for (int n = 1; ; n++)
@@ -283,8 +303,8 @@ public sealed partial class IfcModel
                 sameName.Add((attributes, id));
             }
             if (id == 0) continue;
-            w.WrittenObjects[enumeration] = id;
-            return (id, literals);
+            prepared.Written = (id, literals);
+            return prepared.Written;
         }
     }
 
@@ -339,12 +359,15 @@ public sealed partial class IfcModel
                 // in the enumeration drops the reference
                 List<string>? literals = null;
                 string reference = "$";
-                if (enumerated.Enumeration is { } enumeration
-                    && MatchEnumerationValues(enumerated.Values, enumeration.Values) is { } indexes
-                    && WriteEnumeration(w, enumeration, projectOtherUnitTypes) is var (enumerationId, enumerationLiterals))
+                if (enumerated.Enumeration is { } enumeration)
                 {
-                    literals = indexes.ConvertAll(i => enumerationLiterals[i]);
-                    reference = StepWriter.Ref(enumerationId);
+                    var prepared = PrepareEnumeration(w, enumeration);
+                    if (MatchEnumerationValues(enumerated.Values, prepared) is { } indexes
+                        && WriteEnumeration(w, enumeration, prepared, projectOtherUnitTypes) is var (enumerationId, enumerationLiterals))
+                    {
+                        literals = indexes.ConvertAll(i => enumerationLiterals[i]);
+                        reference = StepWriter.Ref(enumerationId);
+                    }
                 }
                 if (literals is null && enumerated.Enumeration is not null && enumerated.Values.Exists(HasImportedUnit))
                     throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': its selection does not match the enumeration in type, unit and magnitude.");

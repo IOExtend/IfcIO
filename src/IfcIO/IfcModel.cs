@@ -2102,7 +2102,7 @@ public sealed partial class IfcModel
                 if (usage.LostReferencePlaneWarning is string lostPlane && materialUsageWarnings.Add(lostPlane))
                     saveWarnings.Add(lostPlane);
                 if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
-                bool writeUsage = !usage.IsBareSet && usage.LostReferencePlaneWarning is null && !usage.ForLayerSet.RequiresMaterialList(Schema);
+                bool writeUsage = !usage.IsBareSet && !usage.ForLayerSet.RequiresMaterialList(Schema);
                 string extent = "$";
                 if (writeUsage && usage.ReferenceExtent is double value)
                 {
@@ -2111,7 +2111,7 @@ public sealed partial class IfcModel
                         saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because " +
                             (Schema == IfcSchema.Ifc2x3 ? "IFC2X3 has none." : "it is not a positive number."));
                 }
-                if (writeUsage)
+                if (writeUsage && usage.LostReferencePlaneWarning is null)
                 {
                     // AXIS3 slab usage is measured from the swept profile when a body is written.
                     bool lostPlanes = slabsWithWrittenBody?.Contains(elem) == true
@@ -4325,7 +4325,7 @@ public sealed partial class IfcModel
                     {
                         ReferenceExtent = lu.ReferenceExtent,
                         LengthNormalizationWarning = lu.LengthNormalizationWarning,
-                        LostReferencePlaneWarning = $"The alignment of material layer usage #{materialId} on element #{elementId} '{elem.Name}' is omitted because its direction cannot be preserved in the exported placement.",
+                        LostReferencePlaneWarning = $"Material layer usage #{materialId} on element #{elementId} '{elem.Name}' keeps its values, but the exported placement does not preserve the reference plane for its alignment.",
                     };
             }
             else if (layerSetMap.TryGetValue(materialId, out var lset))

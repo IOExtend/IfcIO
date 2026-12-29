@@ -763,8 +763,8 @@ public class ProductOccurrenceTests
             Assert.Equal(bodyType, body.GetString(2));
             var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(written.Id));
             var assignment = step.Find(association.GetRef(5))!;
-            Assert.Equal(rotated ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", assignment.Type);
-            var layers = rotated ? assignment : step.Find(assignment.GetRef(0))!;
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", assignment.Type);
+            var layers = step.Find(assignment.GetRef(0))!;
             var layer = step.Find(Assert.Single(layers.GetRefList(0)))!;
             Assert.Equal("Concrete", step.Find(layer.GetRef(0))!.GetString(0));
             Assert.Equal(10, layer.GetReal(1));
@@ -774,8 +774,7 @@ public class ProductOccurrenceTests
             Assert.Equal(original.Mesh!.BoundingBox, reopened.Mesh!.BoundingBox);
             Assert.Equal(expectedBounds, reopened.Mesh!.BoundingBox);
             var usage = reopened.MaterialLayerSet!;
-            if (!rotated)
-                Assert.Equal((-50.0, ".AXIS2.", ".POSITIVE."), (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense));
+            Assert.Equal((-50.0, ".AXIS2.", ".POSITIVE."), (usage.OffsetFromReferenceLine, usage.LayerSetDirection, usage.DirectionSense));
         }
     }
 
@@ -1039,8 +1038,8 @@ public class ProductOccurrenceTests
         var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
         Assert.Equal(".AXIS3.", original.MaterialLayerSet!.LayerSetDirection);
         var association = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), rel => rel.GetRefList(4).Contains(slab.Id));
-        Assert.Equal(tiltProduct ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", step.Find(association.GetRef(5))!.Type);
-        if (!tiltProduct) Assert.Equal(".AXIS3.", reopened.MaterialLayerSet!.LayerSetDirection);
+        Assert.Equal("IFCMATERIALLAYERSETUSAGE", step.Find(association.GetRef(5))!.Type);
+        Assert.Equal((".AXIS3.", 0d), (reopened.MaterialLayerSet!.LayerSetDirection, reopened.MaterialLayerSet.OffsetFromReferenceLine));
         Assert.Equal(bodyType == "SweptSolid" ? 0 : -2.4740395925452294, original.Mesh!.BoundingBox.Min.Z, 10);
         Assert.Equal(original.Mesh.BoundingBox.Min, reopened.Mesh!.BoundingBox.Min);
         Assert.Equal(original.Mesh.BoundingBox.Max, reopened.Mesh.BoundingBox.Max);

@@ -171,10 +171,14 @@ public sealed class MaterialLayerTests
                 var association = Assert.Single(written.OfType("IFCRELASSOCIATESMATERIAL"));
                 Assert.Equal(occurrence.Id, Assert.Single(association.GetRefList(4)));
                 var assignment = written.Find(association.GetRef(5))!;
-                Assert.Equal(tilted ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", assignment.Type);
-                if (!tilted) Assert.Equal(0.17 * factor, assignment.GetReal(3)!.Value, 10);
+                Assert.Equal("IFCMATERIALLAYERSETUSAGE", assignment.Type);
+                Assert.Equal(".AXIS3.", assignment.GetRaw(1));
+                Assert.Equal(".NEGATIVE.", assignment.GetRaw(2));
+                Assert.Equal(0.17 * factor, assignment.GetReal(3)!.Value, 10);
+                Assert.Equal(3 * factor, assignment.GetReal(4));
             }
-            Assert.Empty(reopened.SaveWarnings);
+            if (tilted) Assert.Contains("swept reference plane", Assert.Single(reopened.SaveWarnings), StringComparison.Ordinal);
+            else Assert.Empty(reopened.SaveWarnings);
             var mesh = Assert.Single(reopened.AllElements).Mesh!;
             Assert.Equal(1.2, BooleanOperandTests.Volume(mesh) / (factor * factor * factor), 1e-7);
             Assert.Equal(tilted ? 1.96 : 0.2, mesh.BoundingBox.Size.Z / factor, 1e-7);

@@ -50,12 +50,13 @@ public sealed class MaterialUsageRoundTripTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void MixedUnitMerge_DoesNotWriteLayerUsageInTheWrongFrame(bool rotated)
+    public void MixedUnitMerge_KeepsLayerUsageAndReportsLossOfItsReferencePlane(bool rotated)
     {
         var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
         source.LengthUnit = IfcLengthUnit.Metre;
         var wall = source.AddExtrudedRectangle("Wall", 4, 0.2, 3, ifcType: "IFCWALL");
-        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 0.2)]));
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 0.2)]),
+            -0.125, ".AXIS2.", ".POSITIVE.") { ReferenceExtent = 3 };
         string text = source.ToStepString();
         if (rotated)
         {
@@ -74,17 +75,28 @@ public sealed class MaterialUsageRoundTripTests
         target.LengthUnit = IfcLengthUnit.Millimetre;
         var merged = IfcPatch.Merge([target, Open(text)]);
         string output = merged.ToStepString();
-        var usage = ReadAssignment(output, "IFCWALL", out var records);
-        Assert.Equal(rotated ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", usage.Type);
+        CheckUsage(output);
         Assert.Equal(rotated, merged.SaveWarnings.Any(w => w.Contains("alignment", StringComparison.OrdinalIgnoreCase)));
-        var set = rotated ? usage : records.Find(usage.GetRef(0))!;
-        var layer = records.Find(Assert.Single(set.GetRefList(0)))!;
-        Assert.Equal(200, layer.GetReal(1)!.Value, 8);
         var reopened = Open(output);
+        Assert.Equal(IfcLengthUnit.Millimetre, reopened.LengthUnit);
+        var reopenedUsage = Assert.Single(reopened.AllElements).MaterialLayerSet!;
+        Assert.Equal((-125d, ".AXIS2.", ".POSITIVE.", (double?)3000),
+            (reopenedUsage.OffsetFromReferenceLine, reopenedUsage.LayerSetDirection, reopenedUsage.DirectionSense, reopenedUsage.ReferenceExtent));
         var bounds = Assert.Single(reopened.AllElements).GetEffectiveMesh()!.BoundingBox;
         Assert.Equal(rotated ? 200 : 4000, bounds.Max.X - bounds.Min.X, 8);
         Assert.Equal(rotated ? 4000 : 200, bounds.Max.Y - bounds.Min.Y, 8);
-        Assert.Equal(usage.Type, ReadAssignment(reopened.ToStepString(), "IFCWALL", out _).Type);
+        CheckUsage(reopened.ToStepString());
+
+        static void CheckUsage(string text)
+        {
+            var usage = ReadAssignment(text, "IFCWALL", out var records);
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", usage.Type);
+            Assert.Equal((".AXIS2.", ".POSITIVE.", (double?)-125, (double?)3000),
+                (usage.GetRaw(1), usage.GetRaw(2), usage.GetReal(3), usage.GetReal(4)));
+            var set = records.Find(usage.GetRef(0))!;
+            var layer = records.Find(Assert.Single(set.GetRefList(0)))!;
+            Assert.Equal(200, layer.GetReal(1)!.Value, 8);
+        }
     }
 
     [Theory]

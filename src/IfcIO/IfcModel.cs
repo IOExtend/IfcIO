@@ -1216,6 +1216,7 @@ public sealed partial class IfcModel
 
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
+        var sharedSweepProfiles = new Dictionary<IfcProfileDef, int>(ProfileDefinitionComparer.Instance);
 
         // 5. Type products: catalogue entries, then types that only an occurrence refers to.
         var typeWriteWarnings = new List<string>();
@@ -1399,7 +1400,7 @@ public sealed partial class IfcModel
                 var writtenContainer = WrittenContainer(entry);
                 int prodPlacementId = PlaceElement(element, ContainerPlacement(writtenContainer, storeyPlacementId));
 
-                int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation);
+                int prodShapeId = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
                 string ifcType = ProductTypeForWrite(element);
@@ -1434,7 +1435,7 @@ public sealed partial class IfcModel
                     foreach (var opening in host.Host.Openings)
                     {
                         int openPlacementId = Place(opening, host.PlacementId);
-                        int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation);
+                        int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         bool isVoidingFeature = string.Equals(opening.IfcType, "IFCVOIDINGFEATURE", StringComparison.OrdinalIgnoreCase);
@@ -1470,7 +1471,7 @@ public sealed partial class IfcModel
                             }
 
                             int fillPlacementId = Place(filling, openPlacementId);
-                            int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation);
+                            int fillShapeId = WriteElementShape(w, filling, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
 
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
                             string fillType = ProductTypeForWrite(filling);
@@ -1500,7 +1501,7 @@ public sealed partial class IfcModel
                 int spaceShapeId = 0;
                 if (space.GetEffectiveMesh() is not null)
                 {
-                    spaceShapeId = WriteElementShape(w, space, bodySubContextId, styleCache, useTessellation);
+                    spaceShapeId = WriteElementShape(w, space, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
                 }
                 string spaceShapeRef = spaceShapeId > 0 ? StepWriter.Ref(spaceShapeId) : "$";
 
@@ -2362,7 +2363,7 @@ public sealed partial class IfcModel
         int WriteMaterial(IfcMaterial material)
         {
             if (materialEntityMap.TryGetValue(material, out int existing)) return existing;
-            string attributes = StepWriter.Str(material.Name) + (Schema == IfcSchema.Ifc4 ? ",$,$" : "");
+            string attributes = StepWriter.Str(material.Name) + (Schema == IfcSchema.Ifc4 ? $",$,{StepWriter.Str(material.Category)}" : "");
             int id = w.Add("IFCMATERIAL", attributes);
             materialEntityMap.Add(material, id);
             if ((material.R, material.G, material.B, material.Alpha) != (0.8, 0.8, 0.8, 1.0))
@@ -2377,129 +2378,248 @@ public sealed partial class IfcModel
         }
 
         foreach (var material in Materials) WriteMaterial(material);
+        // A profile set that cannot be written whole keeps its materials as a constituent set, or a list in IFC2X3.
+        var reducedProfileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialConstituentSet>();
+        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 &&
+            profiles.UnsupportedMemberId is null && !profiles.HasUnsupportedCompositeProfile;
+        IfcMaterialConstituentSet ReduceProfileSet(IfcMaterialProfileSet profiles)
+        {
+            if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
+            reduced = new IfcMaterialConstituentSet { Name = profiles.Name, Description = profiles.Description };
+            reduced.Constituents.AddRange(ReadProfileInventory(profiles));
+            string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
+                : profiles.HasUnsupportedCompositeProfile ? "its composite profile cannot be retained"
+                : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";
+            var omittedLabels = ProfileMembers(profiles).Where(member => member.Material is null)
+                .SelectMany(member => new[] { member.Name, member.Category })
+                .Where(label => !string.IsNullOrWhiteSpace(label)).Distinct(StringComparer.Ordinal).ToArray();
+            string labelWarning = omittedLabels.Length == 0 ? "" :
+                $" IDS labels from profiles without a material were omitted: {string.Join(", ", omittedLabels.Select(label => $"'{label}'"))}.";
+            saveWarnings.Add($"Material profile set '{profiles.Name}' is not written because {reason}; its elements keep only the materials.{labelWarning}");
+            reducedProfileSets.Add(profiles, reduced);
+            return reduced;
+        }
+        foreach (var profiles in MaterialProfileSets)
+            if (!CanWriteProfiles(profiles)) ReduceProfileSet(profiles);
+
+        bool CanAssociateMaterial(IfcElement element)
+        {
+            // Spaces are written by their own loop. Other products may be written as a different class than requested.
+            string writtenClass = element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
+            string? reason = writtenClass switch
+            {
+                "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE" => "IFC does not allow material associations with subtraction features",
+                "IFCVIRTUALELEMENT" => "IFC does not allow material associations with virtual elements",
+                "IFCSPACE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 => $"IFC4 does not allow material associations with {writtenClass}",
+                _ => null,
+            };
+            if (reason is null) return true;
+            string assignment = element.MaterialLayerSet is null && element.MaterialProfileSet is null &&
+                element.MaterialConstituentSet is null && element.AssignedMaterial is { } material
+                ? $"Material '{material.Name}'" : "Material assignment";
+            saveWarnings.Add($"{assignment} on {writtenClass} '{element.Name}' is not associated: {reason}.");
+            return false;
+        }
+
+        var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         foreach (var (element, id) in elementEntityMap)
         {
-            if (element.AssignedMaterial is not { } material ||
-                element.MaterialLayerSet is not null || element.MaterialProfileSet is not null)
-                continue;
-            // The space loop always emits IFCSPACE. Other products can be written as a different class than requested.
-            string writtenClass = element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
-            if (writtenClass == "IFCVIRTUALELEMENT") continue;
-            // IFC2x3 WR21 and IFC4 NoVoidElement exclude subtraction features from material associations.
-            if (writtenClass is "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE")
+            if (element.MaterialLayerSet is not null) continue;
+            var profileUsage = element.ActiveMaterialProfileSet;
+            if (profileUsage is not null && CanWriteProfiles(profileUsage.ForProfileSet)) continue;
+            if (profileUsage is null && element.MaterialConstituentSet is null && element.AssignedMaterial is null) continue;
+            if (!CanAssociateMaterial(element)) continue;
+            IfcMaterialConstituentSet? set;
+            if (profileUsage is not null)
             {
-                saveWarnings.Add($"Material '{material.Name}' on {writtenClass} '{element.Name}' is not associated: IFC does not allow material associations with subtraction features.");
-                continue;
+                set = ReduceProfileSet(profileUsage.ForProfileSet);
+                if (set.Constituents.Count == 0) continue;
             }
-            if (Schema == IfcSchema.Ifc4 && writtenClass == "IFCSPACE")
+            else
             {
-                saveWarnings.Add($"Material '{material.Name}' on space '{element.Name}' is not associated: IFC4 does not allow material associations with IFCSPACE.");
-                continue;
+                set = element.GetActiveMaterialConstituentSet(Schema);
+                if (element.MaterialConstituentSet is { FromTaperedProfileUsage: true } inventory)
+                    saveWarnings.Add($"The tapered material profile usage of '{element.Name}' cannot be written; only its material inventory is retained" +
+                        (inventory.ProfileLabelsWithoutMaterial.Count == 0 ? "." : $", without {inventory.ProfileLabelsWithoutMaterial.Count} profiles that have no material."));
             }
-            int matId = WriteMaterial(material);
+            int matId;
+            if (set is not null)
+            {
+                if (!constituentSetMap.TryGetValue(set, out matId))
+                {
+                    // IFC2X3 has a plain list of the materials
+                    if (Schema == IfcSchema.Ifc2x3)
+                    {
+                        // Reduced profile sets already report the loss of their details.
+                        if (profileUsage is null && (set.Name is not null || set.Description is not null ||
+                            set.Constituents.Any(c => c.Name is not null || c.Description is not null ||
+                                c.Category is not null || c.Fraction is not null || c.InvalidFractionOmitted)))
+                            saveWarnings.Add($"Material constituent set '{set.Name}' is written as a material list in IFC2X3; its set and constituent details are omitted.");
+                        matId = w.Add("IFCMATERIALLIST",
+                            StepWriter.List(set.Constituents.Select(c => StepWriter.Ref(WriteMaterial(c.Material)))));
+                    }
+                    else
+                    {
+                        var constituentIds = new List<int>(set.Constituents.Count);
+                        foreach (var constituent in set.Constituents)
+                        {
+                            string fractionValue = "$";
+                            if (constituent.Fraction is double fraction)
+                            {
+                                if (!double.IsFinite(fraction) || fraction < 0 || fraction > 1)
+                                    throw new InvalidDataException($"Material constituent '{constituent.Name}' must have a finite fraction between 0 and 1, or omit it.");
+                                fractionValue = StepWriter.RealRoundTrip(fraction);
+                            }
+                            else if (constituent.InvalidFractionOmitted)
+                            {
+                                saveWarnings.Add($"The fraction of material constituent '{constituent.Name}' is omitted because it is not between 0 and 1.");
+                            }
+                            constituentIds.Add(w.Add("IFCMATERIALCONSTITUENT",
+                                $"{StepWriter.Str(constituent.Name)},{StepWriter.Str(constituent.Description)},{StepWriter.Ref(WriteMaterial(constituent.Material))},{fractionValue},{StepWriter.Str(constituent.Category)}"));
+                        }
+                        string members = constituentIds.Count == 0 ? "$" : StepWriter.List(constituentIds.Select(StepWriter.Ref));
+                        matId = w.Add("IFCMATERIALCONSTITUENTSET",
+                            $"{StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{members}");
+                    }
+                    constituentSetMap[set] = matId;
+                }
+            }
+            else if (element.AssignedMaterial is { } material)
+                matId = WriteMaterial(material);
+            else
+                continue;
             w.Add("IFCRELASSOCIATESMATERIAL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
         }
 
-        var layerSetMap = new Dictionary<IfcMaterialLayerSet, int>();
-        foreach (var ls in MaterialLayerSets)
+        var layerSetMap = new Dictionary<IfcMaterialLayerSet, int?>();
+        foreach (var layerSet in MaterialLayerSets) WriteLayerSet(layerSet);
+
+        int? WriteLayerSet(IfcMaterialLayerSet layerSet)
         {
-            var layerIds = new List<int>();
-            foreach (var layer in ls.Layers)
+            if (layerSetMap.TryGetValue(layerSet, out int? existing)) return existing;
+            if (layerSet.RequiresMaterialList(Schema))
             {
-                int matId = WriteMaterial(layer.Material);
-                int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
-                layerIds.Add(layId);
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' cannot retain its layer details in IFC2X3 because layer thickness must be finite and positive; only assigned materials are retained.");
+                var materialIds = layerSet.Layers.Where(layer => !layer.HasMaterialPlaceholder)
+                    .Select(layer => StepWriter.Ref(WriteMaterial(layer.Material))).ToArray();
+                int? listId = materialIds.Length == 0 ? null : w.Add("IFCMATERIALLIST", StepWriter.List(materialIds));
+                layerSetMap.Add(layerSet, listId);
+                return listId;
             }
-            int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, ls));
-            layerSetMap[ls] = lsId;
+            string? omittedMembers = layerSet.UnsupportedMemberIds is { Count: > 0 } ids
+                ? string.Join(", ", ids.Select(id => $"#{id}")) : null;
+            if (layerSet.Layers.Count == 0)
+            {
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is not written because it has no " +
+                    (omittedMembers is null ? "layers." : $"supported layers (missing or unsupported: {omittedMembers})."));
+                layerSetMap.Add(layerSet, null);
+                return null;
+            }
+            if (omittedMembers is not null)
+                saveWarnings.Add($"Material layer set '{layerSet.LayerSetName}' is written without missing or unsupported layers {omittedMembers}.");
+            var layerIds = new List<int>();
+            foreach (var layer in layerSet.Layers)
+            {
+                int? matId = layer.HasMaterialPlaceholder ? null : WriteMaterial(layer.Material);
+                string args = MaterialLayerArgs(matId, layer);
+                if (layer.EdgeOffsets is { } offsets && Schema == IfcSchema.Ifc4)
+                {
+                    string values = StepWriter.List(StepWriter.RealRoundTrip(offsets.Start), StepWriter.RealRoundTrip(offsets.End));
+                    layerIds.Add(w.Add("IFCMATERIALLAYERWITHOFFSETS", $"{args},{offsets.Direction},{values}"));
+                }
+                else layerIds.Add(w.Add("IFCMATERIALLAYER", args));
+            }
+            if (Schema != IfcSchema.Ifc4 && layerSet.Layers.Any(layer => layer.EdgeOffsets is not null))
+                saveWarnings.Add($"The edge offsets of material layer set '{layerSet.LayerSetName}' are omitted because IFC2X3 has none.");
+            int lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, layerSet));
+            layerSetMap[layerSet] = lsId;
+            return lsId;
         }
 
+        var omittedExtents = new HashSet<IfcMaterialLayerSet>();
+        var materialUsageWarnings = new HashSet<string>(StringComparer.Ordinal);
         int lostLayerPlanes = 0;
         string? lostLayerPlanesOf = null;
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialLayerSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.MaterialLayerSet is { } usage && CanAssociateMaterial(elem))
             {
-                var usage = elem.MaterialLayerSet;
-                if (!layerSetMap.TryGetValue(usage.ForLayerSet, out int lsId))
+                if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
+                    saveWarnings.Add(warning);
+                if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
+                bool writeUsage = !usage.IsBareSet && !usage.ForLayerSet.RequiresMaterialList(Schema);
+                string extent = "$";
+                if (writeUsage && usage.ReferenceExtent is double value)
                 {
-                    var layerIds = new List<int>();
-                    foreach (var layer in usage.ForLayerSet.Layers)
-                    {
-                        int matId = WriteMaterial(layer.Material);
-                        int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
-                        layerIds.Add(layId);
-                    }
-                    lsId = w.Add("IFCMATERIALLAYERSET", MaterialLayerSetArgs(layerIds, usage.ForLayerSet));
-                    layerSetMap[usage.ForLayerSet] = lsId;
+                    if (Schema == IfcSchema.Ifc4 && double.IsFinite(value) && value > 0) extent = StepWriter.RealRoundTrip(value);
+                    else if (omittedExtents.Add(usage.ForLayerSet))
+                        saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because " +
+                            (Schema == IfcSchema.Ifc2x3 ? "IFC2X3 has none." : "it is not a positive number."));
                 }
-
-                int materialId = lsId;
-                // A set read without a usage stays bare until its placement is edited.
-                if (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
-                    usage.LayerSetDirection != ".AXIS2." || usage.DirectionSense != ".POSITIVE.")
+                if (writeUsage)
                 {
-                    // For an IFC4 slab layered along AXIS3, the offset is measured from the swept profile,
-                    // not the product origin. WriteElementShape writes that plane only for a retained extrusion.
-                    bool lostPlanes = slabsWithWrittenBody?.Contains(elem) == true
+                    // AXIS3 slab usage is measured from the swept profile when a body is written.
+                    bool lostPlanes = ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || (slabsWithWrittenBody?.Contains(elem) == true
                         ? elem.Solid is null
-                        : ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || elem.LocalAxesMirrored;
+                        : elem.LocalAxesMirrored);
                     if (lostPlanes && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
-                    materialId = w.Add("IFCMATERIALLAYERSETUSAGE",
-                        $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.Real(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? ",$" : "")}");
                 }
+                int assignmentId = writeUsage ? w.Add("IFCMATERIALLAYERSETUSAGE",
+                    $"{StepWriter.Ref(lsId)},{usage.LayerSetDirection},{usage.DirectionSense},{StepWriter.RealRoundTrip(usage.OffsetFromReferenceLine)}{(Schema == IfcSchema.Ifc4 ? "," + extent : "")}") : lsId;
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(materialId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
         }
 
         if (lostLayerPlanes > 0)
-            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file does not preserve the placement, Axis representation or swept reference plane that its offset is measured from.");
+            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file does not preserve the placement, Axis representation or swept reference plane that its offsets depend on.");
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
         foreach (var ps in MaterialProfileSets)
+            if (CanWriteProfiles(ps)) WriteMaterialProfileSet(ps);
+
+        int WriteMaterialProfileSet(IfcMaterialProfileSet ps)
         {
+            if (profileSetMap.TryGetValue(ps, out int existing)) return existing;
+            if (ps.MaterialProfiles.Count == 0)
+                throw new InvalidDataException($"Material profile set '{ps.Name}' cannot be saved without profiles.");
             var mpIds = new List<int>();
             foreach (var mp in ps.MaterialProfiles)
             {
+                if (mp.Profile is IfcArbitraryClosedProfileDef polygon && !CanWriteMaterialProfile(polygon))
+                    throw new InvalidDataException($"Material profile set '{ps.Name}' contains a profile without a complete polygon boundary.");
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                int profDefId = WriteProfileDef(w, mp.Profile);
+                int profDefId = mp.ProfileXAxis is null && sharedSweepProfiles.TryGetValue(mp.Profile, out int sweptProfileId)
+                    ? sweptProfileId : WriteProfileDef(w, mp.Profile, preservePrecision: true, profileXAxis: mp.ProfileXAxis);
                 string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
                 int mpId = w.Add("IFCMATERIALPROFILE",
-                    $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
+                    $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,{StepWriter.Str(mp.Category)}");
                 mpIds.Add(mpId);
             }
             int psId = w.Add("IFCMATERIALPROFILESET",
                 $"{StepWriter.Str(ps.Name)},{StepWriter.Str(ps.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
             profileSetMap[ps] = psId;
+            return psId;
         }
 
-        foreach (var elem in AllElements)
+        foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialProfileSet is not null && elementEntityMap.TryGetValue(elem, out int elemId))
+            if (elem.ActiveMaterialProfileSet is { } usage && CanWriteProfiles(usage.ForProfileSet) && CanAssociateMaterial(elem))
             {
-                var usage = elem.MaterialProfileSet;
-                if (!profileSetMap.TryGetValue(usage.ForProfileSet, out int psId))
+                if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
+                    saveWarnings.Add(warning);
+                int psId = WriteMaterialProfileSet(usage.ForProfileSet);
+                string extent = "$";
+                if (!usage.IsBareSet && usage.ReferenceExtent is double value)
                 {
-                    var mpIds = new List<int>();
-                    foreach (var mp in usage.ForProfileSet.MaterialProfiles)
-                    {
-                        int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
-                        int profDefId = WriteProfileDef(w, mp.Profile);
-                        string matRef = matId > 0 ? StepWriter.Ref(matId) : "$";
-                        int mpId = w.Add("IFCMATERIALPROFILE",
-                            $"{StepWriter.Str(mp.Name)},$,{matRef},{StepWriter.Ref(profDefId)},$,$");
-                        mpIds.Add(mpId);
-                    }
-                    psId = w.Add("IFCMATERIALPROFILESET",
-                        $"{StepWriter.Str(usage.ForProfileSet.Name)},{StepWriter.Str(usage.ForProfileSet.Description)},{StepWriter.List(mpIds.Select(StepWriter.Ref))},$");
-                    profileSetMap[usage.ForProfileSet] = psId;
+                    if (double.IsFinite(value) && value > 0) extent = StepWriter.RealRoundTrip(value);
+                    else saveWarnings.Add($"The material profile reference extent of '{elem.Name}' is omitted because it is not a positive number.");
                 }
-
-                int usageId = w.Add("IFCMATERIALPROFILESETUSAGE", $"{StepWriter.Ref(psId)},{usage.CardinalPoint},$");
+                int assignmentId = usage.IsBareSet ? psId : w.Add("IFCMATERIALPROFILESETUSAGE",
+                    $"{StepWriter.Ref(psId)},{(usage.CardinalPointOmitted ? "$" : usage.CardinalPoint.ToString(CultureInfo.InvariantCulture))},{extent}");
                 w.Add("IFCRELASSOCIATESMATERIAL",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(usageId)}");
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(elemId)}),{StepWriter.Ref(assignmentId)}");
             }
         }
 
@@ -3968,6 +4088,8 @@ public sealed partial class IfcModel
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
+        foreach (var materialProfile in step.IndexedOfType("IFCMATERIALPROFILE"))
+            if (materialProfile.GetRef(3) is int profileId) geometry.MaterialLinkedProfiles.TryAdd(profileId, new object());
         var defaultStorey = model.Storeys[0];
         IfcBuildingStorey ImportStorey(int? containerId, string? containerType)
         {
@@ -4698,37 +4820,68 @@ public sealed partial class IfcModel
         var materialMap = new Dictionary<int, IfcMaterial>();
         foreach (var matEnt in step.IndexedOfType("IFCMATERIAL"))
         {
-            string name = matEnt.GetString(0) ?? "Material";
+            string name = matEnt.GetTokenString(0) ?? "Material";
             var material = materialAppearances.TryGetValue(matEnt.Id, out var appearance)
                 ? new IfcMaterial { Name = name, R = appearance.R, G = appearance.G, B = appearance.B, Alpha = appearance.Alpha }
                 : new IfcMaterial { Name = name };
+            material.Category = matEnt.GetTokenString(2);
             model.Materials.Add(material);
             materialMap.Add(matEnt.Id, material);
         }
 
         var layerMap = new Dictionary<int, IfcMaterialLayer>();
-        foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER"))
+        foreach (var layEnt in step.IndexedOfType("IFCMATERIALLAYER").Concat(step.IndexedOfType("IFCMATERIALLAYERWITHOFFSETS")))
         {
-            int? matId = layEnt.GetRef(0);
-            IfcMaterial mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m))
-                ? m
-                : new IfcMaterial { Name = "DefaultMaterial" };
-            double thick = layEnt.GetReal(1) ?? 0.0;
-            string? isVentStr = layEnt.GetRaw(2);
-            bool isVent = isVentStr?.Contains(".T.", StringComparison.OrdinalIgnoreCase) == true;
-            string? lName = layEnt.GetString(3);
-            string? lDesc = layEnt.GetString(4);
-            layerMap[layEnt.Id] = new IfcMaterialLayer(mat, thick, isVent, lName) { Description = lDesc };
+            if (!IfcGeometryScaling.TryScaleLength(layEnt.GetTokenReal(1) ?? 0, geometryScale, out double thick))
+                continue;
+            (string Direction, double Start, double End)? offsets = null;
+            if (layEnt.Type == "IFCMATERIALLAYERWITHOFFSETS")
+            {
+                var direction = layEnt.GetToken(7).ToString().ToUpperInvariant();
+                var list = layEnt.GetToken(8);
+                if (direction is not (".AXIS1." or ".AXIS2." or ".AXIS3.") || list.Length < 2 || list[0] != '(' || list[^1] != ')')
+                    continue;
+                var values = StepEntity.ParseArguments(list[1..^1].ToString());
+                if (values.Count != 2 || !TryOffset(values[0], out double start) || !TryOffset(values[1], out double end))
+                    continue;
+                if (!IfcGeometryScaling.TryScaleLength(start, geometryScale, out double scaledStart) ||
+                    !IfcGeometryScaling.TryScaleLength(end, geometryScale, out double scaledEnd))
+                    continue;
+                offsets = (direction, scaledStart, scaledEnd);
+
+                static bool TryOffset(string token, out double value) =>
+                    double.TryParse(StepWriter.TrimSeparators(token), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+            }
+            int? matId = StepEntity.ParseRef(layEnt.GetToken(0));
+            var material = matId.HasValue ? materialMap.GetValueOrDefault(matId.Value) : null;
+            var ventilation = layEnt.GetToken(2);
+            bool isVent = ventilation.Equals(".T.", StringComparison.OrdinalIgnoreCase);
+            string? lName = layEnt.GetTokenString(3);
+            string? lDesc = layEnt.GetTokenString(4);
+            layerMap[layEnt.Id] = new IfcMaterialLayer(material ?? new IfcMaterial { Name = IfcMaterialLayer.PlaceholderName }, thick, isVent, lName)
+            {
+                Description = lDesc,
+                Category = layEnt.GetTokenString(5),
+                HasMaterialPlaceholder = material is null,
+                EdgeOffsets = offsets,
+                RetainedVentilationToken = ventilation.Equals(".U.", StringComparison.OrdinalIgnoreCase) ? ".U." :
+                    ventilation is "$" or "" ? "$" : null,
+            };
         }
 
         var layerSetMap = new Dictionary<int, IfcMaterialLayerSet>();
         foreach (var lsEnt in step.IndexedOfType("IFCMATERIALLAYERSET"))
         {
-            var layIds = lsEnt.GetRefList(0);
-            string lsName = lsEnt.GetString(1) ?? "Material Layer Set";
-            string? lsDesc = lsEnt.GetString(2);
-            var layers = layIds.Where(id => layerMap.ContainsKey(id)).Select(id => layerMap[id]);
-            var ls = new IfcMaterialLayerSet(lsName, layers) { Description = lsDesc };
+            var layIds = lsEnt.GetTokenRefList(0);
+            string? lsName = lsEnt.GetTokenString(1);
+            string? lsDesc = lsEnt.GetTokenString(2);
+            var ls = new IfcMaterialLayerSet { Description = lsDesc };
+            if (lsName is not null) ls.LayerSetName = lsName;
+            foreach (int id in layIds)
+            {
+                if (layerMap.TryGetValue(id, out var layer)) ls.Layers.Add(layer);
+                else (ls.UnsupportedMemberIds ??= []).Add(id);
+            }
             layerSetMap[lsEnt.Id] = ls;
             model.MaterialLayerSets.Add(ls);
         }
@@ -4736,39 +4889,89 @@ public sealed partial class IfcModel
         var layerSetUsageMap = new Dictionary<int, IfcMaterialLayerSetUsage>();
         foreach (var usageEnt in step.IndexedOfType("IFCMATERIALLAYERSETUSAGE"))
         {
-            int? lsId = usageEnt.GetRef(0);
+            int? lsId = StepEntity.ParseRef(usageEnt.GetToken(0));
             if (lsId.HasValue && layerSetMap.TryGetValue(lsId.Value, out var ls))
             {
-                string dir = usageEnt.GetRaw(1) ?? ".AXIS2.";
-                string sense = usageEnt.GetRaw(2) ?? ".POSITIVE.";
-                double offset = usageEnt.GetReal(3) ?? 0.0;
-                layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
+                string dir = usageEnt.GetToken(1).ToString();
+                if (dir is "$" or "*" or "") dir = ".AXIS2.";
+                string sense = usageEnt.GetToken(2).ToString();
+                if (sense is "$" or "*" or "") sense = ".POSITIVE.";
+                if (!IfcGeometryScaling.TryScaleLength(usageEnt.GetTokenReal(3) ?? 0, geometryScale, out double offset))
+                {
+                    layerSetUsageMap[usageEnt.Id] = new IfcMaterialLayerSetUsage(ls)
+                    {
+                        IsBareSet = true,
+                        LengthNormalizationWarning = $"The alignment of material layer usage #{usageEnt.Id} was not retained because its offset cannot be represented in the normalized length unit.",
+                    };
+                    continue;
+                }
+                var usage = new IfcMaterialLayerSetUsage(ls, offset, dir, sense);
+                if (usageEnt.GetTokenReal(4) is double extent)
+                {
+                    if (IfcGeometryScaling.TryScaleLength(extent, geometryScale, out double scaledExtent))
+                        usage.ReferenceExtent = scaledExtent;
+                    else
+                        usage.LengthNormalizationWarning = $"The reference extent of material layer usage #{usageEnt.Id} is omitted because it cannot be represented in the normalized length unit.";
+                }
+                layerSetUsageMap[usageEnt.Id] = usage;
             }
         }
 
         // 11. Parse Material Profile Sets (IFCMATERIALPROFILE, IFCMATERIALPROFILESET, IFCMATERIALPROFILESETUSAGE)
         var materialProfileMap = new Dictionary<int, IfcMaterialProfile>();
-        foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE"))
+        var unsupportedProfileMaterials = new Dictionary<int, (IfcMaterial? Material, string? Name, string? Category)>();
+        foreach (var mpEnt in step.IndexedOfType("IFCMATERIALPROFILE").Concat(step.IndexedOfType("IFCMATERIALPROFILEWITHOFFSETS")))
         {
-            string? mpName = mpEnt.GetString(0);
-            int? matId = mpEnt.GetRef(2);
-            int? profId = mpEnt.GetRef(3);
-            var prof = ParseProfile(geometry, profId, out _);
-            if (prof is not null)
+            string? mpName = mpEnt.GetTokenString(0);
+            string? category = mpEnt.GetTokenString(5);
+            int? matId = StepEntity.ParseRef(mpEnt.GetToken(2));
+            int? profId = StepEntity.ParseRef(mpEnt.GetToken(3));
+            IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
+            var prof = ParseMaterialLinkedProfile(geometry, profId, out var rotation);
+            if (mpEnt.Type == "IFCMATERIALPROFILEWITHOFFSETS")
+                prof = null; // The offsets cannot be kept, so the set must not be written as ordinary profiles.
+            else if (prof is IfcRectangleProfileDef or IfcRoundedRectangleProfileDef or IfcCircleProfileDef or
+                IfcEllipseProfileDef or IfcIShapeProfileDef or IfcLShapeProfileDef or IfcUShapeProfileDef)
             {
-                IfcMaterial? mat = (matId.HasValue && materialMap.TryGetValue(matId.Value, out var m)) ? m : null;
-                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName);
+                var definition = step.Find(profId)!;
+                // An arbitrary conic outline has its validated placement on the curve, not the profile.
+                if (!definition.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase) &&
+                    !HasValidCompositePlacement(step, definition, 2, dimensions: 2, allowOmitted: true))
+                    prof = null;
             }
+            // Unlike the body mesh, the material profile does not pass through the scaled WCS.
+            if (prof is not null && geometryScale != 1.0)
+                prof = IfcGeometryScaling.Scale(prof, geometryScale, requireRepresentableLengths: true);
+            if (prof is not null && CanWriteMaterialProfile(prof))
+                materialProfileMap[mpEnt.Id] = new IfcMaterialProfile(prof, mat, mpName)
+                {
+                    Category = category,
+                    ProfileXAxis = rotation.X == IfcVector3.UnitX ? null : rotation.X,
+                };
+            else
+                unsupportedProfileMaterials[mpEnt.Id] = (mat, mpName, category);
         }
 
         var profileSetMap = new Dictionary<int, IfcMaterialProfileSet>();
         foreach (var psEnt in step.IndexedOfType("IFCMATERIALPROFILESET"))
         {
-            string psName = psEnt.GetString(0) ?? "Material Profile Set";
-            string? psDesc = psEnt.GetString(1);
-            var mpIds = psEnt.GetRefList(2);
-            var profiles = mpIds.Where(id => materialProfileMap.ContainsKey(id)).Select(id => materialProfileMap[id]);
-            var ps = new IfcMaterialProfileSet(psName, profiles) { Description = psDesc };
+            string psName = psEnt.GetTokenString(0) ?? "Material Profile Set";
+            string? psDesc = psEnt.GetTokenString(1);
+            var mpIds = psEnt.GetTokenRefList(2);
+            var ps = new IfcMaterialProfileSet(psName)
+            {
+                Description = psDesc,
+                HasUnsupportedCompositeProfile = psEnt.GetToken(3) is { IsEmpty: false } composite && !composite.SequenceEqual("$"),
+            };
+            foreach (int id in mpIds)
+            {
+                if (materialProfileMap.TryGetValue(id, out var profile)) ps.MaterialProfiles.Add(profile);
+                else
+                {
+                    ps.UnsupportedMemberId ??= id;
+                    if (unsupportedProfileMaterials.TryGetValue(id, out var material)) ps.UnsupportedMemberMaterials.Add(material);
+                }
+            }
             profileSetMap[psEnt.Id] = ps;
             model.MaterialProfileSets.Add(ps);
         }
@@ -4776,15 +4979,116 @@ public sealed partial class IfcModel
         var profileSetUsageMap = new Dictionary<int, IfcMaterialProfileSetUsage>();
         foreach (var usageEnt in step.IndexedOfType("IFCMATERIALPROFILESETUSAGE"))
         {
-            int? psId = usageEnt.GetRef(0);
+            int? psId = StepEntity.ParseRef(usageEnt.GetToken(0));
             if (psId.HasValue && profileSetMap.TryGetValue(psId.Value, out var ps))
             {
-                int card = usageEnt.GetInt(1) ?? 5;
-                profileSetUsageMap[usageEnt.Id] = new IfcMaterialProfileSetUsage(ps, card);
+                bool hasCardinalPoint = int.TryParse(usageEnt.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value);
+                var usage = new IfcMaterialProfileSetUsage(ps, hasCardinalPoint ? value : 5)
+                {
+                    CardinalPointOmitted = !hasCardinalPoint,
+                };
+                if (usageEnt.GetTokenReal(2) is double extent)
+                {
+                    if (IfcGeometryScaling.TryScaleLength(extent, geometryScale, out double scaledExtent))
+                        usage.ReferenceExtent = scaledExtent;
+                    else
+                        usage.LengthNormalizationWarning = $"The reference extent of material profile usage #{usageEnt.Id} is omitted because it cannot be represented in the normalized length unit.";
+                }
+                profileSetUsageMap[usageEnt.Id] = usage;
             }
         }
 
         // 12. Parse Material Associations (IFCRELASSOCIATESMATERIAL)
+        // Several materials of one element: IFC4 constituent sets, and the material lists of both schemas
+        var constituentSetMap = new Dictionary<int, IfcMaterialConstituentSet>();
+        foreach (var setEnt in step.IndexedOfType("IFCMATERIALCONSTITUENTSET"))
+        {
+            var set = new IfcMaterialConstituentSet { Name = setEnt.GetTokenString(0), Description = setEnt.GetTokenString(1) };
+            foreach (int constituentId in setEnt.GetTokenRefList(2))
+            {
+                if (step.Find(constituentId) is { } constituent &&
+                    constituent.Type.Equals("IFCMATERIALCONSTITUENT", StringComparison.OrdinalIgnoreCase) &&
+                    StepEntity.ParseRef(constituent.GetToken(2)) is int materialId && materialMap.TryGetValue(materialId, out var material))
+                {
+                    double? fraction = constituent.GetTokenReal(3);
+                    bool invalidFraction = fraction is double value && (!double.IsFinite(value) || value < 0 || value > 1);
+                    var member = new IfcMaterialConstituent
+                    {
+                        Name = constituent.GetTokenString(0),
+                        Description = constituent.GetTokenString(1),
+                        Material = material,
+                        Fraction = invalidFraction ? null : fraction,
+                        Category = constituent.GetTokenString(4),
+                    };
+                    if (invalidFraction) member.InvalidFractionOmitted = true;
+                    set.Constituents.Add(member);
+                }
+            }
+            constituentSetMap[setEnt.Id] = set;
+        }
+        foreach (var listEnt in step.IndexedOfType("IFCMATERIALLIST"))
+        {
+            var set = new IfcMaterialConstituentSet();
+            foreach (int materialId in listEnt.GetTokenRefList(0))
+                if (materialMap.TryGetValue(materialId, out var material))
+                    set.Constituents.Add(new IfcMaterialConstituent { Material = material });
+            constituentSetMap[listEnt.Id] = set;
+        }
+        foreach (var taper in step.IndexedOfType("IFCMATERIALPROFILESETUSAGETAPERING"))
+        {
+            int? startId = StepEntity.ParseRef(taper.GetToken(0));
+            int? endId = StepEntity.ParseRef(taper.GetToken(3));
+            var inventory = new IfcMaterialConstituentSet { FromTaperedProfileUsage = true };
+            if (startId is int start && profileSetMap.TryGetValue(start, out var startSet))
+            {
+                inventory.Name = startSet.Name;
+                inventory.Description = startSet.Description;
+                AddInventory(startSet);
+            }
+            if (endId is int end && endId != startId && profileSetMap.TryGetValue(end, out var endSet)) AddInventory(endSet);
+
+            void AddInventory(IfcMaterialProfileSet profiles)
+            {
+                inventory.Constituents.AddRange(ReadProfileInventory(profiles));
+                inventory.ProfileLabelsWithoutMaterial.AddRange(ProfileMembers(profiles)
+                    .Where(member => member.Material is null).Select(member => (member.Name, member.Category)));
+            }
+            constituentSetMap[taper.Id] = inventory;
+        }
+
+        var typeRelations = step.IndexedOfType("IFCRELDEFINESBYTYPE");
+        bool inheritsMaterials = typeRelations.Any();
+        var occurrenceMaterialIds = new HashSet<int>();
+        var typeMaterialIds = new Dictionary<int, int>();
+        void ApplyMaterialAssociation(IfcElement elem, int elementId, int materialId)
+        {
+            if (layerSetUsageMap.TryGetValue(materialId, out var lu))
+            {
+                elem.MaterialLayerSet = lu;
+                if (!lu.IsBareSet && !KeepsLayerPlanes(geometry, step.Find(elementId), elem.Mesh, lu))
+                    elem.LayerUsageWithLostPlanes = lu;
+            }
+            else if (layerSetMap.TryGetValue(materialId, out var lset))
+            {
+                elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset) { IsBareSet = true };
+            }
+            else if (profileSetUsageMap.TryGetValue(materialId, out var pu))
+            {
+                elem.MaterialProfileSet = pu;
+            }
+            else if (profileSetMap.TryGetValue(materialId, out var pset))
+            {
+                elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset) { IsBareSet = true };
+            }
+            else if (materialMap.TryGetValue(materialId, out var directMat))
+            {
+                elem.Material = directMat;
+            }
+            else if (constituentSetMap.TryGetValue(materialId, out var constituents))
+            {
+                elem.MaterialConstituentSet = constituents;
+            }
+        }
         foreach (var relMat in step.IndexedOfType("IFCRELASSOCIATESMATERIAL"))
         {
             var elemIds = relMat.GetTokenRefList(4);
@@ -4797,31 +5101,31 @@ public sealed partial class IfcModel
                     (type.OmittedDefinitionData ??= []).Add($"type material association #{relMat.Id}");
                 if (allElementsMap.TryGetValue(eId, out var elem))
                 {
-                    if (layerSetUsageMap.TryGetValue(matRelId.Value, out var lu))
-                    {
-                        elem.MaterialLayerSet = lu;
-                        if (!KeepsLayerPlanes(geometry, step.Find(eId), elem.Mesh, lu.LayerSetDirection))
-                            elem.LayerUsageWithLostPlanes = lu;
-                    }
-                    else if (layerSetMap.TryGetValue(matRelId.Value, out var lset))
-                    {
-                        elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lset) { IsInventoryOnly = true };
-                    }
-                    else if (profileSetUsageMap.TryGetValue(matRelId.Value, out var pu))
-                    {
-                        elem.MaterialProfileSet = pu;
-                    }
-                    else if (profileSetMap.TryGetValue(matRelId.Value, out var pset))
-                    {
-                        elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset);
-                    }
-                    else if (materialMap.TryGetValue(matRelId.Value, out var directMat))
-                    {
-                        elem.Material = directMat;
-                    }
+                    // An explicit occurrence assignment blocks inheritance, even if its SELECT arm is unsupported.
+                    if (inheritsMaterials) occurrenceMaterialIds.Add(eId);
+                    ApplyMaterialAssociation(elem, eId, matRelId.Value);
                 }
+                else if (inheritsMaterials)
+                    typeMaterialIds[eId] = matRelId.Value;
             }
         }
+
+        // An imported type does not retain its material association. Materialize the inherited assignment on its occurrences.
+        if (typeMaterialIds.Count > 0)
+        {
+            foreach (var relation in typeRelations)
+            {
+                if (StepEntity.ParseRef(relation.GetToken(5)) is not int typeId || !typeMaterialIds.TryGetValue(typeId, out int materialId))
+                    continue;
+
+                foreach (int id in relation.GetTokenRefList(4))
+                    if (!occurrenceMaterialIds.Contains(id) && allElementsMap.TryGetValue(id, out var element))
+                        ApplyMaterialAssociation(element, id, materialId);
+            }
+        }
+
+        if (constituentSetMap.Count > 0)
+            ReportConstituentShapeAspectLoss(geometry, model.Schema, allElementsMap);
 
         // 13. Parse MEP Distribution Ports & Network Connectivity
         var portMap = new Dictionary<int, IfcDistributionPort>();
@@ -5104,7 +5408,8 @@ public sealed partial class IfcModel
         return identifier[..brace].TrimEnd(' ');
     }
 
-    private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache, bool useTessellation)
+    private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache,
+        bool useTessellation, Dictionary<IfcProfileDef, int> sharedSweepProfiles)
     {
         if (element.BooleanMeshFallback is IfcBooleanMeshFallback.Complete or IfcBooleanMeshFallback.Incomplete && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
@@ -5116,9 +5421,9 @@ public sealed partial class IfcModel
             styleId = GetOrCreateSurfaceStyle(w, appearance, styleCache);
         }
 
-        if (element.Solid is not null)
+        if (element.Solid is { } solid)
         {
-            int solidGeomId = WriteExtrudedAreaSolid(w, element.Solid);
+            int solidGeomId = WriteExtrudedAreaSolid(w, solid, SharedProfileId(solid.Profile));
             if (styleId.HasValue)
             {
                 w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
@@ -5144,7 +5449,7 @@ public sealed partial class IfcModel
 
         if (element.BooleanResult is not null)
         {
-            int solidGeomId = WriteBooleanResult(w, element.BooleanResult, useTessellation);
+            int solidGeomId = WriteBooleanResult(w, element.BooleanResult, useTessellation, SharedProfileId);
             if (styleId.HasValue)
             {
                 w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
@@ -5174,24 +5479,81 @@ public sealed partial class IfcModel
         }
 
         return 0;
+
+        int? SharedProfileId(IfcProfileDef profile)
+        {
+            if (Schema != IfcSchema.Ifc4 || element.ActiveMaterialProfileSet?.ForProfileSet.MaterialProfiles.Any(
+                member => member.ProfileXAxis is null && ProfileDefinitionComparer.Instance.Equals(member.Profile, profile)) != true)
+                return null;
+            if (!sharedSweepProfiles.TryGetValue(profile, out int id))
+            {
+                id = WriteProfileDef(w, profile, preservePrecision: true);
+                sharedSweepProfiles.Add(profile, id);
+            }
+            return id;
+        }
     }
 
-    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false)
+    private static IEnumerable<IfcMaterialConstituent> ReadProfileInventory(IfcMaterialProfileSet profiles)
+    {
+        foreach (var (material, name, category) in ProfileMembers(profiles))
+        {
+            if (material is not null)
+                yield return new IfcMaterialConstituent { Name = name, Material = material, Category = category };
+        }
+    }
+
+    private static IEnumerable<(IfcMaterial? Material, string? Name, string? Category)> ProfileMembers(IfcMaterialProfileSet profiles) =>
+        profiles.MaterialProfiles.Select(profile => (profile.Material, profile.Name, profile.Category)).Concat(profiles.UnsupportedMemberMaterials);
+
+    // Material profiles can be used without a Body, so mesh validation cannot check their STEP measures.
+    internal static bool CanWriteMaterialProfile(IfcProfileDef profile) => profile switch
+    {
+        IfcRectangleProfileDef p => Positive(p.XDim) && Positive(p.YDim) && FinitePoint(p.Position),
+        IfcRoundedRectangleProfileDef p => p.HasValidDimensions && p.HasValidPlacement,
+        IfcRectangleHollowProfileDef p => p.HasValidDimensions && p.HasValidPlacement,
+        IfcCircleProfileDef p => Positive(p.Radius) && FinitePoint(p.Position),
+        IfcCircleHollowProfileDef p => p.IsValid,
+        IfcEllipseProfileDef p => p.HasValidSemiAxes && p.HasValidPlacement,
+        IfcTrapeziumProfileDef p => p.HasValidDimensions && p.HasValidPlacement,
+        IfcCenterLineProfileDef p => p.IsValid,
+        // WriteProfileDef closes the outline and writes only X and Y.
+        IfcArbitraryClosedProfileDef p => p.CurvePoints.Count >= 3 && p.CurvePoints.All(FinitePoint) &&
+            p.CurvePoints.Select(point => (point.X, point.Y)).Distinct().Take(3).Count() == 3,
+        IfcArbitraryProfileDefWithVoids p => p.TriangulatedCap is not null,
+        IfcIShapeProfileDef p => Positive(p.OverallWidth) && Positive(p.OverallDepth) && Positive(p.WebThickness) &&
+            Positive(p.FlangeThickness) && ValidRadius(p.FilletRadius) && FinitePoint(p.Position),
+        IfcLShapeProfileDef p => Positive(p.Depth) && Positive(p.Width) && Positive(p.Thickness) && ValidRadius(p.FilletRadius) &&
+            FinitePoint(p.Position + IfcLShapeProfileDef.CentreOffset(p.Width, p.Depth)),
+        IfcUShapeProfileDef p => Positive(p.Depth) && Positive(p.FlangeWidth) && Positive(p.WebThickness) &&
+            Positive(p.FlangeThickness) && ValidRadius(p.FilletRadius) && p.HasValidPlacement &&
+            FinitePoint(p.Position + IfcUShapeProfileDef.CentreOffset(p.FlangeWidth, p.RotationRadians)),
+        IfcZShapeProfileDef p => p.HasValidDimensions && p.HasValidPlacement && p.HasValidFillet,
+        IfcAsymmetricIShapeProfileDef or IfcCShapeProfileDef or IfcTShapeProfileDef => CanWriteSweptProfile(profile, IfcSchema.Ifc4),
+        _ => false,
+    };
+
+    private static bool Positive(double value) => value > 0 && double.IsFinite(value);
+    private static bool ValidRadius(double? value) => value is null or 0 || Positive(value.Value);
+    private static bool FinitePoint(IfcVector3 point) => double.IsFinite(point.X) && double.IsFinite(point.Y);
+
+    private int WriteProfileDef(StepWriter w, IfcProfileDef profile, bool preservePrecision = false, IfcVector3? profileXAxis = null)
     {
         bool ifc2x3 = Schema == IfcSchema.Ifc2x3;
-        // Swept profiles, including Boolean operands, must not change dimensions when written.
+        // Swept profiles, including Boolean operands, and material profiles must not change dimensions when written.
         string Real(double value) => preservePrecision ? StepWriter.RealRoundTrip(value) : StepWriter.Real(value);
         string Placement(IfcVector3 position, double rotationRadians = 0, bool exactOffset = false)
         {
             // Position is mandatory on IfcParameterizedProfileDef in IFC2x3.
             double offsetTolerance = exactOffset || preservePrecision ? 0 : 1e-9;
             bool hasOffset = Math.Abs(position.X) > offsetTolerance || Math.Abs(position.Y) > offsetTolerance;
-            bool hasRotation = rotationRadians != 0.0;
+            bool hasRotation = profileXAxis.HasValue || rotationRadians != 0.0;
             if (!ifc2x3 && !hasOffset && !hasRotation) return "$";
             int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(FormatOffset(position.X), FormatOffset(position.Y)));
             string direction = hasRotation
                 ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(
-                    StepWriter.RealRoundTrip(Math.Cos(rotationRadians)), StepWriter.RealRoundTrip(Math.Sin(rotationRadians)))))
+                    StepWriter.RealRoundTrip(profileXAxis?.X ?? Math.Cos(rotationRadians)),
+                    StepWriter.RealRoundTrip(profileXAxis?.Y ?? Math.Sin(rotationRadians)))))
                 : "$";
             return StepWriter.Ref(w.Add("IFCAXIS2PLACEMENT2D", $"{StepWriter.Ref(point)},{direction}"));
 
@@ -5210,6 +5572,7 @@ public sealed partial class IfcModel
 
         if (profile is IfcRectangleProfileDef rect)
         {
+            profileXAxis ??= rect.ProfileXAxis;
             return w.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,{StepWriter.Str(rect.ProfileName)},{Placement(rect.Position)},{Real(rect.XDim)},{Real(rect.YDim)}");
         }
         if (profile is IfcRectangleHollowProfileDef hollow)
@@ -5412,17 +5775,18 @@ public sealed partial class IfcModel
         throw new NotSupportedException($"Profile type {profile.GetType().Name} is not supported.");
     }
 
-    private int WriteBooleanResult(StepWriter w, IfcBooleanResult csg, bool useTessellation)
+    private int WriteBooleanResult(StepWriter w, IfcBooleanResult csg, bool useTessellation,
+        Func<IfcProfileDef, int?> sharedProfileId)
     {
         int firstId = 0;
-        if (csg.FirstSolid is not null)
-            firstId = WriteExtrudedAreaSolid(w, csg.FirstSolid);
+        if (csg.FirstSolid is { } firstSolid)
+            firstId = WriteExtrudedAreaSolid(w, firstSolid, sharedProfileId(firstSolid.Profile));
         else if (csg.FirstRevolved is { } revolution && CanWriteRevolution(revolution))
             firstId = WriteRevolvedAreaSolid(w, revolution);
         else if ((csg.FirstMesh ?? csg.FirstRevolved?.ToMesh()) is { } firstMesh)
             firstId = WriteBooleanMesh(w, firstMesh, useTessellation);
         else if (csg.FirstBoolean is { } firstBoolean)
-            firstId = WriteBooleanResult(w, firstBoolean, useTessellation);
+            firstId = WriteBooleanResult(w, firstBoolean, useTessellation, sharedProfileId);
 
         int secondId = 0;
         if (csg.SecondHalfSpace is not null)
@@ -5437,9 +5801,9 @@ public sealed partial class IfcModel
             string flag = hs.AgreementFlag ? ".T." : ".F.";
             secondId = w.Add("IFCHALFSPACESOLID", $"{StepWriter.Ref(planeId)},{flag}");
         }
-        else if (csg.SecondSolid is not null)
+        else if (csg.SecondSolid is { } secondSolid)
         {
-            secondId = WriteExtrudedAreaSolid(w, csg.SecondSolid);
+            secondId = WriteExtrudedAreaSolid(w, secondSolid, sharedProfileId(secondSolid.Profile));
         }
         else if (csg.SecondRevolved is { } secondRevolved && CanWriteRevolution(secondRevolved))
         {
@@ -5451,7 +5815,7 @@ public sealed partial class IfcModel
         }
         else if (csg.SecondBoolean is { } secondBoolean)
         {
-            secondId = WriteBooleanResult(w, secondBoolean, useTessellation);
+            secondId = WriteBooleanResult(w, secondBoolean, useTessellation, sharedProfileId);
         }
 
         string op = csg.Operator switch
@@ -5468,9 +5832,9 @@ public sealed partial class IfcModel
         return w.Add(entityType, $"{op},{StepWriter.Ref(firstId)},{StepWriter.Ref(secondId)}");
     }
 
-    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid)
+    private int WriteExtrudedAreaSolid(StepWriter w, IfcExtrudedAreaSolid solid, int? sweptProfileId = null)
     {
-        int profileId = WriteProfileDef(w, solid.Profile, preservePrecision: true);
+        int profileId = sweptProfileId ?? WriteProfileDef(w, solid.Profile, preservePrecision: true);
         var frame = solid.GetProfileFrame();
         int solidPtId = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(solid.Position.X),
             StepWriter.RealRoundTrip(solid.Position.Y), StepWriter.RealRoundTrip(solid.Position.Z)));
@@ -5654,6 +6018,8 @@ public sealed partial class IfcModel
 
         /// <summary>False when geometry is rescaled to metres: parametric solids stay in file units and would disagree with LengthUnit.</summary>
         public bool KeepParametric { get; } = keepParametric;
+        // Only profiles referenced by a material need shared identity with their sweeps.
+        public Dictionary<int, object> MaterialLinkedProfiles { get; } = [];
         public Dictionary<int, (IfcTransform World, bool Complete)> Placements { get; } = [];
         /// <summary>Whether the chain from a placement holds only local placements.</summary>
         public Dictionary<int, bool> LocalPlacementChains { get; } = [];
@@ -6250,12 +6616,14 @@ public sealed partial class IfcModel
         }
         else
         {
-            profile = ParseProfile(ctx, ent.GetRef(0), out profileRotation);
+            profile = isExtruded
+                ? ParseMaterialLinkedProfile(ctx, ent.GetRef(0), out profileRotation)
+                : ParseProfile(ctx, ent.GetRef(0), out profileRotation);
         }
         if (profile is null) return null;
 
         var sweepPlacement = composedMirroredSection
-            ? ReadComposedMirroredSectionSweepPlacement(step, ent.GetRef(1))
+            ? ReadComposedMirroredSectionSweepPlacement(step, StepEntity.ParseRef(ent.GetToken(1)))
             : ParseAxis2Placement(step, ent.GetRef(1));
         if (sweepPlacement is not { } position) return null;
         var productFrame = product ?? IfcTransform.Identity;
@@ -6340,6 +6708,69 @@ public sealed partial class IfcModel
         }
     }
 
+    private static void ReportConstituentShapeAspectLoss(GeometryReadContext geometry, IfcSchema schema,
+        Dictionary<int, IfcElement> elements)
+    {
+        var step = geometry.Step;
+        var aspects = step.IndexedOfType("IFCSHAPEASPECT")
+            .Select(aspect => (aspect.Id, Owner: step.Find(StepEntity.ParseRef(aspect.GetToken(4))), Name: aspect.GetTokenString(1)))
+            .Where(aspect => aspect.Owner is not null && !string.IsNullOrEmpty(aspect.Name)).ToArray();
+        if (aspects.Length == 0) return;
+
+        var byOwner = aspects.ToLookup(aspect => aspect.Owner!.Id);
+        bool hasMappedAspects = aspects.Any(aspect => aspect.Owner!.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase));
+        var namesBySet = new Dictionary<IfcMaterialConstituentSet, HashSet<string>>();
+        var visitedMaps = new HashSet<(int, IfcMaterialConstituentSet)>();
+        var matchedAspects = new HashSet<int>();
+        var pendingMaps = new Stack<int>();
+        foreach (var (id, element) in elements)
+        {
+            if (element.GetActiveMaterialConstituentSet(schema) is not { } set ||
+                step.Find(id) is not { } product ||
+                step.Find(StepEntity.ParseRef(product.GetToken(6))) is not { } shape ||
+                !shape.Type.Equals("IFCPRODUCTDEFINITIONSHAPE", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (!namesBySet.TryGetValue(set, out var names))
+            {
+                names = set.Constituents.Select(member => member.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                namesBySet.Add(set, names);
+            }
+            if (names.Count == 0) continue;
+            MatchAspects(shape.Id, names);
+            if (!hasMappedAspects) continue;
+
+            // Check each map against the effective set of an occurrence that actually instantiates it.
+            foreach (int representationId in shape.GetTokenRefList(2)) QueueMaps(representationId);
+            while (pendingMaps.TryPop(out int mapId))
+            {
+                if (!visitedMaps.Add((mapId, set)) || step.Find(mapId) is not { } map ||
+                    !map.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase)) continue;
+
+                MatchAspects(mapId, names);
+                if (StepEntity.ParseRef(map.GetToken(1)) is int representationId) QueueMaps(representationId);
+            }
+        }
+
+        foreach (var aspect in aspects)
+            if (matchedAspects.Contains(aspect.Id))
+                geometry.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"IFCSHAPEASPECT #{aspect.Id} '{aspect.Name}': the named shape group is not retained; material constituent export preserves the material inventory only, not links to body parts."));
+
+        void MatchAspects(int owner, HashSet<string> names)
+        {
+            foreach (var aspect in byOwner[owner])
+                if (names.Contains(aspect.Name!)) matchedAspects.Add(aspect.Id);
+        }
+
+        void QueueMaps(int representationId)
+        {
+            if (step.Find(representationId) is not { } representation) return;
+            foreach (int itemId in representation.GetTokenRefList(3))
+                if (step.Find(itemId) is { } item && item.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
+                    StepEntity.ParseRef(item.GetToken(0)) is int mapId) pendingMaps.Push(mapId);
+        }
+    }
+
     private static bool UsesExtrusionSegments(IfcProfileDef profile) => profile is
         IfcCircleProfileDef or IfcEllipseProfileDef or IfcRoundedRectangleProfileDef or
         IfcAsymmetricIShapeProfileDef { HasFillets: true } or IfcIShapeProfileDef { FilletRadius: > 0 } or
@@ -6398,21 +6829,25 @@ public sealed partial class IfcModel
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
-    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcMesh? body, string direction)
+    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcMesh? body, IfcMaterialLayerSetUsage usage)
     {
-        int? placementId = element?.GetRef(5);
-        if (LocalFrame(ctx, placementId) is not { } frame) return false;
-        var (axis, world) = direction switch
-        {
-            ".AXIS1." => (frame.X, IfcVector3.UnitX),
-            ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
-            _ => (frame.Y, IfcVector3.UnitY),
-        };
+        string direction = usage.LayerSetDirection;
+        int? placementId = element?.GetTokenRef(5);
+        if (direction is not (".AXIS1." or ".AXIS2." or ".AXIS3.") ||
+            LocalFrame(ctx, placementId) is not { } frame) return false;
+        var (axis, world) = Axes(direction);
         var tilt = world - axis;
         double originOffset = Math.Abs(IfcVector3.Dot(frame.Origin, world));
         if (!(tilt.Length <= 1e-9 && originOffset <= 1e-6)) return false;
+        // Turning about the stack axis can still reverse or rotate a layer's edge offsets.
+        foreach (var layer in usage.ForLayerSet.Layers)
+        {
+            if (layer.EdgeOffsets is not { } offsets || (offsets.Start == 0 && offsets.End == 0)) continue;
+            var (edgeAxis, worldEdgeAxis) = Axes(offsets.Direction);
+            if (!((edgeAxis - worldEdgeAxis).Length <= 1e-9)) return false;
+        }
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
-        var curves = ReadShapeAxes(ctx, element?.GetRef(6), out bool hasAxis);
+        var curves = ReadShapeAxes(ctx, element?.GetTokenRef(6), out bool hasAxis);
         if (!hasAxis)
         {
             if (tilt == IfcVector3.Zero) return true;
@@ -6431,6 +6866,13 @@ public sealed partial class IfcModel
             foreach (var point in curve)
                 if (!(Math.Abs(IfcVector3.Dot(placement.Apply(point), world)) <= 1e-6)) return false;
         return true;
+
+        (IfcVector3 Local, IfcVector3 World) Axes(string axisDirection) => axisDirection switch
+        {
+            ".AXIS1." => (frame.X, IfcVector3.UnitX),
+            ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
+            _ => (frame.Y, IfcVector3.UnitY),
+        };
     }
 
     // The most points an Axis is inspected with; a longer one stays unknown.
@@ -6627,23 +7069,33 @@ public sealed partial class IfcModel
         var ent = step.Find(placementId);
         if (ent is null) return IfcTransform.Identity;
 
-        var location = ParseCoordinates(step.Find(ent.GetTokenRef(0)));
-        if (ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase))
+        bool is2D = ent.Type.Equals("IFCAXIS2PLACEMENT2D", StringComparison.OrdinalIgnoreCase);
+        if (!is2D && !ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase))
+            return IfcTransform.Identity;
+
+        int dimensions = is2D ? 2 : 3;
+        var point = step.Find(ent.GetTokenRef(0));
+        var location = ReadProfileVector(point, "IFCCARTESIANPOINT", dimensions) ?? ParseCoordinates(point);
+        if (is2D)
         {
-            var x2 = FirstProjAxis(IfcVector3.UnitZ, ParseOptionalDirection(step, ent.GetTokenRef(1)));
+            var x2 = FirstProjAxis(IfcVector3.UnitZ, ReadDirection(1));
             return new IfcTransform(x2, IfcVector3.Cross(IfcVector3.UnitZ, x2), IfcVector3.UnitZ, location);
         }
 
-        if (!ent.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)) return IfcTransform.Identity;
-
         var axis = step.Find(ent.GetTokenRef(1));
         var reference = step.Find(ent.GetTokenRef(2));
-        var z = NormalizeDirection(ParseCoordinates(axis)) ?? IfcVector3.UnitZ;
-        var refDirection = NormalizeDirection(ParseCoordinates(reference));
+        var z = ReadDirection(1) ?? IfcVector3.UnitZ;
+        var refDirection = ReadDirection(2);
         var x = preserveExplicitReference && reference is not null
             ? ProjectPlacementReference(z, refDirection, axis, reference)
             : FirstProjAxis(z, refDirection);
         return new IfcTransform(x, IfcVector3.Cross(z, x), z, location);
+
+        IfcVector3? ReadDirection(int index)
+        {
+            int? id = ent.GetTokenRef(index);
+            return ReadCompositeDirection(step, id, dimensions) ?? ParseOptionalDirection(step, id);
+        }
     }
 
     /// <summary>
@@ -6994,14 +7446,20 @@ public sealed partial class IfcModel
             return boolResult;
         }
 
-        if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)
+        if (HasUnreadableOutline(boolResult.FirstSolid) ||
+            (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null))
             WarnSkipped("first", firstOpId);
-        if (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
-            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
+        if (HasUnreadableOutline(boolResult.SecondSolid) ||
+            (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
+            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null))
             WarnSkipped("second", secondOpId);
 
         active.Remove(itemEnt.Id);
         return boolResult;
+
+        static bool HasUnreadableOutline(IfcExtrudedAreaSolid? operand) =>
+            operand?.Profile is IfcArbitraryClosedProfileDef profile &&
+            profile.CurvePoints.All(point => point == IfcVector3.Zero);
 
         bool IsBakedCurvedSweep(StepEntity operand) => IsSweptDiskEntity(operand) || IsTaperedRevolution(operand) ||
             operand.Type.ToUpperInvariant() switch
@@ -7122,6 +7580,14 @@ public sealed partial class IfcModel
         return null;
     }
 
+    private static IfcProfileDef? ParseMaterialLinkedProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
+    {
+        // Every user gets its own profile, so that editing one body does not change the others.
+        var profile = ParseProfile(ctx, profileId, out rotation);
+        if (profile is not null && ctx.MaterialLinkedProfiles.TryGetValue(profileId!.Value, out var source)) profile.Source = source;
+        return profile;
+    }
+
     private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)
     {
         var step = ctx.Step;
@@ -7129,15 +7595,44 @@ public sealed partial class IfcModel
         var profEnt = step.Find(profileId);
         if (profEnt is null) return null;
 
-        string pName = profEnt.GetString(1) ?? "Profile";
+        string pName = profEnt.GetTokenString(1) ?? "Profile";
+        bool isArea = profEnt.GetToken(0).Equals(".AREA.", StringComparison.OrdinalIgnoreCase);
+        bool Omitted(int index) => profEnt.GetToken(index).SequenceEqual("$");
         if (profEnt.Type.Equals("IFCDERIVEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
             return ParseDerivedOrMirroredProfile(ctx, profEnt, pName);
 
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            int? curveId = profEnt.GetRef(2);
-            if (step.Find(curveId) is { } curve &&
-                curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
+            // An unreadable outline has no mesh. Keep a zero-area section so a Boolean
+            // can retain the operand and be saved; the Boolean reader reports the loss.
+            IfcArbitraryClosedProfileDef UnreadableOutline() => new(Enumerable.Repeat(IfcVector3.Zero, 4), pName);
+
+            int? curveId = profEnt.GetTokenRef(2);
+            var curve = step.Find(curveId);
+            if (isArea && curve is not null && IsEntity(curve, "IFCCOMPOSITECURVE"))
+                curve = ReadCompositeProfileConic(ctx, curve) ?? curve;
+            if (curve?.Type.Equals("IFCCIRCLE", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                // A full 2D circle is equivalent to a circle profile; the reference direction
+                // does not change the enclosed area, but the centre must be kept.
+                if (!isArea || curve.GetTokenReal(1) is not double radius || !Positive(radius) ||
+                    !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
+                    return UnreadableOutline();
+                var centre = ParseAxis2Placement(step, curve.GetTokenRef(0)).Origin;
+                return new IfcCircleProfileDef(radius, centre, pName);
+            }
+            if (curve?.Type.Equals("IFCELLIPSE", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                if (!isArea || curve.GetTokenReal(1) is not double semiAxis1 || !Positive(semiAxis1) ||
+                    curve.GetTokenReal(2) is not double semiAxis2 || !Positive(semiAxis2) ||
+                    !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
+                    return UnreadableOutline();
+                var conicPlacement = ParseAxis2Placement(step, curve.GetTokenRef(0));
+                // The profile itself carries the direction, just like a native IfcEllipseProfileDef.
+                return new IfcEllipseProfileDef(semiAxis1, semiAxis2, conicPlacement.Origin, pName,
+                    Math.Atan2(conicPlacement.X.Y, conicPlacement.X.X));
+            }
+            if (curve?.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase) == true)
             {
                 if (curve.GetBool(2) == true ||
                     ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
@@ -7158,13 +7653,25 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
-            return new IfcArbitraryClosedProfileDef(ParsePolylinePoints(step, curveId), pName);
+            if (isArea && curve?.Type.Equals("IFCCOMPOSITECURVE", StringComparison.OrdinalIgnoreCase) == true)
+                return ReadCompositeProfileRing(step, curve) is { } compositeRing
+                    ? new IfcArbitraryClosedProfileDef(compositeRing, pName) : UnreadableOutline();
+
+            if (curve?.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) != true)
+                return UnreadableOutline();
+
+            // Ordinary sweeps have their own meshing budget, not the strict face-ring limit.
+            int remaining = int.MaxValue;
+            if (ReadClosedProfilePolyline(step, curveId, ref remaining, ordinarySweep: true) is not { } boundary)
+                return null;
+            boundary.Add(boundary[0]);
+            return new IfcArbitraryClosedProfileDef(boundary, pName);
         }
 
         if (profEnt.Type.Equals("IFCCENTERLINEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                profEnt.GetReal(3) is not double thickness || step.Find(profEnt.GetRef(2)) is not { } curve)
+            if (!isArea ||
+                profEnt.GetTokenReal(3) is not double thickness || step.Find(profEnt.GetRef(2)) is not { } curve)
                 return null;
 
             List<IfcVector3> points;
@@ -7196,30 +7703,37 @@ public sealed partial class IfcModel
             return strip.IsValid ? strip : null;
         }
 
-        var placement = ParseAxis2Placement(step, profEnt.GetRef(2));
+        var placement = ParseAxis2Placement(step, StepEntity.ParseRef(profEnt.GetToken(2)));
         var pos2d = placement.Origin;
         // The parameterized profile already includes its offset. Rotate about that offset, not about (0,0).
         rotation = placement.Multiply(IfcTransform.Translation(-pos2d));
         if (profEnt.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double xDim = profEnt.GetReal(3) ?? 0.0;
-            double yDim = profEnt.GetReal(4) ?? 0.0;
-            return new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+            double xDim = profEnt.GetTokenReal(3) ?? 0.0;
+            double yDim = profEnt.GetTokenReal(4) ?? 0.0;
+            var rectangle = new IfcRectangleProfileDef(xDim, yDim, pos2d, pName);
+            // A rotation below the near-identity tolerance would otherwise be dropped from parametric sweeps.
+            if (rotation.IsTranslationOnly && !rotation.IsExactTranslation)
+            {
+                rectangle.ProfileXAxis = placement.X;
+                rotation = IfcTransform.Identity;
+            }
+            return rectangle;
         }
 
         if (profEnt.Type.Equals("IFCRECTANGLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(6) && profEnt.GetReal(6) is null) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
+            if (!isArea ||
+                (!Omitted(6) && profEnt.GetTokenReal(6) is null) ||
+                (!Omitted(7) && profEnt.GetTokenReal(7) is null) ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
                 return null;
 
-            var hollow = new IfcRectangleHollowProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            var hollow = new IfcRectangleHollowProfileDef(profEnt.GetTokenReal(3) ?? 0, profEnt.GetTokenReal(4) ?? 0,
+                profEnt.GetTokenReal(5) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
-                InnerFilletRadius = profEnt.GetReal(6),
-                OuterFilletRadius = profEnt.GetReal(7),
+                InnerFilletRadius = profEnt.GetTokenReal(6),
+                OuterFilletRadius = profEnt.GetTokenReal(7),
             };
             rotation = IfcTransform.Identity;
             return hollow.HasValidDimensions && hollow.HasValidPlacement ? hollow : null;
@@ -7229,32 +7743,32 @@ public sealed partial class IfcModel
         {
             // Keep the authored profile orientation in the profile, not in an extra mesh transform.
             rotation = IfcTransform.Identity;
-            return new IfcRoundedRectangleProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
-                profEnt.GetReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            return new IfcRoundedRectangleProfileDef(profEnt.GetTokenReal(3) ?? 0.0, profEnt.GetTokenReal(4) ?? 0.0,
+                profEnt.GetTokenReal(5) ?? 0.0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEHOLLOWPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            if (!isArea ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
                 return null;
 
             rotation = IfcTransform.Identity;
-            var tube = new IfcCircleHollowProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
+            var tube = new IfcCircleHollowProfileDef(profEnt.GetTokenReal(3) ?? 0.0, profEnt.GetTokenReal(4) ?? 0.0,
                 pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
             return tube.IsValid ? tube : null;
         }
 
         if (profEnt.Type.Equals("IFCCIRCLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double radius = profEnt.GetReal(3) ?? 0.0;
+            double radius = profEnt.GetTokenReal(3) ?? 0.0;
             return new IfcCircleProfileDef(radius, pos2d, pName);
         }
 
         if (profEnt.Type.Equals("IFCELLIPSEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double semiAxis1 = profEnt.GetReal(3) ?? 0.0;
-            double semiAxis2 = profEnt.GetReal(4) ?? 0.0;
+            double semiAxis1 = profEnt.GetTokenReal(3) ?? 0.0;
+            double semiAxis2 = profEnt.GetTokenReal(4) ?? 0.0;
             // The ellipse retains its own orientation; do not apply the profile rotation twice.
             rotation = IfcTransform.Identity;
             return new IfcEllipseProfileDef(semiAxis1, semiAxis2, pos2d, pName,
@@ -7263,13 +7777,13 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            if (!isArea ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3) ||
-                profEnt.GetReal(6) is not double topOffset)
+                profEnt.GetTokenReal(6) is not double topOffset)
                 return null;
 
-            var trapezium = new IfcTrapeziumProfileDef(profEnt.GetReal(3) ?? 0.0, profEnt.GetReal(4) ?? 0.0,
-                profEnt.GetReal(5) ?? 0.0, topOffset, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
+            var trapezium = new IfcTrapeziumProfileDef(profEnt.GetTokenReal(3) ?? 0.0, profEnt.GetTokenReal(4) ?? 0.0,
+                profEnt.GetTokenReal(5) ?? 0.0, topOffset, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X));
             rotation = IfcTransform.Identity;
             return trapezium.HasValidDimensions && trapezium.HasValidPlacement ? trapezium : null;
         }
@@ -7277,23 +7791,23 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            if (!isArea ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
 
-            if (ifc2x3 && !profEnt.IsNullParameter(12) && profEnt.GetReal(12) is null)
+            if (ifc2x3 && !Omitted(12) && profEnt.GetTokenReal(12) is null)
                 return null;
 
             // Root fillets are supported; edge radii and web or flange taper are not.
-            if (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) return null;
+            if (!Omitted(7) && profEnt.GetTokenReal(7) is null) return null;
             for (int i = 8; i <= 11; i++)
-                if (!profEnt.IsNullParameter(i) && profEnt.GetReal(i) != 0) return null;
+                if (!Omitted(i) && profEnt.GetTokenReal(i) != 0) return null;
 
-            var tee = new IfcTShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            var tee = new IfcTShapeProfileDef(profEnt.GetTokenReal(3) ?? 0, profEnt.GetTokenReal(4) ?? 0,
+                profEnt.GetTokenReal(5) ?? 0, profEnt.GetTokenReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
-                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(12) : null,
-                FilletRadius = profEnt.GetReal(7),
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetTokenReal(12) : null,
+                FilletRadius = profEnt.GetTokenReal(7),
             };
             rotation = IfcTransform.Identity;
             return tee.HasValidDimensions && tee.HasValidPlacement && tee.HasValidCentre && tee.HasValidFillet ? tee : null;
@@ -7302,42 +7816,42 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCASYMMETRICISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            if (!isArea ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
-                (!profEnt.IsNullParameter(10) && profEnt.GetReal(10) is null) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
-                ifc2x3 && !profEnt.IsNullParameter(11) && profEnt.GetReal(11) is null)
+                (!Omitted(7) && profEnt.GetTokenReal(7) is null) ||
+                (!Omitted(10) && profEnt.GetTokenReal(10) is null) || !ifc2x3 && (!Sharp(11) || !Sharp(12) || !Sharp(13) || !Sharp(14)) ||
+                ifc2x3 && !Omitted(11) && profEnt.GetTokenReal(11) is null)
                 return null;
 
-            bool Sharp(int i) => profEnt.IsNullParameter(i) || profEnt.GetReal(i) == 0;
+            bool Sharp(int i) => Omitted(i) || profEnt.GetTokenReal(i) == 0;
 
-            double bottomFlangeThickness = profEnt.GetReal(6) ?? 0;
-            bool topFlangeThicknessOmitted = profEnt.IsNullParameter(9);
-            if (!topFlangeThicknessOmitted && profEnt.GetReal(9) is null)
+            double bottomFlangeThickness = profEnt.GetTokenReal(6) ?? 0;
+            bool topFlangeThicknessOmitted = Omitted(9);
+            if (!topFlangeThicknessOmitted && profEnt.GetTokenReal(9) is null)
                 return null;
 
-            double? Modifier(int i) => profEnt.IsNullParameter(i) ? null : profEnt.GetReal(i);
+            double? Modifier(int i) => Omitted(i) ? null : profEnt.GetTokenReal(i);
             var asymmetric = new IfcAsymmetricIShapeProfileDef
             {
                 ProfileName = pName,
                 Position = pos2d,
                 RotationRadians = Math.Atan2(placement.X.Y, placement.X.X),
-                BottomFlangeWidth = profEnt.GetReal(3) ?? 0,
-                OverallDepth = profEnt.GetReal(4) ?? 0,
-                WebThickness = profEnt.GetReal(5) ?? 0,
+                BottomFlangeWidth = profEnt.GetTokenReal(3) ?? 0,
+                OverallDepth = profEnt.GetTokenReal(4) ?? 0,
+                WebThickness = profEnt.GetTokenReal(5) ?? 0,
                 BottomFlangeThickness = bottomFlangeThickness,
                 BottomFlangeFilletRadius = Modifier(7),
-                TopFlangeWidth = profEnt.GetReal(8) ?? 0,
+                TopFlangeWidth = profEnt.GetTokenReal(8) ?? 0,
                 // IFC2x3 inherits the bottom flange thickness; IFC4 defines no default.
                 TopFlangeThickness = topFlangeThicknessOmitted
                     ? (ifc2x3 ? bottomFlangeThickness : 0)
-                    : profEnt.GetReal(9)!.Value,
-                TopFlangeFilletRadius = ifc2x3 && profEnt.IsNullParameter(10) ? Modifier(7) : Modifier(10),
+                    : profEnt.GetTokenReal(9)!.Value,
+                TopFlangeFilletRadius = ifc2x3 && Omitted(10) ? Modifier(7) : Modifier(10),
                 BottomFlangeEdgeRadius = ifc2x3 ? null : Modifier(11),
                 BottomFlangeSlope = ifc2x3 ? null : Modifier(12),
                 TopFlangeEdgeRadius = ifc2x3 ? null : Modifier(13),
                 TopFlangeSlope = ifc2x3 ? null : Modifier(14),
-                CentreOfGravityInY = ifc2x3 ? profEnt.GetReal(11) : null,
+                CentreOfGravityInY = ifc2x3 ? profEnt.GetTokenReal(11) : null,
             };
             rotation = IfcTransform.Identity;
             return asymmetric.IsValidFor(ifc2x3) && asymmetric.HasSupportedModifiers(ifc2x3) ? asymmetric : null;
@@ -7345,11 +7859,11 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double overallWidth = profEnt.GetReal(3) ?? 0.0;
-            double overallDepth = profEnt.GetReal(4) ?? 0.0;
-            double webThickness = profEnt.GetReal(5) ?? 0.0;
-            double flangeThickness = profEnt.GetReal(6) ?? 0.0;
-            double? filletRadius = profEnt.GetReal(7);
+            double overallWidth = profEnt.GetTokenReal(3) ?? 0.0;
+            double overallDepth = profEnt.GetTokenReal(4) ?? 0.0;
+            double webThickness = profEnt.GetTokenReal(5) ?? 0.0;
+            double flangeThickness = profEnt.GetTokenReal(6) ?? 0.0;
+            double? filletRadius = profEnt.GetTokenReal(7);
             var ishape = new IfcIShapeProfileDef(overallWidth, overallDepth, webThickness, flangeThickness, filletRadius, pos2d, pName);
             if (!ishape.HasValidFillet)
                 ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture,
@@ -7359,10 +7873,10 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double depth = profEnt.GetReal(3) ?? 0.0;
-            double width = profEnt.GetReal(4) ?? depth;
-            double thickness = profEnt.GetReal(5) ?? 0.0;
-            double? filletRadius = profEnt.GetReal(6);
+            double depth = profEnt.GetTokenReal(3) ?? 0.0;
+            double width = profEnt.GetTokenReal(4) ?? depth;
+            double thickness = profEnt.GetTokenReal(5) ?? 0.0;
+            double? filletRadius = profEnt.GetTokenReal(6);
             // Standard IFC rotates about the centre. Legacy IfcIO placements and rotations use the corner.
             var corner = ctx.LegacyIfcIoLShapePositionIsCorner ? pos2d
                 : pos2d - IfcLShapeProfileDef.CentreOffset(width, depth);
@@ -7375,11 +7889,11 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCUSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double depth = profEnt.GetReal(3) ?? 0.0;
-            double flangeWidth = profEnt.GetReal(4) ?? 0.0;
-            double webThickness = profEnt.GetReal(5) ?? 0.0;
-            double flangeThickness = profEnt.GetReal(6) ?? 0.0;
-            double? filletRadius = profEnt.GetReal(7);
+            double depth = profEnt.GetTokenReal(3) ?? 0.0;
+            double flangeWidth = profEnt.GetTokenReal(4) ?? 0.0;
+            double webThickness = profEnt.GetTokenReal(5) ?? 0.0;
+            double flangeThickness = profEnt.GetTokenReal(6) ?? 0.0;
+            double? filletRadius = profEnt.GetTokenReal(7);
             double angle = Math.Atan2(placement.X.Y, placement.X.X);
             var webPosition = pos2d - IfcUShapeProfileDef.CentreOffset(flangeWidth, angle);
             rotation = IfcTransform.Identity;
@@ -7395,16 +7909,16 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCZSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(7) && profEnt.GetReal(7) is null) ||
-                (!profEnt.IsNullParameter(8) && profEnt.GetReal(8) != 0) ||
+            if (!isArea ||
+                (!Omitted(7) && profEnt.GetTokenReal(7) is null) ||
+                (!Omitted(8) && profEnt.GetTokenReal(8) != 0) ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: ctx.Schema != IfcSchema.Ifc2x3))
                 return null;
 
-            var zed = new IfcZShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            var zed = new IfcZShapeProfileDef(profEnt.GetTokenReal(3) ?? 0, profEnt.GetTokenReal(4) ?? 0,
+                profEnt.GetTokenReal(5) ?? 0, profEnt.GetTokenReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
-                FilletRadius = profEnt.GetReal(7),
+                FilletRadius = profEnt.GetTokenReal(7),
             };
             rotation = IfcTransform.Identity;
             return zed.HasValidDimensions && zed.HasValidPlacement && zed.HasValidFillet ? zed : null;
@@ -7413,17 +7927,17 @@ public sealed partial class IfcModel
         if (profEnt.Type.Equals("IFCCSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             bool ifc2x3 = ctx.Schema == IfcSchema.Ifc2x3;
-            double? radius = profEnt.GetReal(7);
-            if (!string.Equals(profEnt.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
-                (!profEnt.IsNullParameter(7) && radius is null) ||
-                ifc2x3 && !profEnt.IsNullParameter(8) && profEnt.GetReal(8) is null ||
+            double? radius = profEnt.GetTokenReal(7);
+            if (!isArea ||
+                (!Omitted(7) && radius is null) ||
+                ifc2x3 && !Omitted(8) && profEnt.GetTokenReal(8) is null ||
                 !HasValidCompositePlacement(step, profEnt, 2, dimensions: 2, allowOmitted: !ifc2x3))
                 return null;
 
-            var channel = new IfcCShapeProfileDef(profEnt.GetReal(3) ?? 0, profEnt.GetReal(4) ?? 0,
-                profEnt.GetReal(5) ?? 0, profEnt.GetReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
+            var channel = new IfcCShapeProfileDef(profEnt.GetTokenReal(3) ?? 0, profEnt.GetTokenReal(4) ?? 0,
+                profEnt.GetTokenReal(5) ?? 0, profEnt.GetTokenReal(6) ?? 0, pos2d, pName, Math.Atan2(placement.X.Y, placement.X.X))
             {
-                CentreOfGravityInX = ifc2x3 ? profEnt.GetReal(8) : null,
+                CentreOfGravityInX = ifc2x3 ? profEnt.GetTokenReal(8) : null,
                 // Legacy files may spell the absent positive length as zero. Unlike IFC4,
                 // that means the sharp outline previously imported by IfcIO.
                 InternalFilletRadius = ifc2x3 && radius == 0 ? null : radius,
@@ -7452,29 +7966,6 @@ public sealed partial class IfcModel
         return NormalizeDirection(directionRatios) is { } dir
             ? new IfcAxis1Placement(loc, dir, directionRatios)
             : new IfcAxis1Placement(loc, IfcVector3.UnitZ);
-    }
-
-    private static List<IfcVector3> ParsePolylinePoints(StepFile step, int? curveId)
-    {
-        var result = new List<IfcVector3>();
-        if (!curveId.HasValue) return result;
-        var curveEnt = step.Find(curveId.Value);
-        if (curveEnt is null) return result;
-
-        var ptIds = curveEnt.GetRefList(0);
-        foreach (int ptId in ptIds)
-        {
-            var ptEnt = step.Find(ptId);
-            if (ptEnt is null) continue;
-            string coordStr = ptEnt.GetRaw(0) ?? string.Empty;
-            var coords = StepEntity.ParseArguments(coordStr.Trim('(', ')'));
-            double x = 0.0, y = 0.0, z = 0.0;
-            if (coords.Count > 0 && double.TryParse(coords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double cx)) x = cx;
-            if (coords.Count > 1 && double.TryParse(coords[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double cy)) y = cy;
-            if (coords.Count > 2 && double.TryParse(coords[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double cz)) z = cz;
-            result.Add(new IfcVector3(x, y, z));
-        }
-        return result;
     }
 
     private static string ExtractNominalValue(string? rawVal, Iso8859Revision revision = Iso8859Revision.Current)
@@ -7757,15 +8248,16 @@ public sealed partial class IfcModel
 
     // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
     // category and priority.
-    private string MaterialLayerArgs(int materialId, IfcMaterialLayer layer)
+    private string MaterialLayerArgs(int? materialId, IfcMaterialLayer layer)
     {
-        string common = $"{StepWriter.Ref(materialId)},{StepWriter.Real(layer.LayerThickness)},{(layer.IsVentilated ? ".T." : ".F.")}";
-        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},$,$" : common;
+        string ventilation = layer.RetainedVentilationToken ?? (layer.IsVentilated ? ".T." : ".F.");
+        string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{ventilation}";
+        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},{StepWriter.Str(layer.Category)},$" : common;
     }
 
     private string MaterialLayerSetArgs(List<int> layerIds, IfcMaterialLayerSet layerSet)
     {
-        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.LayerSetName)}";
+        string common = $"{StepWriter.List(layerIds.Select(StepWriter.Ref))},{StepWriter.Str(layerSet.AssignedLayerSetName)}";
         return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layerSet.Description)}" : common;
     }
 

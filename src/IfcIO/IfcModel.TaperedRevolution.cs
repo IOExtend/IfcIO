@@ -31,7 +31,7 @@ public sealed partial class IfcModel
             return RejectGeometryItem(ctx, item, "the revolution axis must be valid and lie in the profile plane");
 
         if (!HasValidCompositePlacement(step, item, 1, dimensions: 3, allowOmitted: true) ||
-            ReadComposedMirroredSectionSweepPlacement(step, item.GetRef(1)) is not { } placement)
+            ReadComposedMirroredSectionSweepPlacement(step, StepEntity.ParseRef(item.GetToken(1))) is not { } placement)
             return RejectGeometryItem(ctx, item, "the solid placement is invalid");
 
         var start = ReadRectangle(item.GetRef(0), out var startFrame);

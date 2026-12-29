@@ -29,8 +29,11 @@ public sealed partial class IfcIdsValidationReport
     public int FailedSpecifications { get; set; }
     public int TotalApplicableElements { get; set; }
 
-    public bool IsCompliant => FailedSpecifications == 0 && Failures.Count == 0;
+    public bool IsCompliant => FailedSpecifications == 0 && Failures.Count == 0 && UnsupportedSpecifications.Count == 0;
     public bool IsPassed => IsCompliant;
 
     public List<IfcIdsFailure> Failures { get; } = [];
+
+    /// <summary>Diagnostics for specifications that could not be evaluated, separate from compliance failures.</summary>
+    public List<string> UnsupportedSpecifications { get; } = [];
 }

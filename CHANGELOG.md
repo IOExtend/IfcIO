@@ -7,11 +7,20 @@ All notable changes to the `IfcIO` library are documented in this file.
 ### Added
 
 - Read, write and edit enumerated, list, bounded, table and complex properties: `IfcPropertyEnumeratedValue` with a shared `IfcPropertyEnumeration`, `IfcPropertyListValue`, `IfcPropertyBoundedValue`, `IfcPropertyTableValue` and `IfcComplexProperty`, with values as `IfcValue`. Unchanged imported values keep their types and units on re-save in IFC2X3 and IFC4, lengths, areas, volumes and plane angles in the written project unit, and nested properties keep their order. Each enumeration is written once. Element types keep them in their property sets too. Merge and Extract copy every kind. Properties of these kinds were dropped on import before, and a property set holding only such properties was written empty. The descriptions of properties are now read and written too.
+- Read and write the materials of an element made of several as `IfcElement.MaterialConstituentSet`: an IFC4 `IFCMATERIALCONSTITUENTSET` with each constituent's name, material, fraction and category, and an `IFCMATERIALLIST` of either schema, which IFC2X3 is written as. They were dropped on reading, so a re-save left such an element without materials.
 
 ### Changed
 
 - Imported property measures whose units cannot be preserved during schema migration are written as text where permitted; representable monetary currencies are translated to the target syntax. `SaveWarnings` reports when enumeration values fall back to text and lose their unit, including values with generic numeric types. IFC4 export also reports enumeration names shortened to meet its 255-character label limit.
 - Breaking: `IfcPropertySet.Properties` is a `List<IfcProperty>`. Code that reads `Value` or `Type` of an item checks for `IfcPropertySingleValue` first; `IfcPropertySet.GetValue` still returns the text of a single value, and `IfcPropertySet.Find` returns a property of any kind. To migrate, read `pset.Properties.OfType<IfcPropertySingleValue>()` where only single values are wanted, or `property.ToString()` for the text of any kind. CSV import and `IfcPatch.SetProperties` replace a property of another kind with the same name by a single text value. Elements can hold the same property object, and setting its `Value` directly changes it for all of them; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. A property set with no property that can be written is no longer written, as IFC requires at least one. The scene adapter names each property nested in a complex property after it, as `<Complex>.<Name>`; the diff compares properties of the other kinds by their `ToString` text.
+
+### Fixed
+
+- Read an entity reference with a STEP print control `\N\` or `\F\` beside it. It was taken as omitted, which could move the profile of a composite section.
+- Read a trim of an `IfcTrimmedCurve` with a STEP print control `\N\` or `\F\` inside it. A swept disk along such a directrix was skipped.
+- Check IDS material facets as IDS defines them. A material value matches a whole name or category, case-sensitively, instead of any part of the material's name; it is looked for in every assigned layer, profile and constituent, with their names and categories, instead of only in a single material; and several material facets in one applicability must all match instead of any one of them. An unsupported material restriction makes `IsCompliant` false and is listed in `UnsupportedSpecifications`.
+- `IfcPatch.Extract` and `IfcPatch.Merge` keep the material layer sets and profile sets of elements, which they dropped. `Merge` converts layer lengths and profile dimensions to the first model's length unit, together with the element's geometry.
+- Write a material profile set that cannot be written whole as the materials of its members, with a `SaveWarnings` entry: a constituent set in IFC4 when a member is missing or unsupported, such as an `IFCMATERIALPROFILEWITHOFFSETS`, and an `IFCMATERIALLIST` in IFC2X3. IFC2X3 files contained profile entities that the schema does not have.
 
 ## [0.14.0] - 2026-12-29
 

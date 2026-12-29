@@ -302,7 +302,7 @@ public sealed partial class IfcModel
         var (name, id) = AssignEnumerationName(w, baseName, attributes);
         if (baseName != enumeration.Name)
             w.SaveWarnings?.Add($"Property enumeration '{enumeration.Name}': renamed to '{name}' to fit the IFC4 label limit.");
-        WarnOfMeasuresWrittenAsText(w, id, name, enumeration.Values, literals);
+        WarnOfEnumerationTextFallback(w, id, name, enumeration.Values, literals);
         prepared.Written = (id, literals);
         return prepared.Written;
     }
@@ -360,18 +360,19 @@ public sealed partial class IfcModel
         return name[..length];
     }
 
-    // One warning for each written enumeration whose imported measures lost their type, and unit if they had one
-    private static void WarnOfMeasuresWrittenAsText(StepWriter w, int id, string name, List<IfcValue> values, List<string> literals)
+    // One warning per written enumeration whose imported measures or unit-bearing values fall back to text.
+    private static void WarnOfEnumerationTextFallback(StepWriter w, int id, string name, List<IfcValue> values, List<string> literals)
     {
         if (w.SaveWarnings is not { } warnings) return;
         var types = new SortedSet<string>(StringComparer.Ordinal);
         bool hadUnit = false;
         for (int i = 0; i < values.Count; i++)
         {
-            if (values[i].ImportedNominalType is not { } type || !type.EndsWith("MEASURE", StringComparison.Ordinal)
-                || LiteralType(literals[i]) != "IFCTEXT") continue;
+            if (values[i].ImportedNominalType is not { } type || LiteralType(literals[i]) != "IFCTEXT") continue;
+            bool hasUnit = HasImportedUnit(values[i]);
+            if (!hasUnit && !type.EndsWith("MEASURE", StringComparison.Ordinal)) continue;
             types.Add(type);
-            hadUnit |= HasImportedUnit(values[i]);
+            hadUnit |= hasUnit;
         }
         if (types.Count > 0 && w.WarnedEnumerations.Add(id))
             warnings.Add($"Property enumeration '{name}': wrote its values as IFCTEXT instead of {string.Join(", ", types)}{(hadUnit ? ", without their unit" : "")}.");

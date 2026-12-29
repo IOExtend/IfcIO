@@ -325,18 +325,41 @@ public class PropertyKindTests
         }
     }
 
-    [Fact]
-    public void MigrateSchema_WritesEnumerationAsTextForCurrencyOutsideTheIfc2x3Enum()
+    [Theory]
+    [InlineData("IFCMONETARYMEASURE", "XTS")]
+    [InlineData("IFCREAL", "XTS")]
+    [InlineData("IFCREAL", "USD")]
+    public void MigrateSchema_WarnsWhenAnEnumerationCannotKeepItsCurrency(string type, string currency)
     {
-        var model = Opened(IfcSchema.Ifc4, "#9007=IFCMONETARYUNIT('XTS');\n" +
-            "#9011=IFCPROPERTYENUMERATION('Prices',(IFCMONETARYMEASURE(3.),IFCMONETARYMEASURE(4.)),#9007);\n" +
-            "#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,(IFCMONETARYMEASURE(3.)),#9011);\n", 9101);
-        var before = Read(model.ToStepString());
-        Assert.Equal("IFCMONETARYUNIT('XTS')", Describe(before, Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2)));
+        string options = $"({type}(3.),{type}(4.))";
+        string selection = $"({type}(3.))";
+        var model = Opened(IfcSchema.Ifc4, $"#9007=IFCMONETARYUNIT('{currency}');\n" +
+            $"#9011=IFCPROPERTYENUMERATION('Prices',{options},#9007);\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,{selection},#9011);\n", 9101);
+        CheckCurrency($"'{currency}'");
         IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
 
-        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'),IFCTEXT('4.'))", "(IFCTEXT('3.'))",
-            "Property enumeration 'Prices': wrote its values as IFCTEXT instead of IFCMONETARYMEASURE, without their unit.");
+        if (currency == "XTS")
+            CheckEnumerationTextFallback(model, "(IFCTEXT('3.'),IFCTEXT('4.'))", "(IFCTEXT('3.'))",
+                $"Property enumeration 'Prices': wrote its values as IFCTEXT instead of {type}, without their unit.");
+        else
+        {
+            CheckCurrency(".USD.");
+            model = Reopened(model);
+            CheckCurrency(".USD.");
+        }
+
+        void CheckCurrency(string writtenCurrency)
+        {
+            var file = Read(model.ToStepString());
+            var chosen = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+            var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal(enumeration.Id, chosen.GetRef(3));
+            Assert.Equal(selection, chosen.GetRaw(2));
+            Assert.Equal(options, enumeration.GetRaw(1));
+            Assert.Equal($"IFCMONETARYUNIT({writtenCurrency})", Describe(file, enumeration.GetRef(2)));
+            Assert.Empty(model.SaveWarnings);
+        }
     }
 
     [Fact]

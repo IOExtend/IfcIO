@@ -2284,6 +2284,39 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Merge_KeepsTheWallGlobalIdWhenTheRetainedSiteHasTheSameId(IfcSchema schema, bool withTerrain)
+    {
+        string first = Described(schema).ToStepString();
+        var incoming = IfcModel.Create("Second", schema);
+        incoming.AddExtrudedRectangle("Incoming wall", 300, 4000, 2700, ifcType: "IFCWALL").GlobalId = SiteGuid;
+        var model = IfcPatch.Merge([Open(withTerrain ? WithTerrain(first) : first), Open(incoming.ToStepString())]);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            AssertUniqueRootIds(written);
+            var site = Assert.Single(written.OfType("IFCSITE"));
+            Assert.NotEqual(SiteGuid, site.GetString(0));
+            var wall = Assert.Single(written.OfType("IFCWALL"), e => e.GetString(2) == "Incoming wall");
+            Assert.Equal(SiteGuid, wall.GetString(0));
+            if (withTerrain)
+            {
+                var proxy = Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY"));
+                Assert.NotNull(proxy.GetRef(6));
+                AssertContainer(written, proxy, site);
+            }
+            else
+                Assert.Empty(written.OfType("IFCBUILDINGELEMENTPROXY"));
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Merge_DoesNotGiveForeignTerrainIdentityToTheRetainedSite(IfcSchema schema)

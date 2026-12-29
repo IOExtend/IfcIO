@@ -105,13 +105,13 @@ public sealed partial class IfcModel
         SiteDescription is not null || SiteLongName is not null || SiteLandTitleNumber is not null ||
         SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue;
 
-    private bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
+    internal bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
         element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null;
 
     // The copy of the source's terrain goes on sharing the identity of the retained site.
     internal void CopySiteTerrain(IfcModel source, IfcElement original, IfcElement clone)
     {
-        if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
+        if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain ??= clone;
     }
 
     internal bool HasGeographicReference => SiteRefLatitude is not null || SiteRefLongitude is not null ||

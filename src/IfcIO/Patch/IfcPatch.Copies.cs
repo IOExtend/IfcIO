@@ -30,9 +30,9 @@ public static partial class IfcPatch
 
         // Copies an element or a space with its openings and the fillings that only they hold. An element listed twice
         // gets two copies, so that each has its own GlobalId; links go to the first.
-        internal IfcElement Copy(IfcElement element)
+        internal IfcElement Copy(IfcElement element, bool keepSiteIdentity = false)
         {
-            var copy = CopyOccurrence(element);
+            var copy = CopyOccurrence(element, keepSiteIdentity && source.SharesSiteIdentity(element));
             if (!Elements.TryAdd(element, copy) && element.Openings.Count > 0)
             {
                 // A second host owns a second opening and filling, even when the original filling is listed.
@@ -48,9 +48,18 @@ public static partial class IfcPatch
             return copy;
         }
 
-        private IfcElement CopyOccurrence(IfcElement element) => scale == 1
-            ? CloneElement(element, output.NextId++, output.GlobalIds, output.Replacements)
-            : ScaledClone(element, output.NextId++, output.GlobalIds, output.Replacements, scale, schema);
+        private IfcElement CopyOccurrence(IfcElement element, bool sharesSiteIdentity = false)
+        {
+            var copy = scale == 1 ? CloneElement(element, output.NextId++) : ScaledClone(element, output.NextId++, scale, schema);
+            if (sharesSiteIdentity)
+            {
+                // Only the first copy represents the retained site's terrain. Let export resolve its ID with the site.
+                if (Elements.ContainsKey(element)) output.Replacements.Add(copy);
+            }
+            else if (string.IsNullOrEmpty(copy.GlobalId) || !output.GlobalIds.Add(copy.GlobalId))
+                output.Replacements.Add(copy);
+            return copy;
+        }
 
         internal bool HasRepeatedOpeningGraphs => _repeatedHosts.Count > 0;
 

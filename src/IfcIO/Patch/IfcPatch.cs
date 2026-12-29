@@ -392,7 +392,7 @@ public static partial class IfcPatch
 
             foreach (var entry in matchedElements)
             {
-                var clone = copy.Copy(entry.Element);
+                var clone = copy.Copy(entry.Element, keepSiteIdentity: true);
                 KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
                 target.CopySiteTerrain(source, entry.Element, clone);
@@ -573,7 +573,7 @@ public static partial class IfcPatch
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
-                    var clone = copy.Copy(entry.Element);
+                    var clone = copy.Copy(entry.Element, keepSiteIdentity: modelIndex == 0);
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
                     // Terrain of a later input keeps its own identity, not the retained site's.
@@ -861,8 +861,7 @@ public static partial class IfcPatch
         return psetClone;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        IfcMesh? convertedBody = null)
+    private static IfcElement CloneElement(IfcElement source, int newId, IfcMesh? convertedBody = null)
     {
         var clone = source switch
         {
@@ -916,9 +915,6 @@ public static partial class IfcPatch
         clone.UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null;
         if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
-        if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
-            replacements.Add(clone);
-
         clone.PropertySets.AddRange(source.PropertySets.Select(ClonePropertySet));
         clone.Classifications.AddRange(source.Classifications);
 
@@ -944,11 +940,10 @@ public static partial class IfcPatch
 
     // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
     // square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        double scale, IfcSchema schema)
+    private static IfcElement ScaledClone(IfcElement source, int newId, double scale, IfcSchema schema)
     {
         var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema, source.TakesPartInCut);
-        var clone = CloneElement(source, newId, globalIds, replacements, mesh);
+        var clone = CloneElement(source, newId, mesh);
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
         clone.SetBooleanDisplay(boolean, mesh, current: true, warning);

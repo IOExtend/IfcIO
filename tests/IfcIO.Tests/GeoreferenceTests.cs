@@ -648,6 +648,31 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void ResetCoordinates_DoesNotMoveTheMapOfAnotherModelSharingTheConversion()
+    {
+        var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        Assert.Single(model.AllElements).Solid!.Position = new(20000, 0, 0);
+        string step = model.ToStepString();
+        var source = Open(step);
+        var destination = Open(step);
+        destination.MapConversion = source.MapConversion;
+        var expected = MapPoint(step, Centre(source));
+        var centre = Centre(source);
+
+        Assert.True(destination.ResetCoordinates(out _));
+        Assert.Equal(0, Centre(destination).X, 8);
+        AssertPoint(centre, Centre(source));
+        foreach (var input in new[] { destination, source })
+        {
+            string saved = input.ToStepString();
+            var reopened = Open(saved);
+            AssertPoint(expected, MapPoint(saved, Centre(reopened)));
+            AssertPoint(expected, reopened.MapConversion!.ToMapCoordinates(Centre(reopened)));
+        }
+    }
+
+    [Fact]
     public void ResetCoordinates_LeavesTheWallUnchangedWhenMapOffsetsWouldOverflow()
     {
         var model = Georeferenced();

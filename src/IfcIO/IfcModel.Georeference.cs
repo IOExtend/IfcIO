@@ -135,7 +135,7 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
-    internal IfcVector3? MapOffsetsAfterRecentering(IfcVector3 offset, out IfcVector3 spatialOffset)
+    internal IfcMapConversion? MapConversionAfterRecentering(IfcVector3 offset, out IfcVector3 spatialOffset)
     {
         spatialOffset = MapSpatialOffset;
         if (Schema != IfcSchema.Ifc4 || MapConversion is not { } conversion || MapConversionWriteProblem(conversion) is not null)
@@ -150,7 +150,7 @@ public sealed partial class IfcModel
         var moved = conversion.Copy();
         moved.Offsets = offsets;
         CheckRecenteredMapDatums(conversion, moved, spatialOffset, offset);
-        return offsets;
+        return moved;
     }
 
     private void CheckRecenteredMapDatums(IfcMapConversion before, IfcMapConversion after,

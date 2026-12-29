@@ -101,9 +101,9 @@ public static class IfcPatch
         }
 
         var spatialOffset = model.MapSpatialOffset;
-        var mapOffsets = preserveMapPositions ? model.MapOffsetsAfterRecentering(offset, out spatialOffset) : null;
+        var movedMap = preserveMapPositions ? model.MapConversionAfterRecentering(offset, out spatialOffset) : null;
         List<(IfcDistributionPort Port, IfcVector3 Position)>? movedPorts = null;
-        if (mapOffsets.HasValue)
+        if (movedMap is not null)
         {
             foreach (var port in model.AllPorts.Distinct())
             {
@@ -202,12 +202,12 @@ public static class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = fallback;
         }
-        if (mapOffsets is { } offsets)
+        if (movedMap is not null)
         {
             if (movedPorts is not null)
                 foreach (var (port, position) in movedPorts) port.Position = position;
             model.MapSpatialOffset = spatialOffset;
-            model.MapConversion!.Offsets = offsets;
+            model.MapConversion = movedMap;
         }
 
         static InvalidDataException CannotMoveBoolean(IfcElement element) =>

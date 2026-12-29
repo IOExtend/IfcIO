@@ -119,7 +119,7 @@ displays when it moves them. It translates a Boolean mesh known to match the cur
 remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
 updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
-`ResetCoordinates` (`ifcio patch --reset-coords`) adjusts the IFC4 map conversion and translates placed ports
+`ResetCoordinates` (`ifcio patch --reset-coords`) replaces the IFC4 map conversion with an adjusted copy and translates placed ports
 and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
 It refuses a reset before changing the model if the map offsets would overflow or the written placements
 would move a projected spatial datum or placed port. `OffsetCoordinates`

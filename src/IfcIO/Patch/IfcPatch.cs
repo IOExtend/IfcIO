@@ -215,8 +215,8 @@ public static class IfcPatch
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
-    /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a port's
-    /// position relative to the retained site would materially change.
+    /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a body
+    /// vertex or port would materially change position relative to the retained site.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -231,10 +231,14 @@ public static class IfcPatch
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         int vertexCount = 0;
 
+        var siteOrigin = model.SiteOrigin;
+        // Keep the meshes used for bounds until the shift is known, rather than evaluating retained bodies twice.
+        List<IfcMesh>? siteBodies = siteOrigin.HasValue ? [] : null;
         foreach (var element in ElementsWithBodies(model))
         {
             var mesh = MeshForReset(element);
             if (mesh is null) continue;
+            siteBodies?.Add(mesh);
             foreach (var v in mesh.Vertices)
             {
                 if (v.X < minX) minX = v.X;
@@ -263,19 +267,21 @@ public static class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         var shift = new IfcVector3(-center.X, -center.Y, 0.0);
-        var siteOrigin = model.SiteOrigin;
         var movedSite = siteOrigin + shift;
         if (movedSite is { } moved && !IsFinite(moved)) return false;
+        if (siteBodies is not null)
+        {
+            foreach (var body in siteBodies)
+                foreach (var vertex in body.Vertices)
+                    if (!KeepsSitePosition(vertex, vertex + shift)) return false;
+            siteBodies.Clear();
+        }
         var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct().ToArray();
         foreach (var port in placedPorts)
         {
             var position = port.Position;
             var movedPort = position + shift;
-            if (!IsFinite(movedPort)) return false;
-            if (siteOrigin is { } site && movedSite is { } anchor &&
-                (shift.X != 0 && !KeepsSeparation(position.X - site.X, movedPort.X - anchor.X) ||
-                 shift.Y != 0 && !KeepsSeparation(position.Y - site.Y, movedPort.Y - anchor.Y)))
-                return false;
+            if (!IsFinite(movedPort) || !KeepsSitePosition(position, movedPort)) return false;
         }
 
         if (MoveBodies(model, shift, remeshRetainedBodies: true))
@@ -288,6 +294,11 @@ public static class IfcPatch
         }
         offset = shift;
         return true;
+
+        bool KeepsSitePosition(IfcVector3 before, IfcVector3 after) =>
+            siteOrigin is not { } site || movedSite is not { } anchor ||
+            ((shift.X == 0 || KeepsSeparation(before.X - site.X, after.X - anchor.X)) &&
+             (shift.Y == 0 || KeepsSeparation(before.Y - site.Y, after.Y - anchor.Y)));
 
         // Allow ordinary roundoff, but cap it at a thousandth of each horizontal separation.
         // An unchanged vertical or other horizontal component cannot mask a lost separation.

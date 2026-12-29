@@ -1085,6 +1085,60 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 20000d, true)]
+    [InlineData(IfcSchema.Ifc2x3, 2e12, false)]
+    [InlineData(IfcSchema.Ifc4, 20000d, true)]
+    [InlineData(IfcSchema.Ifc4, 2e12, false)]
+    public void ResetCoordinates_PreservesPanelSeparationFromTheSite(IfcSchema schema, double farX, bool canReset)
+    {
+        const double separation = 0.00004;
+        var authored = IfcModel.Create("Panel datum", schema);
+        authored.LengthUnit = IfcLengthUnit.Metre;
+        authored.SiteRefLatitude = [44, 48, 20];
+        AddPanel("Near", 1, separation);
+        AddPanel("Far", 2, farX);
+
+        var model = Open(authored.ToStepString());
+        var near = model.AllElements.Single(e => e.Name == "Near");
+        var far = model.AllElements.Single(e => e.Name == "Far");
+        var nearBefore = near.Mesh!;
+        var farBefore = far.Mesh!;
+        Assert.Equal(IfcVector3.Zero, model.SiteOrigin);
+        Assert.All(nearBefore.Vertices, v => Assert.Equal(separation, v.X));
+        Assert.Equal(canReset, model.ResetCoordinates(out var offset));
+        if (canReset)
+            Assert.Equal(new IfcVector3(-(farX + separation) * 0.5, -0.5, 0), offset);
+        else
+        {
+            Assert.Equal(IfcVector3.Zero, offset);
+            Assert.Same(nearBefore, near.Mesh);
+            Assert.Same(farBefore, far.Mesh);
+        }
+        Assert.Equal(offset, model.SiteOrigin);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            double siteX = PlacementOrigin(file, site.GetRef(5)).X;
+            Assert.Equal(offset.X, siteX);
+            Assert.Equal("(44,48,20)", site.GetRaw(9));
+            model = Open(saved);
+            var panel = model.AllElements.Single(e => e.Name == "Near").Mesh!;
+            Assert.Equal(4, panel.Vertices.Count);
+            Assert.Equal(2, panel.TriangleCount);
+            Assert.All(panel.Vertices, v => Assert.InRange(v.X - siteX, separation - 1e-11, separation + 1e-11));
+        }
+
+        void AddPanel(string name, int id, double x) => authored.AddElement(new IfcElement
+        {
+            Id = id, Name = name,
+            Mesh = IfcMesh.Create(id, name, [new(x, 0, 0), new(x, 1, 0), new(x, 1, 1), new(x, 0, 1)], [0, 1, 2, 0, 2, 3]),
+        });
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

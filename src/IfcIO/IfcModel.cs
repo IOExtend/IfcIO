@@ -977,6 +977,7 @@ public sealed partial class IfcModel
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
         var writtenPortHosts = new Dictionary<IfcElement, (int Id, string Type)>();
+        Dictionary<int, int>? materialOverrideTypeIds = null;
         HashSet<IfcElement>? slabsWithWrittenBody = null;
         HashSet<IfcElement>? storeyElements = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
@@ -997,6 +998,8 @@ public sealed partial class IfcModel
             if (!typeToElementsMap.TryGetValue(typeId, out var related))
                 typeToElementsMap[typeId] = related = [];
             related.Add(occurrenceId);
+            if (Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null))
+                (materialOverrideTypeIds ??= [])[occurrenceId] = typeId;
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
@@ -2070,11 +2073,11 @@ public sealed partial class IfcModel
         }
         foreach (var ls in MaterialLayerSets) LayerSetDefinition(ls);
 
-        void RequireNoInheritedMaterials(IfcElement elem, string overrideName)
+        void RequireNoInheritedMaterials(IfcElement elem, int occurrenceId, string overrideName)
         {
-            if (WrittenType(elem) is not { } output || !CanAssignProductType(Schema, writtenPortHosts[elem].Type, output.Entity))
+            if (materialOverrideTypeIds is null || !materialOverrideTypeIds.TryGetValue(occurrenceId, out int typeId))
                 return;
-            var inherited = writtenTypes[output.Id];
+            var inherited = writtenTypes[typeId];
             IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
                 : inherited.MaterialProfileSet is { } profiles ? ProfileSetMaterials(profiles)
                 : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? [];
@@ -2098,7 +2101,7 @@ public sealed partial class IfcModel
                 var (definition, isSet) = LayerSetDefinition(layerSet);
                 if (definition is not int materialId)
                 {
-                    RequireNoInheritedMaterials(elem, layerSet.LayerSetName);
+                    RequireNoInheritedMaterials(elem, elemId, layerSet.LayerSetName);
                     continue;
                 }
 
@@ -2197,7 +2200,7 @@ public sealed partial class IfcModel
                 else
                 {
                     relatingId = ProfileSetMaterialId(profileSet);
-                    if (relatingId is null) RequireNoInheritedMaterials(elem, profileSet.Name);
+                    if (relatingId is null) RequireNoInheritedMaterials(elem, elemId, profileSet.Name);
                 }
                 if (relatingId is int relating)
                     w.Add("IFCRELASSOCIATESMATERIAL",

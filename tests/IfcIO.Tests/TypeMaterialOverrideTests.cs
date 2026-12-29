@@ -263,6 +263,53 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Save_Ifc2x3ChecksMaterialFreeSpaceOverridesAgainstTheWrittenType(bool profiles, bool inheritedMaterial)
+    {
+        var model = IfcModel.Create("Space overrides", IfcSchema.Ifc4);
+        var space = model.AddSpace("Room");
+        space.TypeProduct = new IfcTypeProduct
+        {
+            IfcType = "IFCSPACETYPE", Name = "Room type",
+            Material = inheritedMaterial ? new IfcMaterial { Name = "Steel" } : null,
+        };
+        const string overrideName = "Material-free override";
+        if (profiles)
+            space.MaterialProfileSet = new(new IfcMaterialProfileSet(overrideName, [new(new IfcRectangleProfileDef(200, 100))]));
+        else
+            space.MaterialLayerSet = new(new IfcMaterialLayerSet(overrideName,
+                [new(new IfcMaterial { Name = "Unassigned" }, 0) { MaterialOmitted = true }])) { IsInventoryOnly = true };
+
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        model.Schema = IfcSchema.Ifc2x3;
+        if (inheritedMaterial)
+        {
+            using var destination = new MemoryStream();
+            destination.WriteByte(42);
+            var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+            Assert.Contains(overrideName, failure.Message);
+            Assert.Contains("inherit 'Steel' from type 'Room type'", failure.Message);
+            Assert.Equal(new byte[] { 42 }, destination.ToArray());
+            return;
+        }
+
+        string text = model.ToStepString();
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains(overrideName, StringComparison.Ordinal));
+        for (int save = 0; save < 2; save++)
+        {
+            var step = StepReader.Read(new StringReader(text));
+            var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(Assert.Single(step.OfType("IFCSPACE")).Id, Assert.Single(assignment.GetRefList(4)));
+            Assert.Equal(Assert.Single(step.OfType("IFCSPACETYPE")).Id, assignment.GetRef(5));
+            Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+            if (save == 0) text = IfcModel.Open(new StringReader(text)).ToStepString();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_Ifc2x3DoesNotDropAMaterialFreeLayerOverrideOfSteel(bool membrane)

@@ -1766,10 +1766,10 @@ public class SpatialContextTests
         string step = WithTrueNorth(source.ToStepString(), "#900006");
         step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), "#900006=IFCDIRECTION((0.,1.));\n");
         int context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Id;
-        string Converted(int sourceCrs) => step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
-            $"#900010=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);\n#900011=IFCMAPCONVERSION(#{sourceCrs},#900010,500000.,0.,117.,{mapAxis},1.);\n");
+        string Converted(int sourceCrs, string scale) => step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900010=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);\n#900011=IFCMAPCONVERSION(#{sourceCrs},#900010,500000.,0.,117.,{mapAxis},{scale});\n");
 
-        var opened = Open(Converted(context));
+        var opened = Open(Converted(context, "0."));
         var vertices = Assert.Single(opened.AllElements).GetEffectiveMesh()!.Vertices.ToArray();
         foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([opened, IfcModel.Create("Other", IfcSchema.Ifc4)]) })
         {
@@ -1788,13 +1788,34 @@ public class SpatialContextTests
         }
 
         // A conversion of another coordinate system says nothing about this context.
-        var unrelated = Open(Converted(900012).Replace("#900010=", "#900012=IFCPROJECTEDCRS('Other CRS',$,$,$,$,$,$);\n#900010=",
+        var unrelated = Open(Converted(900012, "1.").Replace("#900010=", "#900012=IFCPROJECTEDCRS('Other CRS',$,$,$,$,$,$);\n#900010=",
             StringComparison.Ordinal));
         var control = Read(unrelated.ToStepString());
         var controlContext = Assert.Single(control.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
         Assert.Equal("(0.,1.)", control.Find(controlContext.GetRef(5))?.GetRaw(0));
         Assert.Equal(hasSiteReference ? "117." : "$", Assert.Single(control.OfType("IFCSITE")).Arguments[11]);
-        Assert.DoesNotContain(unrelated.SaveWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
+        Assert.DoesNotContain(unrelated.SaveWarnings, warning => warning.Contains("Omitted the model context's", StringComparison.Ordinal));
+
+        var supported = Open(Converted(context, "1."));
+        foreach (var mapped in new[] { supported, IfcPatch.Extract(supported, _ => true),
+            IfcPatch.Merge([supported, Open(supported.ToStepString())]) })
+        {
+            string saved = mapped.ToStepString();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var file = Read(saved);
+                var operation = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+                var writtenContext = Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+                Assert.Equal(writtenContext.Id, operation.GetRef(0));
+                Assert.Null(writtenContext.GetRef(5));
+                var site = Assert.Single(file.OfType("IFCSITE"));
+                Assert.Equal(SiteGuid, site.GetString(0));
+                Assert.Equal(hasSiteReference ? ["(0,0,0)", "(15,0,0)", "117."] : ["$", "$", "$"], Args(site, 9, 10, 11));
+                var reopened = Open(saved);
+                Assert.All(reopened.AllElements, element => Assert.Equal(vertices, element.GetEffectiveMesh()!.Vertices.ToArray()));
+                saved = reopened.ToStepString();
+            }
+        }
     }
 
     [Theory]
@@ -1824,9 +1845,10 @@ public class SpatialContextTests
         var mesh = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
         Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
         Assert.Equal(31.5, mesh.Vertices.Min(v => v.X));
-        Assert.Equal(["$", "$", "$"], Args(site, 9, 10, 11));
-        Assert.Contains(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
-        Assert.Contains(model.SaveWarnings, w => w.Contains("IfcSite latitude", StringComparison.Ordinal));
+        Assert.Equal(["(44,48,20,0)", "(-20,-27,-30)", "117."], Args(site, 9, 10, 11));
+        var operation = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+        Assert.Equal(Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Id, operation.GetRef(0));
+        Assert.DoesNotContain(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -1863,10 +1885,10 @@ public class SpatialContextTests
         Assert.Equal(1000.5, mesh.Vertices.Max(v => v.X));
         if (schema == IfcSchema.Ifc4)
         {
-            Assert.Contains(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
-            Assert.Null(site.GetRaw(9));
+            Assert.Single(file.OfType("IFCMAPCONVERSION"));
+            Assert.DoesNotContain(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
         }
-        else Assert.NotNull(site.GetRaw(9));
+        Assert.Equal("(44,48,20,0)", site.GetRaw(9));
     }
 
     [Theory]
@@ -1906,8 +1928,9 @@ public class SpatialContextTests
         string saved = model.ToStepString();
         var file = Read(saved);
         var site = Assert.Single(file.OfType("IFCSITE"));
-        Assert.Equal(schema == IfcSchema.Ifc4, model.SaveWarnings.Any(w => w.Contains("IfcMapConversion", StringComparison.Ordinal)));
-        Assert.Equal(schema == IfcSchema.Ifc4 ? "$" : "(44,48,20,0)", site.Arguments[9]);
+        Assert.Equal(schema == IfcSchema.Ifc4, file.OfType("IFCMAPCONVERSION").Any());
+        Assert.DoesNotContain(model.SaveWarnings, w => w.Contains("IfcMapConversion", StringComparison.Ordinal));
+        Assert.Equal("(44,48,20,0)", site.Arguments[9]);
         Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
         var wall = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
         Assert.Equal(31.5, wall.Vertices.Min(v => v.X));

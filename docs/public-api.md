@@ -13,6 +13,7 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 | `IfcModel` | Model container with project and building names, storeys, materials, and type products. `AllElements` enumerates elements across storeys. `Open`, `Save`, and `SaveZip` handle `.ifc` and `.ifczip`. |
 | `IfcElement` | Base BIM product element representing walls, slabs, columns, beams, doors, windows, pipes, ducts, and generic components. |
 | `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
+| `IfcMapConversion`, `IfcProjectedCrs` | `IfcModel.MapConversion` places the model in a projected coordinate reference system (IFC4 `IfcMapConversion` and `IfcProjectedCRS`). It is read from and written to IFC4 files only. |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
 
 An opened site's geographic reference is kept at its original origin when its local placement chain is upright
@@ -20,8 +21,9 @@ and the model context's north direction can be preserved. When the model's world
 axes, its translation is included in the written site origin without changing `TrueNorth`. A site turned about Z
 is written with world-aligned axes at the same origin. If the source frame or north direction cannot be preserved,
 saving omits the site's latitude, longitude and reference elevation and reports
-the omission in `SaveWarnings`. Saving does not write a model context's `IfcMapConversion` or use its informational
-`TrueNorth` as a replacement. It warns about the lost coordinate operation even when no site reference was supplied.
+the omission in `SaveWarnings`. A retained IFC4 map conversion can preserve the spatial datum directly.
+If that model context's conversion cannot be written, saving warns and does not use its informational `TrueNorth`
+as a replacement.
 `ResetCoordinates` (also `ifcio patch --reset-coords`) shifts placed ports and the retained site origin with the
 geometry. Ports without a placement stay unplaced, and the site's latitude, longitude and reference elevation
 still describe the same point on the site. If the translated site or a placed port would be non-finite, or if
@@ -45,8 +47,9 @@ with a warning in `SaveWarnings`; the merge does not geographically align the in
 Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
 saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
 and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
-The writer places the building at world zero without shifting the geometry. If an imported building's placement is
-raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports the omission in `SaveWarnings`. This also
+Without a retained map conversion, the writer places the building at world zero without shifting the geometry.
+If an imported building's placement is raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports
+the omission in `SaveWarnings`. This also
 applies when the source heights cancel exactly but placement rounding moves the imported datum by more than 1 nm.
 If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
 a new GlobalId and saving reports the collision in `SaveWarnings`.
@@ -56,6 +59,52 @@ object identifier. `IfcSchema.Ifc4x3` means subset import only: not every IFC4.3
 Representations and ports with unsupported placements are omitted and counted in `UnsupportedPlacementCount`.
 IFC output and schema migration are not supported for these models, including after extraction.
 Unknown, missing or multiple schema identifiers fail model import.
+
+`MapConversion` is read only from the project's 3D geometry context. Its offsets and axis are expressed in
+model coordinates, matching the geometry API, unless the source frame is tilted or cannot be absorbed
+without losing the map datum. In that case `SourceFrame` exposes the origin and axes in model coordinates.
+`ToMapCoordinates` accepts model points in either case. It accounts separately for the placement-to-model
+transform used by geometry import and the WCS-relative map operation in IFC placement coordinates. A newly
+constructed conversion acts directly on model coordinates. IFC4 export writes the conversion relative to its
+written context; replacing a tilted conversion with a new one uses horizontal context axes. Assigning an
+imported conversion with an explicit `SourceFrame` to another model keeps that conversion's source context.
+
+When import normalizes project lengths, it adjusts only the scale of the written operation; target coordinates
+stay in the named CRS's units. An omitted `MapUnit` stays omitted even when the project has no length unit.
+Explicit map unit definitions are retained, even for units outside `IfcLengthUnit` (such as US survey feet);
+`MetresPerMapUnit` reports their conversion to metres. A recognizable SI map unit with an omitted derived
+dimensions slot is rewritten with `*`.
+IfcIO does not resolve CRS names against a projection database. An operation on another source (such as a 2D Plan
+context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
+`SaveWarnings`. An unlisted context does not supply the geometry or site frame unless the project's context
+list is omitted or empty. Even then, a map operation on that context does not suppress the site's geographic
+reference. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
+omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
+For georeferenced IFC4 saves, supported local placements keep the site, building and storey datums in the
+written context. Products with baked world geometry compensate for the spatial parent and context instead.
+Saving refuses a required placement if it cannot be represented with finite values, if reparenting
+would move a spatial datum, or if cancelling the spatial placement would move the baked geometry or ports.
+
+Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
+the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
+length units, and rejects mixing mapped and unmapped inputs. Frame comparison allows roundoff in the origin
+and axes, including after a save and reopen. Map operations are compared by what they do:
+an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre
+(or by `0.000001` in target coordinates when the map unit is omitted).
+Merge treats an omitted map unit as equivalent to an explicit metre for WGS 84 / UTM zones
+(`EPSG:32601`–`32660` and `EPSG:32701`–`32760`). For those same identifiers, omitted projection and zone
+labels are equivalent to `UTM` and the corresponding zone number, with or without its hemisphere suffix.
+Other CRS identifiers still require matching projection and zone labels. Merge does not substitute the project
+length unit for an unknown map unit. The output keeps the first input's CRS declarations, including omissions.
+Storeys with different effective mapped placements remain separate even if their names or elevations agree;
+origins within a micrometre count as equal. A storey with an omitted placement follows its building's frame,
+which falls back to the site only when the building belongs to that site, or to the project frame otherwise.
+The storey given to a file without storeys has no placement of its own, so it joins a storey of its name or
+elevation, adopting that storey's placement and recorded or omitted elevation.
+To merge using local coordinates only,
+explicitly clear the map conversion on every input first.
+`IfcPatch.ScaleModel` leaves the map conversion and the placement frames retained for mapped sites, buildings
+and storeys as they are. Bodies, placed port positions and elevation attributes are scaled.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
@@ -142,6 +191,13 @@ displays when it moves them. It translates a Boolean mesh known to match the cur
 remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
 updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
+`ResetCoordinates` (`ifcio patch --reset-coords`) replaces the IFC4 map conversion with an adjusted copy and translates placed ports
+and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
+It refuses a reset before changing the model if the map offsets would overflow or the written placements
+would move a projected spatial datum or placed port. If no map conversion is present, retained IFC4 spatial
+frames still shift in memory, so a conversion assigned after the reset uses those recentered datums.
+`OffsetCoordinates`
+(`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted
 Boolean operands are still saved.

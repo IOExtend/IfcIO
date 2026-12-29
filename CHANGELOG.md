@@ -6,6 +6,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Added
 
+- Read and write IFC4 georeferencing: `IfcModel.MapConversion` holds the map operation of the model context with its `IfcProjectedCRS`. Import adjusts the scale when it converts project lengths, keeping map coordinates in the CRS units. Mapped saves keep supported site, building and storey datums and compensate baked geometry at its written spatial parent. IFC2x3 has no map conversion; omission of an unsupported or invalid conversion is reported.
 - Read and write the materials of an element made of several as `IfcElement.MaterialConstituentSet`: an IFC4 `IFCMATERIALCONSTITUENTSET` with each constituent's name, material, fraction and category, and an `IFCMATERIALLIST` of either schema, which IFC2X3 is written as. They were dropped on reading, so a re-save left such an element without materials.
 
 ### Fixed

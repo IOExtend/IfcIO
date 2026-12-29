@@ -115,17 +115,27 @@ public sealed partial class IfcModel
     }
 
     internal bool HasGeographicReference => SiteRefLatitude is not null || SiteRefLongitude is not null ||
-        SiteRefElevation.HasValue || ModelTrueNorth.HasValue || ModelTrueNorthUnavailable || HasModelMapConversion;
+        SiteRefElevation.HasValue || ModelTrueNorth.HasValue || ModelTrueNorthUnavailable || (HasModelMapConversion && !HasWritableMapConversion);
 
     internal bool SharesGeographicFrame(IfcModel other) =>
         // Do not assert a common geographic frame for geometry merged across different length units.
-        LengthUnit == other.LengthUnit && SiteOrigin is { } origin && other.SiteOrigin == origin &&
-        !ModelTrueNorthUnavailable && !other.ModelTrueNorthUnavailable &&
-        !HasModelMapConversion && !other.HasModelMapConversion &&
+        LengthUnit == other.LengthUnit && SharesSiteDatum(other) && !ModelTrueNorthUnavailable && !other.ModelTrueNorthUnavailable &&
         NorthDirection(ModelTrueNorth) == NorthDirection(other.ModelTrueNorth) &&
         SiteRefElevation == other.SiteRefElevation &&
         SiteAngleMillionths(_siteLatitude, longitude: false) == SiteAngleMillionths(other._siteLatitude, longitude: false) &&
         SiteAngleMillionths(_siteLongitude, longitude: true) == SiteAngleMillionths(other._siteLongitude, longitude: true);
+
+    private bool SharesSiteDatum(IfcModel other)
+    {
+        if (HasWritableMapConversion && other.HasWritableMapConversion &&
+            _mapSitePlacement is { } first && other._mapSitePlacement is { } second)
+        {
+            var shift = MapPlacementRelativeTo(_mapConversionWorldFrame with { Origin = IfcVector3.Zero },
+                IfcTransform.Translation(other.MapSpatialOffset - MapSpatialOffset)).Origin;
+            return HasSameMapFrame(other) && IsSameMapPlacement(first, second with { Origin = second.Origin + shift });
+        }
+        return !HasModelMapConversion && !other.HasModelMapConversion && SiteOrigin is { } origin && other.SiteOrigin == origin;
+    }
 
     private static IfcVector3? NorthDirection(IfcVector3? direction) =>
         direction is { } north ? NormalizeDirection(north) : IfcVector3.UnitY;
@@ -156,8 +166,6 @@ public sealed partial class IfcModel
 
         int? worldAxis = context is null ? null : ReadPlacementRef(context, 4);
         var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, worldAxis);
-        model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")
-            .Any(conversion => ReadPlacementRef(conversion, 0) == context.Id);
         // With a coordinate operation, TrueNorth is informational. Grid north alone cannot establish
         // a geographic fallback bearing without knowing the projection and convergence at the site.
         if (context is not null && !model.HasModelMapConversion && !context.GetToken(5).SequenceEqual("$"))

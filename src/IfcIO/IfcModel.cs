@@ -39,7 +39,7 @@ public sealed partial class IfcModel
     /// <summary>
     /// Items that were imported only approximately, or not at all, with the reason: faces of an
     /// <c>IfcAdvancedBrep</c> on surfaces that are tessellated as boundary polygons, and tapered extrusions
-    /// whose start and end profiles do not match.
+    /// whose start and end profiles do not match. Also includes map conversions that could not be read.
     /// </summary>
     public IReadOnlyList<string> GeometryImportWarnings { get; internal set; } = [];
 
@@ -1031,6 +1031,7 @@ public sealed partial class IfcModel
         EnsureWritableSchema();
         var saveWarnings = _saveWarnings = [];
         var w = new StepWriter { SaveWarnings = saveWarnings };
+        saveWarnings.AddRange(OmittedMapOperations.Distinct(StringComparer.Ordinal));
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
             .Concat(ReachableOccurrences.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))
@@ -1105,20 +1106,26 @@ public sealed partial class IfcModel
         int axisXId = w.Add("IFCDIRECTION", StepWriter.List(StepWriter.Real(1), StepWriter.Real(0), StepWriter.Real(0)));
         int worldPlacement3dId = w.Add("IFCAXIS2PLACEMENT3D",
             $"{StepWriter.Ref(originPointId)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
+        var contextFrame = GetWrittenMapFrame(MapConversion, out var writtenMapConversion);
+        int contextPlacementId = WriteMapPlacement(w, contextFrame, worldPlacement3dId);
+        bool mapped = Schema == IfcSchema.Ifc4 && writtenMapConversion is not null;
+        var checkedMap = mapped && MapConversionWriteProblem(writtenMapConversion!) is null ? writtenMapConversion : null;
+        bool droppedMap = HasModelMapConversion && checkedMap is null;
 
         string trueNorth = ModelTrueNorth is { } north
             ? StepWriter.Ref(w.Add("IFCDIRECTION", StepWriter.List(StepWriter.RealRoundTrip(north.X), StepWriter.RealRoundTrip(north.Y))))
             : "$";
         if (ModelTrueNorthUnavailable)
             saveWarnings.Add("Omitted IfcGeometricRepresentationContext.TrueNorth because the source direction or its frame cannot be preserved.");
-        if (HasModelMapConversion)
+        if (droppedMap && MapConversion is null)
             saveWarnings.Add("Omitted the model context's IfcMapConversion; an equivalent geographic bearing cannot be established for TrueNorth.");
         if (IncompatibleMergedGeography)
             saveWarnings.Add("Omitted site latitude, longitude, elevation and true north from inputs with incompatible geographic references.");
         int mainContextId = w.Add("IFCGEOMETRICREPRESENTATIONCONTEXT",
-            $"$,'Model',3,1.E-05,{StepWriter.Ref(worldPlacement3dId)},{trueNorth}");
+            $"$,'Model',3,1.E-05,{StepWriter.Ref(contextPlacementId)},{trueNorth}");
         int bodySubContextId = w.Add("IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
             $"'Body','Model',*,*,*,*,{StepWriter.Ref(mainContextId)},$,.MODEL_VIEW.,$");
+        WriteMapConversion(w, mainContextId, writtenMapConversion, saveWarnings);
 
         // Discover opening-only hosts before reserving identities and placing any filling. A listed filling may
         // be encountered before the opening it belongs to, even below an unlisted host. Root is the saved storey
@@ -1174,18 +1181,25 @@ public sealed partial class IfcModel
         int projectId = w.Add("IFCPROJECT",
             $"{StepWriter.Str(spatialGuids.Project)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(ProjectName)},{StepWriter.Str(ProjectDescription)},$,{StepWriter.Str(ProjectLongName)},{StepWriter.Str(ProjectPhase)},({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
-        int TranslatedPlacement(IfcVector3 offset)
+        var (shiftedSite, buildingLocalFrame, buildingFrame, spatialShift) = mapped ? MapSpatialRootPlacements(contextFrame, MapSpatialOffset)
+            : (IfcTransform.Identity, IfcTransform.Identity, IfcTransform.Identity, IfcVector3.Zero);
+        var siteAsWritten = MapPlacementAsWritten(shiftedSite);
+        var buildingLocalAsWritten = MapPlacementAsWritten(buildingLocalFrame);
+        bool buildingUnderSite = spatialGuids.Site is not null && !BuildingOutsideSite;
+        var buildingAsWritten = buildingUnderSite ? siteAsWritten.Multiply(buildingLocalAsWritten) : buildingLocalAsWritten;
+        if (checkedMap is not null)
         {
-            if (offset == IfcVector3.Zero) return worldPlacement3dId;
-            int point = w.Add("IFCCARTESIANPOINT", StepWriter.List(StepWriter.RealRoundTrip(offset.X),
-                StepWriter.RealRoundTrip(offset.Y), StepWriter.RealRoundTrip(offset.Z)));
-            return w.Add("IFCAXIS2PLACEMENT3D", $"{StepWriter.Ref(point)},{StepWriter.Ref(axisZId)},{StepWriter.Ref(axisXId)}");
+            if (spatialGuids.Site is not null)
+                CheckWrittenMapDatum(shiftedSite, siteAsWritten, IfcVector3.Zero, checkedMap, "site");
+            CheckWrittenMapDatum(buildingFrame, buildingAsWritten, spatialShift, checkedMap, "building");
         }
+        int TranslatedPlacement(IfcVector3 offset) => WriteMapPlacement(w, IfcTransform.Translation(offset), worldPlacement3dId);
 
         var siteOrigin = SiteOrigin ?? IfcVector3.Zero;
-        bool keepSiteReference = SiteOrigin.HasValue && !ModelTrueNorthUnavailable && !HasModelMapConversion;
+        bool keepSiteReference = (checkedMap is not null && _mapSitePlacement.HasValue)
+            || (SiteOrigin.HasValue && !ModelTrueNorthUnavailable && !droppedMap);
         if (!keepSiteReference && (SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation is not null))
-            saveWarnings.Add(HasModelMapConversion
+            saveWarnings.Add(droppedMap
                 ? "Omitted IfcSite latitude, longitude and elevation because the source coordinate operation cannot be preserved."
                 : "Omitted IfcSite latitude, longitude and elevation because the source site placement or TrueNorth cannot be preserved.");
         string siteLatitude = keepSiteReference ? WriteSiteAngle(_siteLatitude, longitude: false, saveWarnings) : "$";
@@ -1195,18 +1209,16 @@ public sealed partial class IfcModel
         int? siteId = null;
         if (spatialGuids.Site is { } siteGuid)
         {
-            int placement = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(TranslatedPlacement(siteOrigin))}");
+            int placement = PlaceSpatial(null, mapped ? shiftedSite : IfcTransform.Translation(siteOrigin));
             sitePlacementId = placement;
             siteId = w.Add("IFCSITE",
                 $"{StepWriter.Str(siteGuid)},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(SiteName)},{StepWriter.Str(SiteDescription)},$,{StepWriter.Ref(placement)},$,{StepWriter.Str(SiteLongName)},.ELEMENT.,{siteLatitude},{siteLongitude},{siteElevation},{StepWriter.Str(SiteLandTitleNumber)},$");
         }
 
-        // A building outside a site is placed from the world origin.
-        int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", !BuildingOutsideSite && sitePlacementId is int parentPlacement
-            ? $"{StepWriter.Ref(parentPlacement)},{StepWriter.Ref(TranslatedPlacement(-siteOrigin))}"
-            : $"$,{StepWriter.Ref(worldPlacement3dId)}");
+        int buildingPlacementId = PlaceSpatial(buildingUnderSite ? sitePlacementId : null,
+            mapped ? buildingLocalFrame : buildingUnderSite ? IfcTransform.Translation(-siteOrigin) : IfcTransform.Identity);
         string buildingRefHeight = WriteOptionalLength(BuildingElevationOfRefHeight);
-        if (!BuildingDatumAtZero && buildingRefHeight != "$")
+        if (!BuildingDatumAtZero && !(checkedMap is not null && _mapBuildingPlacement.HasValue) && buildingRefHeight != "$")
         {
             buildingRefHeight = "$";
             saveWarnings.Add("Omitted IfcBuilding.ElevationOfRefHeight because the source building datum frame cannot be preserved.");
@@ -1221,6 +1233,9 @@ public sealed partial class IfcModel
         if (siteId is int buildingSite && !BuildingOutsideSite)
             w.Add("IFCRELAGGREGATES",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingSite)},({StepWriter.Ref(buildingId)})");
+
+        int PlaceSpatial(int? parent, IfcTransform frame) => w.Add("IFCLOCALPLACEMENT",
+            $"{(parent is int id ? StepWriter.Ref(id) : "$")},{StepWriter.Ref(WriteMapPlacement(w, frame, worldPlacement3dId))}");
 
         // 4. Materials Cache
         var styleCache = new Dictionary<SurfaceStyleKey, int>();
@@ -1340,8 +1355,34 @@ public sealed partial class IfcModel
         var siteElementIds = new List<int>();
         var buildingElementIds = new List<int>();
         var storeyPlacementIds = new int[Storeys.Count];
+        var spatialFrames = mapped ? new Dictionary<int, (IfcTransform World, string Label, int BakedAxis)>() : null;
+        var buildingWorldFrame = IfcTransform.Identity;
+        if (spatialFrames is not null)
+        {
+            var writtenContext = MapPlacementAsWritten(contextFrame);
+            buildingWorldFrame = buildingUnderSite
+                ? writtenContext.Multiply(siteAsWritten).Multiply(buildingLocalAsWritten)
+                : writtenContext.Multiply(buildingLocalAsWritten);
+            if (sitePlacementId is int sitePlacement)
+                spatialFrames.Add(sitePlacement, (writtenContext.Multiply(siteAsWritten), "site", 0));
+            spatialFrames.Add(buildingPlacementId, (buildingWorldFrame, "building", 0));
+        }
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
-            storeyPlacementIds[sIdx] = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+        {
+            var storey = Storeys[sIdx];
+            var storeyFrame = mapped ? MapSpatialPlacement(storey.ImportedMapPlacement, buildingFrame, contextFrame) : IfcTransform.Identity;
+            var storeyLocalFrame = mapped ? MapPlacementRelativeTo(buildingFrame, storeyFrame) : IfcTransform.Identity;
+            storeyPlacementIds[sIdx] = PlaceSpatial(buildingPlacementId, storeyLocalFrame);
+            if (spatialFrames is not null)
+            {
+                var localAsWritten = MapPlacementAsWritten(storeyLocalFrame);
+                string label = $"storey '{storey.Name}'";
+                if (checkedMap is not null)
+                    CheckWrittenMapDatum(storeyFrame, buildingAsWritten.Multiply(localAsWritten), spatialShift,
+                        checkedMap, label);
+                spatialFrames.Add(storeyPlacementIds[sIdx], (buildingWorldFrame.Multiply(localAsWritten), label, 0));
+            }
+        }
 
         // The one resolution of the spatial element that an element is saved in: its containment relation and, unless it
         // fills an opening, its placement parent follow it. An element read from the site or building is contained
@@ -1357,17 +1398,33 @@ public sealed partial class IfcModel
         };
 
         int? siteElementAxisId = null;
-        int Place(IfcElement product, int parentPlacementId)
+        int BakedProductAxis(int parentPlacementId)
+        {
+            if (spatialFrames is null)
+                return parentPlacementId == sitePlacementId ? siteElementAxisId ??= TranslatedPlacement(-siteOrigin) : worldPlacement3dId;
+            // Only actual products need the inverse. An empty hierarchy may have a finite datum with no finite inverse.
+            var frame = spatialFrames[parentPlacementId];
+            if (frame.BakedAxis == 0)
+            {
+                var parent = frame.World;
+                var inverse = MapPlacementRelativeTo(parent, IfcTransform.Identity);
+                var reopened = parent.Multiply(MapPlacementAsWritten(inverse));
+                if (!MapVectorsMatch(reopened.Origin, IfcVector3.Zero, MapToleranceMetres / LengthUnit.MetresPerUnit())
+                    || !MapVectorsMatch(reopened.X, IfcVector3.UnitX, MapAxisTolerance)
+                    || !MapVectorsMatch(reopened.Y, IfcVector3.UnitY, MapAxisTolerance)
+                    || !MapVectorsMatch(reopened.Z, IfcVector3.UnitZ, MapAxisTolerance))
+                    throw new InvalidDataException($"Cannot write the georeferenced product placement on {frame.Label} without moving its geometry or ports.");
+                frame.BakedAxis = WriteMapPlacement(w, inverse, worldPlacement3dId);
+                spatialFrames[parentPlacementId] = frame;
+            }
+            return frame.BakedAxis;
+        }
+
+        int Place(IfcElement product, int parentPlacementId, int? axisPlacementId = null)
         {
             if (!elementPlacementMap.TryGetValue(product, out int placementId))
-            {
-                // The site is placed at its own origin, so a product placed from it undoes that offset and keeps its
-                // world coordinates.
-                int relativeAxisId = parentPlacementId == sitePlacementId
-                    ? siteElementAxisId ??= TranslatedPlacement(-siteOrigin) : worldPlacement3dId;
                 elementPlacementMap[product] = placementId = w.Add("IFCLOCALPLACEMENT",
-                    $"{StepWriter.Ref(parentPlacementId)},{StepWriter.Ref(relativeAxisId)}");
-            }
+                    $"{StepWriter.Ref(parentPlacementId)},{StepWriter.Ref(axisPlacementId ?? worldPlacement3dId)}");
             return placementId;
         }
 
@@ -1383,7 +1440,9 @@ public sealed partial class IfcModel
                 (element, parentPlacementId) = (filled.Host,
                     ContainerPlacement(WrittenContainer(filled.Root), storeyPlacementIds[filled.StoreyIndex]));
             }
-            int placementId = Place(element, parentPlacementId);
+            // Only the root needs compensation. Openings and fillings inherit the compensated frame.
+            if (!elementPlacementMap.TryGetValue(element, out int placementId))
+                placementId = Place(element, parentPlacementId, BakedProductAxis(parentPlacementId));
             while (climbed.TryPop(out var next))
                 placementId = Place(next.Filling, Place(next.Opening, placementId));
             return placementId;
@@ -1504,7 +1563,7 @@ public sealed partial class IfcModel
             {
                 var space = storey.Spaces[spIdx];
                 int spacePlacementId = w.Add("IFCLOCALPLACEMENT",
-                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
+                    $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(BakedProductAxis(storeyPlacementId))}");
 
                 int spaceShapeId = 0;
                 if (space.GetEffectiveMesh() is not null)
@@ -3681,8 +3740,19 @@ public sealed partial class IfcModel
             // Recognized degrees use one continuous conversion, including at 360°.
             radiansPerAngleUnit = Math.PI / 180.0;
 
-        var modelContext = FindModelGeometricContext(step, projectEntity);
-        var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, modelContext, geometryScale);
+        var projectContext = FindModelContext(projectEntity?.GetTokenRefList(7)
+            .Select(id => step.Find(id)).OfType<StepEntity>() ?? []);
+        var contextList = projectEntity is null ? default : projectEntity.GetToken(7);
+        bool contextsAbsent = contextList.IsEmpty || contextList.SequenceEqual("$")
+            || (contextList.Length >= 2 && contextList[0] == '(' && contextList[^1] == ')'
+                && StepWriter.TrimSeparators(contextList[1..^1]).IsEmpty);
+        // Keep reading geometry in files with an absent project context list, but never attach an unbound operation.
+        var geometryContext = contextsAbsent ? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT")) : projectContext;
+        var worldFrame = geometryContext is null ? IfcTransform.Identity
+            : ParseAxis2Placement(step, geometryContext.GetTokenRef(4), preserveExplicitReference: true);
+        model.HasModelMapConversion = projectContext is not null && step.IndexedOfType("IFCMAPCONVERSION")
+            .Any(conversion => conversion.GetTokenRef(0) == projectContext.Id);
+        var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, geometryContext, geometryScale);
 
         // 2. Parse Storeys
         var storeyMap = new Dictionary<int, IfcBuildingStorey>();
@@ -3701,7 +3771,7 @@ public sealed partial class IfcModel
 
         if (model.Storeys.Count == 0)
         {
-            var defStorey = new IfcBuildingStorey { Name = "Level 1", Elevation = 0.0 };
+            var defStorey = new IfcBuildingStorey { Name = "Level 1", Elevation = 0.0, IsSyntheticImportFallback = true };
             model.RegisterStorey(defStorey);
         }
 
@@ -4089,13 +4159,22 @@ public sealed partial class IfcModel
         var geometry = new GeometryReadContext(
             step,
             geomToMaterialMap,
-            IfcTransform.Scale(geometryScale).Multiply(
-                ParseAxis2Placement(step, modelContext?.GetTokenRef(4), preserveExplicitReference: true)),
+            IfcTransform.Scale(geometryScale).Multiply(worldFrame),
             radiansPerAngleUnit,
             schema,
             omitUnsupportedPlacements: schema == IfcSchema.Ifc4x3,
             keepParametric: geometryScale == 1.0,
             legacyIfcIoLShapePositionIsCorner: options?.LegacyIfcIoLShapePositionIsCorner == true);
+        if (schema == IfcSchema.Ifc4)
+        {
+            // Spatial placements belong to the receiving model, even if its map operation is assigned later.
+            model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
+            var conversion = model.ReadMapConversion(step, projectContext?.Id, geometryScale, geometry.GeometryWarnings);
+            if (conversion is not null)
+                model.SetImportedMapConversion(conversion, model._mapConversionWorldFrame);
+            model.ReadMapSpatialPlacements(step, retainedSiteId, retainedBuildingId, storeyMap, geometryScale,
+                conversion is null ? null : geometry.GeometryWarnings);
+        }
         foreach (var materialProfile in step.IndexedOfType("IFCMATERIALPROFILE"))
             if (materialProfile.GetRef(3) is int profileId) geometry.MaterialLinkedProfiles.TryAdd(profileId, new object());
         var defaultStorey = model.Storeys[0];
@@ -6995,32 +7074,38 @@ public sealed partial class IfcModel
 
     /// <summary>Resolves an IfcObjectPlacement (PlacementRelTo chain) into a world transform in model length units.</summary>
     private static IfcTransform? ResolveObjectPlacement(GeometryReadContext ctx, int? placementId, bool requireComplete = false)
+        => ResolveObjectPlacement(ctx.Step, ctx.Schema, ctx.Root, ctx.Placements, placementId,
+            ctx.OmitUnsupportedPlacements, requireComplete);
+
+    private static IfcTransform? ResolveObjectPlacement(StepFile step, IfcSchema schema, IfcTransform root,
+        Dictionary<int, (IfcTransform World, bool Complete)> placements, int? placementId,
+        bool omitUnsupportedPlacements, bool requireComplete)
     {
         // Walk up to a resolved or root placement, then compose downwards (iterative: chains may be deep).
         var chain = new List<(int PlacementId, int? AxisId)>();
         var visited = new HashSet<int>();
-        var world = ctx.Root;
+        var world = root;
         bool complete = true;
         for (int? id = placementId; id.HasValue;)
         {
-            if (ctx.Placements.TryGetValue(id.Value, out var cached))
+            if (placements.TryGetValue(id.Value, out var cached))
             {
                 if (requireComplete && !cached.Complete) return null;
                 (world, complete) = cached;
                 break;
             }
 
-            var ent = ctx.Step.Find(id.Value);
+            var ent = step.Find(id.Value);
             int? axisId;
             if (ent is not null && ent.Type.Equals("IFCLOCALPLACEMENT", StringComparison.OrdinalIgnoreCase))
             {
                 axisId = ent.GetTokenRef(1);
             }
-            else if (ctx.Schema == IfcSchema.Ifc4x3 && ent is not null &&
+            else if (schema == IfcSchema.Ifc4x3 && ent is not null &&
                 ent.Type.Equals("IFCLINEARPLACEMENT", StringComparison.OrdinalIgnoreCase) &&
-                ctx.Step.Find(ent.GetTokenRef(2)) is { } cartesian &&
+                step.Find(ent.GetTokenRef(2)) is { } cartesian &&
                 cartesian.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase) &&
-                ctx.Step.Find(cartesian.GetTokenRef(0)) is { } location &&
+                step.Find(cartesian.GetTokenRef(0)) is { } location &&
                 location.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase))
             {
                 // IFC4X3 CartesianPosition is the optional local-coordinate fallback for RelativePlacement.
@@ -7030,7 +7115,7 @@ public sealed partial class IfcModel
             else
             {
                 // Curve-only linear and grid placements are still unsupported.
-                if (ctx.OmitUnsupportedPlacements || requireComplete) return null;
+                if (omitUnsupportedPlacements || requireComplete) return null;
                 complete = false;
                 break;
             }
@@ -7045,30 +7130,26 @@ public sealed partial class IfcModel
 
         for (int i = chain.Count - 1; i >= 0; i--)
         {
-            world = world.Multiply(ParseAxis2Placement(ctx.Step, chain[i].AxisId, preserveExplicitReference: true));
-            ctx.Placements[chain[i].PlacementId] = (world, complete);
+            world = world.Multiply(ParseAxis2Placement(step, chain[i].AxisId, preserveExplicitReference: true));
+            placements[chain[i].PlacementId] = (world, complete);
         }
         return world;
     }
 
-    // The project's 3D context supplies the WCS for absolute placements and the spatial metadata.
-    private static StepEntity? FindModelGeometricContext(StepFile step, StepEntity? project)
+    /// <summary>3D geometry context whose WorldCoordinateSystem anchors absolute placements.</summary>
+    private static StepEntity? FindModelContext(IEnumerable<StepEntity> contexts)
     {
-        var ids = project?.GetTokenRefList(7);
-        // Keep the legacy fallback for files without a project context list.
-        var contexts = ids is { Count: > 0 }
-            ? ids.Select(id => step.Find(id)).OfType<StepEntity>()
-                .Where(c => c.Type == "IFCGEOMETRICREPRESENTATIONCONTEXT")
-            : step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT");
-        StepEntity? first3d = null;
+        StepEntity? fallback = null;
         foreach (var context in contexts)
         {
-            if (!int.TryParse(context.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimension) || dimension != 3)
-                continue;
-            if (string.Equals(context.GetTokenString(1), "Model", StringComparison.OrdinalIgnoreCase)) return context;
-            first3d ??= context;
+            if (context.Type != "IFCGEOMETRICREPRESENTATIONCONTEXT"
+                || !int.TryParse(context.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimension)
+                || dimension != 3) continue;
+            string? type = context.GetTokenString(1);
+            if (string.Equals(type, "Model", StringComparison.OrdinalIgnoreCase)) return context;
+            if (!string.Equals(type, "Plan", StringComparison.OrdinalIgnoreCase)) fallback ??= context;
         }
-        return first3d;
+        return fallback;
     }
 
     /// <summary>IfcAxis2Placement3D / IfcAxis2Placement2D as a rigid transform (identity when absent).</summary>
@@ -7183,9 +7264,12 @@ public sealed partial class IfcModel
     private static IfcVector3 ParseCoordinates(StepEntity? ent)
     {
         if (ent is null) return IfcVector3.Zero;
-        var parts = StepEntity.ParseArguments(ent.GetToken(0).Trim("()").ToString());
+        var list = ent.GetToken(0);
+        if (list.Length < 2 || list[0] != '(' || list[^1] != ')') return IfcVector3.Zero;
+        var parts = StepEntity.ParseArguments(list[1..^1].ToString());
         double Component(int i) =>
-            i < parts.Count && double.TryParse(StepWriter.TrimSeparators(parts[i]), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
+            i < parts.Count && double.TryParse(StepWriter.TrimSeparators(parts[i]), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out double v) ? v : 0.0;
         return new IfcVector3(Component(0), Component(1), Component(2));
     }
 
@@ -7257,11 +7341,11 @@ public sealed partial class IfcModel
         }
 
         if (unit.Type.Equals("IFCCONVERSIONBASEDUNIT", StringComparison.OrdinalIgnoreCase)
-            || unit.Type.Equals("IFCCONVERSIONBASEDUNITWITHOFFSET", StringComparison.OrdinalIgnoreCase) && unit.GetReal(4) == 0)
+            || unit.Type.Equals("IFCCONVERSIONBASEDUNITWITHOFFSET", StringComparison.OrdinalIgnoreCase) && ReadTokenReal(unit, 4) == 0)
         {
             var measure = step.Find(StepEntity.ParseRef(unit.GetToken(3)));
             if (measure is null || !measure.Type.Equals("IFCMEASUREWITHUNIT", StringComparison.OrdinalIgnoreCase)) return null;
-            if (!double.TryParse(ExtractNominalValue(measure.GetRaw(0)), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+            if (!double.TryParse(ExtractNominalValue(measure.GetToken(0).ToString()), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
                 || !double.IsFinite(value) || value <= 0) return null;
             return value * ParseUnitFactor(step, step.Find(StepEntity.ParseRef(measure.GetToken(1))), unitType, depth + 1);
         }

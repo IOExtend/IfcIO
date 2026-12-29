@@ -70,6 +70,7 @@ public sealed class StepEntity
 
     // A print separator next to a reference must not read as an omitted one, which callers replace with a default.
     public int? GetRef(int index) => TryGetArgument(index, out var arg) ? ParseRef(arg) ?? ParseRef(StepWriter.TrimSeparators(arg)) : null;
+    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
 
     internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;
@@ -159,8 +160,6 @@ public sealed class StepEntity
     // The argument without the spaces and print control directives around it, '$' included; empty when there is none
     internal ReadOnlySpan<char> GetToken(int index) =>
         TryGetArgument(index, out var arg) ? StepWriter.TrimSeparators(arg) : default;
-
-    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
 
     public static List<string> ParseArguments(string args)
     {

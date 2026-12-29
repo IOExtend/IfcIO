@@ -465,6 +465,8 @@ public sealed partial class IfcModel
             }
             case IfcPropertyBoundedValue bounded:
             {
+                if (ifc2x3 && bounded.SetPoint is not null)
+                    w.SaveWarnings?.Add($"Bounded property '{property.Name}': omitted SetPointValue, which IFC2X3 cannot represent.");
                 if (ifc2x3 && bounded.UpperBound is null && bounded.LowerBound is null) return null;
                 IfcValue?[] slots = ifc2x3 ? [bounded.UpperBound, bounded.LowerBound] : [bounded.UpperBound, bounded.LowerBound, bounded.SetPoint];
                 var present = slots.OfType<IfcValue>().ToList();
@@ -486,6 +488,8 @@ public sealed partial class IfcModel
             }
             case IfcPropertyTableValue table:
             {
+                if (ifc2x3 && table.CurveInterpolation is not null)
+                    w.SaveWarnings?.Add($"Table property '{property.Name}': omitted CurveInterpolation, which IFC2X3 cannot represent.");
                 // Pairs up to the shorter list; a pair whose defining value repeats an earlier one is left out, as the
                 // defining values are unique
                 int count = Math.Min(table.DefiningValues.Count, table.DefinedValues.Count);

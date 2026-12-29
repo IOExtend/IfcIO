@@ -406,6 +406,7 @@ each pair of shared nodes once. If a comparison exceeds 100,000 child edges acro
 element under `Modified` with an `Incomplete` property result rather than treating it as unchanged.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
+`SaveWarnings` reports IFC4 set points and curve interpolations omitted in IFC2X3, even if the property is not written.
 `IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are
 reported in `TypeProductWriteWarnings` on save.
 

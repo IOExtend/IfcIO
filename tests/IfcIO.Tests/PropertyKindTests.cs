@@ -1429,6 +1429,33 @@ public class PropertyKindTests
         ["IFCPROPERTYENUMERATION", "IFCPROPERTYENUMERATEDVALUE", "IFCPROPERTYLISTVALUE", "IFCPROPERTYBOUNDEDVALUE", "IFCCOMPLEXPROPERTY", "IFCPROPERTYSINGLEVALUE"];
 
     [Fact]
+    public void MigrateSchema_WarnsAboutSetPointsAndCurveInterpolationOmittedInIfc2x3()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9101=IFCPROPERTYBOUNDEDVALUE('Temperature',$,IFCREAL(25.),IFCREAL(15.),$,IFCREAL(22.));\n" +
+            "#9102=IFCPROPERTYBOUNDEDVALUE('Target',$,$,$,$,IFCREAL(22.));\n" +
+            "#9103=IFCPROPERTYTABLEVALUE('Curve',$,(IFCREAL(1.),IFCREAL(2.)),(IFCREAL(2.),IFCREAL(4.)),$,$,$,.LOG_LOG.);\n" +
+            "#9104=IFCPROPERTYBOUNDEDVALUE('Plain range',$,IFCREAL(25.),IFCREAL(15.),$,$);\n", 9101, 9102, 9103, 9104);
+
+        var sameSchema = Reopened(model);
+        Assert.Empty(model.SaveWarnings);
+        Assert.Equal("22.", Assert.IsType<IfcPropertyBoundedValue>(Properties(sameSchema)[1]).SetPoint?.Value);
+        Assert.Equal("LOG_LOG", Assert.IsType<IfcPropertyTableValue>(Properties(sameSchema)[2]).CurveInterpolation);
+
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        var file = Read(model.ToStepString());
+        var ranges = file.OfType("IFCPROPERTYBOUNDEDVALUE").ToDictionary(e => e.GetString(0)!);
+        Assert.Equal("'Temperature',$,IFCREAL(25.),IFCREAL(15.),$", ranges["Temperature"].RawArgs);
+        Assert.False(ranges.ContainsKey("Target"));
+        Assert.Equal("'Curve',$,(IFCREAL(1.),IFCREAL(2.)),(IFCREAL(2.),IFCREAL(4.)),$,$,$",
+            Assert.Single(file.OfType("IFCPROPERTYTABLEVALUE")).RawArgs);
+        Assert.Contains(model.SaveWarnings, w => w.Contains("'Temperature'", StringComparison.Ordinal) && w.Contains("SetPointValue", StringComparison.Ordinal));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("'Target'", StringComparison.Ordinal) && w.Contains("SetPointValue", StringComparison.Ordinal));
+        Assert.Contains(model.SaveWarnings, w => w.Contains("'Curve'", StringComparison.Ordinal) && w.Contains("CurveInterpolation", StringComparison.Ordinal));
+        Assert.DoesNotContain(model.SaveWarnings, w => w.Contains("'Plain range'", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Diff_ComparesPropertiesOfOtherKindsByTheirText()
     {
         string source = Source(IfcSchema.Ifc4,

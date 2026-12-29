@@ -308,7 +308,7 @@ public sealed class IfcBuildingStorey
             element.ImportedContainer = ImportedSpatialContainer.None;
             element.ImportedContainerStorey = null;
             element.ImportedContainerIsWritten = false;
-            element.CopiedFillingContainer = null;
+            element.HasCopiedFillingContainer = false;
         }
         if (Model is { } model)
         {
@@ -439,9 +439,8 @@ public class IfcElement
     internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
     // The importer (or copy) listed the element in a storey without an explicit spatial assignment.
     internal bool CanInheritFillingContainer { get; set; }
-    // The container snapshot retained by Extract or Merge, with a live fallback when the host was copied too.
-    internal readonly record struct FillingContainerFallback(IfcElement? Host);
-    internal FillingContainerFallback? CopiedFillingContainer { get; set; }
+    // The container is a snapshot that Extract or Merge retained from the host of a filling.
+    internal bool HasCopiedFillingContainer { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     private IfcMesh? _mesh;
@@ -626,7 +625,7 @@ public sealed class IfcOpeningElement : IfcElement
     /// <summary>
     /// An optional filling element (e.g. Window or Door) installed inside this opening.
     /// Maps to buildingSMART IFCRELFILLSELEMENT. Assigning a filling replaces any containment
-    /// fallback retained when copying that filling without its original opening.
+    /// retained when copying that filling from the element whose opening it filled.
     /// </summary>
     public IfcElement? Filling
     {
@@ -634,8 +633,8 @@ public sealed class IfcOpeningElement : IfcElement
         set
         {
             _filling = value;
-            if (value is not { CopiedFillingContainer: not null }) return;
-            value.CopiedFillingContainer = null;
+            if (value is not { HasCopiedFillingContainer: true }) return;
+            value.HasCopiedFillingContainer = false;
             value.ImportedContainer = ImportedSpatialContainer.None;
             value.ImportedContainerIsWritten = false;
         }
@@ -676,10 +675,30 @@ public sealed class IfcSpaceBoundary
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public IfcPhysicalOrVirtual PhysicalOrVirtual { get; set; } = IfcPhysicalOrVirtual.Physical;
-    public IfcInternalOrExternal InternalOrExternal { get; set; } = IfcInternalOrExternal.Internal;
+    private IfcInternalOrExternal _internalOrExternal = IfcInternalOrExternal.Internal;
+
+    /// <summary>Whether this boundary is internal or external. Setting this value replaces any more specific imported IFC4 classification.</summary>
+    public IfcInternalOrExternal InternalOrExternal
+    {
+        get => _internalOrExternal;
+        set
+        {
+            _internalOrExternal = value;
+            ImportedExternalKind = null;
+        }
+    }
+    internal string? ImportedExternalKind { get; set; }
     public IfcElement? RelatedBuildingElement { get; set; }
     public IfcMesh? ConnectionGeometry { get; set; }
+
+    // Source reference for diagnosing a connection geometry that this model cannot round-trip.
+    internal int? ImportedConnectionGeometryId { get; set; }
+
+    // A delimiter that was not imported as a storey element. Several boundaries can share the same instance.
+    internal IfcVirtualBoundaryTarget? ImportedVirtualTarget { get; set; }
 }
+
+internal sealed record IfcVirtualBoundaryTarget(string GlobalId, string? Name, string? Description, string? ObjectType, string? Tag);
 
 /// <summary>
 /// Represents an enclosed space, room, or zone within a building,
@@ -716,6 +735,7 @@ public sealed class IfcSpace : IfcElement
     public double Height { get; set; } = 3.0;
     public double GrossVolume { get; set; }
     public List<IfcSpaceBoundary> Boundaries { get; } = [];
+    internal List<string>? OmittedBoundaryWarnings { get; set; }
 
     public IfcSpace()
     {
@@ -734,6 +754,7 @@ public class IfcGroup
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
+    internal IReadOnlyList<string>? OmittedQuantitySetNames { get; set; }
 
     public IfcGroup() { }
 

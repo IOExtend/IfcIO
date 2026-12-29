@@ -34,12 +34,13 @@ The original element classes, hosts of imported openings and elements with ports
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An imported occurrence without direct containment uses the container of the element whose opening it fills,
 including when it is attached for the first time after import. Explicit containment takes precedence.
-An imported filling taken out of its opening is saved where the model lists it. Extract and Merge retain a copied
-filling's inherited container only until the filling is attached to a new opening.
+An imported filling taken out of its opening is saved where the model lists it. A filling that `Extract` copies
+without the element whose opening it filled keeps that element's container until it is attached to a new opening.
+A filling that no storey lists is contained with the listed element above it, and a listed filling without its own
+containment in such a filling's opening follows that element too.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
-its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep
-the link between a filling and its opening, so they place the filling relative to the spatial element.
+its opening for a filling, also in the `IfcPatch.Extract` and `IfcPatch.Merge` results that keep its host.
 `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
 is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
@@ -368,6 +369,8 @@ A third coordinate in the points of an ordinary closed profile is ignored.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
 `IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+IFC2x3 can associate materials with a space. IFC4 export omits material assignments on spaces and
+reports the omission in `SaveWarnings`, including when migrating an IFC2x3 material list.
 A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
 the set. In IFC4 this applies to sets with missing members, unrepresentable dimensions or placements,
 unsupported profiles (such as an arbitrary closed profile with an unsupported boundary curve or an
@@ -389,7 +392,8 @@ these fields: it writes plain layers and usages without them and adds a warning 
 A material layer set with missing or unsupported members is written with the layers that were read, and a set without
 any layer is left out together with its associations. `SaveWarnings` names the set in both cases.
 `IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
-and reference extents to the first model's length unit, together with the element's geometry.
+and reference extents to the first model's length unit, together with the element's geometry, including
+fillings held only by their opening. Extract and Merge preserve warnings for mirrored layer reference planes.
 It rejects a conversion if a layer length, material profile length or placement coordinate, or a reference
 extent cannot be represented.
 An imported layer's unknown or omitted ventilation stays distinct from explicit false on export until

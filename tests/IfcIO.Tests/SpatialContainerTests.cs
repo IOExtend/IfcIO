@@ -158,7 +158,7 @@ public class SpatialContainerTests
     private static string ContainerOf(string step, string element)
     {
         var file = Read(step);
-        int id = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCDOOR" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element).Id;
+        int id = file.Entities.Values.Single(e => e.Type is "IFCWALL" or "IFCDOOR" or "IFCWINDOW" or "IFCBUILDINGELEMENTPROXY" && e.GetString(2) == element).Id;
         var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), r => r.GetRefList(4).Contains(id));
         return file.Find(rel.GetRef(5))!.Type;
     }
@@ -714,6 +714,8 @@ public class SpatialContainerTests
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "extract the door alone, then add walls")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "detach before saving", "extract")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE", "attach, then detach", "extract the door twice")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "detach", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", "detach", "merge")]
     public void Save_AFillingFollowsTheOpeningItIsInNow(IfcSchema schema, string container, string change, string? patch = null)
     {
         var source = IfcModel.Create("Refilled", schema);
@@ -788,6 +790,127 @@ public class SpatialContainerTests
                 Assert.Equal(Assert.Single(result.OfType("IFCDOOR"), e => e.GetString(0) == filling.GlobalId).Id, fill.GetRef(5));
             }
             else Assert.Empty(result.OfType("IFCRELFILLSELEMENT"));
+        }
+    }
+
+    // A wall contained directly in the site or building, with a window that has no containment of its own if asked for
+    private static IfcModel OpenWallOfTheSiteOrBuilding(IfcSchema schema, string container, string? unassigned)
+    {
+        var source = IfcModel.Create("Nested fillings", schema);
+        source.AddExtrudedRectangle("Wall", 8, 4, 3, ifcType: "IFCWALL");
+        if (unassigned is not null) source.AddExtrudedRectangle("Unassigned", 1, 1, 1, ifcType: unassigned);
+        string step = source.ToStepString();
+        var file = Read(step);
+        var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        return Open(step.Replace($"#{rel.Id}={rel.Type}({rel.RawArgs});",
+            $"#{rel.Id}={rel.Type}({rel.GetRaw(0)},{rel.GetRaw(1) ?? "$"},$,$,(#{Assert.Single(file.OfType("IFCWALL")).Id}),#{Assert.Single(file.OfType(container)).Id});",
+            StringComparison.Ordinal));
+    }
+
+    private static IfcElement Unlisted(int id, string name, string type) => new()
+    {
+        Id = id,
+        Name = name,
+        IfcType = type,
+        Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 2), 1),
+    };
+
+    private static void Fill(IfcModel model, IfcElement host, IfcElement filling) =>
+        model.AddOpening(host, $"Opening of {host.Name}", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 2), 2),
+            filling: filling);
+
+    // Follows each wall of the file through its openings and fillings. Each occurrence has one containment, that of its
+    // wall, and each is placed relative to what holds it. Returns the container and name of each wall's container.
+    private static List<(string Type, string? Name)> CheckFillingChains(string step, int depth)
+    {
+        var file = Read(step);
+        var containments = file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE").ToList();
+        var walls = file.OfType("IFCWALL").ToList();
+        Assert.Equal(walls.Count * depth, file.OfType("IFCOPENINGELEMENT").Count());
+        Assert.Equal(walls.Count * depth, file.OfType("IFCRELFILLSELEMENT").Count());
+        Assert.Equal(walls.Count * depth, file.OfType("IFCDOOR").Count() + file.OfType("IFCWINDOW").Count());
+        return walls.Select(wall =>
+        {
+            int containerId = Assert.Single(containments, r => r.GetRefList(4).Contains(wall.Id)).GetRef(5)!.Value;
+            var container = file.Find(containerId)!;
+            var host = wall;
+            Assert.Equal(container.GetRef(5), file.Find(wall.GetRef(5)!)!.GetRef(0));
+            for (int level = 0; level < depth; level++)
+            {
+                var voids = Assert.Single(file.OfType("IFCRELVOIDSELEMENT"), r => r.GetRef(4) == host.Id);
+                var opening = file.Find(voids.GetRef(5))!;
+                Assert.Equal(host.GetRef(5), file.Find(opening.GetRef(5)!)!.GetRef(0));
+                var fills = Assert.Single(file.OfType("IFCRELFILLSELEMENT"), r => r.GetRef(4) == opening.Id);
+                host = file.Find(fills.GetRef(5))!;
+                Assert.Equal(opening.GetRef(5), file.Find(host.GetRef(5)!)!.GetRef(0));
+                Assert.Equal(containerId, Assert.Single(containments, r => r.GetRefList(4).Contains(host.Id)).GetRef(5));
+            }
+            return (container.Type, container.GetString(2));
+        }).ToList();
+    }
+
+    // A filling that no storey lists is contained with the listed element above it, and so is what fills its openings,
+    // whether only its opening holds that too or a storey lists it without containment of its own
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", false)]
+    public void Save_ContainsNestedFillingsWithTheListedElementAboveThem(IfcSchema schema, string container, bool listedWindow)
+    {
+        var model = OpenWallOfTheSiteOrBuilding(schema, container, listedWindow ? "IFCWINDOW" : null);
+        var wall = Assert.Single(model.AllElements, e => e.Name == "Wall");
+        var door = Unlisted(9001, "Door", "IFCDOOR");
+        Fill(model, wall, door);
+        Fill(model, door, listedWindow ? Assert.Single(model.AllElements, e => e.Name == "Unassigned") : Unlisted(9002, "Window", "IFCWINDOW"));
+        Assert.DoesNotContain(door, model.AllElements);
+        // A listed window before its wall is placed first, from the wall's container through the door
+        model.Storeys[0].Elements.Reverse();
+
+        string saved = model.ToStepString();
+        Assert.Equal(container, Assert.Single(CheckFillingChains(saved, 2)).Type);
+        Assert.Equal(container, Assert.Single(CheckFillingChains(Open(saved).ToStepString(), 2)).Type);
+        Assert.Equal(container, Assert.Single(CheckFillingChains(IfcPatch.Extract(model, _ => true).ToStepString(), 2)).Type);
+        var merged = IfcPatch.Merge([model, model]);
+        Assert.Equal([container, container], CheckFillingChains(merged.ToStepString(), 2).Select(c => c.Type));
+        // A window extracted without the elements above it keeps their container
+        if (listedWindow)
+            Assert.Equal(container, ContainerOf(IfcPatch.Extract(model, e => e.Name == "Unassigned").ToStepString(), "Unassigned"));
+
+        // The fillings go with their host, and only with their own copy of it
+        var moved = merged.AllElements.First(e => e.Name == "Wall");
+        IfcApi.Spatial.AssignContainer(merged.AddStorey("Upper", 3000), moved);
+        Assert.Equal(new[] { "IFCBUILDINGSTOREY", container }.Order(StringComparer.Ordinal),
+            CheckFillingChains(merged.ToStepString(), 2).Select(c => c.Type).Order(StringComparer.Ordinal));
+        IfcApi.Spatial.AssignContainer(model.AddStorey("Upper", 3000), wall);
+        Assert.Equal(("IFCBUILDINGSTOREY", "Upper"), Assert.Single(CheckFillingChains(model.ToStepString(), 2)));
+    }
+
+    // Each copy of a host gets its own copy of the filling a storey lists, contained with that host
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCSITE", "extract")]
+    [InlineData(IfcSchema.Ifc4, "IFCBUILDING", "extract")]
+    [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING", "merge")]
+    [InlineData(IfcSchema.Ifc4, "IFCSITE", "merge")]
+    public void Copy_AFillingOfAHostListedTwiceFollowsItsOwnHost(IfcSchema schema, string container, string patch)
+    {
+        var source = OpenWallOfTheSiteOrBuilding(schema, container, "IFCDOOR");
+        var wall = Assert.Single(source.AllElements, e => e.Name == "Wall");
+        Fill(source, wall, Assert.Single(source.AllElements, e => e.Name == "Unassigned"));
+        source.Storeys[0].Elements.Add(wall);
+        var other = IfcModel.Create("Other", schema);
+        other.AddStorey("Below", -3000);
+
+        var copy = patch == "extract" ? IfcPatch.Extract(source, _ => true) : IfcPatch.Merge([source, other]);
+        Assert.Equal([container, container], CheckFillingChains(copy.ToStepString(), 1).Select(c => c.Type));
+
+        var upper = copy.AddStorey("Upper", 3000);
+        foreach (var (moved, index) in copy.AllElements.Where(e => e.Name == "Wall").ToList().Select((e, i) => (e, i)))
+        {
+            IfcApi.Spatial.AssignContainer(upper, moved);
+            var expected = Enumerable.Repeat("IFCBUILDINGSTOREY", index + 1).Concat(Enumerable.Repeat(container, 1 - index));
+            Assert.Equal(expected.Order(StringComparer.Ordinal),
+                CheckFillingChains(copy.ToStepString(), 1).Select(c => c.Type).Order(StringComparer.Ordinal));
         }
     }
 

@@ -100,6 +100,100 @@ public sealed class MaterialUsageRoundTripTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Copy_KeepsTheLostReferencePlaneWarningAfterMirroring(bool mirrored)
+    {
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var wall = source.AddExtrudedRectangle("Wall", 4, 0.2, 3, position: new(0, 0.1, 0), ifcType: "IFCWALL");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 0.2)]),
+            0, ".AXIS2.", ".POSITIVE.");
+        if (mirrored) IfcPatch.ScaleModel(source, -1);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var model in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([target, source]) })
+        {
+            string text = model.ToStepString();
+            Assert.Equal(mirrored, model.SaveWarnings.Any(w => w.Contains("swept reference plane", StringComparison.Ordinal)));
+            var usage = ReadAssignment(text, "IFCWALL", out var step);
+            Assert.Equal("IFCMATERIALLAYERSETUSAGE", usage.Type);
+            Assert.Equal((".AXIS2.", ".POSITIVE.", (double?)0), (usage.GetRaw(1), usage.GetRaw(2), usage.GetReal(3)));
+            var layer = step.Find(Assert.Single(step.Find(usage.GetRef(0))!.GetRefList(0)))!;
+            var reopened = Open(text);
+            double scale = reopened.LengthUnit == IfcLengthUnit.Millimetre ? 1000 : 1;
+            Assert.Equal(0.2, layer.GetReal(1)!.Value / scale, 9);
+            var bounds = Assert.Single(reopened.AllElements).GetEffectiveMesh()!.BoundingBox;
+            Assert.Equal(mirrored ? -0.2 : 0, bounds.Min.Y / scale, 9);
+            Assert.Equal(mirrored ? 0 : 0.2, bounds.Max.Y / scale, 9);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedUnitMerge_ScalesMaterialsOnAnOpeningOnlyFilling(bool profiles)
+    {
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var host = source.AddExtrudedRectangle("Wall", 4, 0.2, 3, ifcType: "IFCWALL");
+        var filling = new IfcElement
+        {
+            Id = 100,
+            Name = "Filling",
+            IfcType = "IFCBUILDINGELEMENTPROXY",
+            Solid = new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 0.1), 1),
+        };
+        var steel = new IfcMaterial { Name = "Steel" };
+        if (profiles)
+            filling.MaterialProfileSet = new(new IfcMaterialProfileSet("Filling section", [new(filling.Solid.Profile, steel)]), 8)
+            { ReferenceExtent = 1.5 };
+        else
+        {
+            var layers = new IfcMaterialLayerSet("Shared layers", [new(steel, 0.1)]);
+            filling.MaterialLayerSet = new(layers, -0.05, ".AXIS2.", ".POSITIVE.");
+            host.MaterialLayerSet = new(layers, 0, ".AXIS2.", ".POSITIVE.");
+        }
+        source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 0.2), 1), filling: filling);
+        Assert.DoesNotContain(filling, source.AllElements);
+
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var model = IfcPatch.Merge([target, source]);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string text = model.ToStepString();
+            var usage = ReadAssignment(text, "IFCBUILDINGELEMENTPROXY", out var step);
+            var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"));
+            int? openingId = Assert.Single(step.OfType("IFCRELVOIDSELEMENT")).GetRef(5);
+            var fill = Assert.Single(step.OfType("IFCRELFILLSELEMENT"));
+            Assert.Equal((openingId, (int?)product.Id), (fill.GetRef(4), fill.GetRef(5)));
+            Assert.Equal(step.Find(openingId)!.GetRef(5), step.Find(product.GetRef(5))!.GetRef(0));
+            var set = step.Find(usage.GetRef(0))!;
+            if (profiles)
+            {
+                Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+                Assert.Equal(8, usage.GetInt(1));
+                Assert.Equal(1500, usage.GetReal(2));
+                var member = step.Find(Assert.Single(set.GetRefList(2)))!;
+                var body = step.Find(Assert.Single(step.Find(product.GetRef(6))!.GetRefList(2)))!;
+                var sweep = step.Find(Assert.Single(body.GetRefList(3)))!;
+                Assert.Equal(member.GetRef(3), sweep.GetRef(0));
+                Assert.Equal(100, step.Find(member.GetRef(3))!.GetReal(4));
+            }
+            else
+            {
+                Assert.Equal("IFCMATERIALLAYERSETUSAGE", usage.Type);
+                Assert.Equal(-50, usage.GetReal(3));
+                Assert.Equal(Assert.Single(step.OfType("IFCMATERIALLAYERSET")).Id, set.Id);
+                Assert.Equal(100, step.Find(Assert.Single(set.GetRefList(0)))!.GetReal(1));
+            }
+            model = Open(text);
+            Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+        }
+    }
+
+    [Theory]
     [InlineData(".KILO.", "1.E+308", null)]
     [InlineData(".CENTI.", "5.E-324", null)]
     [InlineData(".KILO.", "2.", 2_000_000d)]

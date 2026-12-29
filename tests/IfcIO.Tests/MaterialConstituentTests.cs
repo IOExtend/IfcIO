@@ -154,6 +154,70 @@ public class MaterialConstituentTests
         }
     }
 
+    [Theory]
+    [InlineData("IFCMATERIALLIST", "IFCMATERIALCONSTITUENTSET")]
+    [InlineData("IFCMATERIALLAYERSETUSAGE", "IFCMATERIALLAYERSETUSAGE")]
+    [InlineData("IFCMATERIAL", "IFCMATERIAL")]
+    public void MigrateToIfc4_OmitsSpaceMaterialButKeepsWallMaterial(string legacyKind, string modernKind)
+    {
+        var source = WindowModel(IfcSchema.Ifc2x3, out var set);
+        source.Storeys[0].Elements.Clear();
+        var space = source.AddSpace("Room");
+        var wall = source.AddExtrudedRectangle("Wall", 2000, 200, 2500, ifcType: "IFCWALL");
+        foreach (var element in new IfcElement[] { space, wall })
+        {
+            if (legacyKind == "IFCMATERIALLIST") element.MaterialConstituentSet = set;
+            else if (legacyKind == "IFCMATERIALLAYERSETUSAGE")
+                element.MaterialLayerSet = new(new IfcMaterialLayerSet("Layers", [new(set.Constituents[0].Material, 200)]));
+            else element.Material = set.Constituents[0].Material;
+        }
+        var model = IfcModel.Open(new StringReader(source.ToStepString()));
+        Check(model.ToStepString(), legacyKind, legacyKind);
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        string saved = model.ToStepString();
+        Check(saved, null, modernKind);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("Room", StringComparison.Ordinal) &&
+            warning.Contains("IFCSPACE", StringComparison.Ordinal));
+        Check(IfcModel.Open(new StringReader(saved)).ToStepString(), null, modernKind);
+
+        static void Check(string text, string? spaceKind, string wallKind)
+        {
+            var step = StepReader.Read(new StringReader(text));
+            CheckProduct("IFCSPACE", spaceKind);
+            CheckProduct("IFCWALL", wallKind);
+
+            void CheckProduct(string productType, string? expected)
+            {
+                var product = Assert.Single(step.OfType(productType));
+                var relations = step.OfType("IFCRELASSOCIATESMATERIAL").Where(r => r.GetRefList(4).Contains(product.Id));
+                if (expected is null) Assert.Empty(relations);
+                else
+                {
+                    var material = step.Find(Assert.Single(relations).GetRef(5))!;
+                    Assert.Equal(expected, material.Type);
+                    if (expected == "IFCMATERIALLIST")
+                        Assert.Equal(["Aluminium", "Glass"], material.GetRefList(0).Select(id => step.Find(id)!.GetString(0)));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Save_Ifc4_OmitsProfileAssociationToSpace()
+    {
+        var model = IfcModel.Create("Profile assignments", IfcSchema.Ifc4);
+        var room = model.AddSpace("Room");
+        var beam = model.AddExtrudedRectangle("Beam", 300, 100, 800, ifcType: "IFCBEAM");
+        var set = new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]);
+        room.MaterialProfileSet = new(set);
+        beam.MaterialProfileSet = new(set);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Equal(Assert.Single(step.OfType("IFCBEAM")).Id, Assert.Single(relation.GetRefList(4)));
+        Assert.Equal("IFCMATERIALPROFILESETUSAGE", step.Find(relation.GetRef(5))!.Type);
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("IFCSPACE", StringComparison.Ordinal));
+    }
+
     // IFC2X3 has no constituents: the materials are written as a list, and read back without names or fractions
     [Fact]
     public void SaveAndOpen_Ifc2x3_WritesTheMaterialsAsAList()

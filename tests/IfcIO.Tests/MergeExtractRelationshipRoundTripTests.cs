@@ -316,6 +316,70 @@ public class MergeExtractRelationshipRoundTripTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DuplicateHostResolvesRealizingElementInItsOwnInput(bool hostRealizesLink)
+    {
+        var source = IfcModel.Create("Source", IfcSchema.Ifc4);
+        var host = source.AddExtrudedRectangle("Host A", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var filling = source.AddExtrudedRectangle("Panel", 80, 980, 2080, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var opening = source.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100), filling: filling);
+        var coupling = source.AddExtrudedRectangle("Coupling A", 200, 200, 100, ifcType: "IFCBUILDINGELEMENTPROXY");
+        IfcModel.ConnectPorts(IfcModel.AddDistributionPort(opening, "Out", IfcFlowDirection.Source),
+            IfcModel.AddDistributionPort(filling, "In", IfcFlowDirection.Sink));
+        IfcModel.ConnectPorts(IfcModel.AddDistributionPort(filling, "External out", IfcFlowDirection.Source),
+            IfcModel.AddDistributionPort(coupling, "External in", IfcFlowDirection.Sink));
+
+        string text = source.ToStepString();
+        var step = Read(text);
+        var link = Assert.Single(step.OfType("IFCRELCONNECTSPORTS"), r => step.Find(r.GetRef(4))!.GetString(2) == "Out");
+        int realizingId = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), e =>
+            e.GetString(2) == (hostRealizesLink ? "Host A" : "Coupling A")).Id;
+        text = text.Replace($"#{link.Id}=IFCRELCONNECTSPORTS({link.RawArgs});",
+            $"#{link.Id}=IFCRELCONNECTSPORTS({string.Join(',', link.Arguments.Take(6))},#{realizingId});", StringComparison.Ordinal);
+        var input = Open(text);
+        var single = Read(input.ToStepString());
+        Assert.NotNull(Assert.Single(single.OfType("IFCRELCONNECTSPORTS"), r => single.Find(r.GetRef(4))!.GetString(2) == "Out").GetRef(6));
+        var other = Open(text.Replace("'Host A'", "'Host B'", StringComparison.Ordinal)
+            .Replace("'Coupling A'", "'Coupling B'", StringComparison.Ordinal));
+        foreach (var model in new[] { input, other })
+        {
+            var storey = Assert.Single(model.Storeys);
+            storey.Elements.Add(Assert.Single(storey.Elements, e => e.Name.StartsWith("Host ", StringComparison.Ordinal)));
+        }
+
+        foreach (var (model, inputs) in new[] { (input.Extract(_ => true), 1), (IfcModel.Merge([input, other]), 2) })
+        {
+            var current = model;
+            for (int round = 0; round < 2; round++)
+            {
+                string saved = current.ToStepString();
+                step = Read(saved);
+                var ports = step.OfType("IFCRELNESTS").SelectMany(n => n.GetRefList(5).Select(port => (port, Host: n.GetRef(4))))
+                    .ToDictionary(pair => pair.port, pair => pair.Host);
+                var links = step.OfType("IFCRELCONNECTSPORTS").ToArray();
+                var internalLinks = links.Where(r => step.Find(r.GetRef(4))!.GetString(2) == "Out").ToArray();
+                Assert.Equal(2 * inputs, internalLinks.Length);
+                Assert.Equal(3 * inputs, links.Length); // Outside endpoints stay with the primary graph.
+                var voids = step.OfType("IFCRELVOIDSELEMENT").ToDictionary(r => r.GetRef(5)!.Value);
+                var fills = step.OfType("IFCRELFILLSELEMENT").ToDictionary(r => r.GetRef(4)!.Value);
+                foreach (var connection in internalLinks)
+                {
+                    int openingId = ports[connection.GetRef(4)!.Value]!.Value;
+                    Assert.Equal(fills[openingId].GetRef(5), ports[connection.GetRef(5)!.Value]);
+                    int? wallId = voids[openingId].GetRef(4);
+                    string hostName = step.Find(wallId)!.GetString(2)!;
+                    var expected = hostRealizesLink ? wallId : Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"),
+                        e => e.GetString(2) == $"Coupling {hostName[^1]}").Id;
+                    Assert.Equal(expected, connection.GetRef(6));
+                }
+                Assert.DoesNotContain(current.SaveWarnings, w => w.Contains("RealizingElement", StringComparison.Ordinal));
+                current = Open(saved);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void CopyPreservesDoorDimensionsAndRecessType(bool turnedDoor)
     {
         var source = IfcModel.Create("Source", IfcSchema.Ifc4);

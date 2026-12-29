@@ -51,15 +51,15 @@ public static partial class IfcPatch
 
         internal bool HasRepeatedOpeningGraphs => _repeatedHosts.Count > 0;
 
-        internal IEnumerable<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> CopyRepeatedOpeningGraphs(
-            IfcModel target, Dictionary<IfcElement, IfcBuildingStorey> listedCopies)
+        internal IEnumerable<Dictionary<IfcElement, IfcElement>> CopyRepeatedOpeningGraphs(IfcModel target,
+            Dictionary<IfcElement, IfcBuildingStorey> listedCopies)
         {
             // At this point Elements also tells us whether Extract kept a listed filling.
             foreach (var (element, copy) in _repeatedHosts)
             {
                 var graph = new Dictionary<IfcElement, IfcElement> { [element] = copy };
                 CopyOwnedOpenings(element, copy, graph, target, listedCopies);
-                yield return (graph, scale);
+                yield return graph;
             }
         }
 

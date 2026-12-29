@@ -515,7 +515,7 @@ public static partial class IfcPatch
 
     private static void FinishCopies(List<ModelCopy> copies, List<IfcModel> sources, IfcModel target, CopyOutput output, bool keepEmptyGroups)
     {
-        var repeatedGraphs = new List<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>();
+        var repeatedGraphs = new List<(Dictionary<IfcElement, IfcElement> Elements, ModelCopy Input)>();
         if (copies.Any(copy => copy.HasRepeatedOpeningGraphs))
         {
             var listedCopies = new Dictionary<IfcElement, IfcBuildingStorey>();
@@ -523,14 +523,15 @@ public static partial class IfcPatch
                 foreach (var element in storey.Elements)
                     listedCopies.Add(element, storey);
             foreach (var copy in copies)
-                repeatedGraphs.AddRange(copy.CopyRepeatedOpeningGraphs(target, listedCopies));
+                foreach (var graph in copy.CopyRepeatedOpeningGraphs(target, listedCopies))
+                    repeatedGraphs.Add((graph, copy));
         }
         AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
         CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.ReachableOccurrences),
             output.GlobalIds, ref output.NextId);
         // Only ports within a repeated host's graph can link to one another. External links keep the first copies.
-        foreach (var graph in repeatedGraphs)
-            CopyPorts([graph], [], output.GlobalIds, ref output.NextId);
+        foreach (var (graph, input) in repeatedGraphs)
+            CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
         // Linking can make additional openings and fillings reachable without changing any storey list.
         target.ReserveReachableElementIds();
@@ -551,7 +552,8 @@ public static partial class IfcPatch
     private readonly record struct PortCopy(IfcDistributionPort Copy, Dictionary<IfcElement, IfcElement> Input);
 
     private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput,
-        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId)
+        IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId,
+        Dictionary<IfcElement, IfcElement>? realizingFallback = null)
     {
         var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
         foreach (var (elements, scale) in elementsByInput)
@@ -577,7 +579,9 @@ public static partial class IfcPatch
                     bool severalCopies = false;
                     if (link.RealizingElement is { } element)
                     {
-                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element);
+                        // A realizing element need not host either port; keep the input's primary copy if it is outside the graph.
+                        realizing = relating.Input.GetValueOrDefault(element) ?? related.Input.GetValueOrDefault(element) ??
+                            realizingFallback?.GetValueOrDefault(element);
                         if (realizing is null)
                         {
                             var retained = elementsByInput.Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();

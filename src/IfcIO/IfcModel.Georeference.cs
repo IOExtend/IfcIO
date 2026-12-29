@@ -377,8 +377,20 @@ public sealed partial class IfcModel
         var crsB = b.TargetCrs;
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
             && crsA.MapProjection == crsB.MapProjection && crsA.MapZone == crsB.MapZone
-            && crsA.MetresPerMapUnit == crsB.MetresPerMapUnit
+            && EffectiveMapUnit(crsA) == EffectiveMapUnit(crsB)
             && IsSameMapOperation(a, b, MapTolerance(crsA));
+    }
+
+    private static double? EffectiveMapUnit(IfcProjectedCrs crs)
+    {
+        if (crs.MetresPerMapUnit is double explicitUnit) return explicitUnit;
+        // EPSG WGS 84 / UTM zones 1–60 (north and south) have metre axes.
+        // An unrecognized CRS supplies no evidence that the map uses the project unit.
+        if (crs.Name is { Length: 10 } name && name.StartsWith("EPSG:", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(name.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int code)
+            && code is (>= 32601 and <= 32660) or (>= 32701 and <= 32760))
+            return 1.0;
+        return null;
     }
 
     // Compares what two operations do; SameMapParameters below also sees how they are written, to find an edit.

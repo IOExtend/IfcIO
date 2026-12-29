@@ -338,11 +338,12 @@ Imported `IfcValue.Type` identifies the original
 wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
 keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
-Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
-compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
-that cannot be matched or, without an enumeration reference, preserved in the written project units. A referenced
-enumeration also refuses saving if its allowed measures would lose their type and unit. Saving also refuses
-a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
+Values sharing one slot are written as text when their types or units cannot be written together. An enumerated value
+without an enumeration reference can keep mixed types. Enumeration membership compares the IFC type and exact value,
+including units for imported measures. Saving refuses a unit-bearing selection
+that cannot be matched or, without an enumeration reference, preserved in the written project units. When a referenced
+enumeration's allowed measures cannot keep their type and unit, it is written as text, including its selections.
+Saving also refuses a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
 bounds would become equal when converted to the written project unit. A table is written up to its shorter column
 and keeps the first pair for each genuinely equal defining value.
 IFC4 lists, ranges and tables keep their declared units even when their values are omitted.

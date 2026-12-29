@@ -325,7 +325,7 @@ public class PropertyKindTests
     }
 
     [Fact]
-    public void MigrateSchema_RefusesEnumerationWithACurrencyOutsideTheIfc2x3Enum()
+    public void MigrateSchema_WritesEnumerationAsTextForCurrencyOutsideTheIfc2x3Enum()
     {
         var model = Opened(IfcSchema.Ifc4, "#9007=IFCMONETARYUNIT('XTS');\n" +
             "#9011=IFCPROPERTYENUMERATION('Prices',(IFCMONETARYMEASURE(3.),IFCMONETARYMEASURE(4.)),#9007);\n" +
@@ -334,15 +334,11 @@ public class PropertyKindTests
         Assert.Equal("IFCMONETARYUNIT('XTS')", Describe(before, Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2)));
         IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
 
-        using var destination = new StringWriter();
-        destination.Write("unchanged");
-        var error = Assert.Throws<InvalidOperationException>(() => model.Save(destination));
-        Assert.Contains("Prices", error.Message, StringComparison.Ordinal);
-        Assert.Equal("unchanged", destination.ToString());
+        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'),IFCTEXT('4.'))", "(IFCTEXT('3.'))");
     }
 
     [Fact]
-    public void MigrateSchema_RefusesEnumerationWithAUnitThatCannotBeWritten()
+    public void MigrateSchema_WritesEnumerationAsTextWhenItsUnitCannotBeWritten()
     {
         var model = Opened(IfcSchema.Ifc4,
             "#9005=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
@@ -355,11 +351,7 @@ public class PropertyKindTests
             before.Find(Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2))?.Type);
 
         IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
-        using var destination = new StringWriter();
-        destination.Write("unchanged");
-        var error = Assert.Throws<InvalidOperationException>(() => model.Save(destination));
-        Assert.Contains("Temperature", error.Message, StringComparison.Ordinal);
-        Assert.Equal("unchanged", destination.ToString());
+        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'))", "(IFCTEXT('3.'))");
     }
 
     [Fact]
@@ -726,6 +718,18 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Save_KeepsMixedTypesInAnEnumerationWithoutAReference(IfcSchema schema)
+    {
+        var model = Opened(schema, "#9101=IFCPROPERTYENUMERATEDVALUE('Mixed',$,(IFCLABEL('A'),IFCINTEGER(7)),$);\n", 9101);
+        var reopened = Assert.IsType<IfcPropertyEnumeratedValue>(Assert.Single(Properties(Reopened(model))));
+        Assert.Null(reopened.Enumeration);
+        Assert.Equal(["IFCLABEL", "IFCINTEGER"], reopened.Values.Select(v => v.Type.ToUpperInvariant()));
+        Assert.Equal(["A", "7"], reopened.Values.Select(v => v.Value));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Save_MatchesEnumerationSelectionsByPhysicalMagnitude(IfcSchema schema)
     {
         var model = Opened(schema,
@@ -748,7 +752,7 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
-    public void Save_RefusesToTurnMeasuredEnumerationChoicesIntoText(IfcSchema schema)
+    public void Save_WritesMeasuredEnumerationAsTextWhenConversionOverflows(IfcSchema schema)
     {
         IfcModel Lengths(string large, string selected) => Opened(schema,
             $"#9011=IFCPROPERTYENUMERATION('Lengths',(IFCLENGTHMEASURE(2.),IFCLENGTHMEASURE({large})),#9001);\n" +
@@ -757,10 +761,7 @@ public class PropertyKindTests
         {
             var model = Lengths("1.E+306", selected);
             Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
-            using var target = new StringWriter();
-            target.Write("unchanged");
-            Assert.Contains("Lengths", Assert.Throws<InvalidOperationException>(() => model.Save(target)).Message, StringComparison.Ordinal);
-            Assert.Equal("unchanged", target.ToString());
+            CheckEnumerationTextFallback(model, "(IFCTEXT('2.'),IFCTEXT('1.E+306'))", $"(IFCTEXT('{selected}'))");
             model.LengthUnit = IfcLengthUnit.Metre;
             Check(model, "2.", "1.E+306", selected);
         }
@@ -778,6 +779,21 @@ public class PropertyKindTests
             var assignment = Assert.Single(file.OfType("IFCUNITASSIGNMENT"));
             var unit = Assert.Single(assignment.GetRefList(0).Select(id => file.Find(id)), e => e?.GetRaw(1) == ".LENGTHUNIT.");
             Assert.Equal(model.LengthUnit == IfcLengthUnit.Metre ? "$" : ".MILLI.", unit!.GetToken(2).ToString());
+        }
+    }
+
+    private static void CheckEnumerationTextFallback(IfcModel model, string allowed, string selection)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            var file = Read(model.ToStepString());
+            var chosen = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+            var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal(enumeration.Id, chosen.GetRef(3));
+            Assert.Equal(selection, chosen.GetRaw(2));
+            Assert.Equal(allowed, enumeration.GetRaw(1));
+            Assert.True(enumeration.IsNullParameter(2));
+            model = Reopened(model);
         }
     }
 

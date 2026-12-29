@@ -261,12 +261,6 @@ public sealed partial class IfcModel
     {
         if (enumeration.Values.Count == 0) return null;
         var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
-        for (int i = 0; i < literals.Count; i++)
-        {
-            var member = enumeration.Values[i];
-            if (HasImportedUnit(member) && LiteralType(literals[i]) != member.ImportedNominalType)
-                throw new InvalidOperationException($"Cannot write enumeration '{enumeration.Name}': its allowed values' units and types cannot be preserved in the written schema and units.");
-        }
         var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
         for (int i = 0; i < literals.Count; i++)
@@ -356,12 +350,14 @@ public sealed partial class IfcModel
                     throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': its selection does not match the enumeration in type, unit and magnitude.");
                 if (literals is null)
                 {
-                    literals = WriteValueSlot(w, enumerated.Values, hasUnitAttribute: false, projectOtherUnitTypes).Literals;
-                    for (int i = 0; i < literals.Count; i++)
+                    // Only a referenced IfcPropertyEnumeration requires a common literal type.
+                    literals = new List<string>(enumerated.Values.Count);
+                    foreach (var selection in enumerated.Values)
                     {
-                        var selection = enumerated.Values[i];
-                        if (HasImportedUnit(selection) && LiteralType(literals[i]) != selection.ImportedNominalType)
+                        string literal = WriteValueSlot(w, [selection], hasUnitAttribute: false, projectOtherUnitTypes).Literals[0];
+                        if (HasImportedUnit(selection) && LiteralType(literal) != selection.ImportedNominalType)
                             throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': without an enumeration reference, its selection's unit and type cannot be preserved in the written project units.");
+                        literals.Add(literal);
                     }
                 }
                 string values = literals.Count == 0 ? "$" : StepWriter.List(literals);

@@ -299,6 +299,52 @@ public class MergeExtractRelationshipRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CopiedOpeningsKeepIndependentExtrusionDimensions(IfcSchema schema, bool merge)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var wall = source.AddExtrudedRectangle("Wall", 300, 4000, 2700, ifcType: "IFCWALL");
+        source.AddOpening(wall, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(300, 1000), 2100));
+        source = Open(source.ToStepString());
+        var storey = Assert.Single(source.Storeys);
+        storey.Elements.Add(Assert.Single(storey.Elements));
+        var copy = merge ? IfcModel.Merge([source, IfcModel.Create("Other", schema)]) : source.Extract(_ => true);
+        var openings = copy.AllOpenings.ToArray();
+        Assert.Equal(2, openings.Length);
+        var edited = Assert.IsType<IfcExtrudedAreaSolid>(openings[1].Solid);
+        edited.Depth = 2080;
+        Assert.IsType<IfcRectangleProfileDef>(edited.Profile).YDim = 990;
+        Assert.NotEqual(openings[0].GlobalId, openings[1].GlobalId);
+
+        string saved = copy.ToStepString();
+        foreach (string text in new[] { saved, Open(saved).ToStepString() })
+        {
+            var step = Read(text);
+            Assert.Equal(2, step.OfType("IFCRELVOIDSELEMENT").Count());
+            AssertDimensions(step, openings[0].GlobalId, 2100, 1000);
+            AssertDimensions(step, openings[1].GlobalId, 2080, 990);
+        }
+        var original = Assert.Single(source.AllOpenings.Distinct());
+        Assert.Equal(2100, original.Solid!.Depth);
+        Assert.Equal(1000, Assert.IsType<IfcRectangleProfileDef>(original.Solid.Profile).YDim);
+
+        static void AssertDimensions(StepFile step, string? globalId, double depth, double span)
+        {
+            var opening = Assert.Single(step.OfType("IFCRELVOIDSELEMENT").Select(r => step.Find(r.GetRef(5))!),
+                e => e.GetString(0) == globalId);
+            var shape = step.Find(opening.GetRef(6))!;
+            var body = Assert.Single(shape.GetRefList(2).Select(id => step.Find(id)!), e => e.GetString(1) == "Body");
+            var solid = step.Find(Assert.Single(body.GetRefList(3)))!;
+            Assert.Equal("IFCEXTRUDEDAREASOLID", solid.Type);
+            Assert.Equal(depth, solid.GetReal(3));
+            Assert.Equal(span, step.Find(solid.GetRef(0))!.GetReal(4));
+        }
+    }
+
     [Fact]
     public void DuplicateHostDoesNotBringBackAnExcludedListedFilling()
     {

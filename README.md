@@ -253,7 +253,8 @@ Import, network tracing, and export keep both links of a port with one incoming 
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
 Extract and Merge copy storey elements and spaces, their openings with the fillings, space boundaries, and the groups,
 systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
-If the same host is listed twice, each copy gets its own openings and retained fillings.
+If the same host is listed twice, each copy gets its own openings and retained fillings. Editing a copied opening's
+extrusion or its built-in profile does not change the source opening or a sibling copy.
 Copies keep imported occurrence attributes for same-schema export, including opening types and filling dimensions.
 Mixed-unit Merge converts retained lengths along with the bodies and refuses a conversion that cannot preserve a length.
 If the same space is listed twice in one input, it is copied once, with its boundaries and ports.

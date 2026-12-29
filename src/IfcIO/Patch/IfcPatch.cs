@@ -755,7 +755,14 @@ public static partial class IfcPatch
             source.Mesh.Name,
             new List<IfcVector3>(source.Mesh.Vertices),
             new List<int>(source.Mesh.Indices)) : null);
-        clone.Solid = convertedBody is null ? source.Solid : null;
+        if (convertedBody is null && source.Solid is { } solid)
+        {
+            // Repeated hosts must have independently editable opening extrusions and profiles.
+            clone.Solid = source is IfcOpeningElement
+                ? new IfcExtrudedAreaSolid(IfcGeometryScaling.Scale(solid.Profile, 1) ?? solid.Profile,
+                    solid.Depth, solid.Position, solid.Direction)
+                : solid;
+        }
         clone.RevolvedSolid = convertedBody is null ? source.RevolvedSolid : null;
         clone.BooleanMeshFallback = convertedBody is null ? source.BooleanMeshFallback : IfcBooleanMeshFallback.None;
         clone.UnsupportedPortNestingId = source.UnsupportedPortNestingId;

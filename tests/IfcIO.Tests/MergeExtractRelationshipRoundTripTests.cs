@@ -360,9 +360,10 @@ public class MergeExtractRelationshipRoundTripTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DuplicateHostResolvesRealizingElementInItsOwnInput(bool hostRealizesLink)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void DuplicateHostResolvesRealizingElement(bool hostRealizesLink, bool crossInput)
     {
         var source = IfcModel.Create("Source", IfcSchema.Ifc4);
         var host = source.AddExtrudedRectangle("Host A", 300, 4000, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
@@ -392,7 +393,17 @@ public class MergeExtractRelationshipRoundTripTests
             storey.Elements.Add(Assert.Single(storey.Elements, e => e.Name.StartsWith("Host ", StringComparison.Ordinal)));
         }
 
-        foreach (var (model, inputs) in new[] { (input.Extract(_ => true), 1), (IfcModel.Merge([input, other]), 2) })
+        if (crossInput)
+        {
+            var listed = Assert.Single(input.Storeys).Elements;
+            var movedCoupling = Assert.Single(listed, e => e.Name == "Coupling A");
+            listed.Remove(movedCoupling);
+            Assert.Single(other.Storeys).Elements.Add(movedCoupling);
+        }
+        var outputs = new List<(IfcModel Model, int Inputs)>();
+        if (!crossInput) outputs.Add((input.Extract(_ => true), 1));
+        outputs.Add((IfcModel.Merge([input, other]), 2));
+        foreach (var (model, inputs) in outputs)
         {
             var current = model;
             for (int round = 0; round < 2; round++)
@@ -407,6 +418,16 @@ public class MergeExtractRelationshipRoundTripTests
                 Assert.Equal(3 * inputs, links.Length); // Outside endpoints stay with the primary graph.
                 var voids = step.OfType("IFCRELVOIDSELEMENT").ToDictionary(r => r.GetRef(5)!.Value);
                 var fills = step.OfType("IFCRELFILLSELEMENT").ToDictionary(r => r.GetRef(4)!.Value);
+                var openingsByFilling = fills.ToDictionary(pair => pair.Value.GetRef(5)!.Value, pair => pair.Key);
+                var externalLinks = links.Except(internalLinks).ToArray();
+                Assert.Equal(inputs, externalLinks.Select(r => ports[r.GetRef(5)!.Value]).Distinct().Count());
+                foreach (var connection in externalLinks)
+                {
+                    int fillingId = ports[connection.GetRef(4)!.Value]!.Value;
+                    var wall = step.Find(voids[openingsByFilling[fillingId]].GetRef(4))!;
+                    var externalHost = step.Find(ports[connection.GetRef(5)!.Value])!;
+                    Assert.Equal($"Coupling {wall.GetString(2)![^1]}", externalHost.GetString(2));
+                }
                 foreach (var connection in internalLinks)
                 {
                     int openingId = ports[connection.GetRef(4)!.Value]!.Value;

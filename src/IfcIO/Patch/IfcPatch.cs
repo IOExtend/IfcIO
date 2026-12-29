@@ -527,11 +527,12 @@ public static partial class IfcPatch
                     repeatedGraphs.Add((graph, copy));
         }
         AssignReplacementGlobalIds(output.GlobalIds, output.Replacements);
-        CopyPorts(copies.ConvertAll(copy => (copy.Elements, copy.Scale)), sources.SelectMany(source => source.ReachableOccurrences),
+        var primaryInputs = copies.ConvertAll(copy => (copy.Elements, copy.Scale));
+        CopyPorts(primaryInputs, sources.SelectMany(source => source.ReachableOccurrences),
             output.GlobalIds, ref output.NextId);
         // Only ports within a repeated host's graph can link to one another. External links keep the first copies.
         foreach (var (graph, input) in repeatedGraphs)
-            CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements);
+            CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements, primaryInputs);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
         // Linking can make additional openings and fillings reachable without changing any storey list.
         target.ReserveReachableElementIds();
@@ -553,7 +554,8 @@ public static partial class IfcPatch
 
     private static void CopyPorts(IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)> elementsByInput,
         IEnumerable<IfcElement> sourceHosts, HashSet<string> globalIds, ref int nextId,
-        Dictionary<IfcElement, IfcElement>? realizingFallback = null)
+        Dictionary<IfcElement, IfcElement>? realizingFallback = null,
+        IReadOnlyList<(Dictionary<IfcElement, IfcElement> Elements, double Scale)>? realizingInputs = null)
     {
         var ports = new Dictionary<IfcDistributionPort, List<PortCopy>>();
         foreach (var (elements, scale) in elementsByInput)
@@ -584,7 +586,7 @@ public static partial class IfcPatch
                             realizingFallback?.GetValueOrDefault(element);
                         if (realizing is null)
                         {
-                            var retained = elementsByInput.Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
+                            var retained = (realizingInputs ?? elementsByInput).Where(i => i.Elements.ContainsKey(element)).Take(2).ToArray();
                             severalCopies = retained.Length > 1;
                             if (retained.Length == 1) realizing = retained[0].Elements[element];
                         }

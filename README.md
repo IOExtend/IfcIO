@@ -271,7 +271,8 @@ assignments. Quantity sets on groups, systems and zones are omitted and reported
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
 merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.
 Copies keep earlier port-omission warnings on the affected occurrences they retain.
-Links within a repeated opening graph use its copy of the realizing element when present, or the first copy in that input.
+Links within a repeated opening graph use its copy of the realizing element when present, then look for the first copy
+in that input. If neither exists, they keep a unique copy from another merge input without linking to its ports.
 Merge converts the ports of an input in a different length unit from the first model together with their hosts.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a

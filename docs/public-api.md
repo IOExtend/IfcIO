@@ -27,6 +27,7 @@ geometry. Ports without a placement stay unplaced, and the site's latitude, long
 still describe the same point on the site. If the translated site or a placed port would be non-finite, or if
 rounding would materially change a body vertex or port's position relative to a retained site, the reset returns
 `false` with a zero offset and leaves the model unchanged.
+A default site synthesized on save for a new model without site metadata is not a retained datum.
 In a file with several sites, the kept site is the first one, or the outermost site above the first
 building when that building does not belong to the first site. A building that no site of the file holds is
 written directly under the project, beside the site if there is one. If the input has a building but no site,

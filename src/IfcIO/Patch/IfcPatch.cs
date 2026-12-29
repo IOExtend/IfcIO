@@ -231,7 +231,7 @@ public static class IfcPatch
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         int vertexCount = 0;
 
-        var siteOrigin = model.WritesSite ? model.SiteOrigin : null;
+        var siteOrigin = model.HasRetainedSiteDatum ? model.SiteOrigin : null;
         // Keep the meshes used for bounds until the shift is known, rather than evaluating retained bodies twice.
         List<IfcMesh>? siteBodies = siteOrigin.HasValue ? [] : null;
         foreach (var element in ElementsWithBodies(model))
@@ -625,6 +625,7 @@ public static class IfcPatch
         target.CopySiteAnglesFrom(source);
         target.SiteRefElevation = source.SiteRefElevation;
         target.SiteOrigin = source.SiteOrigin;
+        target.HasImportedSite = source.HasImportedSite;
         target.ModelTrueNorth = source.ModelTrueNorth;
         target.ModelTrueNorthUnavailable = source.ModelTrueNorthUnavailable;
         target.SiteLandTitleNumber = source.SiteLandTitleNumber;

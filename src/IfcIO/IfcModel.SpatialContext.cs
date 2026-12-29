@@ -91,10 +91,17 @@ public sealed partial class IfcModel
     // No site is above the building in the opened file.
     internal bool BuildingOutsideSite { get; set; }
     internal bool SiteOmitted { get; set; }
+    internal bool HasImportedSite { get; set; }
 
     private IfcElement? _siteTerrain;
 
-    internal bool WritesSite => !SiteOmitted || SiteGlobalId is not null || SiteName != DefaultSiteName ||
+    internal bool WritesSite => !SiteOmitted || HasSiteMetadata;
+
+    // A new model's default site is created on save; its zero is not an anchor for geometry edits.
+    internal bool HasRetainedSiteDatum => WritesSite && (HasImportedSite || HasSiteMetadata ||
+        (SiteOrigin is { } origin && origin != IfcVector3.Zero));
+
+    private bool HasSiteMetadata => SiteGlobalId is not null || SiteName != DefaultSiteName ||
         SiteDescription is not null || SiteLongName is not null || SiteLandTitleNumber is not null ||
         SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue;
 
@@ -170,6 +177,7 @@ public sealed partial class IfcModel
         model.SiteOmitted = site is null && buildingOutsideSite;
         if (site is not null)
         {
+            model.HasImportedSite = true;
             var scaled = worldOrigin is { } world ? ReadSiteOrigin(step, site, world, geometryScale) : null;
             model.SiteOrigin = scaled is { } origin && double.IsFinite(origin.X) && double.IsFinite(origin.Y) &&
                 double.IsFinite(origin.Z) ? origin : null;

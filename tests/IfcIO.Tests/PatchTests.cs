@@ -19,22 +19,30 @@ public class PatchTests
     [InlineData(IfcSchema.Ifc4, -1e307, true, true)]
     [InlineData(IfcSchema.Ifc4, -1e308, false, false)]
     [InlineData(IfcSchema.Ifc4, -1e307, true, false)]
-    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(IfcSchema schema, double portX, bool canReset, bool withSite)
+    [InlineData(IfcSchema.Ifc2x3, -1e308, false, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, -1e307, true, false, true)]
+    [InlineData(IfcSchema.Ifc4, -1e308, false, false, true)]
+    [InlineData(IfcSchema.Ifc4, -1e307, true, false, true)]
+    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(
+        IfcSchema schema, double portX, bool canReset, bool withSite, bool synthesizedSite = false)
     {
         const double bodyX = 8e307;
         var source = IfcModel.Create("Port reset", schema);
         source.LengthUnit = IfcLengthUnit.Metre;
         source.UseTessellationInIfc4 = true;
-        source.SiteOrigin = new IfcVector3(12000, 40, 5);
-        source.SiteOmitted = !withSite;
-        source.BuildingOutsideSite = !withSite;
+        if (!synthesizedSite)
+        {
+            source.SiteOrigin = new IfcVector3(12000, 40, 5);
+            source.SiteOmitted = !withSite;
+            source.BuildingOutsideSite = !withSite;
+        }
         source.AddMesh("Panel", [new(bodyX, 0, 0), new(bodyX, 2, 0), new(bodyX, 0, 3)], [0, 1, 2],
             ifcType: "IFCBUILDINGELEMENTPROXY");
         var host = new IfcElement { Id = 90, Name = "Duct", IfcType = schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT" };
         source.AddElement(host);
         IfcModel.AddDistributionPort(host, "Outlet", IfcFlowDirection.Source, new IfcVector3(portX, 2, 3));
 
-        var model = Reopen(source);
+        var model = synthesizedSite ? source : Reopen(source);
         var panel = Assert.Single(model.AllElements, e => e.Name == "Panel");
         var before = panel.GetEffectiveMesh()!.Vertices.ToArray();
         Assert.Equal(bodyX, before[0].X);

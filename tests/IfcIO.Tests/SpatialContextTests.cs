@@ -1468,6 +1468,62 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "default")]
+    [InlineData(IfcSchema.Ifc4, "default")]
+    [InlineData(IfcSchema.Ifc2x3, "imported")]
+    [InlineData(IfcSchema.Ifc4, "imported")]
+    [InlineData(IfcSchema.Ifc2x3, "named")]
+    [InlineData(IfcSchema.Ifc4, "named")]
+    [InlineData(IfcSchema.Ifc4, "extracted default")]
+    [InlineData(IfcSchema.Ifc4, "extracted imported")]
+    [InlineData(IfcSchema.Ifc4, "merged default")]
+    [InlineData(IfcSchema.Ifc4, "merged imported")]
+    public void ResetCoordinates_DistinguishesRetainedAndSynthesizedSites(IfcSchema schema, string provenance)
+    {
+        const double nearX = 0.00004, farX = 2e12;
+        var model = IfcModel.Create("Panels", schema);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        AddPanel("Near", nearX);
+        AddPanel("Far", farX);
+
+        if (provenance == "named") model.SiteName = "Survey site";
+        if (provenance.EndsWith("imported", StringComparison.Ordinal))
+        {
+            // A source site need not carry geographic angles, elevations or an authored name.
+            model = Open(model.ToStepString());
+            model.SiteGlobalId = null;
+        }
+        if (provenance.StartsWith("extracted", StringComparison.Ordinal)) model = IfcPatch.Extract(model, _ => true);
+        if (provenance.StartsWith("merged", StringComparison.Ordinal)) model = IfcPatch.Merge([model]);
+
+        var nearBefore = model.AllElements.Single(e => e.Name == "Near").GetEffectiveMesh()!;
+        bool canReset = provenance.EndsWith("default", StringComparison.Ordinal);
+        Assert.Equal(canReset, model.ResetCoordinates(out var offset));
+        Assert.Equal(canReset ? new IfcVector3(-farX * 0.5, -0.5, 0) : IfcVector3.Zero, offset);
+        if (!canReset) Assert.Same(nearBefore, model.AllElements.Single(e => e.Name == "Near").GetEffectiveMesh());
+
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        Assert.Equal((0d, 0d, 0d), PlacementOrigin(file, site.GetRef(5)));
+        var panel = Open(saved).AllElements.Single(e => e.Name == "Near").GetEffectiveMesh()!;
+        Assert.All(panel.Vertices, v => Assert.Equal(nearX + offset.X, v.X));
+        Assert.Equal(2, panel.TriangleCount);
+        double area = 0;
+        for (int i = 0; i < panel.Indices.Count; i += 3)
+        {
+            var a = panel.Vertices[panel.Indices[i]];
+            var b = panel.Vertices[panel.Indices[i + 1]];
+            var c = panel.Vertices[panel.Indices[i + 2]];
+            area += IfcVector3.Cross(b - a, c - a).Length * 0.5;
+        }
+        Assert.Equal(1, area);
+
+        void AddPanel(string name, double x) => model.AddMesh(name, [new(x, 0, 0), new(x, 1, 0), new(x, 1, 1), new(x, 0, 1)],
+            [0, 1, 2, 0, 2, 3], ifcType: "IFCBUILDINGELEMENTPROXY");
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

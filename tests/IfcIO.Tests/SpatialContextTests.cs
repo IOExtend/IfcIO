@@ -2327,6 +2327,8 @@ public class SpatialContextTests
 
         for (int pass = 0; pass < 2; pass++)
         {
+            AssertUniqueElementIds(model);
+            Assert.Equal(SiteGuid, Assert.Single(model.AllElements, e => e.Name == "Incoming wall").GlobalId);
             string saved = model.ToStepString();
             var written = Read(saved);
             AssertUniqueRootIds(written);
@@ -2347,12 +2349,72 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 2)]
+    [InlineData(IfcSchema.Ifc2x3, 3)]
+    [InlineData(IfcSchema.Ifc4, 2)]
+    [InlineData(IfcSchema.Ifc4, 3)]
+    public void Merge_GivesLaterTerrainOfTheRetainedSiteItsOwnGlobalId(IfcSchema schema, int count)
+    {
+        string step = WithTerrain(Described(schema).ToStepString());
+        // Terrain of another site keeps its own GlobalId.
+        string otherSite = IfcGuid.NewGuid();
+        var model = IfcPatch.Merge(Enumerable.Range(0, count).Select(_ => Open(step))
+            .Append(Open(step.Replace(SiteGuid, otherSite, StringComparison.Ordinal))));
+        Assert.Equal(SiteGuid, model.AllElements.First(element => element.IfcType == "IFCSITE").GlobalId);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            AssertUniqueElementIds(model);
+            Assert.Single(model.AllElements, element => element.GlobalId == otherSite);
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            AssertUniqueRootIds(written);
+            var site = Assert.Single(written.OfType("IFCSITE"));
+            Assert.Equal(SiteGuid, site.GetString(0));
+            var terrain = written.OfType("IFCBUILDINGELEMENTPROXY").ToArray();
+            Assert.Equal(count + 1, terrain.Length);
+            Assert.All(terrain, proxy => AssertContainer(written, proxy, site));
+            model = Open(saved);
+            Assert.Equal(SiteGuid, model.SiteGlobalId);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_KeepsAGroupsGlobalIdWhenTheRetainedSiteTerrainHasTheSameId(IfcSchema schema)
+    {
+        var incoming = IfcModel.Create("Second", schema);
+        var group = new IfcGroup("Grouped") { GlobalId = SiteGuid };
+        group.Elements.Add(incoming.AddExtrudedRectangle("Member", 300, 4000, 2700, ifcType: "IFCWALL"));
+        incoming.Groups.Add(group);
+        var model = IfcPatch.Merge([Open(WithTerrain(Described(schema).ToStepString())), incoming]);
+
+        Assert.Equal(SiteGuid, Assert.Single(model.Groups).GlobalId);
+        Assert.DoesNotContain(model.AllElements, element => element.GlobalId == SiteGuid);
+        var written = Read(model.ToStepString());
+        Assert.Equal(SiteGuid, Assert.Single(written.OfType("IFCGROUP")).GetString(0));
+        Assert.NotEqual(SiteGuid, Assert.Single(written.OfType("IFCSITE")).GetString(0));
+    }
+
+    private static void AssertUniqueElementIds(IfcModel model)
+    {
+        var ids = model.AllElements.Select(element => element.GlobalId).ToArray();
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+        var validation = model.Validate();
+        Assert.True(validation.IsValid, string.Join(Environment.NewLine, validation.Issues.Select(issue => issue.Message)));
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Merge_DoesNotGiveForeignTerrainIdentityToTheRetainedSite(IfcSchema schema)
     {
         string step = Described(schema).ToStepString();
-        var merged = IfcPatch.Merge([Open(step), Open(WithTerrain(step))]);
+        var incoming = IfcModel.Create("Third", schema);
+        incoming.AddExtrudedRectangle("Incoming wall", 300, 4000, 2700, ifcType: "IFCWALL").GlobalId = SiteGuid;
+        var merged = IfcPatch.Merge([Open(step), Open(WithTerrain(step)), incoming]);
+        AssertUniqueElementIds(merged);
         var written = Read(merged.ToStepString());
         AssertUniqueRootIds(written);
         Assert.NotEqual(SiteGuid, Assert.Single(written.OfType("IFCSITE")).GetString(0));

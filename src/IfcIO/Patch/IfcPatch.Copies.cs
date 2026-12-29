@@ -12,6 +12,7 @@ public static partial class IfcPatch
         internal int NextId = 1;
         internal readonly HashSet<string> GlobalIds = new(StringComparer.Ordinal);
         internal readonly List<IfcElement> Replacements = [];
+        internal bool HasSiteTerrain;
     }
 
     // The copies of one input. A model passed twice gets two, so that the links of each stay within it. The scale converts
@@ -53,8 +54,9 @@ public static partial class IfcPatch
             var copy = scale == 1 ? CloneElement(element, output.NextId++) : ScaledClone(element, output.NextId++, scale, schema);
             if (sharesSiteIdentity)
             {
-                // Only the first copy represents the retained site's terrain. Let export resolve its ID with the site.
-                if (Elements.ContainsKey(element)) output.Replacements.Add(copy);
+                // Only the first copy represents the retained site's terrain. FinishCopies settles its ID.
+                if (output.HasSiteTerrain) output.Replacements.Add(copy);
+                output.HasSiteTerrain = true;
             }
             else if (string.IsNullOrEmpty(copy.GlobalId) || !output.GlobalIds.Add(copy.GlobalId))
                 output.Replacements.Add(copy);

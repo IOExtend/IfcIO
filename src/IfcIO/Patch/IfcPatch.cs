@@ -573,7 +573,9 @@ public static partial class IfcPatch
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
-                    var clone = copy.Copy(entry.Element, keepSiteIdentity: modelIndex == 0);
+                    // The retained site's terrain in a later input gives way to the first one, with a new GlobalId.
+                    var clone = copy.Copy(entry.Element,
+                        keepSiteIdentity: modelIndex == 0 || (output.HasSiteTerrain && model.SiteGlobalId == merged.SiteGlobalId));
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
                     // Terrain of a later input keeps its own identity, not the retained site's.
@@ -655,6 +657,10 @@ public static partial class IfcPatch
         foreach (var (graph, input) in repeatedGraphs)
             CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements, primaryInputs);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
+        // As on save, anything else with the retained site's ID keeps it, and the site's terrain gets a new one.
+        if (target.AllElements.FirstOrDefault(target.SharesSiteIdentity) is { GlobalId: { } siteGuid } terrain &&
+            !output.GlobalIds.Add(siteGuid))
+            AssignReplacementGlobalIds(output.GlobalIds, [terrain]);
         // Linking can make additional openings and fillings reachable without changing any storey list.
         target.ReserveReachableElementIds();
     }

@@ -214,6 +214,8 @@ public class PropertyKindTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCCONTEXTDEPENDENTMEASURE", true)]
     [InlineData(IfcSchema.Ifc4, "IFCCONTEXTDEPENDENTMEASURE", true)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCCOUNTMEASURE", true)]
+    [InlineData(IfcSchema.Ifc4, "IFCCOUNTMEASURE", true)]
     [InlineData(IfcSchema.Ifc2x3, "IFCREAL", false)]
     [InlineData(IfcSchema.Ifc4, "IFCREAL", false)]
     [InlineData(IfcSchema.Ifc2x3, "IFCNUMERICMEASURE", false)]

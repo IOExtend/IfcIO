@@ -66,16 +66,7 @@ public static partial class IfcPatch
                     set = ScaleMaterialLayerSet(usage.ForLayerSet, scale);
                     sets.Add(key, set);
                 }
-                clone.MaterialLayerSet = new IfcMaterialLayerSetUsage(set,
-                    ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, "layer offset"),
-                    usage.LayerSetDirection, usage.DirectionSense)
-                {
-                    IsBareSet = usage.IsBareSet,
-                    ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
-                    LengthNormalizationWarning = usage.LengthNormalizationWarning,
-                };
-                if (ReferenceEquals(clone.LayerUsageWithLostPlanes, usage))
-                    clone.LayerUsageWithLostPlanes = clone.MaterialLayerSet;
+                ReplaceScaledLayerUsage(clone, usage, ScaleMaterialLayerUsage(usage, set, scale));
             }
             if (element.MaterialProfileSet is { } profileUsage)
             {

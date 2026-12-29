@@ -9,6 +9,68 @@ namespace IfcIO.Tests;
 
 public sealed class MaterialLayerTests
 {
+    [Fact]
+    public void ScaleModel_ConvertsSharedLayerLengthsWithTheBody()
+    {
+        var source = IfcModel.Create("Layer lengths", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var layers = new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Concrete" }, 0.2)
+            { EdgeOffsets = (".AXIS3.", -0.05, 0.1) }]);
+        source.AddExtrudedRectangle("Wall A", 2, 0.2, 3, ifcType: "IFCWALL").MaterialLayerSet =
+            new(layers, -0.125) { ReferenceExtent = 3 };
+        source.AddStorey("Level", 0).AddWall("Wall B").MaterialLayerSet = new(layers, 0.25) { ReferenceExtent = 2 };
+        var model = IfcModel.Open(new StringReader(source.ToStepString()));
+        var sibling = IfcPatch.Extract(model, _ => true);
+        IfcPatch.ScaleModel(model, 1000);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        Assert.Equal(0.2, Assert.Single(sibling.AllElements.First().MaterialLayerSet!.ForLayerSet.Layers).LayerThickness);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            Assert.Empty(model.SaveWarnings);
+            var step = StepReader.Read(new StringReader(saved));
+            var project = Assert.Single(step.OfType("IFCPROJECT"));
+            var units = step.Find(project.GetRef(8))!;
+            var length = Assert.Single(units.GetRefList(0).Select(id => step.Find(id)!), u => u.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.Equal(".MILLI.", length.GetRaw(2));
+            var writtenSet = Assert.Single(step.OfType("IFCMATERIALLAYERSET"));
+            var layer = step.Find(Assert.Single(writtenSet.GetRefList(0)))!;
+            Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", layer.Type);
+            Assert.Equal(200, layer.GetReal(1));
+            Assert.Equal("(-50.,100.)", layer.GetRaw(8));
+            var walls = step.OfType("IFCWALL").ToArray();
+            Assert.Equal(2, walls.Length);
+            foreach (var wall in walls)
+            {
+                var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(wall.Id));
+                var usage = step.Find(relation.GetRef(5))!;
+                Assert.Equal(writtenSet.Id, usage.GetRef(0));
+                bool hasBody = wall.GetString(2) == "Wall A";
+                Assert.Equal(hasBody ? -125 : 250, usage.GetReal(3));
+                Assert.Equal(hasBody ? 3000 : 2000, usage.GetReal(4));
+            }
+            model = IfcModel.Open(new StringReader(saved));
+            Assert.Equal(3000, Assert.Single(model.AllElements, e => e.Name == "Wall A").Mesh!.BoundingBox.Size.Z);
+        }
+    }
+
+    [Fact]
+    public void ScaleModel_RefusesUnrepresentableLayerLengthsBeforeChangingTheBody()
+    {
+        var model = IfcModel.Create("Layer lengths", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 2, 0.2, 3, ifcType: "IFCWALL");
+        wall.MaterialLayerSet = new(new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Concrete" }, 0.2)]))
+            { ReferenceExtent = double.MaxValue };
+        var usage = wall.MaterialLayerSet;
+        var solid = wall.Solid;
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, 2));
+        Assert.Contains("layer reference extent", error.Message, StringComparison.Ordinal);
+        Assert.Same(solid, wall.Solid);
+        Assert.Same(usage, wall.MaterialLayerSet);
+        Assert.Equal(double.MaxValue, usage.ReferenceExtent);
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, false)]

@@ -609,6 +609,22 @@ public static partial class IfcPatch
         return merged;
     }
 
+    private static IfcMaterialLayerSetUsage ScaleMaterialLayerUsage(
+        IfcMaterialLayerSetUsage usage, IfcMaterialLayerSet set, double scale) =>
+        new(set, ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, "layer offset"),
+            usage.LayerSetDirection, usage.DirectionSense)
+        {
+            IsBareSet = usage.IsBareSet,
+            ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
+            LengthNormalizationWarning = usage.LengthNormalizationWarning,
+        };
+
+    private static void ReplaceScaledLayerUsage(IfcElement element, IfcMaterialLayerSetUsage previous, IfcMaterialLayerSetUsage scaled)
+    {
+        if (ReferenceEquals(element.LayerUsageWithLostPlanes, previous)) element.LayerUsageWithLostPlanes = scaled;
+        element.MaterialLayerSet = scaled;
+    }
+
     private static IfcMaterialLayerSet ScaleMaterialLayerSet(IfcMaterialLayerSet source, double scale) =>
         new(source.LayerSetName, source.Layers.Select(layer =>
             new IfcMaterialLayer(layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, "layer thickness"), layer.IsVentilated, layer.Name)
@@ -656,7 +672,7 @@ public static partial class IfcPatch
     private static double ScaleMaterialLength(double length, double scale, string field)
     {
         if (!IfcGeometryScaling.TryScaleLength(length, scale, out double scaled))
-            throw new InvalidDataException($"Material {field} cannot be represented in the merged project's length unit.");
+            throw new InvalidDataException($"Material {field} cannot be represented after scaling.");
         return scaled;
     }
 
@@ -1147,6 +1163,7 @@ public static partial class IfcPatch
     /// <summary>
     /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, placed port positions,
     /// the retained site origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
+    /// Material layer thicknesses, offsets and reference extents scale by the factor's magnitude.
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
@@ -1156,7 +1173,7 @@ public static partial class IfcPatch
     /// and retained reference directions without changing their flow roles.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
-    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate, elevation or material layer length cannot be scaled. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -1164,7 +1181,7 @@ public static partial class IfcPatch
             throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite and nonzero.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
-        // Preflight the spatial lengths, ports and bodies before changing the model.
+        // Preflight the spatial lengths, ports, material layers and bodies before changing the model.
         var siteOrigin = model.WritesSite && model.SiteOrigin is { } site
             ? new IfcVector3(ScaleSpatialLength(site.X, "site origin"), ScaleSpatialLength(site.Y, "site origin"),
                 ScaleSpatialLength(site.Z, "site origin"))
@@ -1181,7 +1198,16 @@ public static partial class IfcPatch
         }
         var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct()
             .Select(port => (Port: port, Position: ScalePortPosition(port))).ToArray();
-        var scaled = ElementsWithBodies(model)
+        var elements = ElementsWithBodies(model);
+        var scaledLayerSets = new Dictionary<IfcMaterialLayerSet, IfcMaterialLayerSet>();
+        double materialScale = Math.Abs(scaleFactor);
+        var catalogueLayers = model.MaterialLayerSets.Select(ScaledLayerSet).ToArray();
+        var layerUsages = elements.Where(e => e.MaterialLayerSet is not null).Select(e =>
+        {
+            var usage = e.MaterialLayerSet!;
+            return (Element: e, Previous: usage, Scaled: ScaleMaterialLayerUsage(usage, ScaledLayerSet(usage.ForLayerSet), materialScale));
+        }).ToArray();
+        var scaled = elements
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
@@ -1193,6 +1219,8 @@ public static partial class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
+        for (int i = 0; i < catalogueLayers.Length; i++) model.MaterialLayerSets[i] = catalogueLayers[i];
+        foreach (var (element, previous, usage) in layerUsages) ReplaceScaledLayerUsage(element, previous, usage);
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
         foreach (var (port, position) in placedPorts)
         {
@@ -1209,6 +1237,14 @@ public static partial class IfcPatch
         model.SiteRefElevation = siteElevation;
         model.BuildingElevationOfRefHeight = buildingRefHeight;
         model.BuildingElevationOfTerrain = buildingTerrain;
+
+        IfcMaterialLayerSet ScaledLayerSet(IfcMaterialLayerSet set)
+        {
+            if (scaledLayerSets.TryGetValue(set, out var existing)) return existing;
+            var scaledSet = ScaleMaterialLayerSet(set, materialScale);
+            scaledLayerSets.Add(set, scaledSet);
+            return scaledSet;
+        }
 
         IfcVector3 ScalePortPosition(IfcDistributionPort port)
         {

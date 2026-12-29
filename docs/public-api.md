@@ -407,7 +407,8 @@ or coordinate makes the boundary unsupported; the reader does not drop vertices 
 A third coordinate in the points of an ordinary closed profile is ignored.
 IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
 must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
-`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members.
+`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members. `SaveWarnings`
+reports lost details once per converted set. A list that only contains a material inventory stays quiet.
 IFC2x3 can associate materials with a space. IFC4 export omits material assignments on spaces and
 reports the omission in `SaveWarnings`, including when migrating an IFC2x3 material list.
 A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names

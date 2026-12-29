@@ -222,15 +222,29 @@ public class MaterialConstituentTests
     [Fact]
     public void SaveAndOpen_Ifc2x3_WritesTheMaterialsAsAList()
     {
-        string saved = WindowModel(IfcSchema.Ifc2x3, out _).ToStepString();
+        var model = WindowModel(IfcSchema.Ifc4, out var original);
+        original.Constituents[0].Description = "Frame description";
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        Assert.Equal("Frame description", model.AllElements.First().MaterialConstituentSet!.Constituents[0].Description);
+        model.Schema = IfcSchema.Ifc2x3;
+        string saved = model.ToStepString();
+        string warning = Assert.Single(model.SaveWarnings);
+        Assert.Contains("Window materials", warning, StringComparison.Ordinal);
+        Assert.Contains("IFC2X3", warning, StringComparison.Ordinal);
         var step = StepReader.Read(new StringReader(saved));
         Assert.Empty(step.OfType("IFCMATERIALCONSTITUENTSET"));
-        Assert.Equal(2, Assert.Single(step.OfType("IFCMATERIALLIST")).GetRefList(0).Count);
+        var list = Assert.Single(step.OfType("IFCMATERIALLIST"));
+        Assert.Equal(2, list.GetRefList(0).Count);
+        var assignments = step.OfType("IFCRELASSOCIATESMATERIAL").ToArray();
+        Assert.Equal(2, assignments.Length);
+        Assert.All(assignments, assignment => Assert.Equal(list.Id, assignment.GetRef(5)));
 
         var reopened = IfcModel.Open(new StringReader(saved));
         var set = Assert.Single(reopened.AllElements, e => e.Name == "Window A").MaterialConstituentSet!;
         Assert.Equal(["Aluminium", "Glass"], set.Constituents.Select(c => c.Material.Name).ToArray());
         Assert.All(set.Constituents, c => Assert.Null(c.Fraction));
+        _ = reopened.ToStepString();
+        Assert.Empty(reopened.SaveWarnings);
     }
 
     [Theory]

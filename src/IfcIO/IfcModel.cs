@@ -2450,6 +2450,11 @@ public sealed partial class IfcModel
                     // IFC2X3 has a plain list of the materials
                     if (Schema == IfcSchema.Ifc2x3)
                     {
+                        // Reduced profile sets already report the loss of their details.
+                        if (profileUsage is null && (set.Name is not null || set.Description is not null ||
+                            set.Constituents.Any(c => c.Name is not null || c.Description is not null ||
+                                c.Category is not null || c.Fraction is not null || c.InvalidFractionOmitted)))
+                            saveWarnings.Add($"Material constituent set '{set.Name}' is written as a material list in IFC2X3; its set and constituent details are omitted.");
                         matId = w.Add("IFCMATERIALLIST",
                             StepWriter.List(set.Constituents.Select(c => StepWriter.Ref(WriteMaterial(c.Material)))));
                     }

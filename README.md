@@ -349,6 +349,8 @@ IFC4 arbitrary closed profiles can use straight `IfcIndexedPolyCurve` boundaries
 `IfcLineIndex` segments. If the final point does not repeat the first, import closes the boundary only if it can
 triangulate the resulting simple, nonzero-area ring within its face limits. Otherwise the swept item is reported
 as skipped. Writing these profiles uses the equivalent `IfcPolyline`; indexed arcs are not imported by this path.
+Closed 2D `IfcCompositeCurve` outlines made of joined polylines are also written as equivalent polylines,
+including in Boolean operands. Open, disconnected or curved composite outlines are not supported by this path.
 An arbitrary closed area profile bounded by a full 2D `IfcCircle` or `IfcEllipse` is written as an equivalent
 `IfcCircleProfileDef` or `IfcEllipseProfileDef`, including in Boolean operands. Unsupported boundary curves are not replaced by a
 zero-area profile: an incomplete Boolean is reported, and saving refuses it if no complete body fallback was read.

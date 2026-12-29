@@ -6691,6 +6691,10 @@ public sealed partial class IfcModel
                 return new IfcArbitraryClosedProfileDef(ring, pName);
             }
 
+            if (isArea && curve?.Type.Equals("IFCCOMPOSITECURVE", StringComparison.OrdinalIgnoreCase) == true)
+                return ReadCompositeProfileRing(step, curve) is { } compositeRing
+                    ? new IfcArbitraryClosedProfileDef(compositeRing, pName) : null;
+
             // A missing operand is reported by the Boolean reader; do not replace it with a zero-area section.
             if (curve?.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) != true)
                 return null;

@@ -43,6 +43,56 @@ public sealed partial class IfcModel
         return ring;
     }
 
+    // Join only straight 2D spans, without closing a gap or approximating an unsupported parent curve.
+    private static List<IfcVector3>? ReadCompositeProfileRing(StepFile step, StepEntity curve)
+    {
+        int remainingEdges = IfcFaceTriangulator.MaxFaceVertices;
+        var selfIntersect = curve.GetToken(1);
+        if ((!selfIntersect.Equals(".F.", StringComparison.OrdinalIgnoreCase) &&
+             !selfIntersect.Equals(".U.", StringComparison.OrdinalIgnoreCase)) ||
+            ReadCompleteRefs(curve, 0) is not { Count: > 0 } segments || segments.Count > remainingEdges)
+            return null;
+
+        var ring = new List<IfcVector3>();
+        foreach (int id in segments)
+        {
+            if (step.Find(id) is not { } segment || !IsEntity(segment, "IFCCOMPOSITECURVESEGMENT") ||
+                step.Find(segment.GetTokenRef(2)) is not { } parent || !IsEntity(parent, "IFCPOLYLINE") ||
+                ReadCompleteRefs(parent, 0) is not { Count: >= 2 } points || points.Count - 1 > remainingEdges)
+                return null;
+
+            var transition = segment.GetToken(0);
+            if (!transition.Equals(".CONTINUOUS.", StringComparison.OrdinalIgnoreCase) &&
+                !transition.Equals(".CONTSAMEGRADIENT.", StringComparison.OrdinalIgnoreCase) &&
+                !transition.Equals(".CONTSAMEGRADIENTSAMECURVATURE.", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var sense = segment.GetToken(1);
+            bool forward = sense.Equals(".T.", StringComparison.OrdinalIgnoreCase);
+            if (!forward && !sense.Equals(".F.", StringComparison.OrdinalIgnoreCase)) return null;
+
+            remainingEdges -= points.Count - 1;
+            for (int i = 0; i < points.Count; i++)
+            {
+                if (ReadProfileVector(step.Find(points[forward ? i : points.Count - 1 - i]),
+                        "IFCCARTESIANPOINT", dimensions: 2) is not { } point)
+                    return null;
+                if (i == 0 && ring.Count > 0)
+                {
+                    if (ring[^1] != point) return null;
+                    continue;
+                }
+                if (ring.Count > 0 && ring[^1] == point) return null;
+                ring.Add(point);
+            }
+        }
+
+        if (ring.Count < 4 || ring[0] != ring[^1] ||
+            IfcFaceTriangulator.Triangulate(ring.GetRange(0, ring.Count - 1),
+                [new(Enumerable.Range(0, ring.Count - 1).ToArray(), true)], strictPolygon: true) is null)
+            return null;
+        return ring;
+    }
+
     // An ordinary sweep may have points with a third coordinate, as many files write them, and an outline without an area.
     // It has no mesh then, but a Boolean result keeps its operand and can be saved.
     private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining, bool ordinarySweep = false)

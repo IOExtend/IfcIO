@@ -1345,14 +1345,21 @@ public class PropertyKindTests
     private static readonly string[] GroupTypes = ["IFCGROUP", "IFCSYSTEM", "IFCDISTRIBUTIONSYSTEM", "IFCZONE"];
 
     [Theory]
-    [InlineData("group")]
-    [InlineData("system")]
-    [InlineData("zone")]
-    public void SetProperty_LeavesASetThatTheFileAlsoGivesAGroup(string kind)
+    [InlineData("group", "set")]
+    [InlineData("group", "set many")]
+    [InlineData("group", "csv")]
+    [InlineData("system", "set")]
+    [InlineData("system", "set many")]
+    [InlineData("system", "csv")]
+    [InlineData("zone", "set")]
+    [InlineData("zone", "set many")]
+    [InlineData("zone", "csv")]
+    public void SetProperty_LeavesASetThatTheFileAlsoGivesAGroup(string kind, string how)
     {
         var model = IfcModel.Create("Shared", IfcSchema.Ifc4);
         var element = model.AddExtrudedRectangle("Member", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
-        element.GetOrCreatePropertySet("Pset_Shared").Add("Value", "Original");
+        element.GetOrCreatePropertySet("Pset_Shared").Properties.Add(
+            new IfcPropertyEnumeratedValue { Name = "Value", Values = { IfcValue.FromText("Original") } });
         IfcGroup holder = kind switch
         {
             "group" => model.AddGroup("Holder", elements: [element]),
@@ -1377,9 +1384,16 @@ public class PropertyKindTests
         var edited = Assert.Single(opened.AllElements);
         Assert.Same(Assert.Single(edited.PropertySets), Assert.Single(held.PropertySets));
 
-        Assert.Equal(1, IfcPatch.SetProperties(opened, "IfcBuildingElementProxy", "Pset_Shared", "Value", "Edited"));
+        if (how == "set") Assert.Equal(1, IfcPatch.SetProperties(opened, "IfcBuildingElementProxy", "Pset_Shared", "Value", "Edited"));
+        else if (how == "set many") Assert.Equal(1, IfcPatch.SetProperties(opened, "IfcBuildingElementProxy", "Pset_Shared",
+            new Dictionary<string, string> { ["Value"] = "Edited" }));
+        else
+        {
+            using var csv = new StringReader($"Id;Pset_Shared.Value\n{edited.Id};Edited\n");
+            Assert.Equal((1, 1), opened.ImportCsv(csv, ";"));
+        }
 
         Assert.Equal("Edited", Assert.Single(edited.PropertySets).GetValue("Value"));
-        Assert.Equal("Original", Assert.Single(held.PropertySets).GetValue("Value"));
+        Assert.Equal("Original", Assert.IsType<IfcPropertyEnumeratedValue>(Assert.Single(held.PropertySets).Find("Value")).ToString());
     }
 }

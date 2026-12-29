@@ -5324,7 +5324,7 @@ public sealed partial class IfcModel
             {
                 unevaluated = true;
                 ctx.BooleanWarnings.Add(warning);
-            });
+            }, allowEmptyBoundedClip: evaluationPath.HasRebasedTaper);
             boolRes.LostOperandsOnImport = incomplete;
             // Only the evaluated local mesh can prove an end seam was removed.
             // A bounding-box separation is conservative, including the side faces
@@ -6201,6 +6201,8 @@ public sealed partial class IfcModel
             {
                 // The enclosure of a boxed half-space only narrows the search; it does not change the result.
                 boolResult.SecondHalfSpace = ParseHalfSpaceSolid(step, secondEnt.Id);
+                boolResult.HasValidHalfSpaceSource = IsValidAxis2Placement3D(step,
+                    FindBaseSurfacePlacement(step, secondEnt.GetTokenRef(0)));
                 if (rebase is { } translation && boolResult.SecondHalfSpace?.BaseSurface is { } plane)
                     boolResult.SecondHalfSpace.BaseSurface = new IfcPlane(translation.Apply(plane.Location), plane.Normal);
             }
@@ -6339,11 +6341,9 @@ public sealed partial class IfcModel
 
     private static IfcPlane? ParsePlane(StepFile step, int? planeId)
     {
-        var planeEnt = step.Find(planeId);
-        if (planeEnt is null || !planeEnt.Type.Equals("IFCPLANE", StringComparison.OrdinalIgnoreCase)
-            || step.Find(planeEnt.GetRef(0)) is not { } placementEntity
+        if (FindBaseSurfacePlacement(step, planeId) is not { } placementEntity
             || !placementEntity.Type.Equals("IFCAXIS2PLACEMENT3D", StringComparison.OrdinalIgnoreCase)
-            || step.Find(placementEntity.GetRef(0)) is not { } point
+            || step.Find(placementEntity.GetTokenRef(0)) is not { } point
             || !point.Type.Equals("IFCCARTESIANPOINT", StringComparison.OrdinalIgnoreCase)) return null;
 
         var placement = ParseAxis2Placement(step, placementEntity.Id);
@@ -6356,14 +6356,14 @@ public sealed partial class IfcModel
         var hsEnt = step.Find(halfSpaceId.Value);
         if (hsEnt is null) return null;
 
-        var plane = ParsePlane(step, hsEnt.GetRef(0));
+        var plane = ParsePlane(step, hsEnt.GetTokenRef(0));
         if (plane is null) return null;
-        return hsEnt.GetRaw(1)?.ToUpperInvariant() switch
-        {
-            ".T." => new IfcHalfSpaceSolid(plane, agreementFlag: true),
-            ".F." => new IfcHalfSpaceSolid(plane, agreementFlag: false),
-            _ => null,
-        };
+        var agreement = hsEnt.GetToken(1);
+        if (agreement.Equals(".T.", StringComparison.OrdinalIgnoreCase))
+            return new IfcHalfSpaceSolid(plane, agreementFlag: true);
+        if (agreement.Equals(".F.", StringComparison.OrdinalIgnoreCase))
+            return new IfcHalfSpaceSolid(plane, agreementFlag: false);
+        return null;
     }
 
     private static IfcProfileDef? ParseProfile(GeometryReadContext ctx, int? profileId, out IfcTransform rotation)

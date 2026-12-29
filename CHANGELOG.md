@@ -109,6 +109,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 - Preserve inner and outer corner fillets of rectangular hollow profiles in IFC2x3 and IFC4,
   including the opening, profile placement, analytic area and perimeter, and parameterized round trips.
 
+- Keep a successfully evaluated empty tapered Boolean operand empty when clipped again by a valid polygonal bounded half-space, preserving a disjoint solid in a subsequent union.
+
 - In IFC4, nest a distribution port in its element with `IFCRELNESTS`, as IFC4 does for ports of any element, instead of `IFCRELCONNECTSPORTTOELEMENT`, which IFC4 allows only for a distribution element, so a port on a proxy or a wall broke the schema. A port dynamically attached to a distribution duct or pipe segment keeps `IFCRELCONNECTSPORTTOELEMENT`. IFC4 ports have their ten attributes, with `PredefinedType` and `SystemType` written as enumerations; the `IfcDistributionPort` model gains `Attachment` and `PredefinedType`. IFC2X3 keeps `IFCRELCONNECTSPORTTOELEMENT`. Opening a file reads ports from either relation, so ports nested by IfcOpenShell or recent exporters are no longer lost.
   Native IFC4 port `ObjectType` labels are kept separately from those enumerations. Older eight-field IFC4 port
   records recover their system label; a custom label becomes `ObjectType` with `SystemType` set to `USERDEFINED`.

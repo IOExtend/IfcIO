@@ -303,6 +303,7 @@ public sealed partial class IfcModel
                 sameName.Add((attributes, id));
             }
             if (id == 0) continue;
+            WarnOfMeasuresWrittenAsText(w, id, name, enumeration.Values, literals);
             prepared.Written = (id, literals);
             return prepared.Written;
         }
@@ -319,6 +320,23 @@ public sealed partial class IfcModel
             length += rune.Utf16SequenceLength;
         }
         return string.Concat(name.AsSpan(0, length), suffix);
+    }
+
+    // One warning for each written enumeration whose imported measures lost their type, and unit if they had one
+    private static void WarnOfMeasuresWrittenAsText(StepWriter w, int id, string name, List<IfcValue> values, List<string> literals)
+    {
+        if (w.SaveWarnings is not { } warnings) return;
+        var types = new SortedSet<string>(StringComparer.Ordinal);
+        bool hadUnit = false;
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i].ImportedNominalType is not { } type || !type.EndsWith("MEASURE", StringComparison.Ordinal)
+                || LiteralType(literals[i]) != "IFCTEXT") continue;
+            types.Add(type);
+            hadUnit |= HasImportedUnit(values[i]);
+        }
+        if (types.Count > 0 && w.WarnedEnumerations.Add(id))
+            warnings.Add($"Property enumeration '{name}': wrote its values as IFCTEXT instead of {string.Join(", ", types)}{(hadUnit ? ", without their unit" : "")}.");
     }
 
     // Writes a property and returns its entity, or null when this schema cannot hold it: IFC2X3 has no empty list,

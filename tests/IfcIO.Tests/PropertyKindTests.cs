@@ -319,6 +319,7 @@ public class PropertyKindTests
             var list = Assert.Single(file.OfType("IFCPROPERTYLISTVALUE"));
             Assert.Equal(options, list.GetRaw(2));
             Assert.Equal(enumeration.GetRef(2), list.GetRef(3));
+            Assert.Empty(model.SaveWarnings);
             model = Reopened(model);
             Assert.Equal(target, model.Schema);
         }
@@ -334,7 +335,8 @@ public class PropertyKindTests
         Assert.Equal("IFCMONETARYUNIT('XTS')", Describe(before, Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2)));
         IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
 
-        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'),IFCTEXT('4.'))", "(IFCTEXT('3.'))");
+        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'),IFCTEXT('4.'))", "(IFCTEXT('3.'))",
+            "Property enumeration 'Prices': wrote its values as IFCTEXT instead of IFCMONETARYMEASURE, without their unit.");
     }
 
     [Fact]
@@ -351,7 +353,8 @@ public class PropertyKindTests
             before.Find(Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2))?.Type);
 
         IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
-        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'))", "(IFCTEXT('3.'))");
+        CheckEnumerationTextFallback(model, "(IFCTEXT('3.'))", "(IFCTEXT('3.'))",
+            "Property enumeration 'Temperature': wrote its values as IFCTEXT instead of IFCTHERMODYNAMICTEMPERATUREMEASURE, without their unit.");
     }
 
     [Fact]
@@ -664,6 +667,47 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void Save_WarnsOnceForEachEnumerationWhoseMeasuresAreWrittenAsText()
+    {
+        var model = Opened(IfcSchema.Ifc4,
+            "#9012=IFCPROPERTYENUMERATION('Ratios',(IFCRATIOMEASURE(0.5)),$);\n" +
+            "#9013=IFCPROPERTYENUMERATION('Ratios',(IFCRATIOMEASURE(0.5)),$);\n" +
+            "#9103=IFCPROPERTYENUMERATEDVALUE('Share',$,(IFCRATIOMEASURE(0.5)),#9012);\n" +
+            "#9104=IFCPROPERTYENUMERATEDVALUE('Other share',$,(IFCRATIOMEASURE(0.5)),#9013);\n", 9103, 9104);
+        var element = Assert.Single(model.AllElements);
+        var shares = Properties(model).Cast<IfcPropertyEnumeratedValue>().ToList();
+        model.ToStepString();
+        Assert.Empty(model.SaveWarnings);
+
+        // Mixed types are written as text. Enumerations written the same way are one entity, named in one warning
+        foreach (var enumeration in shares.Select(p => p.Enumeration!))
+            enumeration.Values.Add(IfcValue.FromText("n/a"));
+        Properties(model).Insert(0, new IfcPropertyEnumeratedValue
+        {
+            Name = "Authored",
+            Enumeration = new IfcPropertyEnumeration { Name = "Ratios", Values = { IfcValue.FromText("0.5"), IfcValue.FromText("n/a") } },
+            Values = { IfcValue.FromText("0.5") },
+        });
+        // Comparing a type's same-named sets writes their values again, which is not reported again
+        var type = model.GetOrCreateType("Shared type");
+        foreach (string name in new[] { "First", "Second" })
+        {
+            var pset = new IfcPropertySet("Pset_Type");
+            pset.Add("Order", name);
+            pset.Properties.Add(shares[0]);
+            type.PropertySets.Add(pset);
+        }
+        element.TypeProduct = type;
+
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal("Property enumeration 'Ratios': wrote its values as IFCTEXT instead of IFCRATIOMEASURE.",
+                Assert.Single(model.SaveWarnings));
+        }
+    }
+
+    [Fact]
     public void Save_WritesAComplexPropertyThatContainsItselfOnce()
     {
         var model = IfcModel.Create("Cycle", IfcSchema.Ifc4);
@@ -818,7 +862,8 @@ public class PropertyKindTests
         {
             var model = Lengths("1.E+306", selected);
             Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
-            CheckEnumerationTextFallback(model, "(IFCTEXT('2.'),IFCTEXT('1.E+306'))", $"(IFCTEXT('{selected}'))");
+            CheckEnumerationTextFallback(model, "(IFCTEXT('2.'),IFCTEXT('1.E+306'))", $"(IFCTEXT('{selected}'))",
+                "Property enumeration 'Lengths': wrote its values as IFCTEXT instead of IFCLENGTHMEASURE, without their unit.");
             model.LengthUnit = IfcLengthUnit.Metre;
             Check(model, "2.", "1.E+306", selected);
         }
@@ -839,11 +884,14 @@ public class PropertyKindTests
         }
     }
 
-    private static void CheckEnumerationTextFallback(IfcModel model, string allowed, string selection)
+    // The first save names the measures it loses; the reopened model holds text
+    private static void CheckEnumerationTextFallback(IfcModel model, string allowed, string selection, string warning)
     {
         for (int i = 0; i < 2; i++)
         {
             var file = Read(model.ToStepString());
+            if (i == 0) Assert.Equal(warning, Assert.Single(model.SaveWarnings));
+            else Assert.Empty(model.SaveWarnings);
             var chosen = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
             var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
             Assert.Equal(enumeration.Id, chosen.GetRef(3));

@@ -41,6 +41,10 @@ public sealed class StepWriter
     internal Dictionary<string, List<(string Attributes, int Id)>> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
     // Each enumeration that a property referred to, so that further references do not work through its values again
     internal Dictionary<IfcPropertyEnumeration, PreparedEnumeration> PreparedEnumerations { get; } = new(ReferenceEqualityComparer.Instance);
+    // Where warnings about the values of this file go. A writer that only compares definitions has none.
+    internal List<string>? SaveWarnings { get; init; }
+    // The written enumerations that a warning already names
+    internal HashSet<int> WarnedEnumerations { get; } = [];
     // Validation in the output schema is shared by all values using the same copied unit and measure kind.
     internal Dictionary<(ImportedPropertyUnit Unit, string? Kind), bool> CheckedPropertyUnits { get; } = [];
 

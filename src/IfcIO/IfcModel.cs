@@ -1029,8 +1029,8 @@ public sealed partial class IfcModel
     private StepWriter BuildStep()
     {
         EnsureWritableSchema();
-        var w = new StepWriter();
         var saveWarnings = _saveWarnings = [];
+        var w = new StepWriter { SaveWarnings = saveWarnings };
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
             .Concat(ReachableOccurrences.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))

@@ -229,6 +229,7 @@ a body but without the extrusion that defines its reference plane.
 The layer alignment warning also applies after a mixed-unit merge. Saving rejects empty material layer and
 profile sets. IFC4 saves require finite, nonnegative layer thicknesses, layer priorities from 0 to 100 when
 specified, and writable profile definitions for all material profile members.
+IFC4 keeps a bare material profile set association without adding a usage unless alignment is explicitly set.
 IFC4 keeps the material set's composite profile when its child profiles can be written; composite
 sweep bodies are still written as meshes, and `SaveWarnings` reports the lost link to the body. An unchanged
 ordinary extrusion can share its original profile record with the material assignment. Saving as IFC2x3 refuses

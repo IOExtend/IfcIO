@@ -2175,7 +2175,10 @@ public sealed partial class IfcModel
                 var usage = elem.MaterialProfileSet;
                 var profileSet = CanonicalProfileSet(elem, usage.ForProfileSet)!;
                 int? relatingId;
-                if (Schema == IfcSchema.Ifc4)
+                // As for layer sets, the public usage object can represent a bare association until alignment is set.
+                if (Schema == IfcSchema.Ifc4 && usage.IsInventoryOnly && usage.StoredCardinalPoint is null && usage.ReferenceExtent is null)
+                    relatingId = ProfileSetId(profileSet);
+                else if (Schema == IfcSchema.Ifc4)
                 {
                     int psId = ProfileSetId(profileSet);
                     if (usage.StoredCardinalPoint is <= 0)
@@ -4243,8 +4246,8 @@ public sealed partial class IfcModel
         var omittedProfileSets = new Dictionary<int, int>();
         foreach (var psEnt in step.IndexedOfType("IFCMATERIALPROFILESET"))
         {
-            string psName = psEnt.GetString(0) ?? "Material Profile Set";
-            string? psDesc = psEnt.GetString(1);
+            string psName = psEnt.GetTokenString(0) ?? "Material Profile Set";
+            string? psDesc = psEnt.GetTokenString(1);
             var mpIds = psEnt.GetTokenRefList(2, requireAll: true);
             if (mpIds.Count == 0 || mpIds.Any(id => !materialProfileMap.ContainsKey(id)))
             {
@@ -4329,7 +4332,7 @@ public sealed partial class IfcModel
                     }
                     else if (profileSetMap.TryGetValue(matRelId.Value, out var pset))
                     {
-                        elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset);
+                        elem.MaterialProfileSet = new IfcMaterialProfileSetUsage(pset) { IsInventoryOnly = true, StoredCardinalPoint = null };
                     }
                     else if (materialLists.TryGetValue(matRelId.Value, out var materials))
                     {

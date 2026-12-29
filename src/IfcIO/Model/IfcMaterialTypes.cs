@@ -184,6 +184,8 @@ public sealed class IfcMaterialProfileSetUsage
         set => StoredCardinalPoint = value;
     }
     internal int? StoredCardinalPoint { get; set; } = 5;
+    // A bare IfcMaterialProfileSet uses the same public inventory object without implying alignment.
+    internal bool IsInventoryOnly { get; init; }
     /// <summary>Optional longitudinal extent of the usage, in the model's length unit.</summary>
     public double? ReferenceExtent { get; set; }
 

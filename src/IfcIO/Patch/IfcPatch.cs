@@ -591,6 +591,7 @@ public static class IfcPatch
                         if (elem.MaterialProfileSet is { } profileUsage)
                             clone.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet))
                             {
+                                IsInventoryOnly = profileUsage.IsInventoryOnly,
                                 StoredCardinalPoint = profileUsage.StoredCardinalPoint,
                                 ReferenceExtent = profileUsage.ReferenceExtent is double extent
                                     ? ScaleMaterialLength(extent, scale, elem.Name) : null,

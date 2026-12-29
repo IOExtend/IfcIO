@@ -149,6 +149,89 @@ public class TypeMaterialOverrideTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Save_PreservesBareProfileSetAndExplicitUsageAsDistinctAssociations(bool bare)
+    {
+        var model = IfcModel.Create("Profile assignment", IfcSchema.Ifc4);
+        model.LengthUnit = IfcLengthUnit.Millimetre;
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        var set = new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, new IfcMaterial { Name = "Steel" })]);
+        beam.MaterialProfileSet = new(set, 8) { ReferenceExtent = 1500 };
+        string input = model.ToStepString();
+        if (bare)
+        {
+            var step = StepReader.Read(new StringReader(input));
+            var usage = Assert.Single(step.OfType("IFCMATERIALPROFILESETUSAGE"));
+            input = input.Replace($",#{usage.Id});", $",#{usage.GetRef(0)});", StringComparison.Ordinal)
+                .Replace($"#{usage.Id}=IFCMATERIALPROFILESETUSAGE({string.Join(",", usage.Arguments)});", "", StringComparison.Ordinal);
+        }
+
+        var imported = IfcModel.Open(new StringReader(input));
+        var metre = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        metre.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var candidate in new[] { imported, imported.Extract(_ => true), IfcPatch.Merge([metre, imported]) })
+        {
+            double extent = candidate.LengthUnit == IfcLengthUnit.Metre ? 1.5 : 1500;
+            var current = candidate;
+            for (int save = 0; save < 2; save++)
+            {
+                string text = current.ToStepString();
+                var step = StepReader.Read(new StringReader(text));
+                var target = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAM")).Id);
+                Assert.Equal(bare ? "IFCMATERIALPROFILESET" : "IFCMATERIALPROFILESETUSAGE", target.Type);
+                if (!bare)
+                {
+                    Assert.Equal(8, target.GetInt(1));
+                    Assert.Equal(extent, target.GetReal(2));
+                }
+                else Assert.Empty(step.OfType("IFCMATERIALPROFILESETUSAGE"));
+                Assert.Equal(Assert.Single(step.OfType("IFCMATERIALPROFILESET")).Id, bare ? target.Id : target.GetRef(0));
+                current = IfcModel.Open(new StringReader(text));
+            }
+        }
+        if (bare)
+        {
+            // Explicitly setting even the public default is an alignment edit.
+            Assert.Single(imported.AllElements).MaterialProfileSet!.CardinalPoint = 5;
+            var step = StepReader.Read(new StringReader(imported.ToStepString()));
+            var target = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAM")).Id);
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", target.Type);
+            Assert.Equal(5, target.GetInt(1));
+        }
+    }
+
+    [Fact]
+    public void Merge_CoalescesTypesWhoseProfileSetLabelsDifferOnlyInPrintSeparators()
+    {
+        var model = IfcModel.Create("Profile labels", IfcSchema.Ifc4);
+        var set = new IfcMaterialProfileSet("Beam's section", [new(new IfcRectangleProfileDef(200, 100))])
+            { Description = "Section's description" };
+        var type = new IfcTypeProduct { IfcType = "IFCBEAMTYPE", Name = "Beam type", GlobalId = IfcGuid.NewGuid(), MaterialProfileSet = set };
+        model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM").TypeProduct = type;
+        string plain = model.ToStepString();
+        string decorated = plain.Replace("'Beam''s section','Section''s description'",
+            "\\N\\'Beam''s section'\\F\\,\\F\\'Section''s description'\\N\\", StringComparison.Ordinal);
+        Assert.NotEqual(plain, decorated);
+        var imported = IfcModel.Open(new StringReader(decorated));
+        var written = StepReader.Read(new StringReader(imported.ToStepString()));
+        var writtenSet = MaterialTarget(written, Assert.Single(written.OfType("IFCBEAMTYPE")).Id);
+        Assert.Equal((set.Name, set.Description), (writtenSet.GetString(0), writtenSet.GetString(1)));
+
+        var merged = IfcPatch.Merge([IfcModel.Open(new StringReader(plain)), imported]);
+        var step = StepReader.Read(new StringReader(merged.ToStepString()));
+        var writtenType = Assert.Single(step.OfType("IFCBEAMTYPE"));
+        Assert.Equal(type.GlobalId, writtenType.GetString(0));
+        var mergedSet = MaterialTarget(step, writtenType.Id);
+        Assert.Equal((set.Name, set.Description), (mergedSet.GetString(0), mergedSet.GetString(1)));
+        var beams = step.OfType("IFCBEAM").Select(e => e.Id).Order().ToArray();
+        Assert.Equal(2, beams.Length);
+        var assignments = step.OfType("IFCRELDEFINESBYTYPE").ToArray();
+        Assert.Equal(beams, assignments.SelectMany(r => r.GetRefList(4)).Order());
+        Assert.All(assignments, r => Assert.Equal(writtenType.Id, r.GetRef(5)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Save_Ifc2x3RefusesToReplaceAMaterialFreeOverrideWithAnInheritedMaterial(bool fromList)
     {
         var model = IfcModel.Create("Type overrides", IfcSchema.Ifc4);

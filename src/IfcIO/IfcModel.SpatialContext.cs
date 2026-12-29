@@ -98,7 +98,7 @@ public sealed partial class IfcModel
     // Only members with no direct container are linked to their host.
     private Dictionary<IfcElement, IfcElement>? _containmentParents;
 
-    private bool WritesSite => !SiteOmitted || SiteGlobalId is not null || SiteName != DefaultSiteName ||
+    internal bool WritesSite => !SiteOmitted || SiteGlobalId is not null || SiteName != DefaultSiteName ||
         SiteDescription is not null || SiteLongName is not null || SiteLandTitleNumber is not null ||
         SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue || _siteContents is { Count: > 0 };
 

@@ -1200,6 +1200,48 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 0.00004)]
+    [InlineData(IfcSchema.Ifc4, 0.00004)]
+    [InlineData(IfcSchema.Ifc4, 0.0)]
+    public void ResetCoordinates_DoesNotUseASiteDatumInASiteFreeProject(IfcSchema schema, double nearX)
+    {
+        const double farX = 2e12;
+        var authored = IfcModel.Create("Panels without a site", schema);
+        authored.LengthUnit = IfcLengthUnit.Metre;
+        authored.SiteOmitted = true;
+        authored.BuildingOutsideSite = true;
+        AddPanel("Near", nearX);
+        AddPanel("Far", farX);
+        var model = Open(authored.ToStepString());
+        Assert.True(model.ResetCoordinates(out var offset));
+        Assert.Equal(new IfcVector3(-(farX + nearX) * 0.5, -1, 0), offset);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            Assert.Empty(file.OfType("IFCSITE"));
+            var building = Assert.Single(file.OfType("IFCBUILDING"));
+            Assert.Equal("IFCPROJECT", WholeOf(file, building.GetString(0)!).Type);
+            model = Open(saved);
+            Assert.Equal(2, model.AllElements.Count());
+            foreach (var element in model.AllElements)
+            {
+                var mesh = element.GetEffectiveMesh()!;
+                Assert.Equal(1, mesh.TriangleCount);
+                var a = mesh.Vertices[mesh.Indices[0]];
+                var b = mesh.Vertices[mesh.Indices[1]];
+                var c = mesh.Vertices[mesh.Indices[2]];
+                Assert.Equal(3d, IfcVector3.Cross(b - a, c - a).Length * 0.5);
+                Assert.All(mesh.Vertices, vertex => Assert.Equal((element.Name == "Near" ? nearX : farX) + offset.X, vertex.X));
+            }
+        }
+
+        void AddPanel(string name, double x) => authored.AddMesh(name, [new(x, 0, 0), new(x, 2, 0), new(x, 0, 3)], [0, 1, 2],
+            ifcType: "IFCBUILDINGELEMENTPROXY");
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc2x3, true)]
     [InlineData(IfcSchema.Ifc4, false)]

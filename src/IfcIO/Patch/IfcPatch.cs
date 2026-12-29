@@ -231,7 +231,7 @@ public static class IfcPatch
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         int vertexCount = 0;
 
-        var siteOrigin = model.SiteOrigin;
+        var siteOrigin = model.WritesSite ? model.SiteOrigin : null;
         // Keep the meshes used for bounds until the shift is known, rather than evaluating retained bodies twice.
         List<IfcMesh>? siteBodies = siteOrigin.HasValue ? [] : null;
         foreach (var element in ElementsWithBodies(model))
@@ -290,7 +290,7 @@ public static class IfcPatch
                 port.Position += shift;
 
             // This is a change of local coordinates, not a change to the real-world location.
-            model.SiteOrigin = movedSite;
+            if (movedSite.HasValue) model.SiteOrigin = movedSite;
         }
         offset = shift;
         return true;

@@ -11,15 +11,19 @@ namespace IfcIO.Tests;
 public class PatchTests
 {
     [Theory]
-    [InlineData(-1e308, false)]
-    [InlineData(-1e307, true)]
-    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(double portX, bool canReset)
+    [InlineData(-1e308, false, true)]
+    [InlineData(-1e307, true, true)]
+    [InlineData(-1e308, false, false)]
+    [InlineData(-1e307, true, false)]
+    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(double portX, bool canReset, bool withSite)
     {
         const double bodyX = 8e307;
         var source = IfcModel.Create("Port reset", IfcSchema.Ifc4);
         source.LengthUnit = IfcLengthUnit.Metre;
         source.UseTessellationInIfc4 = true;
         source.SiteOrigin = new IfcVector3(12000, 40, 5);
+        source.SiteOmitted = !withSite;
+        source.BuildingOutsideSite = !withSite;
         source.AddMesh("Panel", [new(bodyX, 0, 0), new(bodyX, 2, 0), new(bodyX, 0, 3)], [0, 1, 2],
             ifcType: "IFCBUILDINGELEMENTPROXY");
         var host = new IfcElement { Id = 90, Name = "Duct", IfcType = "IFCDUCTSEGMENT" };
@@ -38,7 +42,7 @@ public class PatchTests
         var expectedPort = new IfcVector3(portX, 2, 3) + offset;
         Assert.Equal(expectedPort, Assert.Single(model.AllPorts).Position);
         Assert.Equal(before.Select(v => v + offset), panel.GetEffectiveMesh()!.Vertices);
-        Assert.Equal(site + offset, model.SiteOrigin);
+        Assert.Equal(withSite ? site + offset : site, model.SiteOrigin);
 
         var reopened = Reopen(model);
         Assert.Equal(expectedPort, Assert.Single(reopened.AllPorts).Position);

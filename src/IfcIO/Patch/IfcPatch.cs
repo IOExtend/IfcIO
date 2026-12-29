@@ -533,6 +533,7 @@ public static class IfcPatch
                             IsBareSet = usage.IsBareSet,
                             ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
                             LengthNormalizationWarning = usage.LengthNormalizationWarning,
+                            LostReferencePlaneWarning = usage.LostReferencePlaneWarning,
                         };
                     }
                     if (profileUsage is not null)

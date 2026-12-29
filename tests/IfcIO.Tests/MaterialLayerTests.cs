@@ -119,6 +119,68 @@ public sealed class MaterialLayerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_KeepsSlabUsageWhenTheWrittenPlacementCannotKeepItsDirection(bool tilted)
+    {
+        var source = IfcModel.Create("Slab placement", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var slab = source.AddExtrudedRectangle("Layered slab", 2, 3, 0.2, ifcType: "IFCSLAB");
+        slab.MaterialLayerSet = new(new IfcMaterialLayerSet("Slab layers", [new(new IfcMaterial { Name = "Concrete" }, 0.2)]),
+            offsetFromReferenceLine: 0.17, layerSetDirection: ".AXIS3.", directionSense: ".NEGATIVE.");
+        string text = source.ToStepString();
+        var step = StepReader.Read(new StringReader(text));
+        var usage = Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE"));
+        text = text.Replace($"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({usage.RawArgs});",
+            $"#{usage.Id}=IFCMATERIALLAYERSETUSAGE({string.Join(',', usage.Arguments.Take(4))},3.);", StringComparison.Ordinal);
+        if (tilted)
+        {
+            var occurrence = Assert.Single(step.OfType("IFCSLAB"));
+            var local = step.Find(occurrence.GetRef(5))!;
+            var axis = step.Find(local.GetRef(1))!;
+            int id = step.Entities.Keys.Max() + 1;
+            text = text.Replace($"#{local.Id}=IFCLOCALPLACEMENT({local.RawArgs});",
+                $"#{id}=IFCDIRECTION((0.,3.,4.));\n#{id + 1}=IFCDIRECTION((1.,0.,0.));\n" +
+                $"#{id + 2}=IFCAXIS2PLACEMENT3D({axis.GetRaw(0)},#{id},#{id + 1});\n" +
+                $"#{local.Id}=IFCLOCALPLACEMENT({local.GetRaw(0)},#{id + 2});", StringComparison.Ordinal);
+        }
+
+        var opened = IfcModel.Open(new StringReader(text));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        Check(opened, 1);
+        Check(IfcPatch.Extract(opened, _ => true), 1);
+        Check(IfcPatch.Merge([target, opened]), 1000);
+
+        void Check(IfcModel model, double factor)
+        {
+            var imported = Assert.Single(model.AllElements).MaterialLayerSet!;
+            Assert.Equal(".AXIS3.", imported.LayerSetDirection);
+            Assert.Equal(".NEGATIVE.", imported.DirectionSense);
+            Assert.Equal(0.17 * factor, imported.OffsetFromReferenceLine, 10);
+            Assert.Equal(3 * factor, imported.ReferenceExtent);
+            string saved = model.ToStepString();
+            if (tilted) Assert.Contains("alignment", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            else Assert.Empty(model.SaveWarnings);
+            var reopened = IfcModel.Open(new StringReader(saved));
+            foreach (string output in new[] { saved, reopened.ToStepString() })
+            {
+                var written = StepReader.Read(new StringReader(output));
+                var occurrence = Assert.Single(written.OfType("IFCSLAB"));
+                var association = Assert.Single(written.OfType("IFCRELASSOCIATESMATERIAL"));
+                Assert.Equal(occurrence.Id, Assert.Single(association.GetRefList(4)));
+                var assignment = written.Find(association.GetRef(5))!;
+                Assert.Equal(tilted ? "IFCMATERIALLAYERSET" : "IFCMATERIALLAYERSETUSAGE", assignment.Type);
+                if (!tilted) Assert.Equal(0.17 * factor, assignment.GetReal(3)!.Value, 10);
+            }
+            Assert.Empty(reopened.SaveWarnings);
+            var mesh = Assert.Single(reopened.AllElements).Mesh!;
+            Assert.Equal(1.2, BooleanOperandTests.Volume(mesh) / (factor * factor * factor), 1e-7);
+            Assert.Equal(tilted ? 1.96 : 0.2, mesh.BoundingBox.Size.Z / factor, 1e-7);
+        }
+    }
+
     [Fact]
     public void Merge_ConvertsTheBodyAndLayersOfALayeredSlabFromAnotherLengthUnit()
     {

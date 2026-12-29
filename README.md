@@ -250,9 +250,10 @@ If normalizing the project's length unit would make a material layer's thickness
 or round a nonzero value to zero, the layer is omitted. If this happens to a layer usage's offset, export
 keeps the bare layer set without alignment; if it happens only to the optional reference extent, export
 omits that extent. `SaveWarnings` identifies the affected source records.
-The same length check applies to a material profile usage's optional reference extent. If flattening the
-product placement would turn its layer direction, export keeps the bare layer set and warns about the
-lost alignment. When an occurrence has both layers and profiles, the layer assignment takes precedence
+The same length check applies to a material profile usage's optional reference extent. Import keeps an
+occurrence's layer usage values even if flattening the product placement would turn its layer direction.
+In that case export keeps the bare layer set and warns about the lost alignment. When an occurrence has
+both layers and profiles, the layer assignment takes precedence
 in IFC export and IDS. IFC2x3 cannot store a zero-thickness membrane as a layer: export warns and retains
 the assigned materials as a list, without inventing thickness.
 

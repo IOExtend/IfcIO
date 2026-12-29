@@ -2080,8 +2080,10 @@ public sealed partial class IfcModel
                 var usage = elem.MaterialLayerSet;
                 if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
                     saveWarnings.Add(warning);
+                if (usage.LostReferencePlaneWarning is string lostPlane && materialUsageWarnings.Add(lostPlane))
+                    saveWarnings.Add(lostPlane);
                 if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
-                bool writeUsage = !usage.IsBareSet && !usage.ForLayerSet.RequiresMaterialList(Schema);
+                bool writeUsage = !usage.IsBareSet && usage.LostReferencePlaneWarning is null && !usage.ForLayerSet.RequiresMaterialList(Schema);
                 string extent = "$";
                 if (writeUsage && usage.ReferenceExtent is double value)
                 {
@@ -4285,11 +4287,12 @@ public sealed partial class IfcModel
                     (".AXIS3.", { Z: { X: 0, Y: 0, Z: > 0 } }) => true,
                     _ => false,
                 };
-                elem.MaterialLayerSet = lu.IsBareSet || retainsDirection ? lu : new IfcMaterialLayerSetUsage(lu.ForLayerSet)
+                elem.MaterialLayerSet = lu.IsBareSet || retainsDirection ? lu : new IfcMaterialLayerSetUsage(
+                    lu.ForLayerSet, lu.OffsetFromReferenceLine, lu.LayerSetDirection, lu.DirectionSense)
                 {
-                    IsBareSet = true,
-                    LengthNormalizationWarning = $"The alignment of material layer usage #{materialId} on element #{elementId} '{elem.Name}' was not retained because its direction cannot be preserved in the exported placement." +
-                        (lu.LengthNormalizationWarning is { } warning ? " " + warning : ""),
+                    ReferenceExtent = lu.ReferenceExtent,
+                    LengthNormalizationWarning = lu.LengthNormalizationWarning,
+                    LostReferencePlaneWarning = $"The alignment of material layer usage #{materialId} on element #{elementId} '{elem.Name}' is omitted because its direction cannot be preserved in the exported placement.",
                 };
             }
             else if (layerSetMap.TryGetValue(materialId, out var lset))

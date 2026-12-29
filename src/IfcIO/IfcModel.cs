@@ -3780,7 +3780,7 @@ public sealed partial class IfcModel
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
             }
-            else if (hasExplicitUnit && nominalType is "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCREAL")
+            else if (hasExplicitUnit && nominalType is "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCREAL" or "IFCINTEGER")
             {
                 // The explicit IfcUnit supplies the meaning of this number; its wrapper says nothing about dimensions.
                 ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), null);

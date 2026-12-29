@@ -218,6 +218,8 @@ public class PropertyKindTests
     [InlineData(IfcSchema.Ifc4, "IFCCOUNTMEASURE", true)]
     [InlineData(IfcSchema.Ifc2x3, "IFCREAL", false)]
     [InlineData(IfcSchema.Ifc4, "IFCREAL", false)]
+    [InlineData(IfcSchema.Ifc2x3, "IFCINTEGER", false)]
+    [InlineData(IfcSchema.Ifc4, "IFCINTEGER", false)]
     [InlineData(IfcSchema.Ifc2x3, "IFCNUMERICMEASURE", false)]
     [InlineData(IfcSchema.Ifc4, "IFCNUMERICMEASURE", false)]
     public void Save_KeepsGenericNumericListAndEnumerationUnits(IfcSchema schema, string type, bool contextUnit)
@@ -228,13 +230,16 @@ public class PropertyKindTests
         string expectedUnit = contextUnit
             ? "IFCCONTEXTDEPENDENTUNIT(IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0),.USERDEFINED.,'carton')"
             : "IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.)";
-        string options = $"({type}(3.),{type}(4.))";
+        string three = type == "IFCINTEGER" ? "3" : "3.";
+        string four = type == "IFCINTEGER" ? "4" : "4.";
+        string selection = type == "IFCINTEGER" ? "+03" : "3.0";
+        string options = $"({type}({three}),{type}({four}))";
         var model = Opened(schema, carton +
             $"#9011=IFCPROPERTYENUMERATION('Options',{options},#{unitId});\n" +
-            $"#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,({type}(3.0)),#9011);\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,({type}({selection})),#9011);\n" +
             $"#9102=IFCPROPERTYLISTVALUE('Values',$,{options},#{unitId});\n" +
             $"#9103=IFCPROPERTYLISTVALUE('BadLiteral',$,({type}(3.,4.)),#{unitId});\n" +
-            $"#9104=IFCPROPERTYLISTVALUE('BadUnit',$,({type}(3.)),#9999);\n", 9101, 9102, 9103, 9104);
+            $"#9104=IFCPROPERTYLISTVALUE('BadUnit',$,({type}({three})),#9999);\n", 9101, 9102, 9103, 9104);
 
         for (int round = 0; round < 2; round++)
         {
@@ -250,7 +255,7 @@ public class PropertyKindTests
             var choice = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
             var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
             Assert.Equal(enumeration.Id, choice.GetRef(3));
-            Assert.Equal($"({type}(3.))", choice.GetRaw(2));
+            Assert.Equal($"({type}({three}))", choice.GetRaw(2));
             Assert.Equal(options, enumeration.GetRaw(1));
             Assert.Equal(expectedUnit, Describe(file, enumeration.GetRef(2)));
             model = Reopened(model);

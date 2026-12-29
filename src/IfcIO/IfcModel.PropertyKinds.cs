@@ -250,7 +250,7 @@ public sealed partial class IfcModel
             if (literals.Count != 0 && LiteralType(literal) != LiteralType(literals[0])) break;
             literals.Add(literal);
         }
-        return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit))
+        return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit, Schema))
             : (values.Select(v => $"IFCTEXT({StepWriter.Str(v.Value)})").ToList(), "$");
     }
 

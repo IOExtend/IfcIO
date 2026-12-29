@@ -294,6 +294,53 @@ public class PropertyKindTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4, ".USD.", "'USD'")]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3, "'USD'", ".USD.")]
+    public void MigrateSchema_KeepsMonetaryListAndEnumerationUnits(IfcSchema source, IfcSchema target, string from, string to)
+    {
+        const string options = "(IFCMONETARYMEASURE(3.),IFCMONETARYMEASURE(4.))";
+        const string selection = "(IFCMONETARYMEASURE(3.))";
+        var model = Opened(source, $"#9007=IFCMONETARYUNIT({from});\n" +
+            $"#9011=IFCPROPERTYENUMERATION('Currencies',{options},#9007);\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,{selection},#9011);\n" +
+            $"#9102=IFCPROPERTYLISTVALUE('Prices',$,{options},#9007);\n", 9101, 9102);
+
+        IfcPatch.MigrateSchema(model, target);
+        for (int round = 0; round < 2; round++)
+        {
+            var file = Read(model.ToStepString());
+            var chosen = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+            var enumeration = Assert.Single(file.OfType("IFCPROPERTYENUMERATION"));
+            Assert.Equal(enumeration.Id, chosen.GetRef(3));
+            Assert.Equal(selection, chosen.GetRaw(2));
+            Assert.Equal(options, enumeration.GetRaw(1));
+            Assert.Equal($"IFCMONETARYUNIT({to})", Describe(file, enumeration.GetRef(2)));
+            var list = Assert.Single(file.OfType("IFCPROPERTYLISTVALUE"));
+            Assert.Equal(options, list.GetRaw(2));
+            Assert.Equal(enumeration.GetRef(2), list.GetRef(3));
+            model = Reopened(model);
+            Assert.Equal(target, model.Schema);
+        }
+    }
+
+    [Fact]
+    public void MigrateSchema_RefusesEnumerationWithACurrencyOutsideTheIfc2x3Enum()
+    {
+        var model = Opened(IfcSchema.Ifc4, "#9007=IFCMONETARYUNIT('XTS');\n" +
+            "#9011=IFCPROPERTYENUMERATION('Prices',(IFCMONETARYMEASURE(3.),IFCMONETARYMEASURE(4.)),#9007);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,(IFCMONETARYMEASURE(3.)),#9011);\n", 9101);
+        var before = Read(model.ToStepString());
+        Assert.Equal("IFCMONETARYUNIT('XTS')", Describe(before, Assert.Single(before.OfType("IFCPROPERTYENUMERATION")).GetRef(2)));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+
+        using var destination = new StringWriter();
+        destination.Write("unchanged");
+        var error = Assert.Throws<InvalidOperationException>(() => model.Save(destination));
+        Assert.Contains("Prices", error.Message, StringComparison.Ordinal);
+        Assert.Equal("unchanged", destination.ToString());
+    }
+
     [Fact]
     public void MigrateSchema_RefusesEnumerationWithAUnitThatCannotBeWritten()
     {

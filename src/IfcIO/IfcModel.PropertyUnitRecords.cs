@@ -205,9 +205,10 @@ public sealed partial class IfcModel
             }
             // IFC2X3 has no offset unit; IFC4 and IFC4.3 document different conversion conventions.
             if (record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET") return false;
+            if (PropertyUnitArguments(record, ids, target) is not { } arguments) return false;
             entities[i] = new StepEntity
             {
-                Id = ids[i], Type = record.Type, RawArgs = PropertyUnitArguments(record, ids), Revision = Iso8859Revision.Current,
+                Id = ids[i], Type = record.Type, RawArgs = arguments, Revision = Iso8859Revision.Current,
             };
         }
         return ReadImportedPropertyUnit(id => id is int n && n > 0 && n <= entities.Length ? entities[n - 1] : null,
@@ -421,25 +422,41 @@ public sealed partial class IfcModel
     };
 
     // Writes the copied unit once per file and returns the reference to it
-    private static string WriteImportedPropertyUnit(StepWriter w, ImportedPropertyUnit unit)
+    private static string WriteImportedPropertyUnit(StepWriter w, ImportedPropertyUnit unit, IfcSchema? target = null)
     {
         if (w.WrittenObjects.TryGetValue(unit, out int written)) return StepWriter.Ref(written);
         var ids = new int[unit.Records.Count];
         for (int i = 0; i < ids.Length; i++)
         {
             var record = unit.Records[i];
-            ids[i] = w.Add(record.Type, PropertyUnitArguments(record, ids));
+            string arguments = PropertyUnitArguments(record, ids, target)
+                ?? throw new InvalidOperationException("Cannot write the retained property currency in the target schema.");
+            ids[i] = w.Add(record.Type, arguments);
         }
         w.WrittenObjects[unit] = ids[^1];
         return StepWriter.Ref(ids[^1]);
     }
 
-    private static string PropertyUnitArguments(ImportedUnitRecord record, int[] ids) =>
-        string.Join(',', record.Arguments.Select(argument => argument switch
+    private static string? PropertyUnitArguments(ImportedUnitRecord record, int[] ids, IfcSchema? target)
+    {
+        // A retained currency is already validated in its source syntax. Render it in the target syntax
+        // before checking or writing it, without guessing an enum member for an unrecognized label.
+        if (target is not null && record is { Type: "IFCMONETARYUNIT", Arguments: [ImportedUnitToken currency] })
+        {
+            string token = currency.Token;
+            if (target == IfcSchema.Ifc2x3)
+            {
+                if (token.StartsWith('\'')) token = $".{StepEntity.DecodeString(token, Iso8859Revision.Current)}.";
+                return Ifc2x3PropertyCurrencies.Contains(token) ? token : null;
+            }
+            return token.StartsWith('.') ? StepWriter.Str(token[1..^1]) : token;
+        }
+        return string.Join(',', record.Arguments.Select(argument => argument switch
         {
             ImportedUnitToken token => token.Token,
             ImportedUnitReference reference => StepWriter.Ref(ids[reference.Index]),
             ImportedUnitReferences references => StepWriter.List(references.Indices.Select(index => StepWriter.Ref(ids[index]))),
             _ => throw new InvalidOperationException("Unknown unit argument."),
         }));
+    }
 }

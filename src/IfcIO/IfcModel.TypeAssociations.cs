@@ -11,8 +11,15 @@ public sealed partial class IfcModel
     private static IfcMaterial[] ProfileSetMaterials(IfcMaterialProfileSet profiles) =>
         [.. profiles.MaterialProfiles.Select(profile => profile.Material).OfType<IfcMaterial>().Distinct()];
 
-    private static IfcMaterial[] LayerSetMaterials(IfcMaterialLayerSet layers) =>
-        [.. layers.Layers.Where(layer => !layer.MaterialOmitted).Select(layer => layer.Material).Distinct()];
+    private static IfcMaterial[] LayerMaterials(IEnumerable<IfcMaterialLayer> layers) =>
+        [.. layers.Where(layer => !layer.MaterialOmitted).Select(layer => layer.Material).Distinct()];
+
+    private IfcMaterial[] DowngradedLayerMaterials(IfcMaterialLayerSet set)
+    {
+        var retained = WrittenLayers(set);
+        // The material fallback applies only if none of the layers survives in IFC2x3.
+        return LayerMaterials(retained.Count == 0 ? set.Layers : retained);
+    }
 
     // IFC2X3 requires a positive thickness, so it cannot hold the zero-thickness membranes of IFC4. They add nothing to
     // the build-up: the other layers and the usage offset stay correct without them.
@@ -56,7 +63,7 @@ public sealed partial class IfcModel
         private string WriteMaterialValue(IfcTypeProduct type)
         {
             if (type.MaterialLayerSet is { } layers)
-                return model.WrittenLayers(layers) is { Count: 0 } && layers.Layers.Count > 0 ? Materials(LayerSetMaterials(layers))
+                return model.WrittenLayers(layers) is { Count: 0 } && layers.Layers.Count > 0 ? Materials(LayerMaterials(layers.Layers))
                     : $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(model.WrittenLayers(layers).Select(layer =>
                     $"({model.MaterialLayerArgs(layer.MaterialOmitted ? null : 0, layer)},{Material(layer.MaterialOmitted ? null : layer.Material)})"))})";
             if (type.MaterialProfileSet is { } profiles)

@@ -182,6 +182,81 @@ public class TypeMaterialOverrideTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Save_Ifc2x3DoesNotDropAMaterialFreeLayerOverrideOfSteel(bool membrane)
+    {
+        var model = IfcModel.Create("Layer overrides", IfcSchema.Ifc4);
+        var type = new IfcTypeProduct { IfcType = "IFCBEAMTYPE", Name = "Beam type", Material = new() { Name = "Steel" } };
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = type;
+        beam.MaterialLayerSet = new(new IfcMaterialLayerSet("Air build-up",
+            [new(new IfcMaterial { Name = "Unassigned" }, membrane ? 0 : 10) { MaterialOmitted = true }])) { IsInventoryOnly = true };
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        model.Schema = IfcSchema.Ifc2x3;
+
+        if (membrane)
+        {
+            using var destination = new MemoryStream();
+            destination.WriteByte(42);
+            var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+            Assert.Contains("Air build-up", failure.Message);
+            Assert.Contains("Steel", failure.Message);
+            Assert.Equal(new byte[] { 42 }, destination.ToArray());
+
+            Assert.Single(model.TypeProducts).Material = null;
+            var step = StepReader.Read(new StringReader(model.ToStepString()));
+            Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+            Assert.Contains(model.SaveWarnings, w => w.Contains("Air build-up") && w.Contains("no material"));
+        }
+        else
+        {
+            var step = StepReader.Read(new StringReader(model.ToStepString()));
+            var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAM")).Id);
+            Assert.Equal("IFCMATERIALLAYERSET", set.Type);
+            Assert.Equal("$", step.Find(Assert.Single(set.GetRefList(0)))!.Arguments[0]);
+            Assert.Equal("Steel", MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id).GetString(0));
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Save_Ifc2x3ChecksOnlyTheMaterialsThatSurviveOnTheType(bool airLayer, bool filmLayer)
+    {
+        var model = IfcModel.Create("Inherited layer materials", IfcSchema.Ifc4);
+        var typeLayers = new IfcMaterialLayerSet("Type build-up");
+        if (airLayer) typeLayers.Layers.Add(new(new IfcMaterial { Name = "Unassigned" }, 10) { MaterialOmitted = true });
+        if (filmLayer) typeLayers.AddLayer(new IfcMaterial { Name = "Film" }, 0);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = new IfcTypeProduct { IfcType = "IFCBEAMTYPE", Name = "Beam type", MaterialLayerSet = typeLayers };
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Material-free section", [new(beam.Solid!.Profile)]));
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        model.Schema = IfcSchema.Ifc2x3;
+
+        if (airLayer)
+        {
+            var step = StepReader.Read(new StringReader(model.ToStepString()));
+            var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+            Assert.Equal("IFCMATERIALLAYERSET", set.Type);
+            Assert.Equal("$", step.Find(Assert.Single(set.GetRefList(0)))!.Arguments[0]);
+            int beamId = Assert.Single(step.OfType("IFCBEAM")).Id;
+            Assert.DoesNotContain(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(beamId));
+        }
+        else
+        {
+            Assert.Contains("Film", Assert.Throws<InvalidDataException>(() => model.ToStepString()).Message);
+            Assert.Single(model.AllElements).MaterialProfileSet = null;
+            var step = StepReader.Read(new StringReader(model.ToStepString()));
+            var fallback = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+            Assert.Equal("IFCMATERIAL", fallback.Type);
+            Assert.Equal("Film", fallback.GetString(0));
+            Assert.Contains(model.SaveWarnings, w => w.Contains("Type build-up") && w.Contains("materials are written without the set"));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Open_DecodesTypeLayerAndSetLabelsAroundPrintSeparators(bool decorate)
     {
         var model = IfcModel.Create("Layer labels", IfcSchema.Ifc4);

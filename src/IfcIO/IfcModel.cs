@@ -2045,11 +2045,13 @@ public sealed partial class IfcModel
             if (Schema == IfcSchema.Ifc2x3 && layers.Any(layer => !(layer.LayerThickness > 0) || !double.IsFinite(layer.LayerThickness)))
                 throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC2x3 requires positive finite layer thicknesses.");
             int omitted = ls.Layers.Count - layers.Count;
+            int? fallback = layers.Count == 0 ? WriteMaterials(LayerMaterials(ls.Layers)) : null;
             if (omitted > 0)
                 saveWarnings.Add($"Material layer set '{ls.LayerSetName}': {omitted} zero-thickness layer(s) omitted, which IFC2x3 does not allow."
-                    + (layers.Count == 0 ? " No layer is left, so its materials are associated without the set." : ""));
-            if (omitted > 0 && layers.Count == 0)
-                return layerSetMap[ls] = (WriteMaterials(LayerSetMaterials(ls)), false);
+                    + (layers.Count != 0 ? "" : fallback is not null ? " Its materials are written without the set."
+                        : " There is no material to associate."));
+            if (layers.Count == 0)
+                return layerSetMap[ls] = (fallback, false);
             var layerIds = new List<int>();
             foreach (var layer in layers)
             {
@@ -2068,6 +2070,19 @@ public sealed partial class IfcModel
         }
         foreach (var ls in MaterialLayerSets) LayerSetDefinition(ls);
 
+        void RequireNoInheritedMaterials(IfcElement elem, string overrideName)
+        {
+            if (WrittenType(elem) is not { } output || !CanAssignProductType(Schema, writtenPortHosts[elem].Type, output.Entity))
+                return;
+            var inherited = writtenTypes[output.Id];
+            IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
+                : inherited.MaterialProfileSet is { } profiles ? ProfileSetMaterials(profiles)
+                : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? [];
+            if (materials.Count > 0)
+                throw new InvalidDataException($"Element '{elem.Name}': IFC2x3 cannot keep the material-free override '{overrideName}'. " +
+                    $"Omitting it would inherit {string.Join(", ", materials.Select(material => $"'{material.Name}'"))} from type '{inherited.Name}'.");
+        }
+
         int lostLayerPlanes = 0;
         string? lostLayerPlanesOf = null;
         foreach (var (elem, elemId) in elementEntityMap)
@@ -2081,7 +2096,11 @@ public sealed partial class IfcModel
                     && writtenTypes[typeIdMap[type].Id].MaterialLayerSet is { } writtenSet)
                     layerSet = writtenSet;
                 var (definition, isSet) = LayerSetDefinition(layerSet);
-                if (definition is not int materialId) continue;
+                if (definition is not int materialId)
+                {
+                    RequireNoInheritedMaterials(elem, layerSet.LayerSetName);
+                    continue;
+                }
 
                 // A set read without a usage stays bare until its placement is edited.
                 if (isSet && (!usage.IsInventoryOnly || usage.OffsetFromReferenceLine != 0 ||
@@ -2175,17 +2194,7 @@ public sealed partial class IfcModel
                 else
                 {
                     relatingId = ProfileSetMaterialId(profileSet);
-                    if (relatingId is null && WrittenType(elem) is { } typeOutput &&
-                        CanAssignProductType(Schema, writtenPortHosts[elem].Type, typeOutput.Entity))
-                    {
-                        var inherited = writtenTypes[typeOutput.Id];
-                        IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? LayerSetMaterials(layers)
-                            : inherited.MaterialProfileSet is { } profiles ? ProfileSetMaterials(profiles)
-                            : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? [];
-                        if (materials.Count > 0)
-                            throw new InvalidDataException($"Element '{elem.Name}': IFC2x3 cannot keep the material-free override '{profileSet.Name}'. " +
-                                $"Omitting it would inherit {string.Join(", ", materials.Select(material => $"'{material.Name}'"))} from type '{inherited.Name}'.");
-                    }
+                    if (relatingId is null) RequireNoInheritedMaterials(elem, profileSet.Name);
                 }
                 if (relatingId is int relating)
                     w.Add("IFCRELASSOCIATESMATERIAL",

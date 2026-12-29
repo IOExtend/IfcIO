@@ -2141,7 +2141,7 @@ public sealed partial class IfcModel
             var mpIds = new List<int>();
             foreach (var mp in ps.MaterialProfiles)
             {
-                if (mp.Profile is IfcArbitraryClosedProfileDef { CurvePoints.Count: < 4 })
+                if (mp.Profile is IfcArbitraryClosedProfileDef polygon && !CanWriteMaterialProfile(polygon))
                     throw new InvalidDataException($"Material profile set '{ps.Name}' contains a profile without a complete polygon boundary.");
                 int matId = mp.Material is null ? 0 : WriteMaterial(mp.Material);
                 int profDefId = mp.ProfileXAxis is null && sharedSweepProfiles.TryGetValue(mp.Profile, out int sweptProfileId)
@@ -4777,8 +4777,9 @@ public sealed partial class IfcModel
         IfcEllipseProfileDef p => p.HasValidSemiAxes && p.HasValidPlacement,
         IfcTrapeziumProfileDef p => p.HasValidDimensions && p.HasValidPlacement,
         IfcCenterLineProfileDef p => p.IsValid,
-        IfcArbitraryClosedProfileDef p => p.CurvePoints.Count >= 4 && p.CurvePoints.All(FinitePoint) &&
-            p.CurvePoints.Distinct().Take(3).Count() == 3,
+        // WriteProfileDef closes the outline and writes only X and Y.
+        IfcArbitraryClosedProfileDef p => p.CurvePoints.Count >= 3 && p.CurvePoints.All(FinitePoint) &&
+            p.CurvePoints.Select(point => (point.X, point.Y)).Distinct().Take(3).Count() == 3,
         IfcArbitraryProfileDefWithVoids p => p.TriangulatedCap is not null,
         IfcIShapeProfileDef p => Positive(p.OverallWidth) && Positive(p.OverallDepth) && Positive(p.WebThickness) &&
             Positive(p.FlangeThickness) && ValidRadius(p.FilletRadius) && FinitePoint(p.Position),

@@ -1,4 +1,5 @@
 using IfcIO.Core;
+using IfcIO.Geometry;
 using IfcIO.Model;
 using IfcIO.Patch;
 using IfcIO.Schema;
@@ -8,6 +9,44 @@ namespace IfcIO.Tests;
 
 public sealed class MaterialUsageRoundTripTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Save_KeepsTriangularMaterialSection(bool merge, bool explicitlyClosed)
+    {
+        var source = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var beam = source.AddExtrudedRectangle("Beam", 2, 1, 3, ifcType: "IFCBEAM");
+        var section = new IfcArbitraryClosedProfileDef([new(0, 0, 0), new(2, 0, 0), new(0, 1, 0)]);
+        if (explicitlyClosed) section.CurvePoints.Add(section.CurvePoints[0]);
+        beam.Solid!.Profile = section;
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Section", [new(section, new IfcMaterial { Name = "Steel" })]));
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        var model = merge ? IfcPatch.Merge([target, source]) : source;
+        double scale = merge ? 1000 : 1;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string output = model.ToStepString();
+            var usage = ReadAssignment(output, "IFCBEAM", out var step);
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+            var set = step.Find(usage.GetRef(0))!;
+            var member = step.Find(Assert.Single(set.GetRefList(2)))!;
+            Assert.Equal("Steel", step.Find(member.GetRef(2))!.GetString(0));
+            Assert.Equal(Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0), member.GetRef(3));
+            var profile = step.Find(member.GetRef(3))!;
+            var points = step.Find(profile.GetRef(2))!.GetRefList(0);
+            Assert.Equal(4, points.Count);
+            Assert.Equal(points[0], points[^1]);
+            model = Open(output);
+            Assert.Equal(merge ? IfcLengthUnit.Millimetre : IfcLengthUnit.Metre, model.LengthUnit);
+            var mesh = Assert.Single(model.AllElements).GetEffectiveMesh()!;
+            Assert.Equal(3, BooleanOperandTests.Volume(mesh) / (scale * scale * scale), 9);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

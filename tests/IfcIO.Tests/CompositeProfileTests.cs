@@ -1444,6 +1444,29 @@ public class CompositeProfileTests
     public void InvalidOrTouchingMirroredChannel_SkipsWholeComposite(IfcSchema schema, string original, string replacement) =>
         AssertSkipped(Read(MirroredChannelStep(schema).Replace(original, replacement, StringComparison.Ordinal)));
 
+    [Fact]
+    public void PrintSeparatorBeforeAChildPosition_KeepsTheChildInPlace()
+    {
+        const IfcSchema schema = IfcSchema.Ifc4;
+        foreach (string step in new[]
+        {
+            CreateStep(schema), ISectionStep(schema, "3.,4.,0.5,0.5,0.2"), USectionStep(schema, "4.,3.,0.5,0.5,$"),
+            AngleStep(schema, "4.,3.,0.5,$"), AsymmetricSectionStep(schema, "3.,4.,0.5,0.5,$,2.,0.5,$"), ZSectionStep(schema, "$"),
+            ChannelStep(schema, bends: false), TeeStep(schema, fillet: false), HollowRectangleStep(schema, fillets: false),
+            RoundedRectangleStep(schema), TrapeziumStep(schema), EllipseStep(schema), CircularStep(schema),
+            MirroredChannelStep(schema), DerivedChannelStep(schema, nonUniform: true),
+        })
+        {
+            string separated = Regex.Replace(step, "(?<=,)(?=#90001[12],)", "\\N\\");
+            Assert.NotEqual(step, separated);
+            var expected = Read(step);
+            Assert.Empty(expected.RepresentationImportWarnings);
+            var actual = Read(separated);
+            Assert.Empty(actual.RepresentationImportWarnings);
+            Assert.Equal(Assert.Single(expected.AllElements).Mesh!.Vertices, Assert.Single(actual.AllElements).Mesh!.Vertices);
+        }
+    }
+
     private static string MirroredChannelStep(IfcSchema schema) => DerivedChannelStep(schema, false)
         .Replace("IFCDERIVEDPROFILEDEF", "IFCMIRROREDPROFILEDEF", StringComparison.Ordinal)
         .Replace(",#900026,$)", ",*,$)", StringComparison.Ordinal);

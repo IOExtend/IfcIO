@@ -143,7 +143,8 @@ public sealed partial class IfcModel
     private static IfcDirectrix? ReadTrimmedDirectrix(GeometryReadContext ctx, StepEntity curve)
     {
         if (ctx.Step.Find(curve.GetRef(0)) is not { } basis
-            || ReadTrim(ctx, curve.GetRaw(1)) is not { } trim1 || ReadTrim(ctx, curve.GetRaw(2)) is not { } trim2
+            || ReadTrim(ctx, curve.GetToken(1), dimensions: 3) is not { } trim1
+            || ReadTrim(ctx, curve.GetToken(2), dimensions: 3) is not { } trim2
             || curve.GetBool(3) is not bool senseAgrees) return null;
 
         // The master representation decides which form wins when both are given.
@@ -226,26 +227,30 @@ public sealed partial class IfcModel
         pointFirst ? trim.Point is not null : trim.Parameter is null;
 
     /// <summary>The trims of a trimmed curve: <c>(IFCPARAMETERVALUE(1.5))</c>, <c>(#12)</c> or both.</summary>
-    private static DirectrixTrim? ReadTrim(GeometryReadContext ctx, string? raw)
+    private static DirectrixTrim? ReadTrim(GeometryReadContext ctx, ReadOnlySpan<char> token, int dimensions)
     {
         const string parameterValue = "IFCPARAMETERVALUE";
-        var items = ParseStepList(raw);
+        var items = ParseStepList(token.ToString());
         if (items.Count is < 1 or > 2) return null;
         double? parameter = null;
         IfcVector3? point = null;
-        foreach (string item in items)
+        foreach (string member in items)
         {
+            // Print controls may stand between an item, its type name and its number.
+            string item = StepWriter.TrimSeparators(member).ToString();
             if (item.StartsWith('#'))
             {
-                if (point is not null || !int.TryParse(item.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id)
-                    || !TryReadFacetedPoint(ctx.Step.Find(id), out var value)) return null;
-                point = value;
+                if (point is not null || !int.TryParse(item.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id))
+                    return null;
+                point = ReadProfileVector(ctx.Step.Find(id), "IFCCARTESIANPOINT", dimensions);
+                if (point is null) return null;
             }
             else if (item.StartsWith(parameterValue, StringComparison.OrdinalIgnoreCase))
             {
-                var inner = ParseStepList(item[parameterValue.Length..].TrimStart());
+                var inner = ParseStepList(StepWriter.TrimSeparators(item.AsSpan(parameterValue.Length)).ToString());
                 if (parameter is not null || inner.Count != 1
-                    || !double.TryParse(inner[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    || !double.TryParse(StepWriter.TrimSeparators(inner[0]), NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out double value)
                     || !double.IsFinite(value)) return null;
                 parameter = value;
             }

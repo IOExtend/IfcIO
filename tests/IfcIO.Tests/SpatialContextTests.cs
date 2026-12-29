@@ -2405,6 +2405,50 @@ public class SpatialContextTests
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
+    public void Merge_ConvertsSharedLayersBesideLaterTerrainOfTheRetainedSite(IfcSchema schema)
+    {
+        var millimetres = Open(WithTerrain(Described(schema).ToStepString()));
+        var layers = new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Concrete" }, 200)]);
+        var inset = Assert.Single(millimetres.AllElements, element => element.IfcType == "IFCWALL");
+        inset.Name = "Inset wall";
+        inset.MaterialLayerSet = new(layers, -100);
+        millimetres.AddExtrudedRectangle("Offset wall", 300, 4000, 2700, ifcType: "IFCWALL").MaterialLayerSet = new(layers, 50);
+        // Not saved and reopened first: saving writes the terrain as a proxy that is no longer the site's own.
+        var model = IfcPatch.Merge([Open(WithTerrain(Described(schema, metres: true).ToStepString())), millimetres]);
+        string laterTerrainId = model.AllElements.Last(element => element.IfcType == "IFCSITE").GlobalId!;
+        Assert.NotEqual(SiteGuid, laterTerrainId);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+            Assert.Equal(SiteGuid, model.SiteGlobalId);
+            AssertUniqueElementIds(model);
+            Assert.Single(model.AllElements, element => element.GlobalId == laterTerrainId);
+            var insetUsage = Assert.Single(model.AllElements, element => element.Name == "Inset wall").MaterialLayerSet!;
+            var offsetUsage = Assert.Single(model.AllElements, element => element.Name == "Offset wall").MaterialLayerSet!;
+            Assert.Same(insetUsage.ForLayerSet, offsetUsage.ForLayerSet);
+            Assert.Equal(0.2, Assert.Single(insetUsage.ForLayerSet.Layers).LayerThickness, 9);
+            Assert.Equal(-0.1, insetUsage.OffsetFromReferenceLine, 9);
+            Assert.Equal(0.05, offsetUsage.OffsetFromReferenceLine, 9);
+
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            AssertUniqueRootIds(written);
+            var site = Assert.Single(written.OfType("IFCSITE"));
+            Assert.Equal(SiteGuid, site.GetString(0));
+            var terrain = written.OfType("IFCBUILDINGELEMENTPROXY").ToArray();
+            Assert.Equal(2, terrain.Length);
+            Assert.All(terrain, proxy => AssertContainer(written, proxy, site));
+            Assert.Single(terrain, proxy => proxy.GetString(0) == laterTerrainId);
+            Assert.Single(written.OfType("IFCMATERIALLAYERSET"));
+            Assert.Equal(2, written.OfType("IFCMATERIALLAYERSETUSAGE").Count());
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
     public void Merge_KeepsAGroupsGlobalIdWhenTheRetainedSiteTerrainHasTheSameId(IfcSchema schema)
     {
         var incoming = IfcModel.Create("Second", schema);

@@ -1,5 +1,7 @@
 using System.Globalization;
+using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 using Xunit;
 
 namespace IfcIO.Tests;
@@ -53,6 +55,232 @@ public class BooleanOperandTests
     private static string R(double value) => value.ToString("0.0###########", CultureInfo.InvariantCulture);
 
     private static string BoxA => Box(100, 0, 0, 0, 20, 10, 100);
+
+    [Theory]
+    [InlineData("IFCCIRCLE(#101,1000.)", "$", "IFCCIRCLEPROFILEDEF", 1000, 1000)]
+    [InlineData("IFCELLIPSE(#101,1000.,500.)", "$", "IFCELLIPSEPROFILEDEF", 1000, 500)]
+    [InlineData("IFCELLIPSE(#101,1000.,500.)", "#110", "IFCELLIPSEPROFILEDEF", 500, 1000)]
+    public void Clip_RoundTripsFullConicBoundaries(string curve, string reference, string profileType, double xRadius, double yRadius)
+    {
+        using var input = new StringReader(ConicClip(curve, reference));
+        var model = IfcModel.Open(input);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            Assert.Empty(model.SaveWarnings);
+            using var savedInput = new StringReader(saved);
+            var step = StepReader.Read(savedInput);
+            var clip = Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT"));
+            var sweep = step.Find(clip.GetRef(1))!;
+            var profile = step.Find(sweep.GetRef(0))!;
+            Assert.Equal(profileType, profile.Type);
+            Assert.Equal(1000, profile.GetReal(3));
+            if (profileType == "IFCELLIPSEPROFILEDEF") Assert.Equal(500, profile.GetReal(4));
+            (model, var mesh) = Open(saved);
+            Assert.Empty(model.BooleanImportWarnings);
+            var bounds = mesh.BoundingBox;
+            Assert.Equal(200 - xRadius, bounds.Min.X, 8);
+            Assert.Equal(200 + xRadius, bounds.Max.X, 8);
+            Assert.Equal(-300 - yRadius, bounds.Min.Y, 8);
+            Assert.Equal(-300 + yRadius, bounds.Max.Y, 8);
+            Assert.Equal(0, bounds.Min.Z);
+            Assert.Equal(1000, bounds.Max.Z);
+            double analyticVolume = Math.PI * xRadius * yRadius * 1000;
+            Assert.InRange(Volume(mesh), 0.95 * analyticVolume, analyticVolume);
+            Assert.True(IsClosed(mesh));
+        }
+    }
+
+    [Fact]
+    public void Clip_KeepsAnUnreadableBoundaryOperandAndWarns()
+    {
+        using var input = new StringReader(ConicClip("IFCELLIPSE(#6,1000.,500.)", "$"));
+        var model = IfcModel.Open(input);
+        AssertUnreadableFirstOperandCanBeSaved(model);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Clip_RoundTripsAFullConicMadeOfTrimmedArcs(IfcSchema schema, bool ellipse)
+    {
+        string basis = ellipse ? "IFCELLIPSE(#101,1000.,500.)" : "IFCCIRCLE(#101,1000.)";
+        string start = ellipse ? "IFCPARAMETERVALUE(0.)" : "#117";
+        string end = ellipse ? "IFCPARAMETERVALUE(3.141592653589793)" : "#118";
+        string preference = ellipse ? ".PARAMETER." : ".CARTESIAN.";
+        // The second arc follows its parent backwards only for the ellipse case.
+        string secondEndpoints = ellipse ? $"({start}),({end})" : $"({end}),({start})";
+        string secondSense = ellipse ? ".F." : ".T.";
+        string source = ConicClip("IFCCOMPOSITECURVE((#115,#116),.F.)", ellipse ? "#110" : "$")
+            .Replace("#103=", $"""
+                #112={basis};
+                #113=IFCTRIMMEDCURVE(#112,({start}),({end}),.T.,{preference});
+                #114=IFCTRIMMEDCURVE(#112,{secondEndpoints},{secondSense},{preference});
+                #115=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENTSAMECURVATURE.,.T.,#113);
+                #116=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENTSAMECURVATURE.,{secondSense},#114);
+                #117=IFCCARTESIANPOINT((1200.,-300.));
+                #118=IFCCARTESIANPOINT((-800.,-300.));
+                #103=
+                """, StringComparison.Ordinal);
+        if (schema == IfcSchema.Ifc2x3)
+            source = source.Replace("'IFC4'", "'IFC2X3'", StringComparison.Ordinal)
+                .Replace("#22,$,.NOTDEFINED.)", "#22,$)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        Assert.Equal(schema, model.Schema);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var sweep = step.Find(Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT")).GetRef(1))!;
+            Assert.Equal(ellipse ? "IFCELLIPSEPROFILEDEF" : "IFCCIRCLEPROFILEDEF", step.Find(sweep.GetRef(0))!.Type);
+            (model, var mesh) = Open(saved);
+            Assert.Empty(model.BooleanImportWarnings);
+            var bounds = mesh.BoundingBox;
+            double xRadius = ellipse ? 500 : 1000;
+            Assert.Equal(200 - xRadius, bounds.Min.X, 8);
+            Assert.Equal(200 + xRadius, bounds.Max.X, 8);
+            Assert.Equal(-1300, bounds.Min.Y, 8);
+            Assert.Equal(700, bounds.Max.Y, 8);
+            Assert.Equal(0, bounds.Min.Z);
+            Assert.Equal(1000, bounds.Max.Z);
+            double volume = Math.PI * xRadius * 1_000_000;
+            Assert.InRange(Volume(mesh), 0.95 * volume, volume);
+            Assert.True(IsClosed(mesh));
+        }
+
+        // Repeating the same arc backwards closes the endpoints, but does not enclose the conic.
+        string overlapping = source.Replace($"#114=IFCTRIMMEDCURVE(#112,{secondEndpoints},{secondSense},",
+            $"#114=IFCTRIMMEDCURVE(#112,{secondEndpoints},{(ellipse ? ".T." : ".F.")},", StringComparison.Ordinal);
+        Assert.NotEqual(source, overlapping);
+        AssertUnreadableFirstOperandCanBeSaved(IfcModel.Open(new StringReader(overlapping)));
+    }
+
+    [Theory]
+    [InlineData(false, false, 0, true)]
+    [InlineData(true, false, 0, true)]
+    [InlineData(true, false, 1, true)]
+    [InlineData(true, false, 2, true)]
+    [InlineData(true, false, 3, false)]
+    [InlineData(true, false, 4, false)]
+    [InlineData(true, true, 1, false)]
+    public void Clip_RecognizesJoinedArcsWithEquivalentCircleBases(bool degrees, bool gap, int basisVariant, bool supported)
+    {
+        string source = ConicClip("IFCCOMPOSITECURVE((#115,#116),.F.)", "$")
+            .Replace("#103=", $$"""
+                #112=IFCCIRCLE(#101,1000.);
+                #113=IFCTRIMMEDCURVE(#112,{{(degrees ? "(IFCPARAMETERVALUE(10.)),(IFCPARAMETERVALUE(190.)),.T.,.PARAMETER." : "(#117),(#118),.T.,.CARTESIAN.")}});
+                #114=IFCTRIMMEDCURVE(#112,{{(degrees ? $"(IFCPARAMETERVALUE({(gap ? "200." : "190.")})),(IFCPARAMETERVALUE(370.))" : "(IFCPARAMETERVALUE(4.068887871591405)),(IFCPARAMETERVALUE(0.9272952180016122))")}},.T.,.PARAMETER.);
+                #115=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENTSAMECURVATURE.,.T.,#113);
+                #116=IFCCOMPOSITECURVESEGMENT(.CONTSAMEGRADIENTSAMECURVATURE.,.T.,#114);
+                #117=IFCCARTESIANPOINT((800.,500.));
+                #118=IFCCARTESIANPOINT((-400.,-1100.));
+                #103=
+                """, StringComparison.Ordinal);
+        if (basisVariant != 0)
+        {
+            string basis = basisVariant switch
+            {
+                1 => "IFCCIRCLE(#101,1000.)",
+                2 => "IFCCIRCLE(#120,1000.)",
+                3 => "IFCCIRCLE(#101,1001.)",
+                _ => "IFCCIRCLE(#121,1000.)",
+            };
+            source = source.Replace("#114=IFCTRIMMEDCURVE(#112,", $"""
+                #119={basis};
+                #120=IFCAXIS2PLACEMENT2D(#100,#122);
+                #121=IFCAXIS2PLACEMENT2D(#100,#123);
+                #122=IFCDIRECTION((2.,0.));
+                #123=IFCDIRECTION((0.,1.));
+                #114=IFCTRIMMEDCURVE(#119,
+                """, StringComparison.Ordinal);
+        }
+        if (degrees)
+            source = source.Replace("#2=IFCUNITASSIGNMENT((#3));", """
+                #2=IFCUNITASSIGNMENT((#3,#204));
+                #201=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+                #202=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+                #203=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.017453292519943295),#201);
+                #204=IFCCONVERSIONBASEDUNIT(#202,.PLANEANGLEUNIT.,'DEGREE',#203);
+                """, StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        if (!supported)
+        {
+            AssertUnreadableFirstOperandCanBeSaved(model);
+            return;
+        }
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            Assert.Empty(model.BooleanImportWarnings);
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var sweep = step.Find(Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT")).GetRef(1))!;
+            Assert.Equal("IFCCIRCLEPROFILEDEF", step.Find(sweep.GetRef(0))!.Type);
+            (model, var mesh) = Open(saved);
+            Assert.Equal(new IfcVector3(-800, -1300, 0), mesh.BoundingBox.Min);
+            Assert.Equal(new IfcVector3(1200, 700, 1000), mesh.BoundingBox.Max);
+            Assert.InRange(Volume(mesh), 0.95 * Math.PI * 1e9, Math.PI * 1e9);
+            Assert.True(IsClosed(mesh));
+        }
+    }
+
+    // Print controls between the tokens of a trim are not part of its point or its parameter value.
+    [Theory]
+    [InlineData("(#117)", "(\\N\\#117)")]
+    [InlineData("(#118)", "(#118\\F\\)")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(\\N\\IFCPARAMETERVALUE(0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE\\N\\(0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE(\\F\\0.))")]
+    [InlineData("(IFCPARAMETERVALUE(0.))", "(IFCPARAMETERVALUE(0.\\N\\)\\F\\)")]
+    public void Clip_ReadsConicTrimsBesidePrintControls(string trim, string separated)
+    {
+        string source = ConicClip("IFCCOMPOSITECURVE((#115,#116),.F.)", "$")
+            .Replace("#103=", """
+                #112=IFCCIRCLE(#101,1000.);
+                #113=IFCTRIMMEDCURVE(#112,(#117),(#118),.T.,.CARTESIAN.);
+                #114=IFCTRIMMEDCURVE(#112,(IFCPARAMETERVALUE(3.141592653589793)),(IFCPARAMETERVALUE(0.)),.T.,.PARAMETER.);
+                #115=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#113);
+                #116=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#114);
+                #117=IFCCARTESIANPOINT((1200.,-300.));
+                #118=IFCCARTESIANPOINT((-800.,-300.));
+                #103=
+                """, StringComparison.Ordinal);
+        Assert.Contains(trim, source, StringComparison.Ordinal);
+
+        var (model, mesh) = Open(source.Replace(trim, separated, StringComparison.Ordinal));
+
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Equal(new IfcVector3(-800, -1300, 0), mesh.BoundingBox.Min);
+        Assert.Equal(new IfcVector3(1200, 700, 1000), mesh.BoundingBox.Max);
+        (model, var saved) = Open(model.ToStepString());
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Equal(mesh.BoundingBox.Min, saved.BoundingBox.Min);
+        Assert.Equal(mesh.BoundingBox.Max, saved.BoundingBox.Max);
+    }
+
+    internal static void AssertUnreadableFirstOperandCanBeSaved(IfcModel model)
+    {
+        Assert.Contains(model.BooleanImportWarnings, w => w.Contains("skipped first operand", StringComparison.Ordinal));
+        Assert.Equal(0, Assert.Single(model.AllElements).Mesh?.TriangleCount ?? 0);
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var clip = Assert.Single(step.OfType("IFCBOOLEANCLIPPINGRESULT"));
+        var sweep = step.Find(clip.GetRef(1))!;
+        Assert.Equal("IFCARBITRARYCLOSEDPROFILEDEF", step.Find(sweep.GetRef(0))!.Type);
+    }
+
+    private static string ConicClip(string curve, string reference) => Model($"""
+        #100=IFCCARTESIANPOINT((200.,-300.));
+        #101=IFCAXIS2PLACEMENT2D(#100,{reference});
+        #102={curve};
+        #103=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'Section',#102);
+        #104=IFCEXTRUDEDAREASOLID(#103,#6,#9,2000.);
+        #105=IFCCARTESIANPOINT((0.,0.,1000.));
+        #106=IFCAXIS2PLACEMENT3D(#105,$,$);
+        #107=IFCPLANE(#106);
+        #108=IFCHALFSPACESOLID(#107,.F.);
+        #109=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#104,#108);
+        #110=IFCDIRECTION((0.,1.));
+        """, 109).Replace("'Body','CSG'", "'Body','Clipping'", StringComparison.Ordinal);
 
     private static (IfcModel Model, IfcMesh Mesh) Open(string ifc)
     {

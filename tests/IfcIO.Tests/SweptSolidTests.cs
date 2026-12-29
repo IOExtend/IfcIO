@@ -357,6 +357,55 @@ public class SweptSolidTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 32_769, false)]
+    [InlineData(IfcSchema.Ifc4, 32_768, false)]
+    [InlineData(IfcSchema.Ifc4, 32_769, false)]
+    [InlineData(IfcSchema.Ifc4, 32_769, true)]
+    public void ClosedPolygonSweep_RoundTripsAboveFaceVertexLimit(IfcSchema schema, int count, bool indexed)
+    {
+        var model = IfcModel.Create("Large closed profile", schema);
+        var proxy = model.AddExtrudedCircle("Sweep", 1, 4, ifcType: "IFCBUILDINGELEMENTPROXY");
+        const double radius = 1000;
+        var ring = Enumerable.Range(0, count).Select(i =>
+        {
+            double angle = Math.Tau * i / count;
+            return new IfcVector3(radius * Math.Cos(angle), radius * Math.Sin(angle), 0);
+        }).ToArray();
+        proxy.Solid!.Profile = new IfcArbitraryClosedProfileDef(ring);
+        string source = model.ToStepString();
+        if (indexed)
+        {
+            using var reader = new StringReader(source);
+            var records = StepReader.Read(reader);
+            var profile = Assert.Single(records.OfType("IFCARBITRARYCLOSEDPROFILEDEF"));
+            var polyline = records.Find(profile.GetRef(2))!;
+            int points = records.Entities.Keys.Max() + 1;
+            string xy = string.Join(",", ring.Append(ring[0]).Select(p =>
+                $"({StepWriter.RealRoundTrip(p.X)},{StepWriter.RealRoundTrip(p.Y)})"));
+            source = source.Replace($"#{polyline.Id}=IFCPOLYLINE({polyline.RawArgs});",
+                $"#{polyline.Id}=IFCINDEXEDPOLYCURVE(#{points},$,.F.);\n#{points}=IFCCARTESIANPOINTLIST2D(({xy}));",
+                StringComparison.Ordinal);
+        }
+
+        var opened = Check(source);
+        Check(opened.ToStepString());
+        Assert.Empty(opened.SaveWarnings);
+
+        IfcModel Check(string text)
+        {
+            using var reader = new StringReader(text);
+            var reopened = IfcModel.Open(reader);
+            Assert.Empty(reopened.SkippedRepresentationItems);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(reopened.AllElements).GetEffectiveMesh());
+            Assert.Equal(2 * count, mesh.Vertices.Count);
+            Assert.Equal(4 * count - 4, mesh.TriangleCount);
+            Assert.InRange(BooleanOperandTests.Volume(mesh), 0.999999 * Math.PI * radius * radius * 4,
+                Math.PI * radius * radius * 4);
+            return reopened;
+        }
+    }
+
     [Fact]
     public void SweptSolid_RoundtripsThroughStepSerialization()
     {

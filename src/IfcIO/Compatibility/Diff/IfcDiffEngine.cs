@@ -310,10 +310,13 @@ public static class IfcDiffEngine
                     return PropertyComparison.Different;
                 remaining -= left.Properties.Count;
                 if (remaining < 0) return PropertyComparison.Incomplete;
-                for (int i = left.Properties.Count - 1; i >= 0; i--)
+                // HasProperties is a SET. Keep same-name entries in file order without dropping any.
+                var leftChildren = left.Properties.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
+                var rightChildren = right.Properties.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
+                for (int i = leftChildren.Count - 1; i >= 0; i--)
                 {
-                    var childA = left.Properties[i];
-                    var childB = right.Properties[i];
+                    var childA = leftChildren[i];
+                    var childB = rightChildren[i];
                     if (childA.Name != childB.Name) return PropertyComparison.Different;
                     pending.Push((childA, childB));
                 }

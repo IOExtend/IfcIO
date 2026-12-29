@@ -352,9 +352,10 @@ Complex property traversal skips edges back to an ancestor. IFC4 shared property
 write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
 copies to respect its one-parent limit. Setting `Value` on a shared property object changes it for every element that
 holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
-complex properties on a path and refuse deeper trees rather than truncating them. Saving refuses distinct children with
-the same name in one complex property, as required by IFC2X3 and IFC4. Type comparison ignores the order of each complex property's children, not the order
-of list or table values.
+complex properties on a path and refuse deeper trees rather than truncating them. Saving keeps distinct children with
+the same name for compatibility and reports the IFC rule violation in `SaveWarnings`. Type comparison and diff ignore
+the order of differently named complex children, not the order of list or table values. Diff compares children with
+the same name in their original order.
 Display text, including the HTML viewer and the old/new values in the diff, visits at most 10,000 nested entries per complex
 property. Shared children count each time they are reached. A limit ends the text with `... (display limit reached)`;
 this does not remove properties from the model or its STEP export. Diff compares property values separately, visiting

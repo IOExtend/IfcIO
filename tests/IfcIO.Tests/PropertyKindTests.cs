@@ -1144,6 +1144,32 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void Diff_IgnoresComplexChildOrderButKeepsListOrderAndDuplicateNames()
+    {
+        string source = Source(IfcSchema.Ifc4,
+            "#9101=IFCCOMPLEXPROPERTY('Glazing',$,'Glazing',(#9102,#9103,#9104));\n" +
+            "#9102=IFCPROPERTYSINGLEVALUE('Gas',$,IFCLABEL('Argon'),$);\n" +
+            "#9103=IFCPROPERTYLISTVALUE('Layers',$,(IFCINTEGER(1),IFCINTEGER(2)),$);\n" +
+            "#9104=IFCPROPERTYSINGLEVALUE('Gas',$,IFCLABEL('Air'),$);\n", [9101]);
+        string reordered = source.Replace("(#9102,#9103,#9104)", "(#9103,#9102,#9104)", StringComparison.Ordinal);
+        using var before = new StringReader(source);
+        var baseline = IfcModel.Open(before);
+
+        Compare(reordered, changed: false);
+        Compare(reordered.Replace("IFCINTEGER(1),IFCINTEGER(2)", "IFCINTEGER(2),IFCINTEGER(1)", StringComparison.Ordinal), changed: true);
+        Compare(reordered.Replace("IFCLABEL('Argon')", "IFCLABEL('Krypton')", StringComparison.Ordinal), changed: true);
+        Compare(reordered.Replace("IFCLABEL('Air')", "IFCLABEL('Krypton')", StringComparison.Ordinal), changed: true);
+
+        void Compare(string step, bool changed)
+        {
+            using var reader = new StringReader(step);
+            var report = IfcDiffEngine.Compare(baseline, IfcModel.Open(reader));
+            if (changed) Assert.Equal("Glazing", Assert.Single(Assert.Single(report.Modified).PropertyChanges).PropertyName);
+            else Assert.Empty(report.Modified);
+        }
+    }
+
+    [Fact]
     public void ImportCsv_ReplacesAPropertyOfAnotherKindInPlace()
     {
         var model = IfcModel.Create("Csv", IfcSchema.Ifc4);

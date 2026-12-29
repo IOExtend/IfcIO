@@ -675,6 +675,18 @@ public class IdsPropertyKindTests
         }
     }
 
+    [Fact]
+    public void SelectionWithoutAnEnumeration_KeepsEachValueType()
+    {
+        var model = Wall("#9101=IFCPROPERTYENUMERATEDVALUE('Value',$,(IFCLABEL('Gloss'),IFCINTEGER(7)),$);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "Gloss", "IFCLABEL"));
+            Assert.True(Passes(candidate, "Value", "7", "IFCINTEGER"));
+            Assert.False(Passes(candidate, "Value", "7", "IFCTEXT"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

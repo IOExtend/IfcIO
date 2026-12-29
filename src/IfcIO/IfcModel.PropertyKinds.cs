@@ -369,12 +369,15 @@ public sealed partial class IfcModel
                     throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': its selection does not match the enumeration in type, unit and magnitude.");
                 if (literals is null)
                 {
-                    literals = WriteValueSlot(w, enumerated.Values, hasUnitAttribute: false, projectOtherUnitTypes).Literals;
-                    for (int i = 0; i < literals.Count; i++)
+                    // Unlike the enumeration's member list, an unreferenced selection can mix types.
+                    literals = new List<string>(enumerated.Values.Count);
+                    foreach (var selection in enumerated.Values)
                     {
-                        var selection = enumerated.Values[i];
-                        if (HasImportedUnit(selection) && LiteralType(literals[i]) != selection.ImportedNominalType)
+                        string? kept = selection.ImportedUnit is null
+                            ? WriteImportedValue(w, selection, projectOtherUnitTypes, allowEdit: true) : null;
+                        if (HasImportedUnit(selection) && kept is null)
                             throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': without an enumeration reference, its selection's unit and type cannot be preserved in the written project units.");
+                        literals.Add(kept ?? WriteValueByType(selection));
                     }
                 }
                 string values = literals.Count == 0 ? "$" : StepWriter.List(literals);

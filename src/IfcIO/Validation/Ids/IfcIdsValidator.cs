@@ -460,17 +460,23 @@ public static class IfcIdsValidator
         {
             int count = property is IfcPropertyTableValue ? rows : slot.Count;
             if (count == 0) continue;
+            // Without a referenced enumeration, each selection has its own type.
+            if (property is IfcPropertyEnumeratedValue && selected is null)
+            {
+                foreach (var value in slot)
+                {
+                    var (type, literal, _) = EffectiveValue(value);
+                    yield return (value, type, literal, MatchesType(type), false);
+                }
+                continue;
+            }
+
             var shape = new IfcModel.PropertyValueSlot();
             var literals = new List<string?>(count);
             for (int i = 0; i < count; i++)
             {
                 var value = slot[i];
-                string? imported = value.ImportedNominalType;
-                string? literal = imported is null ? null : IfcModel.ImportedLiteral(value, imported, allowEdit: true);
-                // Keep the declared type of an unedited value with an unavailable unit, so the comparison reports
-                // that it cannot be converted rather than silently treating it as an untyped mismatch.
-                bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
-                string type = keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value));
+                var (type, literal, keep) = EffectiveValue(value);
                 // IDS can use a project unit even when the property has no slot for writing an explicit unit.
                 if (!shape.TryAdd(type, keep ? value.ImportedUnit : null, hasUnitAttribute: true)) break;
                 literals.Add(literal);
@@ -480,6 +486,15 @@ public static class IfcIdsValidator
             bool typeMatches = MatchesType(slotType);
             foreach (int i in selected ?? Enumerable.Range(0, count))
                 yield return (slot[i], slotType, asText ? null : literals[i], typeMatches, asText);
+        }
+
+        static (string Type, string? Literal, bool Keep) EffectiveValue(IfcValue value)
+        {
+            string? imported = value.ImportedNominalType;
+            string? literal = imported is null ? null : IfcModel.ImportedLiteral(value, imported, allowEdit: true);
+            // Keep the declared type of an unedited value with an unavailable unit so IDS can diagnose it.
+            bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
+            return (keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value)), literal, keep);
         }
     }
 

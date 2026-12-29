@@ -47,7 +47,8 @@ would move a spatial datum, or if cancelling the spatial placement would move th
 
 Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
 the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
-length units, and rejects mixing mapped and unmapped inputs. Map operations are compared by what they do:
+length units, and rejects mixing mapped and unmapped inputs. Frame comparison allows roundoff in the origin
+and axes, including after a save and reopen. Map operations are compared by what they do:
 an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre
 (or by `0.000001` in target coordinates when the map unit is omitted).
 Merge treats an omitted map unit as equivalent to an explicit metre for WGS 84 / UTM zones

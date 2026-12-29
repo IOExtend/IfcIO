@@ -368,15 +368,20 @@ public sealed partial class IfcModel
     internal bool HasSameMapFrame(IfcModel other)
     {
         if (MapConversion is not { } a) return other.MapConversion is null;
+        double frameTolerance = MapToleranceMetres / LengthUnit.MetresPerUnit();
         if (other.MapConversion is not { } b || LengthUnit != other.LengthUnit
-            || _mapConversionWorldFrame != other._mapConversionWorldFrame) return false;
+            || !MapFramesMatch(_mapConversionWorldFrame, other._mapConversionWorldFrame, frameTolerance)) return false;
         var crsA = a.TargetCrs;
         var crsB = b.TargetCrs;
         return crsA.Name == crsB.Name && crsA.GeodeticDatum == crsB.GeodeticDatum && crsA.VerticalDatum == crsB.VerticalDatum
             && SameMapProjection(crsA, crsB)
             && EffectiveMapUnit(crsA) == EffectiveMapUnit(crsB)
-            && IsSameMapOperation(a, b, MapTolerance(crsA));
+            && IsSameMapOperation(a, b, MapTolerance(crsA), frameTolerance);
     }
+
+    private static bool MapFramesMatch(IfcTransform a, IfcTransform b, double originTolerance) =>
+        MapVectorsMatch(a.Origin, b.Origin, originTolerance) && MapVectorsMatch(a.X, b.X, MapAxisTolerance)
+        && MapVectorsMatch(a.Y, b.Y, MapAxisTolerance) && MapVectorsMatch(a.Z, b.Z, MapAxisTolerance);
 
     private static bool SameMapProjection(IfcProjectedCrs first, IfcProjectedCrs second)
     {
@@ -405,12 +410,12 @@ public sealed partial class IfcModel
     }
 
     // Compares what two operations do; SameMapParameters below also sees how they are written, to find an edit.
-    private static bool IsSameMapOperation(IfcMapConversion a, IfcMapConversion b, double tolerance)
+    private static bool IsSameMapOperation(IfcMapConversion a, IfcMapConversion b, double tolerance, double frameTolerance)
     {
         var (ax, ay) = a.MapAxis;
         var (bx, by) = b.MapAxis;
         double scaleA = a.Scale ?? 1, scaleB = b.Scale ?? 1;
-        return a.Frame == b.Frame && MapVectorsMatch(a.Offsets, b.Offsets, tolerance)
+        return MapFramesMatch(a.Frame, b.Frame, frameTolerance) && MapVectorsMatch(a.Offsets, b.Offsets, tolerance)
             && Math.Abs(ax - bx) <= MapAxisTolerance && Math.Abs(ay - by) <= MapAxisTolerance
             && Math.Abs(scaleA - scaleB) <= Math.Abs(scaleA) * 1e-12;
     }

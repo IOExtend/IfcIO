@@ -1135,6 +1135,29 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData("Oblique")]
+    [InlineData("Sloped")]
+    public void Merge_AcceptsAnObliqueMapContextAfterRoundTrip(string kind)
+    {
+        // The yaw can be absorbed into the operation; a tilt leaves an explicit source frame.
+        string sourceStep = WithWorldFrame(LocalModel().ToStepString(), kind);
+        var source = Open(sourceStep);
+        var copy = Open(source.ToStepString());
+        var merged = IfcPatch.Merge([source, copy]);
+        string saved = merged.ToStepString();
+        var reopened = Open(saved);
+        Assert.Single(reopened.Storeys);
+        Assert.Equal(2, reopened.AllElements.Count());
+        var corner = Bounds(source).Max;
+        foreach (var element in reopened.AllElements)
+        {
+            var actual = element.GetEffectiveMesh()!.BoundingBox.Max;
+            AssertPoint(corner, actual);
+            AssertPoint(MapPoint(sourceStep, corner), MapPoint(saved, actual));
+        }
+    }
+
     [Fact]
     public void Merge_RejectsDifferentMapFramesInsteadOfCoincidingTheirGeometry()
     {

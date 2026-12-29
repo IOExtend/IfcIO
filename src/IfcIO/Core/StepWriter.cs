@@ -38,7 +38,8 @@ public sealed class StepWriter
     internal Dictionary<object, (int Id, int Height)> WrittenProperties { get; } = new(ReferenceEqualityComparer.Instance);
 
     // Property enumerations written so far by name, with the attributes after the name, as their names are unique in a file
-    internal Dictionary<string, List<(string Attributes, int Id)>> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, (string Attributes, int Id)> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<(string Stem, int Digits), EnumerationSuffixSearch> EnumerationSuffixes { get; } = [];
     // Each enumeration that a property referred to, so that further references do not work through its values again
     internal Dictionary<IfcPropertyEnumeration, PreparedEnumeration> PreparedEnumerations { get; } = new(ReferenceEqualityComparer.Instance);
     // Where warnings about the values of this file go. A writer that only compares definitions has none.

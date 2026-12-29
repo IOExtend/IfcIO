@@ -684,6 +684,86 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void Save_ReusesOccupiedNumberedNamesWithTheSameDefinition()
+    {
+        string stem = new('n', 251);
+        string first = stem + "0001";
+        string second = stem + "0002";
+        string occupied = stem + " (2)";
+        var model = IfcModel.Create("Names", IfcSchema.Ifc4);
+        var pset = NewSet(model);
+        foreach (var (name, value) in new[] { (occupied, 1), (first, 2), (second, 3), (first, 4), (second, 1), (second, 4) })
+            AddEnumeration(pset, name, value);
+
+        var file = Read(model.ToStepString());
+        Assert.Equal([occupied, first, second, stem + " (3)"], file.OfType("IFCPROPERTYENUMERATION").Select(e => e.GetString(0)));
+        Assert.Equal([occupied, first, second, stem + " (3)", occupied, stem + " (3)"],
+            file.OfType("IFCPROPERTYENUMERATEDVALUE").Select(e => file.Find(e.GetRef(3))!.GetString(0)));
+    }
+
+    [Fact]
+    public void Save_ReusesSuffixSearchAcrossDistinctLongNames()
+    {
+        const int count = 500;
+        string stem = new('n', 251);
+        long AllocatedBySaving(bool sharedStem)
+        {
+            IfcModel Input(int start)
+            {
+                var model = IfcModel.Create("Names", IfcSchema.Ifc4);
+                var pset = NewSet(model);
+                for (int i = 0; i < count; i++)
+                {
+                    string digits = FormattableString.Invariant($"{i:D4}");
+                    AddEnumeration(pset, sharedStem ? stem + digits : digits + stem, start + i);
+                }
+                return Reopened(model);
+            }
+
+            var merged = IfcPatch.Merge([Input(0), Input(count)]);
+            merged.ToStepString();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            string step = merged.ToStepString();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            var file = Read(step);
+            var names = file.OfType("IFCPROPERTYENUMERATION").Select(e => e.GetString(0)).ToHashSet();
+            Assert.Equal(2 * count, names.Count);
+            if (sharedStem)
+            {
+                Assert.Contains(stem + " (9)", names);
+                Assert.Contains(stem[..250] + " (10)", names);
+                Assert.Contains(stem[..249] + " (501)", names);
+            }
+            var selections = file.OfType("IFCPROPERTYENUMERATEDVALUE").ToList();
+            Assert.Equal(2 * count, selections.Count);
+            foreach (var selection in selections)
+            {
+                string value = selection.GetString(0)!;
+                string expected = $"(IFCINTEGER({value}))";
+                Assert.Equal(expected, selection.GetRaw(2));
+                Assert.Equal(expected, file.Find(selection.GetRef(3))!.GetRaw(1));
+            }
+            return bytes;
+        }
+
+        long distinct = AllocatedBySaving(false);
+        long shared = AllocatedBySaving(true);
+        Assert.True(shared <= distinct + 8 * 1024 * 1024,
+            $"Saving allocated {shared:N0} bytes with overlapping stems and {distinct:N0} with distinct stems.");
+    }
+
+    private static void AddEnumeration(IfcPropertySet pset, string name, int value)
+    {
+        pset.Properties.Add(new IfcPropertyEnumeratedValue
+        {
+            Name = FormattableString.Invariant($"{value}"),
+            Enumeration = new IfcPropertyEnumeration { Name = name, Values = { IfcValue.FromInt(value) } },
+            Values = { IfcValue.FromInt(value) },
+        });
+    }
+
+    [Fact]
     public void Save_PreparesASharedEnumerationOnce()
     {
         static long AllocatedBySaving(int options)

@@ -5,6 +5,13 @@ using IfcIO.Schema;
 
 namespace IfcIO;
 
+// The first unscanned suffix and the earliest occurrence of each definition before it.
+internal sealed class EnumerationSuffixSearch(long next)
+{
+    internal long Next = next;
+    internal Dictionary<string, (string Name, int Id)> Definitions { get; } = new(StringComparer.Ordinal);
+}
+
 // What a writer works out about an enumeration the first time a property refers to it, so that each further
 // reference only processes its own selections
 internal sealed class PreparedEnumeration
@@ -292,33 +299,53 @@ public sealed partial class IfcModel
 
         string attributes = $"{StepWriter.List(uniqueLiterals)},{unit}";
         string baseName = Schema == IfcSchema.Ifc4 ? LabelPrefix(enumeration.Name, EnumerationLabelLimit) : enumeration.Name;
-        for (int n = 1; ; n++)
-        {
-            string name = n == 1 ? baseName : NumberedLabel(baseName, n);
-            if (!w.WrittenEnumerations.TryGetValue(name, out var sameName))
-                w.WrittenEnumerations[name] = sameName = [];
-            int id = sameName.Find(e => e.Attributes == attributes).Id;
-            if (id == 0 && sameName.Count == 0)
-            {
-                id = w.Add("IFCPROPERTYENUMERATION", $"{StepWriter.Str(name)},{attributes}");
-                sameName.Add((attributes, id));
-            }
-            if (id == 0) continue;
-            if (baseName != enumeration.Name)
-                w.SaveWarnings?.Add($"Property enumeration '{enumeration.Name}': renamed to '{name}' to fit the IFC4 label limit.");
-            WarnOfMeasuresWrittenAsText(w, id, name, enumeration.Values, literals);
-            prepared.Written = (id, literals);
-            return prepared.Written;
-        }
+        var (name, id) = AssignEnumerationName(w, baseName, attributes);
+        if (baseName != enumeration.Name)
+            w.SaveWarnings?.Add($"Property enumeration '{enumeration.Name}': renamed to '{name}' to fit the IFC4 label limit.");
+        WarnOfMeasuresWrittenAsText(w, id, name, enumeration.Values, literals);
+        prepared.Written = (id, literals);
+        return prepared.Written;
     }
 
     private const int EnumerationLabelLimit = 255;
 
-    // The name followed by " (n)", shortened by whole characters to stay within the 255 that an IfcLabel holds
-    private static string NumberedLabel(string name, int n)
+    private static (string Name, int Id) AssignEnumerationName(StepWriter w, string baseName, string attributes)
     {
-        string suffix = FormattableString.Invariant($" ({n})");
-        return LabelPrefix(name, EnumerationLabelLimit - suffix.Length) + suffix;
+        if (!w.WrittenEnumerations.TryGetValue(baseName, out var existing)) return (baseName, Add(baseName));
+        if (existing.Attributes == attributes) return (baseName, existing.Id);
+
+        // Crossing a power of ten shortens the stem. Within a digit band, equal stems have identical
+        // candidate names, so they share a cursor and the first matching definition in the scanned prefix.
+        long start = 2, end = 10;
+        for (int digits = 1; ; digits++, start = end, end *= 10)
+        {
+            string stem = LabelPrefix(baseName, EnumerationLabelLimit - digits - 3);
+            var key = (stem, digits);
+            if (!w.EnumerationSuffixes.TryGetValue(key, out var search))
+                w.EnumerationSuffixes.Add(key, search = new EnumerationSuffixSearch(start));
+            if (search.Definitions.TryGetValue(attributes, out var match)) return match;
+
+            while (search.Next < end)
+            {
+                long suffix = search.Next++;
+                string name = FormattableString.Invariant($"{stem} ({suffix})");
+                if (!w.WrittenEnumerations.TryGetValue(name, out existing))
+                {
+                    var added = (name, Add(name));
+                    search.Definitions.Add(attributes, added);
+                    return added;
+                }
+                search.Definitions.TryAdd(existing.Attributes, (name, existing.Id));
+                if (existing.Attributes == attributes) return (name, existing.Id);
+            }
+        }
+
+        int Add(string name)
+        {
+            int id = w.Add("IFCPROPERTYENUMERATION", $"{StepWriter.Str(name)},{attributes}");
+            w.WrittenEnumerations.Add(name, (attributes, id));
+            return id;
+        }
     }
 
     private static string LabelPrefix(string name, int room)

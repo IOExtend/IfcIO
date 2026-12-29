@@ -11,14 +11,18 @@ namespace IfcIO.Tests;
 public class PatchTests
 {
     [Theory]
-    [InlineData(-1e308, false, true)]
-    [InlineData(-1e307, true, true)]
-    [InlineData(-1e308, false, false)]
-    [InlineData(-1e307, true, false)]
-    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(double portX, bool canReset, bool withSite)
+    [InlineData(IfcSchema.Ifc2x3, -1e308, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, -1e307, true, true)]
+    [InlineData(IfcSchema.Ifc2x3, -1e308, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, -1e307, true, false)]
+    [InlineData(IfcSchema.Ifc4, -1e308, false, true)]
+    [InlineData(IfcSchema.Ifc4, -1e307, true, true)]
+    [InlineData(IfcSchema.Ifc4, -1e308, false, false)]
+    [InlineData(IfcSchema.Ifc4, -1e307, true, false)]
+    public void ResetCoordinates_DoesNotMoveBodiesWhenAPlacedPortWouldOverflow(IfcSchema schema, double portX, bool canReset, bool withSite)
     {
         const double bodyX = 8e307;
-        var source = IfcModel.Create("Port reset", IfcSchema.Ifc4);
+        var source = IfcModel.Create("Port reset", schema);
         source.LengthUnit = IfcLengthUnit.Metre;
         source.UseTessellationInIfc4 = true;
         source.SiteOrigin = new IfcVector3(12000, 40, 5);
@@ -26,7 +30,7 @@ public class PatchTests
         source.BuildingOutsideSite = !withSite;
         source.AddMesh("Panel", [new(bodyX, 0, 0), new(bodyX, 2, 0), new(bodyX, 0, 3)], [0, 1, 2],
             ifcType: "IFCBUILDINGELEMENTPROXY");
-        var host = new IfcElement { Id = 90, Name = "Duct", IfcType = "IFCDUCTSEGMENT" };
+        var host = new IfcElement { Id = 90, Name = "Duct", IfcType = schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT" };
         source.AddElement(host);
         IfcModel.AddDistributionPort(host, "Outlet", IfcFlowDirection.Source, new IfcVector3(portX, 2, 3));
 

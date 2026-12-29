@@ -93,102 +93,18 @@ public sealed partial class IfcModel
     internal bool SiteOmitted { get; set; }
 
     private IfcElement? _siteTerrain;
-    private HashSet<IfcElement>? _siteContents;
-    private HashSet<IfcElement>? _buildingContents;
-    // Only members with no direct container are linked to their host.
-    private Dictionary<IfcElement, IfcElement>? _containmentParents;
 
     internal bool WritesSite => !SiteOmitted || SiteGlobalId is not null || SiteName != DefaultSiteName ||
         SiteDescription is not null || SiteLongName is not null || SiteLandTitleNumber is not null ||
-        SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue || _siteContents is { Count: > 0 };
+        SiteRefLatitude is not null || SiteRefLongitude is not null || SiteRefElevation.HasValue;
 
     private bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
         element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null;
 
-    internal void SetImportedFallbackContainment(IfcElement element)
+    // The copy of the source's terrain goes on sharing the identity of the retained site.
+    internal void CopySiteTerrain(IfcModel source, IfcElement original, IfcElement clone)
     {
-        element.HasImportedFallbackContainment = true;
-        element.ImportedContainmentModel = this;
-    }
-
-    internal void CopySiteMembership(IfcModel source, IfcElement original, IfcElement clone, bool retainTerrainIdentity = true)
-    {
-        if (retainTerrainIdentity && ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
-        if (source._siteContents?.Contains(original) == true && WritesSite) AddSiteContent(clone);
-        if (source._buildingContents?.Contains(original) == true) AddBuildingContent(clone);
-    }
-
-    private void AddSiteContent(IfcElement element)
-    {
-        (_siteContents ??= new HashSet<IfcElement>(ReferenceEqualityComparer.Instance)).Add(element);
-        element.ImportedContainmentModel = this;
-    }
-
-    private void AddBuildingContent(IfcElement element)
-    {
-        (_buildingContents ??= new HashSet<IfcElement>(ReferenceEqualityComparer.Instance)).Add(element);
-        element.ImportedContainmentModel = this;
-    }
-
-    private void AddInheritedContainment(IfcElement child, IfcElement parent)
-    {
-        if (!(_containmentParents ??= new Dictionary<IfcElement, IfcElement>(ReferenceEqualityComparer.Instance)).TryAdd(child, parent)) return;
-        child.ImportedContainmentModel = this;
-        parent.ImportedContainmentModel = this;
-    }
-
-    internal void CopyInheritedContainment(IfcModel source, Dictionary<IfcElement, IfcElement> copies)
-    {
-        if (source._containmentParents is null) return;
-        foreach (var (child, parent) in source._containmentParents)
-            if (copies.TryGetValue(child, out var childCopy) && copies.TryGetValue(parent, out var parentCopy))
-                AddInheritedContainment(childCopy, parentCopy);
-    }
-
-    internal void RehomeSpatialFallback()
-    {
-        if (!(_siteContents is { Count: > 0 } || _buildingContents is { Count: > 0 })) return;
-        var first = Storeys[0];
-        foreach (var storey in Storeys.Skip(1))
-            storey.Elements.RemoveAll(element =>
-            {
-                if (_siteContents?.Contains(element) != true && _buildingContents?.Contains(element) != true) return false;
-                first.AddExistingElement(element);
-                return true;
-            });
-    }
-
-    internal bool TryMoveImportedElement(IfcBuildingStorey destination, IfcElement element)
-    {
-        if (!ReferenceEquals(element.ImportedContainmentModel, this) || !Storeys.Contains(destination)) return false;
-        // Explicit assignment breaks inheritance from the parent; unassigned children follow this occurrence.
-        element.HasImportedFallbackContainment = false;
-        _containmentParents?.Remove(element);
-        var moving = new HashSet<IfcElement>(ReferenceEqualityComparer.Instance) { element };
-        if (_containmentParents is { Count: > 0 } parents)
-        {
-            var children = parents.ToLookup(pair => pair.Value, pair => pair.Key, ReferenceEqualityComparer.Instance);
-            var pending = new Queue<IfcElement>();
-            pending.Enqueue(element);
-            while (pending.TryDequeue(out var parent))
-                foreach (var child in children[parent])
-                    if (moving.Add(child)) pending.Enqueue(child);
-        }
-        _siteContents?.ExceptWith(moving);
-        _buildingContents?.ExceptWith(moving);
-        var additions = new HashSet<IfcElement>(ReferenceEqualityComparer.Instance) { element };
-        foreach (var storey in Storeys)
-            if (!ReferenceEquals(storey, destination))
-                storey.Elements.RemoveAll(candidate =>
-                {
-                    if (!moving.Contains(candidate)) return false;
-                    additions.Add(candidate);
-                    return true;
-                });
-        additions.ExceptWith(destination.Elements);
-        AttachStorey(destination);
-        foreach (var candidate in additions) destination.AddExistingElement(candidate);
-        return true;
+        if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
     }
 
     internal bool HasGeographicReference => SiteRefLatitude is not null || SiteRefLongitude is not null ||

@@ -707,22 +707,24 @@ public class SpatialContextTests
         newOpening.Filling = filling;
         AssertWritten(model.ToStepString(), "Next opening", explicitContainer ? "Ground" : "Upper");
         newOpening.Filling = null;
-        string fallback = explicitContainer ? "Ground" : initiallyAttached ? "Site" : model.Storeys[0].Name;
-        AssertWritten(model.ToStepString(), null, fallback);
+        // A detached filling is saved where the model lists it
+        string listed = explicitContainer ? "Ground" : model.Storeys[0].Name;
+        AssertWritten(model.ToStepString(), null, listed);
         oldOpening.Filling = filling;
         model.AddElement(previousHost, model.Storeys.Single(s => s.Name == "Upper"));
         AssertWritten(model.ToStepString(), "Original opening", explicitContainer ? "Ground" : "Upper");
 
-        // Extraction drops openings, not the distinction between direct containment and fallback.
+        // Extraction drops openings, so the copy keeps the container the filling had there.
+        string copied = explicitContainer ? "Ground" : "Upper";
         var copy = model.Extract(e => e == filling).Extract(_ => true);
         var copiedFilling = Assert.Single(copy.AllElements);
-        AssertWritten(copy.ToStepString(), null, fallback);
+        AssertWritten(copy.ToStepString(), null, copied);
         var copyHost = copy.AddExtrudedRectangle("Copy host", 200, 4000, 2700, storey: copy.AddStorey("Copy upper", 6000), ifcType: "IFCWALL");
         var copyOpening = copy.AddOpening(copyHost, "Copy opening",
             solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: copiedFilling);
         AssertWritten(copy.ToStepString(), "Copy opening", explicitContainer ? "Ground" : "Copy upper");
         copyOpening.Filling = null;
-        AssertWritten(copy.ToStepString(), null, fallback);
+        AssertWritten(copy.ToStepString(), null, copied);
 
         void AssertWritten(string saved, string? openingName, string containerName)
         {
@@ -983,6 +985,176 @@ public class SpatialContextTests
         AssertContainer(file, terrain, site);
         Assert.Equal(expected, Assert.Single(Open(saved).Storeys, storey =>
             storey.Elements.Any(element => element.GlobalId == terrain.GetString(0))).Name);
+    }
+
+    // The retained site has no place in a model merged after a site-free one, but its building does
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_ContainsOnlyBuildingMembersDirectlyWhenTheFirstInputHasNoSite(IfcSchema schema)
+    {
+        var empty = IfcModel.Create("Site-free", schema);
+        empty.LengthUnit = IfcLengthUnit.Metre;
+        empty.SiteOmitted = true;
+        empty.BuildingOutsideSite = true;
+        empty.AddStorey("Basement", -3);
+        var siteFree = Open(empty.ToStepString());
+        Assert.False(siteFree.WritesSite);
+
+        var authored = IfcModel.Create("Members", schema);
+        authored.LengthUnit = IfcLengthUnit.Metre;
+        authored.SiteOrigin = new IfcVector3(32, 48, 6);
+        var siteWall = authored.AddExtrudedRectangle("Site wall", 1, 4, 3, ifcType: "IFCWALL");
+        authored.AddExtrudedRectangle("Part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var door = authored.AddExtrudedRectangle("Door", 1, 1, 2, ifcType: "IFCDOOR");
+        authored.AddExtrudedRectangle("Building wall", 1, 2, 3, ifcType: "IFCWALL");
+        authored.AddOpening(siteWall, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 2), filling: door);
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var walls = input.OfType("IFCWALL").ToDictionary(entity => entity.GetString(2)!);
+        int part = Assert.Single(input.OfType("IFCBUILDINGELEMENTPROXY")).Id;
+        var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string owner = relation.Arguments[1];
+        step = ReplaceEntity(step, relation,
+            $"{relation.Arguments[0]},{owner},$,$,(#{walls["Site wall"].Id}),#{Assert.Single(input.OfType("IFCSITE")).Id}");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCRELCONTAINEDINSPATIALSTRUCTURE('{IfcGuid.NewGuid()}',{owner},$,$,(#{walls["Building wall"].Id}),#{Assert.Single(input.OfType("IFCBUILDING")).Id});
+            #900002=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{walls["Site wall"].Id},(#{part}));
+
+            """);
+        var members = Open(step);
+        var expected = members.AllElements.ToDictionary(element => element.GlobalId!, element => element.GetEffectiveMesh()!.Vertices.ToArray());
+        // Read from the file, the site and building members are listed in its first storey
+        string listed = members.Storeys[0].Name;
+
+        var merged = IfcPatch.Merge([siteFree, members]);
+        // The merged model has a storey below that one: a restored member would be listed there, but the site's cannot be
+        Assert.NotEqual(listed, merged.Storeys[0].Name);
+        foreach (var copy in new[] { merged, IfcPatch.Extract(merged, _ => true) })
+        {
+            var model = copy;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                Assert.Empty(written.OfType("IFCSITE"));
+                AssertUniqueRootIds(written);
+                var building = Assert.Single(written.OfType("IFCBUILDING"));
+                var storey = Assert.Single(written.OfType("IFCBUILDINGSTOREY"), entity => entity.GetString(2) == listed);
+                StepEntity Product(string type, string name) =>
+                    Assert.Single(written.OfType(type), entity => entity.GetString(2) == name);
+                AssertContainer(written, Product("IFCWALL", "Building wall"), building);
+                AssertContainer(written, Product("IFCWALL", "Site wall"), storey);
+                AssertContainer(written, Product("IFCBUILDINGELEMENTPROXY", "Part"), storey);
+                var filling = Product("IFCDOOR", "Door");
+                Assert.Equal(storey.Id, Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
+                    rel => rel.GetRefList(4).Contains(filling.Id)).GetRef(5));
+                if (pass == 0)
+                    foreach (string name in new[] { "Site wall", "Part" })
+                        Assert.Contains(model.SaveWarnings, warning => warning.Contains($"'{name}'", StringComparison.Ordinal) &&
+                            warning.Contains("writes no site", StringComparison.Ordinal));
+                model = Open(saved);
+                foreach (var element in model.AllElements)
+                    Assert.Equal(expected[element.GlobalId!], element.GetEffectiveMesh()!.Vertices.ToArray());
+            }
+        }
+    }
+
+    // Parts of a filling that only its opening holds are contained where the filling is, with its host
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_PartsOfAnOpeningOnlyFillingFollowItsHost(IfcSchema schema)
+    {
+        var authored = Described(schema, metres: true);
+        authored.AddExtrudedRectangle("Door", 1, 1, 2, ifcType: "IFCDOOR");
+        authored.AddExtrudedRectangle("Part", 1, 1, 1, ifcType: "IFCBUILDINGELEMENTPROXY");
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var wall = Assert.Single(input.OfType("IFCWALL"));
+        var door = Assert.Single(input.OfType("IFCDOOR"));
+        var part = Assert.Single(input.OfType("IFCBUILDINGELEMENTPROXY"));
+        var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string owner = relation.Arguments[1];
+        step = ReplaceEntity(step, relation,
+            $"{relation.Arguments[0]},{owner},$,$,(#{wall.Id}),#{Assert.Single(input.OfType("IFCSITE")).Id}");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900001=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{door.Id},(#{part.Id}));\n");
+
+        var model = Open(step);
+        var host = Assert.Single(model.AllElements, element => element.IfcType == "IFCWALL");
+        var filling = Assert.Single(model.AllElements, element => element.IfcType == "IFCDOOR");
+        Assert.True(model.Storeys[0].Elements.Remove(filling));
+        model.AddOpening(host, "Opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(1, 1), 2), filling: filling);
+        Check(model.ToStepString(), "IFCSITE");
+        Check(IfcPatch.Extract(model, _ => true).ToStepString(), "IFCSITE", withFilling: false);
+
+        IfcApi.Spatial.AssignContainer(model.AddStorey("Upper", 3), host);
+        Check(model.ToStepString(), "IFCBUILDINGSTOREY");
+
+        void Check(string saved, string containerType, bool withFilling = true)
+        {
+            var written = Read(saved);
+            var container = Assert.Single(written.OfType(containerType),
+                entity => containerType != "IFCBUILDINGSTOREY" || entity.GetString(2) == "Upper");
+            AssertContainer(written, Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")), container);
+            if (!withFilling) return;
+            var written1 = Assert.Single(written.OfType("IFCDOOR"));
+            Assert.Equal(container.Id, Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
+                rel => rel.GetRefList(4).Contains(written1.Id)).GetRef(5));
+        }
+    }
+
+    // The body of the retained site is read as an element, and the site's own products follow it
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "IFCRELAGGREGATES")]
+    [InlineData(IfcSchema.Ifc4, "IFCRELNESTS")]
+    public void Save_PartsOfTheSitesBodyFollowIt(IfcSchema schema, string decomposition)
+    {
+        var authored = Described(schema, metres: true);
+        authored.SiteOrigin = new IfcVector3(32, 48, 6);
+        authored.AddExtrudedRectangle("Part", 1, 1, 1, ifcType: "IFCWALL");
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var walls = input.OfType("IFCWALL").ToDictionary(entity => entity.GetString(2)!);
+        var site = Assert.Single(input.OfType("IFCSITE"));
+        var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        string owner = relation.Arguments[1];
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(4).Append($"(#{walls["Wall"].Id})")
+            .Append(relation.GetRaw(5)!)));
+        // The site's shape shares the wall's body item through a representation of its own
+        var body = input.Find(Assert.Single(input.Find(walls["Wall"].GetRef(6))!.GetRefList(2)))!;
+        var arguments = site.Arguments.ToArray();
+        arguments[6] = "#900030";
+        step = ReplaceEntity(step, site, string.Join(',', arguments));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900030=IFCPRODUCTDEFINITIONSHAPE($,$,(#900031));
+            #900031={body.Type}({body.RawArgs});
+            #900032={decomposition}('{IfcGuid.NewGuid()}',{owner},$,$,#{site.Id},(#{walls["Part"].Id}));
+
+            """);
+
+        var source = Open(step);
+        var expected = Assert.Single(source.AllElements, element => element.Name == "Part").GetEffectiveMesh()!.Vertices.ToArray();
+        foreach (var copy in new[] { source, IfcPatch.Extract(source, _ => true), IfcPatch.Merge([source, IfcModel.Create("Other", schema)]) })
+        {
+            var model = copy;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                AssertContainer(written, Assert.Single(written.OfType("IFCWALL"), entity => entity.GetString(2) == "Part"),
+                    Assert.Single(written.OfType("IFCSITE")));
+                model = Open(saved);
+                Assert.Equal(expected, Assert.Single(model.AllElements, element => element.Name == "Part").GetEffectiveMesh()!.Vertices.ToArray());
+            }
+        }
+
+        var moved = Open(step);
+        IfcApi.Spatial.AssignContainer(moved.AddStorey("Upper", 3), Assert.Single(moved.AllElements, element => element.IfcType == "IFCSITE"));
+        var result = Read(moved.ToStepString());
+        AssertContainer(result, Assert.Single(result.OfType("IFCWALL"), entity => entity.GetString(2) == "Part"),
+            Assert.Single(result.OfType("IFCBUILDINGSTOREY"), entity => entity.GetString(2) == "Upper"));
     }
 
     private static (double X, double Y, double Z) PlacementOrigin(StepFile file, int? id)

@@ -374,10 +374,13 @@ public static class IfcPatch
         int nextId = 1;
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         var replacements = new List<IfcElement>();
+
+        var inherited = source.ResolveInheritedContainment();
+        var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
         var elementCopies = new Dictionary<IfcElement, IfcElement>();
         foreach (var srcStorey in source.Storeys)
         {
-            var matchedElements = srcStorey.Elements.Where(predicate).ToList();
+            var matchedElements = IfcModel.ElementsForSave(srcStorey, inherited).Where(entry => predicate(entry.Element)).ToList();
             if (matchedElements.Count == 0) continue;
 
             var targetStorey = new IfcBuildingStorey
@@ -387,19 +390,20 @@ public static class IfcPatch
                 ElevationOmitted = srcStorey.ElevationOmitted,
             };
 
-            foreach (var elem in matchedElements)
+            foreach (var entry in matchedElements)
             {
-                var clone = CloneElement(elem, nextId++, globalIds, replacements);
+                var clone = CloneElement(entry.Element, nextId++, globalIds, replacements);
+                KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
-                target.CopySiteMembership(source, elem, clone);
-                if (elem.HasImportedFallbackContainment) target.SetImportedFallbackContainment(clone);
-                elementCopies.TryAdd(elem, clone);
+                target.CopySiteTerrain(source, entry.Element, clone);
+                copies[entry.Element] = (clone, targetStorey);
+                elementCopies.TryAdd(entry.Element, clone);
             }
 
             target.RegisterStorey(targetStorey);
         }
 
-        target.CopyInheritedContainment(source, elementCopies);
+        inherited?.CopyTo(target, copies);
         AssignReplacementGlobalIds(globalIds, replacements);
         CopyPorts([(elementCopies, 1)], source.PortHosts, globalIds, ref nextId);
         return target;
@@ -421,6 +425,10 @@ public static class IfcPatch
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// Site latitude, longitude, elevation and true north are omitted with a save warning when the retained
     /// geographic reference is incompatible with another input contributing elements or spaces.
+    /// The merged model has one building, and one site if the first input's model writes one. Elements that an input
+    /// contains directly in the site or building it writes are contained in those of the merged model, whatever the
+    /// names of the inputs' buildings. Without a merged site, elements of another input's site are saved in their
+    /// storeys with a save warning.
     /// </remarks>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -486,6 +494,8 @@ public static class IfcPatch
         for (int modelIndex = 0; modelIndex < modelList.Count; modelIndex++)
         {
             var model = modelList[modelIndex];
+            var inherited = model.ResolveInheritedContainment();
+            var copies = new Dictionary<IfcElement, (IfcElement Clone, IfcBuildingStorey Storey)>();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
@@ -566,25 +576,42 @@ public static class IfcPatch
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
 
-                foreach (var elem in storey.Elements)
+                foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
                     var clone = scale == 1
-                        ? CloneElement(elem, nextId++, globalIds, replacements)
-                        : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
+                        ? CloneElement(entry.Element, nextId++, globalIds, replacements)
+                        : ScaledClone(entry.Element, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
-                    merged.CopySiteMembership(model, elem, clone, retainTerrainIdentity: modelIndex == 0);
-                    if (elem.HasImportedFallbackContainment) merged.SetImportedFallbackContainment(clone);
-                    elementCopies.TryAdd(elem, clone);
+                    KeepSpatialContainer(entry, clone, targetStorey);
+                    // Terrain of a later input keeps its own identity, not the retained site's.
+                    if (modelIndex == 0) merged.CopySiteTerrain(model, entry.Element, clone);
+                    // A site-free first input leaves no site to contain another input's site elements in.
+                    if (!merged.WritesSite && clone.ImportedContainer == ImportedSpatialContainer.Site)
+                        clone.ImportedContainerIsWritten = false;
+                    copies[entry.Element] = (clone, targetStorey);
+                    elementCopies.TryAdd(entry.Element, clone);
                 }
             }
-            merged.CopyInheritedContainment(model, elementCopies);
+            inherited?.CopyTo(merged, copies);
         }
 
         AssignReplacementGlobalIds(globalIds, replacements);
         CopyPorts(elementCopiesByInput, modelList.SelectMany(model => model.PortHosts), globalIds, ref nextId);
         // Sort storeys by elevation ascending
         merged.Storeys.Sort((a, b) => a.Elevation.CompareTo(b.Elevation));
-        merged.RehomeSpatialFallback();
+        if (merged.Storeys.Count > 1)
+        {
+            // A restored site/building member is listed in the first written storey when reopened.
+            var first = merged.Storeys[0];
+            for (int i = 1; i < merged.Storeys.Count; i++)
+                merged.Storeys[i].Elements.RemoveAll(element =>
+                {
+                    if (!element.ImportedContainerIsWritten) return false;
+                    first.Elements.Add(element);
+                    element.ImportedContainerStorey = first;
+                    return true;
+                });
+        }
         return merged;
     }
 
@@ -611,6 +638,18 @@ public static class IfcPatch
         target.SiteOmitted = source.SiteOmitted;
         target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
         target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
+    }
+
+    // An element read from a site or building, still in the storey it was put in, is contained there again in the copy
+    private static void KeepSpatialContainer(IfcModel.SpatialElement source, IfcElement clone, IfcBuildingStorey targetStorey)
+    {
+        clone.CanInheritFillingContainer = source.CanInheritFillingContainer;
+        if (source.CanInheritFillingContainer && source.Element.CopiedFillingContainer is not null)
+            clone.CopiedFillingContainer = new(null); // CopyTo resolves the host separately if it was retained.
+        if (source.Container == ImportedSpatialContainer.None && !source.CanInheritFillingContainer) return;
+        clone.ImportedContainer = source.Container;
+        clone.ImportedContainerIsWritten = source.IsWritten;
+        clone.ImportedContainerStorey = targetStorey;
     }
 
     private static void AssignReplacementGlobalIds(HashSet<string> globalIds, List<IfcElement> replacements)

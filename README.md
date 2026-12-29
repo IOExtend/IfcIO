@@ -233,6 +233,8 @@ lengths stay in the coordinate convention written with the geometry. User-define
 where the class does not require those measures. A negative factor mirrors the bodies, so while the bodies are
 mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
 scaling by a negative factor again restores the bodies and the operation.
+`ScaleModel` also scales the retained site origin and the site and building elevations. To convert a model
+from millimetres to metres, scale by `0.001` and then set `LengthUnit` to `IfcLengthUnit.Metre`.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

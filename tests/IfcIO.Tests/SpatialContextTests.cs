@@ -1173,6 +1173,60 @@ public class SpatialContextTests
     private static string ReplaceEntity(string step, StepEntity entity, string arguments) =>
         step.Replace($"#{entity.Id}={entity.Type}({entity.RawArgs});", $"#{entity.Id}={entity.Type}({arguments});", StringComparison.Ordinal);
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ScaleModel_ConvertsTheSitePlacementAndSpatialElevationsWithTheWall(IfcSchema schema)
+    {
+        var source = Described(schema);
+        source.SiteOrigin = new IfcVector3(32000, 48000, 6000);
+        source.AddExtrudedRectangle("Site Wall", 1000, 2000, 3000, new IfcVector3(32500, 48000, 6000), ifcType: "IFCWALL");
+        var model = Open(source.ToStepString());
+        Assert.Equal(IfcLengthUnit.Millimetre, model.LengthUnit);
+        IfcPatch.ScaleModel(model, 0.001);
+        model.LengthUnit = IfcLengthUnit.Metre;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            var site = Assert.Single(file.OfType("IFCSITE"));
+            var origin = PlacementOrigin(file, site.GetRef(5));
+            Assert.Equal((32d, 48d, 6d), origin);
+            Assert.Equal("(44,48,20,0)", site.Arguments[9]);
+            model = Open(saved);
+            Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+            Assert.Equal(117, model.SiteRefElevation);
+            Assert.Equal(117.5, model.BuildingElevationOfRefHeight!.Value, 10);
+            Assert.Equal(116.8, model.BuildingElevationOfTerrain!.Value, 10);
+            var wall = Assert.Single(model.AllElements, e => e.Name == "Site Wall").GetEffectiveMesh()!;
+            Assert.Equal(32, wall.Vertices.Min(v => v.X));
+            Assert.Equal(0, wall.Vertices.Min(v => v.X) - origin.X);
+            Assert.Equal(33, wall.Vertices.Max(v => v.X));
+        }
+    }
+
+    [Theory]
+    [InlineData("site origin", 2d)]
+    [InlineData("site reference elevation", 0.5d)]
+    [InlineData("building reference height", 2d)]
+    [InlineData("building terrain elevation", 2d)]
+    public void ScaleModel_LeavesSpatialContextAndGeometryUnchangedWhenALengthCannotBeScaled(string field, double factor)
+    {
+        var model = Described(IfcSchema.Ifc4);
+        if (field == "site origin") model.SiteOrigin = new IfcVector3(double.MaxValue, 0, 0);
+        if (field == "site reference elevation") model.SiteRefElevation = double.Epsilon;
+        if (field == "building reference height") model.BuildingElevationOfRefHeight = double.MaxValue;
+        if (field == "building terrain elevation") model.BuildingElevationOfTerrain = double.MaxValue;
+        var lengths = (model.SiteOrigin, model.SiteRefElevation, model.BuildingElevationOfRefHeight, model.BuildingElevationOfTerrain);
+        var wall = Assert.Single(model.AllElements);
+        var solid = wall.Solid;
+        Assert.Contains(field, Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, factor)).Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(lengths, (model.SiteOrigin, model.SiteRefElevation, model.BuildingElevationOfRefHeight, model.BuildingElevationOfTerrain));
+        Assert.Same(solid, wall.Solid);
+    }
+
     private static string TranslatedSite(IfcSchema schema)
     {
         var model = Described(schema, metres: true);

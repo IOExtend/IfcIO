@@ -1030,8 +1030,8 @@ public static class IfcPatch
     }
 
     /// <summary>
-    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, and the storey elevations, by a
-    /// specified scaling factor (e.g. 0.001 to convert mm to m).
+    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, the retained site
+    /// origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
@@ -1040,7 +1040,7 @@ public static class IfcPatch
     /// without reversing the orientation of their shells relative to the material.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
-    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or scaling produces non-finite geometry or elevations. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -1049,6 +1049,13 @@ public static class IfcPatch
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
         // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.
+        var siteOrigin = model.WritesSite && model.SiteOrigin is { } site
+            ? new IfcVector3(ScaleSpatialLength(site.X, "site origin"), ScaleSpatialLength(site.Y, "site origin"),
+                ScaleSpatialLength(site.Z, "site origin"))
+            : model.SiteOrigin;
+        var siteElevation = ScaleOptionalLength(model.SiteRefElevation, "site reference elevation");
+        var buildingRefHeight = ScaleOptionalLength(model.BuildingElevationOfRefHeight, "building reference height");
+        var buildingTerrain = ScaleOptionalLength(model.BuildingElevationOfTerrain, "building terrain elevation");
         var elevations = model.Storeys.Where(s => !s.ElevationOmitted)
             .Select(s => (Storey: s, Elevation: s.Elevation * scaleFactor)).ToArray();
         foreach (var (storey, elevation) in elevations)
@@ -1069,6 +1076,20 @@ public static class IfcPatch
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+        model.SiteOrigin = siteOrigin;
+        model.SiteRefElevation = siteElevation;
+        model.BuildingElevationOfRefHeight = buildingRefHeight;
+        model.BuildingElevationOfTerrain = buildingTerrain;
+
+        double? ScaleOptionalLength(double? value, string field) => value is double length ? ScaleSpatialLength(length, field) : null;
+
+        double ScaleSpatialLength(double value, string field)
+        {
+            double result = value * scaleFactor;
+            if (!double.IsFinite(result) || (value != 0 && result == 0))
+                throw new InvalidDataException($"Scaling the {field} produces a non-finite value or rounds a nonzero length to zero.");
+            return result;
+        }
     }
 
     // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.

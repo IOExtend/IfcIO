@@ -154,7 +154,7 @@ public sealed partial class IfcModel
 
         double? Angle(StepEntity arc, int index, bool pointFirst)
         {
-            if (ReadTrim(ctx, arc.GetToken(index).ToString(), planar: true) is not { } trim) return null;
+            if (ReadTrim(ctx, arc.GetToken(index), dimensions: 2) is not { } trim) return null;
             double angle;
             if (UsePoint(trim, pointFirst))
             {

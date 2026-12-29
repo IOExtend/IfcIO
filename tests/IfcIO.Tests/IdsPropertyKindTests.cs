@@ -46,7 +46,9 @@ public class IdsPropertyKindTests
     // A wall in a model in metres whose property set Pset_Test holds the given property records, by id
     private static IfcModel Wall(string records, params int[] ids) => Wall("IFC4", records, ids);
 
-    private static IfcModel Wall(string schema, string records, params int[] ids)
+    private static IfcModel Wall(string schema, string records, params int[] ids) => Wall(schema, records, ids, null);
+
+    private static IfcModel Wall(string schema, string records, int[] ids, int? projectLengthUnit)
     {
         var model = IfcModel.Create("Ids", IfcSchema.Ifc4);
         model.LengthUnit = IfcLengthUnit.Metre;
@@ -55,9 +57,17 @@ public class IdsPropertyKindTests
         string step = model.ToStepString().Replace("FILE_SCHEMA(('IFC4'));", $"FILE_SCHEMA(('{schema}'));", StringComparison.Ordinal);
         using (var reader = new StringReader(step))
         {
-            var placeholder = Assert.Single(StepReader.Read(reader).OfType("IFCPROPERTYSINGLEVALUE"));
+            var file = StepReader.Read(reader);
+            var placeholder = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
             string list = "(" + string.Join(",", ids.Select(id => $"#{id}")) + ")";
             step = step.Replace($"({StepWriter.Ref(placeholder.Id)}));", $"{list});", StringComparison.Ordinal);
+            if (projectLengthUnit is int lengthUnit)
+            {
+                var unit = Assert.Single(file.OfType("IFCSIUNIT"), u => u.GetRaw(1) == ".LENGTHUNIT.");
+                string assignment = $"IFCUNITASSIGNMENT(({StepWriter.Ref(unit.Id)},";
+                Assert.Contains(assignment, step);
+                step = step.Replace(assignment, $"IFCUNITASSIGNMENT((#{lengthUnit},", StringComparison.Ordinal);
+            }
         }
         int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
         using var opened = new StringReader(step[..end] + Units + records + step[end..]);
@@ -685,6 +695,33 @@ public class IdsPropertyKindTests
             Assert.True(Passes(candidate, "Value", "7", "IFCINTEGER"));
             Assert.False(Passes(candidate, "Value", "7", "IFCTEXT"));
         }
+    }
+
+    [Theory]
+    [InlineData("IFCLENGTHMEASURE", "1.", "10.", "2", false)]
+    [InlineData("IFCLENGTHMEASURE", "2.", "10.", "1", true)]
+    [InlineData("IFCNUMERICMEASURE", "1.", "10.", "2", false)]
+    [InlineData("IFCLENGTHMEASURE", "1.", "0.", "12", false)]
+    public void OffsetLengthUnit_IsComparedInSi(string type, string factor, string offset, string expected, bool projectDefault)
+    {
+        string unit = projectDefault ? "$" : "#9103";
+        var model = Wall("IFC4", $"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{type}(12.),{unit});\n" +
+            $"#9102=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({factor}),#9009);\n" +
+            $"#9103=IFCCONVERSIONBASEDUNITWITHOFFSET(#9041,.LENGTHUNIT.,'shifted metre',#9102,{offset});\n", [9101], projectDefault ? 9103 : null);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", expected, type));
+            Assert.False(Passes(candidate, "Value", expected == "12" ? "2" : "12", type));
+        }
+    }
+
+    [Theory]
+    [InlineData("#9999")]
+    [InlineData("#9024")]
+    public void InvalidLengthUnit_IsNotComparedAsSi(string unit)
+    {
+        var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCLENGTHMEASURE(12.),{unit});\n", 9101);
+        Assert.Contains("SI", Assert.Single(Validate(model, "Value", "12", "IFCLENGTHMEASURE").Failures).Message);
     }
 
     private static IfcModel Reopen(IfcModel model)

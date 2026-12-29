@@ -2924,6 +2924,13 @@ public sealed partial class IfcModel
                 explicitOtherUnits[(id, unitType)] = copied = ReadImportedPropertyUnit(step, id, unitType, schema);
             return copied;
         }
+        (bool Found, ImportedPropertyUnit? Unit) ProjectOtherUnit(string unitType)
+        {
+            if (!projectOtherUnits.TryGetValue(unitType, out var projectUnit))
+                projectOtherUnits[unitType] = projectUnit = noProjectUnits
+                    ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, unitType, schema, id => CopyOtherUnit(id, unitType));
+            return projectUnit;
+        }
         // A value as read with the unit attribute that applies to it: a property's or a table column's own Unit, the
         // Unit of the enumeration that an enumerated value refers to, or "$" for the project unit
         IfcValue ReadPropertyValue(ReadOnlySpan<char> token, ReadOnlySpan<char> unitToken, Iso8859Revision revision, bool exposeType = true)
@@ -2949,9 +2956,7 @@ public sealed partial class IfcModel
                 }
                 else
                 {
-                    if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
-                        projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
-                            ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => CopyOtherUnit(id, otherUnitType));
+                    var projectUnit = ProjectOtherUnit(otherUnitType);
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }
@@ -2966,6 +2971,18 @@ public sealed partial class IfcModel
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
                 unitUnresolved = !canKeepUnit && (hasExplicitUnit || (!noProjectUnits && !projectPropertyUnits[unitType].IsAbsent));
+                if (unitUnresolved && schema != IfcSchema.Ifc2x3)
+                {
+                    // A scale alone cannot describe an offset. Retain the validated unit for affine SI conversion
+                    // and write it as an override rather than interpreting its nominal in the output project unit.
+                    var copied = hasExplicitUnit ? CopyOtherUnit(ParseCopiedUnitRef(unitToken), unitType) : ProjectOtherUnit(unitType).Unit;
+                    if (copied is not null && copied.Records.Any(record => record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"))
+                    {
+                        ownUnit = copied;
+                        canKeepUnit = true;
+                        unitUnresolved = false;
+                    }
+                }
             }
             else if (hasExplicitUnit && nominalType is "IFCNUMERICMEASURE" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCREAL")
             {

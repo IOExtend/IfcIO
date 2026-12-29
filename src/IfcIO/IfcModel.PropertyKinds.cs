@@ -66,7 +66,7 @@ public sealed partial class IfcModel
         if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
             && projectOtherUnitTypes.Contains(unitKind)) return null;
 
-        if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
+        if (value.ImportedUnit is not null || WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (value.ImportedUnitFactor is not { } sourceFactor) return null;
         var token = literal.AsSpan(literalStart..^1);
         if (sourceFactor == targetFactor) return TryReadPropertyReal(token, out _) ? literal : null;

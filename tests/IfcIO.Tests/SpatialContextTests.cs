@@ -1650,6 +1650,50 @@ public class SpatialContextTests
         else Assert.NotNull(site.GetRaw(9));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void Save_PrefersTheModelContextWithDecoratedContextType(IfcSchema schema, bool decorated)
+    {
+        string step = TranslatedSite(schema);
+        var source = Read(step);
+        var context = Assert.Single(source.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        var project = Assert.Single(source.OfType("IFCPROJECT"));
+        var projectArgs = project.Arguments.ToArray();
+        projectArgs[7] = $"(#900017,#{context.Id})";
+        step = ReplaceEntity(step, project, string.Join(',', projectArgs));
+        if (decorated)
+        {
+            var contextArgs = context.Arguments.ToArray();
+            contextArgs[1] += " \\N\\";
+            step = ReplaceEntity(step, context, string.Join(',', contextArgs));
+        }
+        step = step.Insert(step.IndexOf($"#{context.Id}=", StringComparison.Ordinal), """
+            #900019=IFCCARTESIANPOINT((1000.,0.,0.));
+            #900018=IFCAXIS2PLACEMENT3D(#900019,$,$);
+            #900017=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Design',3,1.E-5,#900018,$);
+
+            """);
+        if (schema == IfcSchema.Ifc4)
+            step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+                #900020=IFCPROJECTEDCRS('EPSG:32633',$,$,$,$,$,$);
+                #900021=IFCMAPCONVERSION(#{context.Id},#900020,500000.,0.,117.,$,$,1.);
+
+                """);
+
+        var model = Open(step);
+        string saved = model.ToStepString();
+        var file = Read(saved);
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        Assert.Equal(schema == IfcSchema.Ifc4, model.SaveWarnings.Any(w => w.Contains("IfcMapConversion", StringComparison.Ordinal)));
+        Assert.Equal(schema == IfcSchema.Ifc4 ? "$" : "(44,48,20,0)", site.Arguments[9]);
+        Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, site.GetRef(5)));
+        var wall = Assert.Single(Open(saved).AllElements).GetEffectiveMesh()!;
+        Assert.Equal(31.5, wall.Vertices.Min(v => v.X));
+    }
+
     private static string WithTrueNorth(string step, string reference)
     {
         var context = Assert.Single(Read(step).OfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));

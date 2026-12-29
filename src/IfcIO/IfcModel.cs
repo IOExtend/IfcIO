@@ -6236,7 +6236,7 @@ public sealed partial class IfcModel
         {
             if (!int.TryParse(context.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimension) || dimension != 3)
                 continue;
-            if (string.Equals(context.GetString(1), "Model", StringComparison.OrdinalIgnoreCase)) return context;
+            if (string.Equals(context.GetTokenString(1), "Model", StringComparison.OrdinalIgnoreCase)) return context;
             first3d ??= context;
         }
         return first3d;

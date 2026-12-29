@@ -393,7 +393,9 @@ IFC4 lists, ranges and tables keep their declared units even when their values a
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
 write, and within each input model's copied occurrence and group properties in Extract and Merge. Saving as IFC2X3 writes separate
-copies to respect its one-parent limit. Setting `Value` on a shared property object changes it for every element that
+copies to respect its one-parent limit. IFC2X3 export refuses expansion beyond 16,384 repeated visits to shared children
+of complex properties; flat sets and unique children do not consume this budget.
+Setting `Value` on a shared property object changes it for every element that
 holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
 complex properties on a path and refuse deeper trees rather than truncating them. Saving keeps distinct children with
 the same name for compatibility and reports the IFC rule violation in `SaveWarnings`. Type comparison and diff ignore

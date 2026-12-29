@@ -31,6 +31,7 @@ public sealed partial class IfcModel
 {
     // Count complex properties (not leaves) along a path, on both read and write.
     private const int MaxComplexPropertyDepth = 32;
+    private const int MaxRepeatedIfc2x3ComplexChildVisits = 16_384;
 
     private static readonly string[] CurveInterpolations = ["LINEAR", "LOG_LINEAR", "LOG_LOG", "NOTDEFINED"];
 
@@ -397,6 +398,12 @@ public sealed partial class IfcModel
             CheckDepth(depth + height);
             return saved.Id;
         }
+        // Charge before writing a repeated child, even if it turns out to have no writable record.
+        // Unique children and flat sets do not consume this expansion budget.
+        if (!reuse && depth > 0
+            && !(w.VisitedIfc2x3ComplexChildren ??= new(ReferenceEqualityComparer.Instance)).Add(property)
+            && ++w.RepeatedIfc2x3ComplexChildVisits > MaxRepeatedIfc2x3ComplexChildVisits)
+            throw new InvalidOperationException($"Cannot write property '{property.Name}': IFC2X3 complex property expansion exceeds {MaxRepeatedIfc2x3ComplexChildVisits} repeated child visits.");
         if (property is IfcComplexProperty) CheckDepth(depth + 1);
         int? id = WritePropertyRecord(w, property, openComplexProperties, writtenOtherUnits, depth, out height);
         if (reuse && id is int written) w.WrittenProperties.Add(property, (written, height));

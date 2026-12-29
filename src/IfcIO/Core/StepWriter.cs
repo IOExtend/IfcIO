@@ -36,6 +36,8 @@ public sealed class StepWriter
     internal Dictionary<object, int> WrittenObjects { get; } = new(ReferenceEqualityComparer.Instance);
     // The height of a reusable property subtree also constrains placements reached through a different parent.
     internal Dictionary<object, (int Id, int Height)> WrittenProperties { get; } = new(ReferenceEqualityComparer.Instance);
+    internal HashSet<IfcProperty>? VisitedIfc2x3ComplexChildren { get; set; }
+    internal int RepeatedIfc2x3ComplexChildVisits { get; set; }
 
     // Property enumerations written so far by name, with the attributes after the name, as their names are unique in a file
     internal Dictionary<string, (string Attributes, int Id)> WrittenEnumerations { get; } = new(StringComparer.Ordinal);

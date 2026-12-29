@@ -1522,6 +1522,44 @@ public class PropertyKindTests
         Assert.Equal("flat", single.Value);
     }
 
+    [Fact]
+    public void Save_BoundsSharedComplexPropertyExpansionInIfc2x3Only()
+    {
+        var small = SharedGraph(5);
+        IfcPatch.MigrateSchema(small, IfcSchema.Ifc2x3);
+        var children = Read(small.ToStepString()).OfType("IFCCOMPLEXPROPERTY").SelectMany(e => e.GetRefList(3)).ToList();
+        Assert.Equal(92, children.Count);
+        Assert.Equal(children.Count, children.Distinct().Count());
+
+        var large = SharedGraph(15);
+        var complex = Read(large.ToStepString()).OfType("IFCCOMPLEXPROPERTY").ToList();
+        Assert.Equal(30, complex.Count);
+        Assert.Equal(complex.Single(p => p.GetString(0) == "A14").GetRefList(3), complex.Single(p => p.GetString(0) == "B14").GetRefList(3));
+        IfcPatch.MigrateSchema(large, IfcSchema.Ifc2x3);
+        using var target = new StringWriter();
+        target.Write("unchanged");
+        var error = Assert.Throws<InvalidOperationException>(() => large.Save(target));
+        Assert.Contains("IFC2X3", error.Message, StringComparison.Ordinal);
+        Assert.Contains("expansion", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("unchanged", target.ToString());
+
+        static IfcModel SharedGraph(int depth)
+        {
+            var model = IfcModel.Create("Shared branches", IfcSchema.Ifc4);
+            IfcProperty[] level = [IfcPropertySingleValue.FromInt("Leaf", 1)];
+            for (int i = 0; i < depth; i++)
+            {
+                var left = new IfcComplexProperty { Name = $"A{i}", UsageName = "Branch" };
+                var right = new IfcComplexProperty { Name = $"B{i}", UsageName = "Branch" };
+                left.Properties.AddRange(level);
+                right.Properties.AddRange(level);
+                level = [left, right];
+            }
+            NewSet(model).Properties.AddRange(level);
+            return Reopened(model);
+        }
+    }
+
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]

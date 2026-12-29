@@ -139,15 +139,22 @@ public sealed partial class IfcModel
     internal IfcMapConversion? MapConversionAfterRecentering(IfcVector3 offset, out IfcVector3 spatialOffset)
     {
         spatialOffset = MapSpatialOffset;
-        if (Schema != IfcSchema.Ifc4 || MapConversion is not { } conversion || MapConversionWriteProblem(conversion) is not null)
-            return null;
+        if (Schema != IfcSchema.Ifc4) return null;
+        var conversion = MapConversion;
+        if (conversion is not null && MapConversionWriteProblem(conversion) is not null) conversion = null;
+        // A conversion assigned after the reset must see the same coordinates as the moved bodies.
+        if (conversion is not null || _mapSitePlacement.HasValue || _mapBuildingPlacement.HasValue ||
+            Storeys.Any(storey => storey.ImportedMapPlacement.HasValue))
+        {
+            spatialOffset += offset;
+            if (!IsFiniteMapVector(spatialOffset))
+                throw new InvalidDataException("Cannot recenter the retained spatial placements: the shift overflows.");
+        }
+        if (conversion is null) return null;
         // The point moved by +offset. Move its image back by the same vector expressed in map axes and units.
         var offsets = conversion.Offsets - conversion.ToMapVector(offset);
         if (!double.IsFinite(offsets.X) || !double.IsFinite(offsets.Y) || !double.IsFinite(offsets.Z))
             throw new InvalidDataException("Cannot recenter the model without overflowing the map conversion offsets.");
-        spatialOffset += offset;
-        if (!IsFiniteMapVector(spatialOffset))
-            throw new InvalidDataException("Cannot recenter the mapped spatial placements: the shift overflows.");
         var moved = conversion.Copy();
         moved.Offsets = offsets;
         CheckRecenteredMapDatums(conversion, moved, spatialOffset, offset);

@@ -218,7 +218,8 @@ public static partial class IfcPatch
     /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
     /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a body
     /// vertex or port would materially change position relative to the retained site in an unmapped model.
-    /// With an IFC4 map conversion, it also shifts the mapped datums and adjusts the conversion to keep projected positions.
+    /// Shifts retained IFC4 spatial frames even if a map conversion is assigned only after recentering.
+    /// Adjusts an existing IFC4 map conversion to keep projected positions.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -295,11 +296,8 @@ public static partial class IfcPatch
 
             // This is a change of local coordinates, not a change to the real-world location.
             if (movedSite.HasValue) model.SiteOrigin = movedSite;
-            if (movedMap is not null)
-            {
-                model.MapSpatialOffset = spatialOffset;
-                model.MapConversion = movedMap;
-            }
+            model.MapSpatialOffset = spatialOffset;
+            if (movedMap is not null) model.MapConversion = movedMap;
         }
         offset = shift;
         return true;

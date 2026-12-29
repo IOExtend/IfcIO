@@ -763,6 +763,41 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData("Identity", false)]
+    [InlineData("Identity", true)]
+    [InlineData("Oblique", false)]
+    public void ResetCoordinates_ShiftsImportedSpatialDatumsBeforeAMapIsAssigned(string placement, bool reopenBeforeAssigning)
+    {
+        var model = LocalModel();
+        var map = model.MapConversion!;
+        model.MapConversion = null;
+        string step = WithWorldFrame(WithLocalDatum(model.ToStepString(), "IFCSITE", 20000), placement);
+        var file = Read(step);
+        var context = ReadFrame(file, file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT").Single().GetRef(4));
+        string[] datums = ["IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY"];
+        var imported = Open(step);
+        Assert.Null(imported.MapConversion);
+        var corner = Bounds(imported).Max;
+        Assert.True(imported.ResetCoordinates(out var shift));
+        AssertPoint(corner + shift, Bounds(imported).Max);
+        if (reopenBeforeAssigning) imported = Open(imported.ToStepString());
+        imported.MapConversion = map;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = imported.ToStepString();
+            imported = Open(saved);
+            AssertPoint(corner + shift, Bounds(imported).Max);
+            AssertPoint(ApplyPublicMapValues(map, corner + shift), MapPoint(saved, Bounds(imported).Max));
+            foreach (string datum in datums)
+            {
+                var expected = ApplyPublicMapValues(map, context.Apply(PlacementOrigin(file, datum)) + shift);
+                AssertPoint(expected, SpatialDatum(saved, datum));
+            }
+        }
+    }
+
     [Fact]
     public void OffsetCoordinates_MovesTheWallOnTheMap()
     {

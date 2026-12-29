@@ -194,7 +194,9 @@ It compares horizontal distance to the threshold in metres and returns the appli
 `ResetCoordinates` (`ifcio patch --reset-coords`) replaces the IFC4 map conversion with an adjusted copy and translates placed ports
 and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
 It refuses a reset before changing the model if the map offsets would overflow or the written placements
-would move a projected spatial datum or placed port. `OffsetCoordinates`
+would move a projected spatial datum or placed port. If no map conversion is present, retained IFC4 spatial
+frames still shift in memory, so a conversion assigned after the reset uses those recentered datums.
+`OffsetCoordinates`
 (`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted

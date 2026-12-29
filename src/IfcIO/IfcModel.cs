@@ -7102,6 +7102,8 @@ public sealed partial class IfcModel
         {
             int? curveId = profEnt.GetTokenRef(2);
             var curve = step.Find(curveId);
+            if (isArea && curve is not null && IsEntity(curve, "IFCCOMPOSITECURVE"))
+                curve = ReadCompositeProfileConic(ctx, curve) ?? curve;
             if (curve?.Type.Equals("IFCCIRCLE", StringComparison.OrdinalIgnoreCase) == true)
             {
                 // A full 2D circle is equivalent to a circle profile; the reference direction

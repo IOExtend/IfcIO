@@ -226,7 +226,7 @@ public sealed partial class IfcModel
         pointFirst ? trim.Point is not null : trim.Parameter is null;
 
     /// <summary>The trims of a trimmed curve: <c>(IFCPARAMETERVALUE(1.5))</c>, <c>(#12)</c> or both.</summary>
-    private static DirectrixTrim? ReadTrim(GeometryReadContext ctx, string? raw)
+    private static DirectrixTrim? ReadTrim(GeometryReadContext ctx, string? raw, bool planar = false)
     {
         const string parameterValue = "IFCPARAMETERVALUE";
         var items = ParseStepList(raw);
@@ -237,9 +237,11 @@ public sealed partial class IfcModel
         {
             if (item.StartsWith('#'))
             {
-                if (point is not null || !int.TryParse(item.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id)
-                    || !TryReadFacetedPoint(ctx.Step.Find(id), out var value)) return null;
-                point = value;
+                if (point is not null || !int.TryParse(item.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id))
+                    return null;
+                if (planar) point = ReadProfileVector(ctx.Step.Find(id), "IFCCARTESIANPOINT", dimensions: 2);
+                else if (TryReadFacetedPoint(ctx.Step.Find(id), out var value)) point = value;
+                if (point is null) return null;
             }
             else if (item.StartsWith(parameterValue, StringComparison.OrdinalIgnoreCase))
             {

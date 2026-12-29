@@ -93,6 +93,86 @@ public sealed partial class IfcModel
         return ring;
     }
 
+    // Only replace a composite by its basis conic if the arcs join and traverse that conic exactly once.
+    private static StepEntity? ReadCompositeProfileConic(GeometryReadContext ctx, StepEntity curve)
+    {
+        var selfIntersect = curve.GetToken(1);
+        if ((!selfIntersect.Equals(".F.", StringComparison.OrdinalIgnoreCase) &&
+             !selfIntersect.Equals(".U.", StringComparison.OrdinalIgnoreCase)) ||
+            ReadCompleteRefs(curve, 0) is not { Count: >= 2 and <= IfcFaceTriangulator.MaxFaceVertices } segments)
+            return null;
+
+        StepEntity? basis = null;
+        IfcTransform frame = default;
+        double axis1 = 0, axis2 = 0, firstStart = 0, previousEnd = 0;
+        bool increasing = false;
+        int turns = 0;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            if (ctx.Step.Find(segments[i]) is not { } segment || !IsEntity(segment, "IFCCOMPOSITECURVESEGMENT") ||
+                ctx.Step.Find(segment.GetTokenRef(2)) is not { } arc || !IsEntity(arc, "IFCTRIMMEDCURVE") ||
+                arc.GetTokenRef(0) is not int basisId || !TrySense(segment, 1, out bool sameSense) ||
+                !TrySense(arc, 3, out bool agrees)) return null;
+            var transition = segment.GetToken(0);
+            if (!transition.Equals(".CONTINUOUS.", StringComparison.OrdinalIgnoreCase) &&
+                !transition.Equals(".CONTSAMEGRADIENT.", StringComparison.OrdinalIgnoreCase) &&
+                !transition.Equals(".CONTSAMEGRADIENTSAMECURVATURE.", StringComparison.OrdinalIgnoreCase)) return null;
+
+            bool forward = sameSense == agrees;
+            if (basis is null)
+            {
+                basis = ctx.Step.Find(basisId);
+                if (basis is null || (!IsEntity(basis, "IFCCIRCLE") && !IsEntity(basis, "IFCELLIPSE")) ||
+                    !HasValidCompositePlacement(ctx.Step, basis, 0, dimensions: 2, allowOmitted: false)) return null;
+                axis1 = basis.GetTokenReal(1) ?? 0;
+                axis2 = IsEntity(basis, "IFCCIRCLE") ? axis1 : basis.GetTokenReal(2) ?? 0;
+                if (!Positive(axis1) || !Positive(axis2)) return null;
+                frame = ParseAxis2Placement(ctx.Step, basis.GetTokenRef(0));
+                increasing = forward;
+            }
+            else if (basisId != basis.Id || forward != increasing) return null;
+
+            var preference = arc.GetToken(4);
+            bool pointFirst = preference.Equals(".CARTESIAN.", StringComparison.OrdinalIgnoreCase);
+            if (!pointFirst && !preference.Equals(".PARAMETER.", StringComparison.OrdinalIgnoreCase) &&
+                !preference.Equals(".UNSPECIFIED.", StringComparison.OrdinalIgnoreCase)) return null;
+            if (Angle(arc, sameSense ? 1 : 2, pointFirst) is not double start ||
+                Angle(arc, sameSense ? 2 : 1, pointFirst) is not double end || start == end) return null;
+            if (i == 0) firstStart = start;
+            else if (previousEnd != start) return null;
+            // On a closed monotone path, crossing this fixed angular seam once proves one full turn.
+            if ((increasing ? end < start : end > start) && ++turns > 1) return null;
+            previousEnd = end;
+        }
+        return turns == 1 && previousEnd == firstStart ? basis : null;
+
+        double? Angle(StepEntity arc, int index, bool pointFirst)
+        {
+            if (ReadTrim(ctx, arc.GetToken(index).ToString(), planar: true) is not { } trim) return null;
+            double angle;
+            if (UsePoint(trim, pointFirst))
+            {
+                var offset = trim.Point!.Value - frame.Origin;
+                double x = IfcVector3.Dot(offset, frame.X) / axis1;
+                double y = IfcVector3.Dot(offset, frame.Y) / axis2;
+                double squared = x * x + y * y;
+                if (!double.IsFinite(squared) || Math.Abs(squared - 1) > 1e-12) return null;
+                angle = Math.Atan2(y, x);
+            }
+            else angle = trim.Parameter!.Value * ctx.RadiansPerAngleUnit;
+            if (!double.IsFinite(angle)) return null;
+            angle = Math.IEEERemainder(angle, Math.Tau);
+            return angle == Math.PI ? -Math.PI : angle;
+        }
+
+        static bool TrySense(StepEntity entity, int index, out bool forward)
+        {
+            var token = entity.GetToken(index);
+            forward = token.Equals(".T.", StringComparison.OrdinalIgnoreCase);
+            return forward || token.Equals(".F.", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     // An ordinary sweep may have points with a third coordinate, as many files write them, and an outline without an area.
     // It has no mesh then, but a Boolean result keeps its operand and can be saved.
     private static List<IfcVector3>? ReadClosedProfilePolyline(StepFile step, int? id, ref int remaining, bool ordinarySweep = false)

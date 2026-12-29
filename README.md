@@ -227,7 +227,7 @@ it. Door and window width and height are kept. Material layer set usages keep th
 when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
 a body but without the extrusion that defines its reference plane.
 The layer alignment warning also applies after a mixed-unit merge. Saving rejects empty material layer and
-profile sets. IFC4 saves require finite, nonnegative layer thicknesses, layer priorities from 0 to 100 when
+profile sets. IFC4 saves require finite, nonnegative layer thicknesses, layer and profile priorities from 0 to 100 when
 specified, and writable profile definitions for all material profile members.
 IFC4 keeps a bare material profile set association without adding a usage unless alignment is explicitly set.
 IFC4 keeps the material set's composite profile when its child profiles can be written; composite

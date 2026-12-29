@@ -11,9 +11,13 @@ public sealed partial class IfcModel
     private string MaterialArgs(IfcMaterial material) => StepWriter.Str(material.Name) +
         (Schema == IfcSchema.Ifc4 ? $",{StepWriter.Str(material.Description)},{StepWriter.Str(material.Category)}" : "");
 
-    private static string MaterialProfileArgs(IfcMaterialProfile member, string material, string profile) =>
-        $"{StepWriter.Str(member.Name)},{StepWriter.Str(member.Description)},{material},{profile}," +
-        $"{member.Priority?.ToString(CultureInfo.InvariantCulture) ?? "$"},{StepWriter.Str(member.Category)}";
+    private static string MaterialProfileArgs(IfcMaterialProfile member, string material, string profile)
+    {
+        if (member.Priority is < 0 or > 100)
+            throw new InvalidDataException($"Cannot write material profile '{member.Name ?? member.Profile.ProfileName}': IFC4 profile priority must be between 0 and 100 when specified.");
+        return $"{StepWriter.Str(member.Name)},{StepWriter.Str(member.Description)},{material},{profile}," +
+            $"{member.Priority?.ToString(CultureInfo.InvariantCulture) ?? "$"},{StepWriter.Str(member.Category)}";
+    }
 
     private int WriteMaterialProfileDef(StepWriter w, IfcMaterialProfile member)
     {

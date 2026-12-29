@@ -66,6 +66,43 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(101)]
+    public void Save_Ifc4RejectsAnOutOfRangeEditedMaterialProfilePriority(int invalidPriority)
+    {
+        var model = IfcModel.Create("Profile priorities", IfcSchema.Ifc4);
+        var member = new IfcMaterialProfile(new IfcRectangleProfileDef(200, 100), name: "Flange");
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = new IfcTypeProduct
+        {
+            IfcType = "IFCBEAMTYPE", Name = "Beam type", MaterialProfileSet = new("Section", [member]),
+        };
+
+        foreach (int? priority in new int?[] { null, 0, 80, 100 })
+        {
+            member.Priority = priority;
+            string text = model.ToStepString();
+            for (int save = 0; save < 2; save++)
+            {
+                var step = StepReader.Read(new StringReader(text));
+                var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+                var written = step.Find(Assert.Single(set.GetRefList(2)))!;
+                Assert.Equal(priority, written.GetInt(4));
+                if (priority is null) Assert.True(written.IsNullParameter(4));
+                if (save == 0) text = IfcModel.Open(new StringReader(text)).ToStepString();
+            }
+        }
+
+        member.Priority = invalidPriority;
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+        Assert.Contains("Flange", failure.Message);
+        Assert.Contains("priority must be between 0 and 100", failure.Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]

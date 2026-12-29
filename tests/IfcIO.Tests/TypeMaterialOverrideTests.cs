@@ -10,6 +10,62 @@ namespace IfcIO.Tests;
 public class TypeMaterialOverrideTests
 {
     [Theory]
+    [InlineData(-0.1, 80)]
+    [InlineData(double.PositiveInfinity, 80)]
+    [InlineData(double.NaN, 80)]
+    [InlineData(0.1, -1)]
+    [InlineData(0.1, 101)]
+    public void Save_Ifc4RejectsInvalidEditedLayer(double thickness, int priority)
+    {
+        var model = IfcModel.Create("Layer constraints", IfcSchema.Ifc4);
+        var layer = new IfcMaterialLayer(new IfcMaterial { Name = "Film" }, 0) { Priority = 80 };
+        model.TypeProducts.Add(new IfcTypeProduct
+        {
+            IfcType = "IFCBEAMTYPE", Name = "Beam type", MaterialLayerSet = new("Membrane", [layer]),
+        });
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+        var written = step.Find(Assert.Single(set.GetRefList(0)))!;
+        Assert.Equal(0, written.GetReal(1));
+        Assert.Equal("80", written.Arguments[6]);
+
+        layer.LayerThickness = thickness;
+        layer.Priority = priority;
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+        Assert.Contains("Membrane", failure.Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc4RejectsAnInvalidMaterialProfileEvenWhenSharedWithTheSweep(bool shared)
+    {
+        var model = IfcModel.Create("Profile constraints", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        var profile = shared ? Assert.IsType<IfcRectangleProfileDef>(beam.Solid!.Profile) : new IfcRectangleProfileDef(200, 100);
+        beam.TypeProduct = new IfcTypeProduct
+        {
+            IfcType = "IFCBEAMTYPE", Name = "Beam type", MaterialProfileSet = new("Section", [new(profile, name: "Flange")]),
+        };
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+        int definition = step.Find(Assert.Single(set.GetRefList(2)))!.GetRef(3)!.Value;
+        Assert.Equal(200, step.Find(definition)!.GetReal(3));
+        if (shared)
+            Assert.Equal(definition, Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0));
+
+        profile.XDim = 0;
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+        var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+        Assert.Contains("Flange", failure.Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, false)]
     [InlineData(IfcSchema.Ifc4, false)]
     [InlineData(IfcSchema.Ifc4, true)]

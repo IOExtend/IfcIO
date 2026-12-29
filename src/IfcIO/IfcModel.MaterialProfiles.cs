@@ -15,8 +15,12 @@ public sealed partial class IfcModel
         $"{StepWriter.Str(member.Name)},{StepWriter.Str(member.Description)},{material},{profile}," +
         $"{member.Priority?.ToString(CultureInfo.InvariantCulture) ?? "$"},{StepWriter.Str(member.Category)}";
 
-    private int WriteMaterialProfileDef(StepWriter w, IfcMaterialProfile member) =>
-        WriteProfileDef(w, member.Profile, preservePrecision: true, member.PlacementReference);
+    private int WriteMaterialProfileDef(StepWriter w, IfcMaterialProfile member)
+    {
+        if (!CanWriteMaterialProfile(member.Profile))
+            throw new InvalidDataException($"Cannot write material profile '{member.Name ?? member.Profile.ProfileName}': its profile definition is invalid or unsupported.");
+        return WriteProfileDef(w, member.Profile, preservePrecision: true, member.PlacementReference);
+    }
 
     private static void RequireMaterialProfiles(IfcMaterialProfileSet set)
     {

@@ -2053,6 +2053,13 @@ public sealed partial class IfcModel
             var layerIds = new List<int>();
             foreach (var layer in layers)
             {
+                if (Schema == IfcSchema.Ifc4)
+                {
+                    if (layer.LayerThickness < 0 || !double.IsFinite(layer.LayerThickness))
+                        throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC4 requires nonnegative finite layer thicknesses.");
+                    if (layer.Priority is < 0 or > 100)
+                        throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC4 layer priority must be between 0 and 100 when specified.");
+                }
                 int? matId = layer.MaterialOmitted ? null : WriteMaterial(layer.Material);
                 int layId = w.Add("IFCMATERIALLAYER", MaterialLayerArgs(matId, layer));
                 layerIds.Add(layId);

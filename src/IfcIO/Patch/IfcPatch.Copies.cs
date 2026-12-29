@@ -14,11 +14,13 @@ public static partial class IfcPatch
         internal readonly List<IfcElement> Replacements = [];
         internal Dictionary<(IfcMaterialLayerSet Set, IfcLengthUnit Unit), IfcMaterialLayerSet>? ScaledLayerSets;
         internal Dictionary<(IfcMaterialProfileSet Set, IfcLengthUnit Unit), IfcMaterialProfileSet>? ScaledProfileSets;
+        internal bool HasSiteTerrain;
     }
 
     // The copies of one input. A model passed twice gets two, so that the links of each stay within it. The scale converts
     // the input's lengths to the output's length unit.
-    private sealed class ModelCopy(IfcModel source, CopyOutput output, IfcSchema schema, double scale = 1)
+    private sealed class ModelCopy(IfcModel source, CopyOutput output, IfcSchema schema, double scale = 1,
+        string? retainedSiteId = null)
     {
         internal readonly Dictionary<IfcElement, IfcElement> Elements = [];
         internal double Scale => scale;
@@ -32,9 +34,9 @@ public static partial class IfcPatch
 
         // Copies an element or a space with its openings and the fillings that only they hold. An element listed twice
         // gets two copies, so that each has its own GlobalId; links go to the first.
-        internal IfcElement Copy(IfcElement element)
+        internal IfcElement Copy(IfcElement element, bool keepSiteIdentity = false)
         {
-            var copy = CopyOccurrence(element);
+            var copy = CopyOccurrence(element, keepSiteIdentity && source.SharesSiteIdentity(element));
             if (!Elements.TryAdd(element, copy) && element.Openings.Count > 0)
             {
                 // A second host owns a second opening and filling, even when the original filling is listed.
@@ -50,11 +52,11 @@ public static partial class IfcPatch
             return copy;
         }
 
-        private IfcElement CopyOccurrence(IfcElement element)
+        private IfcElement CloneOccurrence(IfcElement element)
         {
             int id = output.NextId++;
-            if (scale == 1) return CloneElement(element, id, output.GlobalIds, output.Replacements);
-            var clone = ScaledClone(element, id, output.GlobalIds, output.Replacements, scale, schema);
+            if (scale == 1) return CloneElement(element, id);
+            var clone = ScaledClone(element, id, scale, schema);
             if (element.MaterialLayerSet is { } usage)
             {
                 var sets = output.ScaledLayerSets ??= [];
@@ -93,6 +95,24 @@ public static partial class IfcPatch
                 };
             }
             return clone;
+        }
+
+        private IfcElement CopyOccurrence(IfcElement element, bool sharesSiteIdentity = false)
+        {
+            var copy = CloneOccurrence(element);
+            if (sharesSiteIdentity)
+            {
+                // Only the first copy represents the retained site's terrain. FinishCopies settles its ID.
+                if (output.HasSiteTerrain) output.Replacements.Add(copy);
+                output.HasSiteTerrain = true;
+            }
+            // A later input's native terrain of the same site needs its own ID, even if the first input has no Body.
+            // Do not reserve the site's ID here: a real occurrence with that ID still takes precedence.
+            else if (string.IsNullOrEmpty(copy.GlobalId) ||
+                (copy.GlobalId == retainedSiteId && source.SharesSiteIdentity(element)) ||
+                !output.GlobalIds.Add(copy.GlobalId))
+                output.Replacements.Add(copy);
+            return copy;
         }
 
         internal bool HasRepeatedOpeningGraphs => _repeatedHosts.Count > 0;

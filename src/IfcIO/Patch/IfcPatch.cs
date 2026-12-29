@@ -92,11 +92,11 @@ public static partial class IfcPatch
     }
 
     // Reset rebuilds stale displays from the moved bodies, not from their former placement.
-    private static void MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
+    private static bool MoveBodies(IfcModel model, IfcVector3 offset, bool remeshRetainedBodies)
     {
         if (Math.Abs(offset.X) < 1e-9 && Math.Abs(offset.Y) < 1e-9 && Math.Abs(offset.Z) < 1e-9)
         {
-            return;
+            return false;
         }
 
         var translation = IfcTransform.Translation(offset);
@@ -190,6 +190,7 @@ public static partial class IfcPatch
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = fallback;
         }
+        return true;
 
         static InvalidDataException CannotMoveBoolean(IfcElement element) =>
             new($"Element '{element.Name}' has a Boolean body that cannot be moved without losing geometry.");
@@ -213,6 +214,9 @@ public static partial class IfcPatch
     /// Detects large absolute coordinate offsets (e.g. Revit/Civil UTM coordinates exceeding <paramref name="thresholdDistance"/> meters)
     /// and shifts model geometry back to the local origin (0, 0, 0) to eliminate 32-bit/64-bit floating point precision jitter.
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
+    /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
+    /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a body
+    /// vertex or port would materially change position relative to the retained site.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -227,10 +231,14 @@ public static partial class IfcPatch
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         int vertexCount = 0;
 
+        var siteOrigin = model.HasRetainedSiteDatum ? model.SiteOrigin : null;
+        // Keep the meshes used for bounds until the shift is known, rather than evaluating retained bodies twice.
+        List<IfcMesh>? siteBodies = siteOrigin.HasValue ? [] : null;
         foreach (var element in ElementsWithBodies(model))
         {
             var mesh = MeshForReset(element);
             if (mesh is null) continue;
+            siteBodies?.Add(mesh);
             foreach (var v in mesh.Vertices)
             {
                 if (v.X < minX) minX = v.X;
@@ -258,9 +266,44 @@ public static partial class IfcPatch
         }
 
         // Shift X and Y towards local origin (preserve Z elevation)
-        offset = new IfcVector3(-center.X, -center.Y, 0.0);
-        MoveBodies(model, offset, remeshRetainedBodies: true);
+        var shift = new IfcVector3(-center.X, -center.Y, 0.0);
+        var movedSite = siteOrigin + shift;
+        if (movedSite is { } moved && !IsFinite(moved)) return false;
+        if (siteBodies is not null)
+        {
+            foreach (var body in siteBodies)
+                foreach (var vertex in body.Vertices)
+                    if (!KeepsSitePosition(vertex, vertex + shift)) return false;
+            siteBodies.Clear();
+        }
+        var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct().ToArray();
+        foreach (var port in placedPorts)
+        {
+            var position = port.Position;
+            var movedPort = position + shift;
+            if (!IsFinite(movedPort) || !KeepsSitePosition(position, movedPort)) return false;
+        }
+
+        if (MoveBodies(model, shift, remeshRetainedBodies: true))
+        {
+            foreach (var port in placedPorts)
+                port.Position += shift;
+
+            // This is a change of local coordinates, not a change to the real-world location.
+            if (movedSite.HasValue) model.SiteOrigin = movedSite;
+        }
+        offset = shift;
         return true;
+
+        bool KeepsSitePosition(IfcVector3 before, IfcVector3 after) =>
+            siteOrigin is not { } site || movedSite is not { } anchor ||
+            ((shift.X == 0 || KeepsSeparation(before.X - site.X, after.X - anchor.X)) &&
+             (shift.Y == 0 || KeepsSeparation(before.Y - site.Y, after.Y - anchor.Y)));
+
+        // Allow ordinary roundoff, but cap it at a thousandth of each horizontal separation.
+        // An unchanged vertical or other horizontal component cannot mask a lost separation.
+        static bool KeepsSeparation(double before, double after) =>
+            double.IsFinite(before) && Math.Abs(after - before) <= Math.Abs(before) * 1e-3;
     }
 
     private static IfcMesh? MeshForReset(IfcElement element) =>
@@ -329,6 +372,7 @@ public static partial class IfcPatch
             RepresentationImportSummary = source.RepresentationImportSummary,
         };
         target.Storeys.Clear();
+        CopySiteAndBuilding(source, target);
 
         var output = new CopyOutput();
         var copy = new ModelCopy(source, output, target.Schema);
@@ -348,9 +392,10 @@ public static partial class IfcPatch
 
             foreach (var entry in matchedElements)
             {
-                var clone = copy.Copy(entry.Element);
+                var clone = copy.Copy(entry.Element, keepSiteIdentity: true);
                 KeepSpatialContainer(entry, clone, targetStorey);
                 targetStorey.Elements.Add(clone);
+                target.CopySiteTerrain(source, entry.Element, clone);
             }
             targetStorey.Spaces.AddRange(matchedSpaces.Select(space => (IfcSpace)copy.Copy(space)));
 
@@ -377,8 +422,12 @@ public static partial class IfcPatch
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
-    /// The merged model has one site and one building. Elements that an input contains directly in the site or building
-    /// it writes are contained in those of the merged model, whatever the names of the inputs' buildings.
+    /// Site latitude, longitude, elevation and true north are omitted with a save warning when the retained
+    /// geographic reference is incompatible with another input contributing elements or spaces.
+    /// The merged model has one building, and one site if the first input's model writes one. Elements that an input
+    /// contains directly in the site or building it writes are contained in those of the merged model, whatever the
+    /// names of the inputs' buildings. Without a merged site, elements of another input's site are saved in their
+    /// storeys with a save warning.
     /// </remarks>
     /// <exception cref="InvalidDataException">A layer or profile assignment cannot be converted to the target length unit.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
@@ -419,6 +468,16 @@ public static partial class IfcPatch
             RepresentationImportSummary = IfcRepresentationImportSummary.Combine(modelList.Select(m => m.RepresentationImportSummary)),
         };
         merged.Storeys.Clear();
+        CopySiteAndBuilding(baseModel, merged);
+        if (modelList.Skip(1).Any(model => model.Storeys.Any(s => s.Elements.Count != 0 || s.Spaces.Count != 0) &&
+            (baseModel.HasGeographicReference || model.HasGeographicReference) && !baseModel.SharesGeographicFrame(model)))
+        {
+            merged.IncompatibleMergedGeography = true;
+            merged.SiteRefLatitude = null;
+            merged.SiteRefLongitude = null;
+            merged.SiteRefElevation = null;
+            merged.ModelTrueNorth = null;
+        }
 
         var output = new CopyOutput();
 
@@ -429,13 +488,15 @@ public static partial class IfcPatch
         var storeyNames = new Dictionary<IfcBuildingStorey, HashSet<string>>(ReferenceEqualityComparer.Instance);
 
         var copies = new List<ModelCopy>();
-        foreach (var model in modelList)
+        for (int modelIndex = 0; modelIndex < modelList.Count; modelIndex++)
         {
+            var model = modelList[modelIndex];
             var inherited = model.ResolveInheritedContainment();
             merged.TypeProducts.AddRange(model.TypeProducts);
             // Lengths of this model in the merged model's unit
             double scale = model.LengthUnit == merged.LengthUnit ? 1 : model.LengthUnit.MetresPerUnit() / metresPerMergedUnit;
-            var copy = new ModelCopy(model, output, merged.Schema, scale);
+            var copy = new ModelCopy(model, output, merged.Schema, scale,
+                retainedSiteId: modelIndex == 0 ? null : merged.SiteGlobalId);
             copies.Add(copy);
             var elevations = model.Storeys.Select(storey =>
             {
@@ -514,9 +575,13 @@ public static partial class IfcPatch
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
-                    var clone = copy.Copy(entry.Element);
+                    var clone = copy.Copy(entry.Element, keepSiteIdentity: modelIndex == 0);
                     merged.AddElement(clone, targetStorey);
                     KeepSpatialContainer(entry, clone, targetStorey);
+                    if (modelIndex == 0) merged.CopySiteTerrain(model, entry.Element, clone);
+                    // A site-free first input leaves no site to contain another input's site elements in.
+                    if (!merged.WritesSite && clone.ImportedContainer == ImportedSpatialContainer.Site)
+                        clone.ImportedContainerIsWritten = false;
                 }
                 foreach (var space in storey.Spaces)
                     if (!copy.Elements.ContainsKey(space)) targetStorey.AddExistingSpace((IfcSpace)copy.Copy(space));
@@ -595,6 +660,32 @@ public static partial class IfcPatch
         return scaled;
     }
 
+    // The new project of an extract or merge keeps the source's site and building, by their GlobalIds too
+    private static void CopySiteAndBuilding(IfcModel source, IfcModel target)
+    {
+        target.SiteName = source.SiteName;
+        target.SiteGlobalId = source.SiteGlobalId;
+        target.SiteDescription = source.SiteDescription;
+        target.SiteLongName = source.SiteLongName;
+        target.CopySiteAnglesFrom(source);
+        target.SiteRefElevation = source.SiteRefElevation;
+        target.SiteOrigin = source.SiteOrigin;
+        target.HasImportedSite = source.HasImportedSite;
+        target.ModelTrueNorth = source.ModelTrueNorth;
+        target.ModelTrueNorthUnavailable = source.ModelTrueNorthUnavailable;
+        target.SiteLandTitleNumber = source.SiteLandTitleNumber;
+        target.BuildingGlobalId = source.BuildingGlobalId;
+        target.BuildingDescription = source.BuildingDescription;
+        target.BuildingLongName = source.BuildingLongName;
+        target.HasModelMapConversion = source.HasModelMapConversion;
+        target.IncompatibleMergedGeography = source.IncompatibleMergedGeography;
+        target.BuildingDatumAtZero = source.BuildingDatumAtZero;
+        target.BuildingOutsideSite = source.BuildingOutsideSite;
+        target.SiteOmitted = source.SiteOmitted;
+        target.BuildingElevationOfRefHeight = source.BuildingElevationOfRefHeight;
+        target.BuildingElevationOfTerrain = source.BuildingElevationOfTerrain;
+    }
+
     private static void FinishCopies(List<ModelCopy> copies, List<IfcModel> sources, IfcModel target, CopyOutput output, bool keepEmptyGroups)
     {
         var repeatedGraphs = new List<(Dictionary<IfcElement, IfcElement> Elements, ModelCopy Input)>();
@@ -616,6 +707,10 @@ public static partial class IfcPatch
         foreach (var (graph, input) in repeatedGraphs)
             CopyPorts([(graph, input.Scale)], [], output.GlobalIds, ref output.NextId, input.Elements, primaryInputs);
         foreach (var copy in copies) copy.Link(target, keepEmptyGroups);
+        // As on save, anything else with the retained site's ID keeps it, and the site's terrain gets a new one.
+        if (target.AllElements.FirstOrDefault(target.SharesSiteIdentity) is { GlobalId: { } siteGuid } terrain &&
+            !output.GlobalIds.Add(siteGuid))
+            AssignReplacementGlobalIds(output.GlobalIds, [terrain]);
         // Linking can make additional openings and fillings reachable without changing any storey list.
         target.ReserveReachableElementIds();
     }
@@ -822,8 +917,7 @@ public static partial class IfcPatch
         return psetClone;
     }
 
-    private static IfcElement CloneElement(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        IfcMesh? convertedBody = null)
+    private static IfcElement CloneElement(IfcElement source, int newId, IfcMesh? convertedBody = null)
     {
         var clone = source switch
         {
@@ -881,9 +975,6 @@ public static partial class IfcPatch
         clone.UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null;
         if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
-        if (string.IsNullOrEmpty(clone.GlobalId) || !globalIds.Add(clone.GlobalId))
-            replacements.Add(clone);
-
         clone.PropertySets.AddRange(source.PropertySets.Select(ClonePropertySet));
         clone.Classifications.AddRange(source.Classifications);
 
@@ -909,11 +1000,10 @@ public static partial class IfcPatch
 
     // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
     // square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, HashSet<string> globalIds, List<IfcElement> replacements,
-        double scale, IfcSchema schema)
+    private static IfcElement ScaledClone(IfcElement source, int newId, double scale, IfcSchema schema)
     {
         var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema, source.TakesPartInCut);
-        var clone = CloneElement(source, newId, globalIds, replacements, mesh);
+        var clone = CloneElement(source, newId, mesh);
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
         clone.SetBooleanDisplay(boolean, mesh, current: true, warning);
@@ -1055,17 +1145,18 @@ public static partial class IfcPatch
     }
 
     /// <summary>
-    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, and the storey elevations, by a
-    /// specified scaling factor (e.g. 0.001 to convert mm to m).
+    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, placed port positions,
+    /// the retained site origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
     /// their operands, extrusions and revolutions stay parametric when their geometry can be preserved, and other bodies
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
-    /// without reversing the orientation of their shells relative to the material.
+    /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
+    /// and retained reference directions without changing their flow roles.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
-    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or scaling produces non-finite geometry or elevations. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -1073,7 +1164,14 @@ public static partial class IfcPatch
             throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite and nonzero.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
-        // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.
+        // Preflight the spatial lengths, ports and bodies before changing the model.
+        var siteOrigin = model.WritesSite && model.SiteOrigin is { } site
+            ? new IfcVector3(ScaleSpatialLength(site.X, "site origin"), ScaleSpatialLength(site.Y, "site origin"),
+                ScaleSpatialLength(site.Z, "site origin"))
+            : model.SiteOrigin;
+        var siteElevation = ScaleOptionalLength(model.SiteRefElevation, "site reference elevation");
+        var buildingRefHeight = ScaleOptionalLength(model.BuildingElevationOfRefHeight, "building reference height");
+        var buildingTerrain = ScaleOptionalLength(model.BuildingElevationOfTerrain, "building terrain elevation");
         var elevations = model.Storeys.Where(s => !s.ElevationOmitted)
             .Select(s => (Storey: s, Elevation: s.Elevation * scaleFactor)).ToArray();
         foreach (var (storey, elevation) in elevations)
@@ -1081,6 +1179,8 @@ public static partial class IfcPatch
             if (!double.IsFinite(elevation))
                 throw new InvalidDataException($"Scaling storey '{storey.Name}' produces a non-finite elevation.");
         }
+        var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct()
+            .Select(port => (Port: port, Position: ScalePortPosition(port))).ToArray();
         var scaled = ElementsWithBodies(model)
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
@@ -1094,6 +1194,39 @@ public static partial class IfcPatch
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+        foreach (var (port, position) in placedPorts)
+        {
+            port.Position = position;
+            if (scaleFactor < 0)
+            {
+                // IFC derives local Y from Z cross X, so mirroring Z and the retained X still writes a right-handed frame.
+                port.Direction = -port.Direction;
+                if (port.ReferenceDirection is { } reference)
+                    port.ReferenceDirection = -reference;
+            }
+        }
+        model.SiteOrigin = siteOrigin;
+        model.SiteRefElevation = siteElevation;
+        model.BuildingElevationOfRefHeight = buildingRefHeight;
+        model.BuildingElevationOfTerrain = buildingTerrain;
+
+        IfcVector3 ScalePortPosition(IfcDistributionPort port)
+        {
+            var position = port.Position;
+            string field = $"position of port '{port.Name}'";
+            return new IfcVector3(ScaleSpatialLength(position.X, field), ScaleSpatialLength(position.Y, field),
+                ScaleSpatialLength(position.Z, field));
+        }
+
+        double? ScaleOptionalLength(double? value, string field) => value is double length ? ScaleSpatialLength(length, field) : null;
+
+        double ScaleSpatialLength(double value, string field)
+        {
+            double result = value * scaleFactor;
+            if (!double.IsFinite(result) || (value != 0 && result == 0))
+                throw new InvalidDataException($"Scaling the {field} produces a non-finite value or rounds a nonzero length to zero.");
+            return result;
+        }
     }
 
     // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.

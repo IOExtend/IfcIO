@@ -234,6 +234,10 @@ lengths stay in the coordinate convention written with the geometry. User-define
 where the class does not require those measures. A negative factor mirrors the bodies, so while the bodies are
 mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
 scaling by a negative factor again restores the bodies and the operation.
+`ScaleModel` also scales placed port positions, the retained site origin, and the site and building elevations.
+Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
+Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
+and then set `LengthUnit` to `IfcLengthUnit.Metre`.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
@@ -257,6 +261,8 @@ If the same host is listed twice, each copy gets its own openings and retained f
 extrusion or its built-in profile does not change the source opening or a sibling copy.
 Copies keep imported occurrence attributes for same-schema export, including opening types and filling dimensions.
 Mixed-unit Merge converts retained lengths along with the bodies and refuses a conversion that cannot preserve a length.
+When the retained site's GlobalId matches an explicit occurrence or type ID, the occurrence or type takes precedence,
+even if the retained site has terrain geometry.
 If the same space is listed twice in one input, it is copied once, with its boundaries and ports.
 Virtual boundaries that share an imported delimiter keep sharing it after saving, separately for each merge input.
 Imported virtual delimiters with a surface mesh are still written as `IfcVirtualElement`. A virtual boundary can
@@ -294,8 +300,9 @@ IFC4 export nests a dynamically attached port when its host is not written as a 
 the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
 IFCZIP.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
-parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
-spatial containment inherits the storey of the element its opening voids.
+parent's storey unless their own spatial containment assigns them to a storey. An imported filling without
+explicit spatial containment saves in the opening host's storey, site, or building when that container is kept.
+A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 If normalizing the project's length unit would make a material layer's thickness or edge offsets non-finite,
 or round a nonzero value to zero, the layer is omitted. If this happens to a layer usage's offset, export

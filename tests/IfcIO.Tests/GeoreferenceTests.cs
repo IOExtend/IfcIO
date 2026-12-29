@@ -368,6 +368,68 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData("IFCSITE")]
+    [InlineData("IFCBUILDING")]
+    [InlineData("IFCBUILDINGSTOREY")]
+    public void Save_CompensatesTheMappedHostAtItsActualSpatialParent(string containerType)
+    {
+        var model = LocalModel();
+        var host = Assert.Single(model.AllElements);
+        var filling = model.AddExtrudedRectangle("Filling", 100, 200, 100, ifcType: "IFCBUILDINGELEMENTPROXY");
+        filling.Solid!.Position = new(0, 0, 600);
+        model.Storeys[0].Elements.Remove(filling);
+        model.Storeys[0].Elements.Insert(0, filling);
+        model.AddOpening(host, "Void", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(500, 400), 1000)
+        { Position = new(0, 0, 500) }, filling: filling);
+        string local = MakeWallPlacementAbsolute(WithSpatialPlacements(model.ToStepString()));
+        var input = Read(local);
+        var containment = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        if (containerType != "IFCBUILDINGSTOREY")
+        {
+            var wallId = Assert.Single(input.OfType("IFCWALL")).Id;
+            var containerId = Assert.Single(input.OfType(containerType)).Id;
+            var args = containment.Arguments.ToArray();
+            args[4] = StepWriter.List(containment.GetRefList(4).Where(id => id != wallId).Select(StepWriter.Ref));
+            local = ReplaceEntity(local, containment, args);
+            local = Append(local, $"#9060=IFCRELCONTAINEDINSPATIALSTRUCTURE({StepWriter.Str(IfcGuid.NewGuid())},{args[1]},$,$,(#{wallId}),#{containerId});");
+        }
+
+        string source = WithWorldFrame(local, "Sloped");
+        var operationFile = Read(source);
+        var localElements = Open(local).AllElements.ToDictionary(element => element.Name);
+        string saved = Open(source).ToStepString();
+        for (int save = 0; save < 2; save++)
+        {
+            var file = Read(saved);
+            var wall = Assert.Single(file.OfType("IFCWALL"));
+            var container = Assert.Single(file.OfType(containerType));
+            var rel = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(wall.Id));
+            Assert.Equal(container.Id, rel.GetRef(5));
+            Assert.Equal(container.GetRef(5), file.Find(wall.GetRef(5))!.GetRef(0));
+            var voidRel = Assert.Single(file.OfType("IFCRELVOIDSELEMENT"));
+            var opening = file.Find(voidRel.GetRef(5))!;
+            var fillRel = Assert.Single(file.OfType("IFCRELFILLSELEMENT"));
+            var door = file.Find(fillRel.GetRef(5))!;
+            Assert.Equal(wall.Id, voidRel.GetRef(4));
+            Assert.Equal(opening.Id, fillRel.GetRef(4));
+            Assert.Equal(wall.GetRef(5), file.Find(opening.GetRef(5))!.GetRef(0));
+            Assert.Equal(opening.GetRef(5), file.Find(door.GetRef(5))!.GetRef(0));
+
+            var reopened = Open(saved);
+            Assert.Equal(2, reopened.AllElements.Count());
+            foreach (var element in reopened.AllElements)
+            {
+                var expected = localElements[element.Name].GetEffectiveMesh()!.Vertices.Select(v => MapPlacementPoint(operationFile, v)).ToArray();
+                var actual = element.GetEffectiveMesh()!.Vertices.Select(v => MapPoint(saved, v)).ToArray();
+                Assert.Equal(expected.Length, actual.Length);
+                foreach (var vertex in expected)
+                    AssertPoint(vertex, actual.MinBy(v => (v - vertex).Length));
+            }
+            saved = reopened.ToStepString();
+        }
+    }
+
+    [Theory]
     [InlineData("Identity")]
     [InlineData("Sloped")]
     [InlineData("Oblique")]

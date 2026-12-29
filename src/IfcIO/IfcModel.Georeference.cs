@@ -42,7 +42,7 @@ public sealed partial class IfcModel
     // Only read the operation of the project's 3D geometry context. Neither a missing MapUnit
     // nor an unfamiliar explicit unit justifies changing the coordinates of the named CRS.
     private IfcMapConversion? ReadMapConversion(StepFile step, int? contextId, double geometryScale,
-        double? projectMetresPerUnit, ICollection<string> warnings)
+        ICollection<string> warnings)
     {
         StepEntity? conversion = null;
         List<string>? omissions = null;
@@ -83,20 +83,18 @@ public sealed partial class IfcModel
 
         IfcLengthUnit? mapUnit = null;
         (ImportedPropertyUnit Unit, double MetresPerUnit)? importedUnit = null;
-        if (crs.GetToken(6).SequenceEqual("$"))
-        {
-            if (!projectMetresPerUnit.HasValue)
-                return Omit("the source project length unit cannot be resolved");
-        }
-        else
+        if (!crs.GetToken(6).SequenceEqual("$"))
         {
             int? unitId = crs.GetTokenRef(6);
-            if (PositiveUnitFactor(step, step.Find(unitId), ".LENGTHUNIT.") is not double metresPerMapUnit
-                || ReadImportedPropertyUnit(step, unitId, ".LENGTHUNIT.", Schema) is not { } unit)
-                return Omit("the explicit map unit is not a length unit with a supported conversion to metres");
-            importedUnit = (unit, metresPerMapUnit);
+            const string unsupportedUnit = "the explicit map unit is not a length unit with a supported conversion to metres";
+            if (PositiveUnitFactor(step, step.Find(unitId), ".LENGTHUNIT.") is not double metresPerMapUnit)
+                return Omit(unsupportedUnit);
             if (ToLengthUnit(metresPerMapUnit) is { } known && known.MetresPerUnit() == metresPerMapUnit)
                 mapUnit = known;
+            if (ReadImportedPropertyUnit(step, unitId, ".LENGTHUNIT.", Schema) is { } unit)
+                importedUnit = (unit, metresPerMapUnit);
+            else if (mapUnit is null)
+                return Omit(unsupportedUnit);
         }
 
         double? x = ReadTokenReal(conversion, 5), y = ReadTokenReal(conversion, 6);

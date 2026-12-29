@@ -32,8 +32,10 @@ written context; replacing a tilted conversion with a new one uses horizontal co
 imported conversion with an explicit `SourceFrame` to another model keeps that conversion's source context.
 
 When import normalizes project lengths, it adjusts only the scale of the written operation; target coordinates
-stay in the named CRS's units. An omitted `MapUnit` stays omitted. Explicit map unit definitions are retained, even
-for units outside `IfcLengthUnit` (such as US survey feet); `MetresPerMapUnit` reports their conversion to metres.
+stay in the named CRS's units. An omitted `MapUnit` stays omitted even when the project has no length unit.
+Explicit map unit definitions are retained, even for units outside `IfcLengthUnit` (such as US survey feet);
+`MetresPerMapUnit` reports their conversion to metres. A recognizable SI map unit with an omitted derived
+dimensions slot is rewritten with `*`.
 IfcIO does not resolve CRS names against a projection database. An operation on another source (such as a 2D Plan
 context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
 `SaveWarnings`. An unreadable bound conversion is reported on import. An invalid conversion on save, or one

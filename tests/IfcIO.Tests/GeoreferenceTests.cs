@@ -171,6 +171,80 @@ public class GeoreferenceTests
     }
 
     [Fact]
+    public void OpenAndSave_NormalizeOmittedDimensionsOnAnExplicitSiMapUnit()
+    {
+        var model = LocalModel();
+        model.MapConversion!.TargetCrs.MapUnit = IfcLengthUnit.Metre;
+        string step = model.ToStepString();
+        var file = Read(step);
+        var crs = Assert.Single(file.OfType("IFCPROJECTEDCRS"));
+        var unit = file.Find(crs.GetRef(6))!;
+        Assert.True(unit.GetToken(0).SequenceEqual("*"));
+        var args = unit.Arguments.ToArray();
+        args[0] = "$";
+        var imported = Open(ReplaceEntity(step, unit, args));
+        for (int i = 0; i < 2; i++)
+        {
+            AssertSame(model.MapConversion, imported.MapConversion);
+            Assert.DoesNotContain(imported.GeometryImportWarnings, warning => warning.Contains("IfcMapConversion", StringComparison.Ordinal));
+            string saved = imported.ToStepString();
+            var written = Read(saved);
+            var operation = Assert.Single(written.OfType("IFCMAPCONVERSION"));
+            var target = written.Find(operation.GetRef(1))!;
+            var mapUnit = written.Find(target.GetRef(6))!;
+            Assert.Equal("IFCSIUNIT", mapUnit.Type);
+            Assert.Equal("*,.LENGTHUNIT.,$,.METRE.", mapUnit.RawArgs);
+            var point = Bounds(imported).Max;
+            AssertPoint(MapPoint(step, point), MapPoint(saved, point));
+            imported = Open(saved);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(false, 0.9996)]
+    [InlineData(true, 0.001)]
+    [InlineData(true, 0.9996)]
+    public void OpenAndSave_KeepAnOmittedMapUnitWithoutAProjectLengthUnit(bool hasAssignment, double? scale)
+    {
+        var model = LocalModel();
+        var map = model.MapConversion!;
+        map.Offsets = new IfcVector3(458000, 4960000, 117);
+        (map.XAxisAbscissa, map.XAxisOrdinate, map.Scale) = (0.8, 0.6, scale);
+        string step = model.ToStepString();
+        var file = Read(step);
+        var project = Assert.Single(file.OfType("IFCPROJECT"));
+        var assignment = file.Find(project.GetRef(8))!;
+        if (hasAssignment)
+        {
+            step = Append(ReplaceEntity(step, assignment, ["(#9001)"]), "#9001=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);");
+        }
+        else
+        {
+            var args = project.Arguments.ToArray();
+            args[8] = "$";
+            step = ReplaceEntity(step, project, args)
+                .Replace($"#{assignment.Id}={assignment.Type}({assignment.RawArgs});", "", StringComparison.Ordinal);
+        }
+        var imported = Open(step);
+        var point = new IfcVector3(10, 5, 2);
+        var expected = map.Offsets + (scale ?? 1) * new IfcVector3(5, 10, 2);
+        for (int i = 0; i < 2; i++)
+        {
+            AssertSame(map, imported.MapConversion);
+            AssertPoint(expected, imported.MapConversion!.ToMapCoordinates(point));
+            AssertPoint(Bounds(model).Max, Bounds(imported).Max);
+            string saved = imported.ToStepString();
+            var written = Read(saved);
+            var operation = Assert.Single(written.OfType("IFCMAPCONVERSION"));
+            Assert.True(written.Find(operation.GetRef(1))!.IsNullParameter(6));
+            Assert.Equal(scale, operation.GetReal(7));
+            AssertPoint(expected, MapPoint(saved, point));
+            imported = Open(saved);
+        }
+    }
+
+    [Fact]
     public void Open_WarnsWhenTheBoundMapUnitHasNoConversionToMetres()
     {
         var model = Georeferenced(mapUnit: IfcLengthUnit.Metre);

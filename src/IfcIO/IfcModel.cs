@@ -3619,8 +3619,7 @@ public sealed partial class IfcModel
         {
             // Spatial placements belong to the receiving model, even if its map operation is assigned later.
             model._mapConversionWorldFrame = worldFrame with { Origin = worldFrame.Origin * geometryScale };
-            var conversion = model.ReadMapConversion(step, projectContext?.Id, geometryScale, fileMetresPerUnit,
-                geometry.GeometryWarnings);
+            var conversion = model.ReadMapConversion(step, projectContext?.Id, geometryScale, geometry.GeometryWarnings);
             if (conversion is not null)
                 model.SetImportedMapConversion(conversion, model._mapConversionWorldFrame);
             model.ReadMapSpatialPlacements(step, storeyMap, geometryScale, conversion is null ? null : geometry.GeometryWarnings);

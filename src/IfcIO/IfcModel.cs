@@ -3595,10 +3595,16 @@ public sealed partial class IfcModel
 
         var projectContext = FindModelContext(projectEntity?.GetTokenRefList(7)
             .Select(id => step.Find(id)).OfType<StepEntity>() ?? []);
+        var contextList = projectEntity is null ? default : projectEntity.GetToken(7);
+        bool contextsAbsent = contextList.IsEmpty || contextList.SequenceEqual("$")
+            || (contextList.Length >= 2 && contextList[0] == '(' && contextList[^1] == ')'
+                && StepWriter.TrimSeparators(contextList[1..^1]).IsEmpty);
         // Keep reading geometry in files with an absent project context list, but never attach an unbound operation.
-        var geometryContext = projectContext ?? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT"));
+        var geometryContext = contextsAbsent ? FindModelContext(step.IndexedOfType("IFCGEOMETRICREPRESENTATIONCONTEXT")) : projectContext;
         var worldFrame = geometryContext is null ? IfcTransform.Identity
             : ParseAxis2Placement(step, geometryContext.GetTokenRef(4), preserveExplicitReference: true);
+        model.HasModelMapConversion = projectContext is not null && step.IndexedOfType("IFCMAPCONVERSION")
+            .Any(conversion => conversion.GetTokenRef(0) == projectContext.Id);
         var (retainedSiteId, retainedBuildingId) = ReadSpatialContext(model, step, projectEntity, geometryContext, geometryScale);
 
         // 2. Parse Storeys

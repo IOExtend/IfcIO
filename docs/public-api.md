@@ -76,7 +76,9 @@ Explicit map unit definitions are retained, even for units outside `IfcLengthUni
 dimensions slot is rewritten with `*`.
 IfcIO does not resolve CRS names against a projection database. An operation on another source (such as a 2D Plan
 context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
-`SaveWarnings`. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
+`SaveWarnings`. An unlisted context does not supply the geometry or site frame unless the project's context
+list is omitted or empty. Even then, a map operation on that context does not suppress the site's geographic
+reference. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
 omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
 For georeferenced IFC4 saves, supported local placements keep the site, building and storey datums in the
 written context. Products with baked world geometry compensate for the spatial parent and context instead.

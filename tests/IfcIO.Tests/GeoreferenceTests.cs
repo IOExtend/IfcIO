@@ -1012,6 +1012,54 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData("Plan only", false, false, false)]
+    [InlineData("Plan only", true, false, false)]
+    [InlineData("Omitted", true, true, false)]
+    [InlineData("Empty", true, true, false)]
+    [InlineData("Plan and Model", true, true, true)]
+    public void Save_PreservesTheSiteReferenceUsingOnlyTheProjectsDeclaredContexts(
+        string contexts, bool hasOperation, bool usesModelFrame, bool keepsOperation)
+    {
+        var model = LocalModel();
+        model.SiteRefLatitude = [44, 48, 20];
+        model.SiteRefLongitude = [20, 27, 30];
+        if (!hasOperation) model.MapConversion = null;
+        string original = model.ToStepString();
+        var originalCorner = Bounds(Open(original)).Max;
+        string step = WithWorldFrame(original, "Translated")
+            .Replace("#9002=IFCCARTESIANPOINT((100.,30.,5.));", "#9002=IFCCARTESIANPOINT((100.,20.,0.));", StringComparison.Ordinal);
+        var file = Read(step);
+        int context = Assert.Single(file.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).Id;
+        var project = Assert.Single(file.OfType("IFCPROJECT"));
+        var args = project.Arguments.ToArray();
+        args[7] = contexts switch
+        {
+            "Omitted" => "$",
+            "Empty" => "()",
+            "Plan only" => "(#9010)",
+            _ => $"(#9010,#{context})",
+        };
+        step = Append(ReplaceEntity(step, project, args),
+            "#9010=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Plan',2,1.E-05,#9011,$);\n"
+            + "#9011=IFCAXIS2PLACEMENT2D(#9012,$);\n#9012=IFCCARTESIANPOINT((0.,0.));");
+
+        var imported = Open(step);
+        Assert.Equal(keepsOperation, imported.MapConversion is not null);
+        if (hasOperation && !keepsOperation)
+            Assert.Contains(imported.GeometryImportWarnings, warning => warning.Contains("not the project's supported 3D geometry context"));
+        string saved = imported.ToStepString();
+        var written = Read(saved);
+        var site = Assert.Single(written.OfType("IFCSITE"));
+        Assert.Equal("(44,48,20)", site.Arguments[9]);
+        Assert.Equal("(20,27,30)", site.Arguments[10]);
+        var wcs = ReadFrame(written, Assert.Single(written.OfType("IFCGEOMETRICREPRESENTATIONCONTEXT")).GetRef(4));
+        var expectedOrigin = usesModelFrame ? new IfcVector3(100, 20, 0) : IfcVector3.Zero;
+        AssertPoint(expectedOrigin, wcs.Apply(PlacementOrigin(written, site)));
+        AssertPoint(originalCorner + expectedOrigin, Bounds(Open(saved)).Max);
+        Assert.Equal(keepsOperation ? 1 : 0, written.OfType("IFCMAPCONVERSION").Count());
+    }
+
+    [Theory]
     [InlineData("PointReference")]
     [InlineData("DirectionReferences")]
     [InlineData("Components")]

@@ -166,8 +166,6 @@ public sealed partial class IfcModel
 
         int? worldAxis = context is null ? null : ReadPlacementRef(context, 4);
         var worldOrigin = context is null ? IfcVector3.Zero : ReadAlignedTranslation(step, worldAxis);
-        model.HasModelMapConversion = context is not null && step.IndexedOfType("IFCMAPCONVERSION")
-            .Any(conversion => ReadPlacementRef(conversion, 0) == context.Id);
         // With a coordinate operation, TrueNorth is informational. Grid north alone cannot establish
         // a geographic fallback bearing without knowing the projection and convergence at the site.
         if (context is not null && !model.HasModelMapConversion && !context.GetToken(5).SequenceEqual("$"))

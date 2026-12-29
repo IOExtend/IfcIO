@@ -293,7 +293,7 @@ public sealed partial class IfcModel
         string attributes = $"{StepWriter.List(uniqueLiterals)},{unit}";
         for (int n = 1; ; n++)
         {
-            string name = n == 1 ? enumeration.Name : $"{enumeration.Name} ({n})";
+            string name = n == 1 ? enumeration.Name : NumberedLabel(enumeration.Name, n);
             if (!w.WrittenEnumerations.TryGetValue(name, out var sameName))
                 w.WrittenEnumerations[name] = sameName = [];
             int id = sameName.Find(e => e.Attributes == attributes).Id;
@@ -306,6 +306,19 @@ public sealed partial class IfcModel
             prepared.Written = (id, literals);
             return prepared.Written;
         }
+    }
+
+    // The name followed by " (n)", shortened by whole characters to stay within the 255 that an IfcLabel holds
+    private static string NumberedLabel(string name, int n)
+    {
+        string suffix = FormattableString.Invariant($" ({n})");
+        int length = 0, room = 255 - suffix.Length;
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (room-- == 0) break;
+            length += rune.Utf16SequenceLength;
+        }
+        return string.Concat(name.AsSpan(0, length), suffix);
     }
 
     // Writes a property and returns its entity, or null when this schema cannot hold it: IFC2X3 has no empty list,

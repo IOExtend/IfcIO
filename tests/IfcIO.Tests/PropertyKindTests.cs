@@ -606,6 +606,35 @@ public class PropertyKindTests
         Assert.Equal([enumerations[0].Id, enumerations[0].Id, enumerations[1].Id], references);
     }
 
+    // One character of the second name takes two UTF-16 units
+    [Theory]
+    [InlineData("n")]
+    [InlineData("\U0001D5A0")]
+    public void Save_KeepsNumberedEnumerationNamesWithinALabel(string character)
+    {
+        string Repeated(int count) => string.Concat(Enumerable.Repeat(character, count));
+        string name = Repeated(255);
+        // Already holds the name that the second enumeration would get
+        string taken = Repeated(251) + " (2)";
+        var model = IfcModel.Create("Names", IfcSchema.Ifc4);
+        var pset = NewSet(model);
+        foreach (var (enumerationName, value) in new[] { (taken, "A"), (name, "B"), (name, "C"), (name, "D") })
+            pset.Properties.Add(new IfcPropertyEnumeratedValue
+            {
+                Name = value,
+                Enumeration = new IfcPropertyEnumeration { Name = enumerationName, Values = { IfcValue.FromText(value) } },
+                Values = { IfcValue.FromText(value) },
+            });
+
+        for (int i = 0; i < 2; i++)
+        {
+            var file = Read(model.ToStepString());
+            var names = file.OfType("IFCPROPERTYENUMERATION").Select(e => e.GetString(0)).ToList();
+            Assert.Equal([taken, name, Repeated(251) + " (3)", Repeated(251) + " (4)"], names);
+            model = Reopened(model);
+        }
+    }
+
     [Fact]
     public void Save_PreparesASharedEnumerationOnce()
     {

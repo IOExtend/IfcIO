@@ -21,11 +21,10 @@ public sealed partial class IfcModel
 
     private static IfcVector3? ReadPlacementCross(StepEntity? axisEntity, StepEntity referenceEntity)
     {
-        var axis = axisEntity is null ? (default, default, new PropertyDecimal(1, 0)) : ReadRatios(axisEntity);
-        if (axis is not { } a || ReadRatios(referenceEntity) is not { } b ||
-            DifferenceOfProducts(a.Item2, b.Z, a.Item3, b.Y) is not { } x ||
-            DifferenceOfProducts(a.Item3, b.X, a.Item1, b.Z) is not { } y ||
-            DifferenceOfProducts(a.Item1, b.Y, a.Item2, b.X) is not { } z)
+        if (ReadPlacementRatios(axisEntity) is not { } a || ReadPlacementRatios(referenceEntity) is not { } b ||
+            DifferenceOfProducts(a.Y, b.Z, a.Z, b.Y) is not { } x ||
+            DifferenceOfProducts(a.Z, b.X, a.X, b.Z) is not { } y ||
+            DifferenceOfProducts(a.X, b.Y, a.Y, b.X) is not { } z)
             return null;
         if (x.Significand.IsZero && y.Significand.IsZero && z.Significand.IsZero)
             return IfcVector3.Zero;
@@ -39,18 +38,24 @@ public sealed partial class IfcModel
 
         static PropertyDecimal? DifferenceOfProducts(PropertyDecimal a, PropertyDecimal b, PropertyDecimal c, PropertyDecimal d) =>
             a.Multiply(b).Add((c with { Significand = -c.Significand }).Multiply(d));
+    }
 
-        static (PropertyDecimal X, PropertyDecimal Y, PropertyDecimal Z)? ReadRatios(StepEntity entity)
-        {
-            var ratios = ParseStepList(entity.GetToken(0).ToString());
-            return ratios.Count == 3 && ParseRatio(ratios[0]) is { } x && ParseRatio(ratios[1]) is { } y &&
-                ParseRatio(ratios[2]) is { } z ? (x, y, z) : null;
-        }
+    private static (PropertyDecimal X, PropertyDecimal Y, PropertyDecimal Z)? ReadPlacementRatios(StepEntity? entity)
+    {
+        if (entity is null) return (default, default, new PropertyDecimal(1, 0));
+        var ratios = ParseStepList(entity.GetToken(0).ToString());
+        return ratios.Count == 3 && ParseRatio(ratios[0]) is { } x && ParseRatio(ratios[1]) is { } y &&
+            ParseRatio(ratios[2]) is { } z ? (x, y, z) : null;
 
         static PropertyDecimal? ParseRatio(string ratio)
         {
             var token = StepWriter.TrimSeparators(ratio);
-            return IsPropertyReal(token, out _) || IsPropertyInteger(token) ? PropertyDecimal.Parse(token) : null;
+            if (token.Contains('e')) token = token.ToString().ToUpperInvariant();
+            int exponent = token.IndexOf('E');
+            // Geometry also reads direction ratios spelled as an integer mantissa with an exponent.
+            return IsPropertyReal(token, out _) || IsPropertyInteger(token)
+                || (exponent > 0 && IsPropertyInteger(token[..exponent]) && IsPropertyInteger(token[(exponent + 1)..]))
+                ? PropertyDecimal.Parse(token) : null;
         }
     }
 }

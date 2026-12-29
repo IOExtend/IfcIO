@@ -124,17 +124,17 @@ public sealed class IfcMaterialLayerSetUsage
     public string LayerSetDirection
     {
         get => _layerSetDirection;
-        set { _layerSetDirection = value; IsBareSet = false; }
+        set { if (_layerSetDirection != value) IsBareSet = false; _layerSetDirection = value; }
     }
     public string DirectionSense
     {
         get => _directionSense;
-        set { _directionSense = value; IsBareSet = false; }
+        set { if (_directionSense != value) IsBareSet = false; _directionSense = value; }
     }
     public double OffsetFromReferenceLine
     {
         get => _offsetFromReferenceLine;
-        set { _offsetFromReferenceLine = value; IsBareSet = false; }
+        set { if (_offsetFromReferenceLine != value) IsBareSet = false; _offsetFromReferenceLine = value; }
     }
 
     public IfcMaterialLayerSetUsage() { }

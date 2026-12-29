@@ -443,6 +443,7 @@ public static class IfcIdsValidator
 
         int rows = property is IfcPropertyTableValue t ? Math.Min(t.DefiningValues.Count, t.DefinedValues.Count) : 0;
         List<int>? selected = null;
+        int[]? firstRows = null;
         IEnumerable<List<IfcValue>> slots = property switch
         {
             // The writer replaces the selections by the enumeration's own values they match and types all of its
@@ -484,8 +485,16 @@ public static class IfcIdsValidator
             bool asText = literals.Count != count;
             string slotType = asText ? "IFCTEXT" : shape.Type!;
             bool typeMatches = MatchesType(slotType);
+            // The defining slot comes first. Use its surviving row indices for both columns, but determine
+            // their effective types from the whole paired slot just as the writer does.
+            if (property is IfcPropertyTableValue && firstRows is null)
+                firstRows = IfcModel.FirstPropertyValueIndices(slot, count,
+                    asText ? slot.Take(count).Select(IfcModel.TextPropertyLiteral).ToList() : null);
             foreach (int i in selected ?? Enumerable.Range(0, count))
+            {
+                if (firstRows is not null && firstRows[i] != i) continue;
                 yield return (slot[i], slotType, asText ? null : literals[i], typeMatches, asText);
+            }
         }
 
         static (string Type, string? Literal, bool Keep) EffectiveValue(IfcValue value)

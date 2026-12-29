@@ -211,26 +211,44 @@ public sealed partial class IfcModel
         return matches;
     }
 
-    // Keep the first of genuinely equal values, not of distinct source values that round to the same output.
     private static int[] UniqueWrittenValues(List<IfcValue> values, List<string> literals, string description)
+        => FirstPropertyValueIndices(values, literals.Count, literals, description);
+
+    // Keep the first of genuinely equal values. IDS uses exact input keys; export also checks that distinct
+    // input values will not collide after rounding into the written project units.
+    internal static int[] FirstPropertyValueIndices(List<IfcValue> values, int count, List<string>? written = null,
+        string? description = null)
     {
         var units = new Dictionary<ImportedPropertyUnit, string>();
-        var seen = new Dictionary<(string Type, string Value), int>();
-        var firstIndices = new int[literals.Count];
-        for (int i = 0; i < literals.Count; i++)
+        var seen = new Dictionary<(string Type, string Value, string? Unit), int>();
+        var firstIndices = new int[count];
+        for (int i = 0; i < count; i++)
         {
-            var written = TypedValueKey(literals[i]);
-            if (seen.TryAdd(written, i)) firstIndices[i] = i;
+            var key = written is null ? InputValueKey(values[i], units) : WrittenKey(written[i]);
+            if (key is null || seen.TryAdd(key.Value, i)) firstIndices[i] = i;
             else
             {
-                int first = seen[written];
-                var firstValue = InputValueKey(values[first], units);
-                if (!ReferenceEquals(values[first], values[i]) && (firstValue is null || firstValue != InputValueKey(values[i], units)))
-                    throw new InvalidOperationException($"Cannot write {description}: distinct input values would have the same written value.");
+                int first = seen[key.Value];
+                if (written is not null && !ReferenceEquals(values[first], values[i]))
+                {
+                    var firstValue = InputValueKey(values[first], units);
+                    if (firstValue is null || firstValue != InputValueKey(values[i], units))
+                    {
+                        if (description is not null)
+                            throw new InvalidOperationException($"Cannot write {description}: distinct input values would have the same written value.");
+                        first = i;
+                    }
+                }
                 firstIndices[i] = first;
             }
         }
         return firstIndices;
+
+        static (string Type, string Value, string? Unit) WrittenKey(string literal)
+        {
+            var (type, key) = TypedValueKey(literal);
+            return (type, key, null);
+        }
     }
 
     // A mixed slot is written entirely as text. IDS uses the same compatibility check with source-unit literals,
@@ -264,8 +282,10 @@ public sealed partial class IfcModel
         }
         var unit = values.Count == 0 ? emptyUnit : slot.Unit;
         return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit))
-            : (values.Select(v => $"IFCTEXT({StepWriter.Str(v.Value)})").ToList(), "$");
+            : (values.Select(TextPropertyLiteral).ToList(), "$");
     }
+
+    internal static string TextPropertyLiteral(IfcValue value) => $"IFCTEXT({StepWriter.Str(value.Value)})";
 
     // The enumeration's entity and the literal written for each of its values, or null when it has no values. A value
     // that repeats an earlier one is written once; an enumeration whose name another one with other values already took

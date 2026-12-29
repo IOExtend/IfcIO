@@ -724,6 +724,24 @@ public class IdsPropertyKindTests
         Assert.Contains("SI", Assert.Single(Validate(model, "Value", "12", "IFCLENGTHMEASURE").Failures).Message);
     }
 
+    [Theory]
+    [InlineData("+01", false)]
+    [InlineData("3", true)]
+    public void EditedTableKey_OnlyMatchingDistinctRowsAreAudited(string secondKey, bool keepsSecondRow)
+    {
+        var model = Wall("#9101=IFCPROPERTYTABLEVALUE('Value',$,(IFCINTEGER(1),IFCINTEGER(2)),(IFCLABEL('first'),IFCLABEL('second')),$,$,$,$);\n", 9101);
+        var table = Assert.IsType<IfcPropertyTableValue>(model.AllElements.Single().PropertySets.Single().Find("Value"));
+        table.DefiningValues[1].Value = secondKey;
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "first", "IFCLABEL"));
+            Assert.Equal(keepsSecondRow, Passes(candidate, "Value", "second", "IFCLABEL"));
+            Assert.True(Passes(candidate, "Value", "1", "IFCINTEGER"));
+            Assert.False(Passes(candidate, "Value", "2", "IFCINTEGER"));
+        }
+    }
+
     private static IfcModel Reopen(IfcModel model)
     {
         using var reader = new StringReader(model.ToStepString());

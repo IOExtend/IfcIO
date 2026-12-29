@@ -1283,7 +1283,7 @@ public class PropertyKindTests
         var second = authored.AddExtrudedRectangle("Second", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
         var set = first.GetOrCreatePropertySet("Pset_Test");
         set.Description = "Shared description";
-        set.Properties.Add(new IfcPropertyListValue { Name = "Layers", Values = { IfcValue.FromInt(3) } });
+        set.Properties.Add(new IfcPropertyListValue { Name = "Layers", Description = "Layer counts", Values = { IfcValue.FromInt(3) } });
         set.Add("Other", "Unchanged");
         string text = authored.ToStepString();
         var file = Read(text);
@@ -1299,15 +1299,20 @@ public class PropertyKindTests
         second = model.AllElements.Single(e => e.Name == "Second");
         Assert.Same(Assert.Single(first.PropertySets), Assert.Single(second.PropertySets));
         const string selector = "IfcBuildingElementProxy[Name=First]";
-        if (how == "csv") Assert.Equal((1, 1), model.ImportCsv(new StringReader($"Id;Pset_Test.Layers\n{first.Id};flat\n"), ";"));
-        else if (how == "set") Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", "Layers", "flat"));
-        else Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", new Dictionary<string, string> { ["Layers"] = "flat" }));
+        if (how == "csv") Assert.Equal((1, 1), model.ImportCsv(new StringReader($"Id;Pset_Test.layers\n{first.Id};flat\n"), ";"));
+        else if (how == "set") Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", "layers", "flat"));
+        else Assert.Equal(1, IfcPatch.SetProperties(model, selector, "Pset_Test", new Dictionary<string, string> { ["layers"] = "flat" }));
 
         var reopened = Reopened(model);
         var edited = Assert.Single(reopened.AllElements.Single(e => e.Name == "First").PropertySets);
         var untouched = Assert.Single(reopened.AllElements.Single(e => e.Name == "Second").PropertySets);
         Assert.Equal("flat", Assert.IsType<IfcPropertySingleValue>(edited.Properties[0]).Value);
         Assert.Equal("3", Assert.Single(Assert.IsType<IfcPropertyListValue>(untouched.Properties[0]).Values).Value);
+        Assert.All(new[] { edited.Properties[0], untouched.Properties[0] }, property =>
+        {
+            Assert.Equal("Layer counts", property.Description);
+            Assert.Equal("Layers", property.Name);
+        });
         Assert.All(new[] { edited, untouched }, item =>
         {
             Assert.Equal("Shared description", item.Description);

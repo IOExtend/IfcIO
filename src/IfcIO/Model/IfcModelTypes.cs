@@ -116,7 +116,13 @@ public sealed class IfcPropertySet
             edited.Value = value;
             Properties[index] = edited;
         }
-        else Properties[index] = IfcPropertySingleValue.FromText(propName, value);
+        else
+        {
+            var original = Properties[index];
+            var replacement = IfcPropertySingleValue.FromText(original.Name, value);
+            replacement.Description = original.Description;
+            Properties[index] = replacement;
+        }
     }
 
     /// <summary>The property of that name, of any kind, or null.</summary>

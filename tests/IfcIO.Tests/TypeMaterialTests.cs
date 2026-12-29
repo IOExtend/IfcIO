@@ -54,6 +54,40 @@ public class TypeMaterialTests
         }
     }
 
+    // IfcSpatialZoneType is a spatial element type, not an IfcElementType, so IFC4 does not allow it a material
+    [Theory]
+    [InlineData("material")]
+    [InlineData("layers")]
+    [InlineData("profiles")]
+    public void Save_OmitsSpatialZoneTypeMaterialInIfc4(string form)
+    {
+        var model = IfcModel.Create("Zone catalogue", IfcSchema.Ifc4);
+        var brick = new IfcMaterial { Name = "Brick" };
+        var zone = model.GetOrCreateType("Zone type", "IFCSPATIALZONETYPE");
+        if (form == "layers")
+            zone.MaterialLayerSet = new IfcMaterialLayerSet("Build-up", [new IfcMaterialLayer(brick, 20)]);
+        else if (form == "profiles")
+            zone.MaterialProfileSet = new IfcMaterialProfileSet("Section", [new(new IfcRectangleProfileDef(20, 10), brick)]);
+        else
+            zone.Material = brick;
+        model.GetOrCreateType("Wall type", "IFCWALLTYPE").Material = brick;
+
+        for (int save = 0; save < 2; save++)
+        {
+            string saved = model.ToStepString();
+            using var reader = new StringReader(saved);
+            var output = StepReader.Read(reader);
+            Assert.Single(output.OfType("IFCSPATIALZONETYPE"));
+            var relation = Assert.Single(output.OfType("IFCRELASSOCIATESMATERIAL"));
+            Assert.Equal(Assert.Single(output.OfType("IFCWALLTYPE")).Id, Assert.Single(relation.GetRefList(4)));
+            if (save == 0)
+                Assert.Contains(model.SaveWarnings, warning => warning.Contains("IFCSPATIALZONETYPE 'Zone type'", StringComparison.Ordinal)
+                    && warning.Contains("not associated", StringComparison.Ordinal));
+            using var saveReader = new StringReader(saved);
+            model = IfcModel.Open(saveReader);
+        }
+    }
+
     // IFC associates a type with its material layer set and each occurrence with a usage of the same set
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]

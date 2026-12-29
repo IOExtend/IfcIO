@@ -2451,7 +2451,7 @@ public sealed partial class IfcModel
             {
                 "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE" => "IFC does not allow material associations with subtraction features",
                 "IFCVIRTUALELEMENT" => "IFC does not allow material associations with virtual elements",
-                "IFCSPACE" or "IFCSPACETYPE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 =>
+                "IFCSPACE" or "IFCSPACETYPE" or "IFCSPATIALZONETYPE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 =>
                     $"IFC4 does not allow material associations with {targetClass}",
                 _ => null,
             };

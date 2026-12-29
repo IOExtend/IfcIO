@@ -104,8 +104,8 @@ warning. IFC4 type dimensions use the written project units when conversion is s
 A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
 or material profile set; unsupported type material associations are reported. `SaveWarnings` also identifies
 unsupported occurrence material overrides, which can leave the occurrence inheriting its type's material.
-IFC4 cannot associate materials with an `IfcSpace` or `IfcSpaceType`; export omits those links and reports them
-in `SaveWarnings`. IFC2x3 keeps valid material links on those classes.
+IFC4 cannot associate materials with an `IfcSpace`, `IfcSpaceType` or `IfcSpatialZoneType`; export omits those
+links and reports them in `SaveWarnings`. IFC2x3 keeps valid material links on spaces and space types.
 An imported profile set with an unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`)
 is omitted in full, including any usage of that set. The omission is reported in `TypeProductWriteWarnings`
 (types) or `SaveWarnings` (occurrences).

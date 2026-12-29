@@ -1090,8 +1090,8 @@ public static partial class IfcPatch
     }
 
     /// <summary>
-    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, the retained site
-    /// origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
+    /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, placed port positions,
+    /// the retained site origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
@@ -1108,7 +1108,7 @@ public static partial class IfcPatch
             throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite and nonzero.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
-        // Convert every body before changing any, so that one that cannot be converted leaves the model as it was.
+        // Preflight the spatial lengths, ports and bodies before changing the model.
         var siteOrigin = model.WritesSite && model.SiteOrigin is { } site
             ? new IfcVector3(ScaleSpatialLength(site.X, "site origin"), ScaleSpatialLength(site.Y, "site origin"),
                 ScaleSpatialLength(site.Z, "site origin"))
@@ -1123,6 +1123,8 @@ public static partial class IfcPatch
             if (!double.IsFinite(elevation))
                 throw new InvalidDataException($"Scaling storey '{storey.Name}' produces a non-finite elevation.");
         }
+        var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct()
+            .Select(port => (Port: port, Position: ScalePortPosition(port))).ToArray();
         var scaled = ElementsWithBodies(model)
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
@@ -1136,10 +1138,19 @@ public static partial class IfcPatch
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
+        foreach (var (port, position) in placedPorts) port.Position = position;
         model.SiteOrigin = siteOrigin;
         model.SiteRefElevation = siteElevation;
         model.BuildingElevationOfRefHeight = buildingRefHeight;
         model.BuildingElevationOfTerrain = buildingTerrain;
+
+        IfcVector3 ScalePortPosition(IfcDistributionPort port)
+        {
+            var position = port.Position;
+            string field = $"position of port '{port.Name}'";
+            return new IfcVector3(ScaleSpatialLength(position.X, field), ScaleSpatialLength(position.Y, field),
+                ScaleSpatialLength(position.Z, field));
+        }
 
         double? ScaleOptionalLength(double? value, string field) => value is double length ? ScaleSpatialLength(length, field) : null;
 

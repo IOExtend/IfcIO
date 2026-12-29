@@ -1221,6 +1221,71 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ScaleModel_ConvertsPlacedPortsWithTheirHostsAndKeepsOmittedPlacements(IfcSchema schema)
+    {
+        var source = IfcModel.Create("Port datum", schema);
+        source.LengthUnit = IfcLengthUnit.Millimetre;
+        source.SiteOrigin = new IfcVector3(32000, 48000, 6000);
+        var duct = source.AddExtrudedRectangle("Duct", 1000, 2000, 3000, position: source.SiteOrigin.Value,
+            ifcType: schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT");
+        var placed = IfcModel.AddDistributionPort(duct, "Placed", IfcFlowDirection.Sink, new(32000, 48000, 7000));
+        placed.Direction = IfcVector3.UnitY;
+        var omitted = IfcModel.AddDistributionPort(duct, "Omitted", IfcFlowDirection.Source, IfcVector3.Zero);
+        omitted.HasPlacement = false;
+        var model = Open(source.ToStepString());
+        // The same object can appear more than once in the mutable port list.
+        var port = Assert.Single(model.AllPorts, p => p.Name == "Placed");
+        var host = Assert.Single(model.AllElements);
+        host.Ports.Add(port);
+        IfcPatch.ScaleModel(model, 0.001);
+        host.Ports.RemoveAt(host.Ports.Count - 1);
+        model.LengthUnit = IfcLengthUnit.Metre;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var file = Read(saved);
+            Assert.Equal((32d, 48d, 6d), PlacementOrigin(file, Assert.Single(file.OfType("IFCSITE")).GetRef(5)));
+            var writtenPort = Assert.Single(file.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(2) == "Placed");
+            var writtenDuct = Assert.Single(file.OfType(duct.IfcType));
+            Assert.Equal(writtenDuct.GetRef(5), file.Find(writtenPort.GetRef(5))!.GetRef(0));
+            Assert.Equal((32d, 48d, 7d), PlacementOrigin(file, writtenPort.GetRef(5)));
+            Assert.Null(Assert.Single(file.OfType("IFCDISTRIBUTIONPORT"), p => p.GetString(2) == "Omitted").GetRef(5));
+            model = Open(saved);
+            Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+            var reopened = Assert.Single(model.AllPorts, p => p.Name == "Placed");
+            Assert.Equal(new IfcVector3(32, 48, 7), reopened.Position);
+            Assert.Equal(IfcVector3.UnitY, reopened.Direction);
+            var body = Assert.Single(model.AllElements).GetEffectiveMesh()!;
+            Assert.Equal(31.5, body.Vertices.Min(v => v.X));
+            Assert.Equal(9, body.Vertices.Max(v => v.Z));
+        }
+    }
+
+    [Theory]
+    [InlineData(double.MaxValue, 2d)]
+    [InlineData(double.Epsilon, 0.5d)]
+    public void ScaleModel_LeavesPortsAndGeometryUnchangedWhenAPortCannotBeScaled(double x, double factor)
+    {
+        var model = Described(IfcSchema.Ifc4);
+        model.SiteOrigin = new IfcVector3(100, 200, 300);
+        var host = Assert.Single(model.AllElements);
+        var solid = host.Solid;
+        var valid = IfcModel.AddDistributionPort(host, "Valid", IfcFlowDirection.Source, new(1, 2, 3));
+        var invalid = IfcModel.AddDistributionPort(host, "Out of range", IfcFlowDirection.Sink, new(x, 0, 0));
+
+        var error = Assert.Throws<InvalidDataException>(() => IfcPatch.ScaleModel(model, factor));
+        Assert.Contains("port 'Out of range'", error.Message);
+        Assert.Equal(new IfcVector3(100, 200, 300), model.SiteOrigin);
+        Assert.Equal(117000, model.SiteRefElevation);
+        Assert.Same(solid, host.Solid);
+        Assert.Equal(new IfcVector3(1, 2, 3), valid.Position);
+        Assert.Equal(new IfcVector3(x, 0, 0), invalid.Position);
+    }
+
+    [Theory]
     [InlineData("site origin", 2d)]
     [InlineData("site reference elevation", 0.5d)]
     [InlineData("building reference height", 2d)]

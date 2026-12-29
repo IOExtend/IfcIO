@@ -1415,6 +1415,54 @@ public class GeoreferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merge_KeepsAnExtractedUnplacedStoreyAtItsBuildingDatum(bool extractedFirst)
+    {
+        var first = Source("First wall", 25);
+        var second = Source("Second wall", 75);
+        var extracted = IfcPatch.Extract(first, "IfcWall");
+        foreach (var left in new[] { first, Open(extracted.ToStepString()), extracted })
+        {
+            var merged = IfcPatch.Merge(extractedFirst ? [left, second] : [second, left]);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = merged.ToStepString();
+                var file = Read(saved);
+                var walls = file.OfType("IFCWALL").ToArray();
+                Assert.Equal(2, walls.Length);
+                foreach (var wall in walls)
+                {
+                    var containment = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"),
+                        rel => rel.GetRefList(4).Contains(wall.Id));
+                    var storey = file.Find(containment.GetRef(5))!;
+                    Assert.Equal("IFCBUILDINGSTOREY", storey.Type);
+                    double expected = wall.GetString(2) == "First wall" ? 458025 : 458075;
+                    Assert.Equal(expected, MapPlacementPoint(file, PlacementOrigin(file, storey)).X, 8);
+                }
+                Assert.Equal(2, file.OfType("IFCBUILDINGSTOREY").Count());
+                merged = Open(saved);
+                Assert.All(merged.AllElements, wall =>
+                    AssertPoint(Bounds(first).Max, wall.GetEffectiveMesh()!.BoundingBox.Max));
+            }
+        }
+
+        static IfcModel Source(string wallName, double buildingX)
+        {
+            var model = LocalModel();
+            Assert.Single(model.AllElements).Name = wallName;
+            string step = MakeWallPlacementAbsolute(WithLocalDatum(model.ToStepString(), "IFCBUILDING", buildingX));
+            var file = Read(step);
+            var storey = Assert.Single(file.OfType("IFCBUILDINGSTOREY"));
+            var placement = file.Find(storey.GetRef(5))!;
+            var args = storey.Arguments.ToArray();
+            args[5] = "$";
+            return Open(ReplaceEntity(step, storey, args)
+                .Replace($"#{placement.Id}={placement.Type}({placement.RawArgs});", "", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public void Merge_RefusesToSaveWhenReparentingErasesAMappedStoreyDatum()
     {

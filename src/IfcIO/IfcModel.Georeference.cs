@@ -369,8 +369,8 @@ public sealed partial class IfcModel
 
     internal IfcTransform? MapStoreyPlacementFrom(IfcModel source, IfcBuildingStorey storey)
     {
-        // A storey that no file names or places, such as the one given to a file without storeys, has no datum of its own.
-        if (MapConversion is null || (storey.GlobalId is null && storey.ImportedMapPlacement is null)) return null;
+        // Only the synthetic storey given to a file without storeys has no datum of its own.
+        if (MapConversion is null || storey.IsSyntheticImportFallback) return null;
         var frame = storey.ImportedMapPlacement ?? source._mapBuildingPlacement
             ?? (source.MappedBuildingUnderSite ? source._mapSitePlacement : null) ?? IfcTransform.Identity;
         // Merge has already checked that the source context axes and units match.

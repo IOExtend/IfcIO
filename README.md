@@ -303,7 +303,8 @@ keeps the bare layer set without alignment; if it happens only to the optional r
 omits that extent. `SaveWarnings` identifies the affected source records.
 The same length check applies to a material profile usage's optional reference extent. Import keeps an
 occurrence's layer usage values even if flattening the product placement cannot preserve its layer direction.
-In that case export writes the usage values and warns that their reference plane is not preserved. When an occurrence has
+Export keeps the usage values and warns once if flattening loses the reference plane or changes the direction of
+nonzero layer edge offsets. When an occurrence has
 both layers and profiles, the layer assignment takes precedence in IFC export and IDS. IFC2x3 cannot
 store a zero-thickness membrane as a layer: export warns and retains the assigned materials as a list,
 without inventing thickness.

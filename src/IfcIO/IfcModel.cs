@@ -2443,8 +2443,6 @@ public sealed partial class IfcModel
             {
                 if (usage.LengthNormalizationWarning is string warning && materialUsageWarnings.Add(warning))
                     saveWarnings.Add(warning);
-                if (usage.LostReferencePlaneWarning is string lostPlane && materialUsageWarnings.Add(lostPlane))
-                    saveWarnings.Add(lostPlane);
                 if (WriteLayerSet(usage.ForLayerSet) is not int lsId) continue;
                 bool writeUsage = !usage.IsBareSet && !usage.ForLayerSet.RequiresMaterialList(Schema);
                 string extent = "$";
@@ -2455,12 +2453,12 @@ public sealed partial class IfcModel
                         saveWarnings.Add($"The reference extent of material layer set '{usage.ForLayerSet.LayerSetName}' is omitted because " +
                             (Schema == IfcSchema.Ifc2x3 ? "IFC2X3 has none." : "it is not a positive number."));
                 }
-                if (writeUsage && usage.LostReferencePlaneWarning is null)
+                if (writeUsage)
                 {
                     // AXIS3 slab usage is measured from the swept profile when a body is written.
-                    bool lostPlanes = slabsWithWrittenBody?.Contains(elem) == true
+                    bool lostPlanes = ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || (slabsWithWrittenBody?.Contains(elem) == true
                         ? elem.Solid is null
-                        : ReferenceEquals(usage, elem.LayerUsageWithLostPlanes) || elem.LocalAxesMirrored;
+                        : elem.LocalAxesMirrored);
                     if (lostPlanes && lostLayerPlanes++ == 0) lostLayerPlanesOf = elem.Name;
                 }
                 int assignmentId = writeUsage ? w.Add("IFCMATERIALLAYERSETUSAGE",
@@ -2471,7 +2469,7 @@ public sealed partial class IfcModel
         }
 
         if (lostLayerPlanes > 0)
-            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file does not preserve the placement, Axis representation or swept reference plane that its offset is measured from.");
+            saveWarnings.Add($"The layer set usage of '{lostLayerPlanesOf}'{(lostLayerPlanes > 1 ? $" and {lostLayerPlanes - 1} more" : "")} keeps its values, but the saved file does not preserve the placement, Axis representation or swept reference plane that its offsets depend on.");
 
         var profileSetMap = new Dictionary<IfcMaterialProfileSet, int>();
         foreach (var ps in MaterialProfileSets)
@@ -4811,18 +4809,8 @@ public sealed partial class IfcModel
             if (layerSetUsageMap.TryGetValue(materialId, out var lu))
             {
                 elem.MaterialLayerSet = lu;
-                if (lu.IsBareSet || KeepsLayerPlanes(geometry, step.Find(elementId), elem.Mesh, lu.LayerSetDirection,
-                        out bool retainsDirection)) return;
-                if (retainsDirection)
+                if (!lu.IsBareSet && !KeepsLayerPlanes(geometry, step.Find(elementId), elem.Mesh, lu))
                     elem.LayerUsageWithLostPlanes = lu;
-                else
-                    elem.MaterialLayerSet = new IfcMaterialLayerSetUsage(lu.ForLayerSet, lu.OffsetFromReferenceLine,
-                        lu.LayerSetDirection, lu.DirectionSense)
-                    {
-                        ReferenceExtent = lu.ReferenceExtent,
-                        LengthNormalizationWarning = lu.LengthNormalizationWarning,
-                        LostReferencePlaneWarning = $"Material layer usage #{materialId} on element #{elementId} '{elem.Name}' keeps its values, but the exported placement does not preserve the reference plane for its alignment.",
-                    };
             }
             else if (layerSetMap.TryGetValue(materialId, out var lset))
             {
@@ -6585,23 +6573,23 @@ public sealed partial class IfcModel
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.
-    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcMesh? body, string direction,
-        out bool retainsDirection)
+    private static bool KeepsLayerPlanes(GeometryReadContext ctx, StepEntity? element, IfcMesh? body, IfcMaterialLayerSetUsage usage)
     {
-        retainsDirection = false;
+        string direction = usage.LayerSetDirection;
         int? placementId = element?.GetTokenRef(5);
         if (direction is not (".AXIS1." or ".AXIS2." or ".AXIS3.") ||
             LocalFrame(ctx, placementId) is not { } frame) return false;
-        var (axis, world) = direction switch
-        {
-            ".AXIS1." => (frame.X, IfcVector3.UnitX),
-            ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
-            _ => (frame.Y, IfcVector3.UnitY),
-        };
+        var (axis, world) = Axes(direction);
         var tilt = world - axis;
         double originOffset = Math.Abs(IfcVector3.Dot(frame.Origin, world));
-        retainsDirection = tilt.Length <= 1e-9;
-        if (!retainsDirection || !(originOffset <= 1e-6)) return false;
+        if (!(tilt.Length <= 1e-9 && originOffset <= 1e-6)) return false;
+        // Turning about the stack axis can still reverse or rotate a layer's edge offsets.
+        foreach (var layer in usage.ForLayerSet.Layers)
+        {
+            if (layer.EdgeOffsets is not { } offsets || (offsets.Start == 0 && offsets.End == 0)) continue;
+            var (edgeAxis, worldEdgeAxis) = Axes(offsets.Direction);
+            if (!((edgeAxis - worldEdgeAxis).Length <= 1e-9)) return false;
+        }
         // The offset is measured from the element's reference line, which a wall can give as its Axis representation.
         var curves = ReadShapeAxes(ctx, element?.GetTokenRef(6), out bool hasAxis);
         if (!hasAxis)
@@ -6622,6 +6610,13 @@ public sealed partial class IfcModel
             foreach (var point in curve)
                 if (!(Math.Abs(IfcVector3.Dot(placement.Apply(point), world)) <= 1e-6)) return false;
         return true;
+
+        (IfcVector3 Local, IfcVector3 World) Axes(string axisDirection) => axisDirection switch
+        {
+            ".AXIS1." => (frame.X, IfcVector3.UnitX),
+            ".AXIS3." => (frame.Z, IfcVector3.UnitZ),
+            _ => (frame.Y, IfcVector3.UnitY),
+        };
     }
 
     // The most points an Axis is inspected with; a longer one stays unknown.

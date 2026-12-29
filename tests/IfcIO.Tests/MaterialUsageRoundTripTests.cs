@@ -76,7 +76,7 @@ public sealed class MaterialUsageRoundTripTests
         var merged = IfcPatch.Merge([target, Open(text)]);
         string output = merged.ToStepString();
         CheckUsage(output);
-        Assert.Equal(rotated, merged.SaveWarnings.Any(w => w.Contains("alignment", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(rotated, merged.SaveWarnings.Any(w => w.Contains("swept reference plane", StringComparison.Ordinal)));
         var reopened = Open(output);
         Assert.Equal(IfcLengthUnit.Millimetre, reopened.LengthUnit);
         var reopenedUsage = Assert.Single(reopened.AllElements).MaterialLayerSet!;
@@ -96,6 +96,86 @@ public sealed class MaterialUsageRoundTripTests
             var set = records.Find(usage.GetRef(0))!;
             var layer = records.Find(Assert.Single(set.GetRefList(0)))!;
             Assert.Equal(200, layer.GetReal(1)!.Value, 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 100)]
+    [InlineData(true, 0)]
+    [InlineData(true, 100)]
+    public void Save_WarnsOnceWhenPlacementTurnsNonzeroLayerEdgeOffsets(bool rotated, int upperOffset)
+    {
+        var source = IfcModel.Create("Layer edges", IfcSchema.Ifc4);
+        source.LengthUnit = IfcLengthUnit.Millimetre;
+        var usage = new IfcMaterialLayerSetUsage(
+            new IfcMaterialLayerSet("Wall layers", [new(new IfcMaterial { Name = "Steel" }, 200)]),
+            -100, ".AXIS2.", ".POSITIVE.") { ReferenceExtent = 3000 };
+        for (int i = 0; i < 2; i++)
+            source.AddExtrudedRectangle($"Wall {i}", 4000, 200, 3000, ifcType: "IFCWALL").MaterialLayerSet = usage;
+        string text = source.ToStepString();
+        var step = Read(text);
+        var layer = Assert.Single(step.OfType("IFCMATERIALLAYER"));
+        text = text.Replace($"#{layer.Id}=IFCMATERIALLAYER({layer.RawArgs});",
+            FormattableString.Invariant($"#{layer.Id}=IFCMATERIALLAYERWITHOFFSETS({layer.RawArgs},.AXIS3.,(0.,{upperOffset}.));"),
+            StringComparison.Ordinal);
+        if (rotated)
+        {
+            int z = step.Entities.Keys.Max() + 1;
+            text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                $"#{z}=IFCDIRECTION((0.,0.,-1.));\n#{z + 1}=IFCDIRECTION((-1.,0.,0.));\n");
+            int next = z + 2;
+            foreach (int id in step.OfType("IFCWALL").Select(w => w.GetRef(5)!.Value).Distinct())
+            {
+                var placement = step.Find(id)!;
+                var axis = step.Find(placement.GetRef(1))!;
+                int turnedAxis = next++;
+                text = text.Replace($"#{id}=IFCLOCALPLACEMENT({placement.RawArgs});",
+                    $"#{id}=IFCLOCALPLACEMENT({placement.GetRaw(0)},#{turnedAxis});", StringComparison.Ordinal);
+                text = text.Insert(text.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+                    $"#{turnedAxis}=IFCAXIS2PLACEMENT3D({axis.GetRaw(0)},#{z},#{z + 1});\n");
+            }
+        }
+
+        var opened = Open(text);
+        var target = IfcModel.Create("Metres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Metre;
+        foreach (var model in new[] { opened, IfcPatch.Extract(opened, _ => true), IfcPatch.Merge([target, opened]) })
+        {
+            string output = model.ToStepString();
+            if (rotated && upperOffset != 0)
+                Assert.Contains("and 1 more", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            else
+                Assert.Empty(model.SaveWarnings);
+            var reopened = Open(output);
+            double scale = reopened.LengthUnit == IfcLengthUnit.Metre ? 0.001 : 1;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var saved = Read(output);
+                foreach (var wall in saved.OfType("IFCWALL"))
+                {
+                    var association = Assert.Single(saved.OfType("IFCRELASSOCIATESMATERIAL"), a => a.GetRefList(4).Contains(wall.Id));
+                    var writtenUsage = saved.Find(association.GetRef(5))!;
+                    Assert.Equal("IFCMATERIALLAYERSETUSAGE", writtenUsage.Type);
+                    Assert.Equal(".AXIS2.", writtenUsage.GetRaw(1));
+                    Assert.Equal(3000 * scale, writtenUsage.GetReal(4));
+                    var set = saved.Find(writtenUsage.GetRef(0))!;
+                    var writtenLayer = saved.Find(Assert.Single(set.GetRefList(0)))!;
+                    Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", writtenLayer.Type);
+                    Assert.Equal("Steel", saved.Find(writtenLayer.GetRef(0))!.GetString(0));
+                    Assert.Equal(200 * scale, writtenLayer.GetReal(1));
+                    Assert.Equal(".AXIS3.", writtenLayer.GetRaw(7));
+                    Assert.Equal($"({StepWriter.RealRoundTrip(0)},{StepWriter.RealRoundTrip(upperOffset * scale)})", writtenLayer.GetRaw(8));
+                }
+                Assert.Equal(2, reopened.AllElements.Count());
+                foreach (var wall in reopened.AllElements)
+                {
+                    var bounds = wall.GetEffectiveMesh()!.BoundingBox;
+                    Assert.Equal(rotated ? -3000 * scale : 0, bounds.Min.Z, 8);
+                    Assert.Equal(rotated ? 0 : 3000 * scale, bounds.Max.Z, 8);
+                }
+                output = reopened.ToStepString();
+                reopened = Open(output);
+            }
         }
     }
 

@@ -161,7 +161,7 @@ public sealed class MaterialLayerTests
             Assert.Equal(0.17 * factor, imported.OffsetFromReferenceLine, 10);
             Assert.Equal(3 * factor, imported.ReferenceExtent);
             string saved = model.ToStepString();
-            if (tilted) Assert.Contains("alignment", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            if (tilted) Assert.Contains("swept reference plane", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
             else Assert.Empty(model.SaveWarnings);
             var reopened = IfcModel.Open(new StringReader(saved));
             foreach (string output in new[] { saved, reopened.ToStepString() })

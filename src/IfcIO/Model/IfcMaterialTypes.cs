@@ -114,8 +114,6 @@ public sealed class IfcMaterialLayerSetUsage
     public required IfcMaterialLayerSet ForLayerSet { get; set; }
     internal double? ReferenceExtent { get; set; }
     internal string? LengthNormalizationWarning { get; set; }
-    // The source usage is still available, but its occurrence's layer frame cannot be written.
-    internal string? LostReferencePlaneWarning { get; init; }
     // A bare set has no alignment, even though the public API exposes it through this wrapper.
     internal bool IsBareSet { get; set; }
     private string _layerSetDirection = ".AXIS2.";

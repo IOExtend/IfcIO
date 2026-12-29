@@ -753,7 +753,7 @@ public class ProductOccurrenceTests
         {
             string saved = model.ToStepString();
             // The turned wall's offset runs along another world axis once its placement is flattened.
-            if (rotated && save == 0) Assert.Contains("alignment", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            if (rotated && save == 0) Assert.Contains("swept reference plane", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
             else Assert.Empty(model.SaveWarnings);
             var step = StepReader.Read(new StringReader(saved));
             Assert.Empty(step.OfType("IFCWALLSTANDARDCASE"));
@@ -1033,7 +1033,7 @@ public class ProductOccurrenceTests
             Assert.Empty(model.SaveWarnings);
         }
         else
-            Assert.Contains(tiltProduct ? "alignment" : "swept reference plane", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+            Assert.Contains("swept reference plane", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
 
         var reopened = Assert.Single(IfcModel.Open(new StringReader(saved)).AllElements);
         Assert.Equal(".AXIS3.", original.MaterialLayerSet!.LayerSetDirection);

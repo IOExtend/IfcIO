@@ -13,7 +13,7 @@ public sealed partial class IfcModel
 
         int remaining = IfcFaceTriangulator.MaxFaceVertices;
         if (ReadClosedProfileRing(ctx, entity.GetRef(2), ref remaining) is not { } outer ||
-            ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)
+            entity.GetTokenRefList(3, requireAll: true) is not { Count: > 0 } innerRefs)
             return null;
 
         var holes = new List<List<IfcVector3>>();

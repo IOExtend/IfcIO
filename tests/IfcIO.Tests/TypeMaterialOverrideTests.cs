@@ -237,6 +237,48 @@ public class TypeMaterialOverrideTests
     }
 
     [Fact]
+    public void Save_PreservesTheHoleInATypeMaterialProfileWithDecoratedInnerCurves()
+    {
+        var model = IfcModel.Create("Voided material profile", IfcSchema.Ifc4);
+        IfcVector3[] outer = [new(0, 0, 0), new(10, 0, 0), new(10, 8, 0), new(0, 8, 0)];
+        IfcVector3[] hole = [new(1, 2, 0), new(1, 5, 0), new(3, 5, 0), new(3, 2, 0)];
+        var profile = new IfcArbitraryProfileDefWithVoids(outer, [hole], "Ring");
+        model.AddExtrudedRectangle("Beam", 10, 8, 3, ifcType: "IFCBEAM").TypeProduct = new IfcTypeProduct
+        {
+            IfcType = "IFCBEAMTYPE", Name = "Beam type", MaterialProfileSet = new("Ring section", [new(profile)]),
+        };
+        string plain = model.ToStepString();
+        var source = Assert.Single(StepReader.Read(new StringReader(plain)).OfType("IFCARBITRARYPROFILEDEFWITHVOIDS"));
+        int holeId = Assert.Single(source.GetRefList(3));
+        string args = $"{StepWriter.Ref(source.GetRef(2)!.Value)},(#{holeId})";
+        string decorated = plain.Replace(args, $"{StepWriter.Ref(source.GetRef(2)!.Value)},(\\N\\#{holeId})", StringComparison.Ordinal);
+        Assert.NotEqual(plain, decorated);
+        foreach (string input in new[] { plain, decorated })
+        {
+            string saved = IfcModel.Open(new StringReader(input)).ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var set = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id);
+            Assert.Equal("Ring section", set.GetString(0));
+            var member = step.Find(Assert.Single(set.GetRefList(2)))!;
+            var writtenProfile = step.Find(member.GetRef(3))!;
+            Assert.Equal("IFCARBITRARYPROFILEDEFWITHVOIDS", writtenProfile.Type);
+            var writtenHole = step.Find(Assert.Single(writtenProfile.GetRefList(3)))!;
+            var points = writtenHole.GetRefList(0);
+            Assert.Equal(5, points.Count);
+            Assert.Equal(points[0], points[^1]);
+
+            var type = Assert.Single(IfcModel.Open(new StringReader(saved)).TypeProducts);
+            var reopened = Assert.IsType<IfcArbitraryProfileDefWithVoids>(Assert.Single(type.MaterialProfileSet!.MaterialProfiles).Profile);
+            Assert.Equal(hole, Assert.Single(reopened.InnerBoundaries));
+            Assert.Equal(74, IfcQuantityCalculator.ComputeProfileArea(reopened), 9);
+        }
+
+        string malformed = plain.Replace(args, $"{StepWriter.Ref(source.GetRef(2)!.Value)},(#{holeId},\\N\\$)", StringComparison.Ordinal);
+        var incomplete = IfcModel.Open(new StringReader(malformed));
+        Assert.Null(Assert.Single(incomplete.TypeProducts).MaterialProfileSet);
+    }
+
+    [Fact]
     public void Merge_CoalescesTypesWhoseProfileSetLabelsDifferOnlyInPrintSeparators()
     {
         var model = IfcModel.Create("Profile labels", IfcSchema.Ifc4);

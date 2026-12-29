@@ -371,7 +371,7 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 
 An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
 Lengths, areas, volumes and plane angles are converted to the written project unit. `IfcNumericMeasure`,
-`IfcCountMeasure`, `IfcContextDependentMeasure` and `IfcReal` can keep a validated explicit unit without implying a project default.
+`IfcCountMeasure`, `IfcContextDependentMeasure`, `IfcReal` and `IfcInteger` can keep a validated explicit unit without implying a project default.
 A schema change keeps a copied unit when its definition is valid and its meaning is unchanged in the target schema.
 Monetary units translate between IFC2X3 currency enum members and IFC4 labels where the target can represent the currency.
 Imported `IfcValue.Type` identifies the original
@@ -400,7 +400,8 @@ holds it; `IfcPatch.SetProperties` and CSV import change only the elements they 
 complex properties on a path and refuse deeper trees rather than truncating them. Saving keeps distinct children with
 the same name for compatibility and reports the IFC rule violation in `SaveWarnings`. Type comparison and diff ignore
 the order of differently named complex children, not the order of list or table values. Diff compares children with
-the same name in their original order.
+the same name in their original order. It compares values in structured slots by IFC type and unit, using physical
+magnitude when it can compare units by scale; its displayed before and after values are still text.
 Display text, including the HTML viewer and the old/new values in the diff, visits at most 10,000 nested entries per complex
 property. Shared children count each time they are reached. A limit ends the text with `... (display limit reached)`;
 this does not remove properties from the model or its STEP export. Diff compares property values separately, visiting

@@ -331,8 +331,7 @@ public static class IfcDiffEngine
         (IfcPropertySingleValue left, IfcPropertySingleValue right) => left.Value == right.Value,
         (IfcPropertyListValue left, IfcPropertyListValue right) => SameValues(left.Values, right.Values),
         (IfcPropertyEnumeratedValue left, IfcPropertyEnumeratedValue right) => SameValues(left.Values, right.Values),
-        (IfcPropertyBoundedValue left, IfcPropertyBoundedValue right) => left.LowerBound?.Value == right.LowerBound?.Value
-            && left.UpperBound?.Value == right.UpperBound?.Value && left.SetPoint?.Value == right.SetPoint?.Value,
+        (IfcPropertyBoundedValue left, IfcPropertyBoundedValue right) => SameBounds(left, right),
         (IfcPropertyTableValue left, IfcPropertyTableValue right) => SameValues(left.DefiningValues, right.DefiningValues)
             && SameValues(left.DefinedValues, right.DefinedValues),
         _ => false,
@@ -341,9 +340,18 @@ public static class IfcDiffEngine
     private static bool SameValues(List<IfcValue> a, List<IfcValue> b)
     {
         if (a.Count != b.Count) return false;
+        var units = new Dictionary<ImportedPropertyUnit, string>();
         for (int i = 0; i < a.Count; i++)
-            if (a[i].Value != b[i].Value) return false;
+            if (!IfcModel.SameStructuredValue(a[i], b[i], units)) return false;
         return true;
+    }
+
+    private static bool SameBounds(IfcPropertyBoundedValue a, IfcPropertyBoundedValue b)
+    {
+        var units = new Dictionary<ImportedPropertyUnit, string>();
+        return IfcModel.SameStructuredValue(a.LowerBound, b.LowerBound, units)
+            && IfcModel.SameStructuredValue(a.UpperBound, b.UpperBound, units)
+            && IfcModel.SameStructuredValue(a.SetPoint, b.SetPoint, units);
     }
 
     private static Dictionary<string, double> FlattenQuantities(IfcElement elem)

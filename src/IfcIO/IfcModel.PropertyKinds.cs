@@ -201,6 +201,16 @@ public sealed partial class IfcModel
         return DescribePropertyRecord(scratch, StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value);
     }
 
+    internal static bool SameStructuredValue(IfcValue? before, IfcValue? after, Dictionary<ImportedPropertyUnit, string> units)
+    {
+        if (ReferenceEquals(before, after)) return true;
+        if (before is null || after is null) return false;
+        var left = InputValueKey(before, units);
+        var right = InputValueKey(after, units);
+        return left == right && (left is not null ||
+            (before.Value == after.Value && before.Type.Equals(after.Type, StringComparison.OrdinalIgnoreCase)));
+    }
+
     // Values from different properties or files can carry separate declarations of one unit
     private static bool IsSameUnit(ImportedPropertyUnit? first, ImportedPropertyUnit? second) =>
         ReferenceEquals(first, second) || (first is not null && second is not null && DescribeUnit(first) == DescribeUnit(second));

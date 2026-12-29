@@ -1494,6 +1494,33 @@ public class PropertyKindTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Diff_ComparesListTypesAndPhysicalMagnitudes(IfcSchema schema)
+    {
+        const string original = "(IFCPOWERMEASURE(3.)),#9002";
+        string source = Source(schema,
+            "#9008=IFCSIUNIT(*,.POWERUNIT.,$,.WATT.);\n" +
+            $"#9101=IFCPROPERTYLISTVALUE('Power',$,{original});\n", [9101]);
+        using var baselineReader = new StringReader(source);
+        var baseline = IfcModel.Open(baselineReader);
+
+        Compare("(IFCPOWERMEASURE(3.)),#9008", changed: true);
+        Compare("(IFCPOWERMEASURE(4.)),#9002", changed: true);
+        Compare("(IFCREAL(3.)),#9002", changed: true);
+        Compare("(IFCPOWERMEASURE(3000.)),#9008", changed: false);
+        Compare("(IFCPOWERMEASURE(+30.E-1)),#9002", changed: false);
+
+        void Compare(string valueAndUnit, bool changed)
+        {
+            using var reader = new StringReader(source.Replace(original, valueAndUnit, StringComparison.Ordinal));
+            var report = IfcDiffEngine.Compare(baseline, IfcModel.Open(reader));
+            if (changed) Assert.Equal("Power", Assert.Single(Assert.Single(report.Modified).PropertyChanges).PropertyName);
+            else Assert.Empty(report.Modified);
+        }
+    }
+
     [Fact]
     public void ImportCsv_ReplacesAPropertyOfAnotherKindInPlace()
     {

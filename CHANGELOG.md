@@ -4,6 +4,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-29
+
 ### Added
 
 - Keep the project, site and building of an opened file when saving: their GlobalIds, the project's description, long name and phase, the site's name, description, long name, reference latitude, longitude and elevation and land title number, and the building's description, long name and elevations of reference height and terrain. New `IfcModel` properties hold them. Saving wrote new GlobalIds, the site name `Site` and none of these attributes. `IfcPatch.Extract` and `IfcPatch.Merge` keep the site and building of the source or first model. A building that the file keeps beside its site stays there. The `IfcSite` keeps its GlobalId when its body was read as terrain, and the terrain proxy gets one derived from it, reported in `SaveWarnings`. A GlobalId that is not a valid IFC GUID or repeats the project's or site's, and a reference angle that `IfcCompoundPlaneAngleMeasure` does not allow, are not written. `IfcBuilding` is written with the 12 attributes that IFC2X3 and IFC4 declare; it had 13.

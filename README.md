@@ -235,6 +235,7 @@ where the class does not require those measures. A negative factor mirrors the b
 mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
 scaling by a negative factor again restores the bodies and the operation.
 `ScaleModel` also scales placed port positions, the retained site origin, and the site and building elevations.
+Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
 Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
 and then set `LengthUnit` to `IfcLengthUnit.Metre`.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be

@@ -1092,7 +1092,8 @@ public static partial class IfcPatch
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
     /// their operands, extrusions and revolutions stay parametric when their geometry can be preserved, and other bodies
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
-    /// without reversing the orientation of their shells relative to the material.
+    /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
+    /// and retained reference directions without changing their flow roles.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
     /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
@@ -1133,7 +1134,17 @@ public static partial class IfcPatch
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
-        foreach (var (port, position) in placedPorts) port.Position = position;
+        foreach (var (port, position) in placedPorts)
+        {
+            port.Position = position;
+            if (scaleFactor < 0)
+            {
+                // IFC derives local Y from Z cross X, so mirroring Z and the retained X still writes a right-handed frame.
+                port.Direction = -port.Direction;
+                if (port.ReferenceDirection is { } reference)
+                    port.ReferenceDirection = -reference;
+            }
+        }
         model.SiteOrigin = siteOrigin;
         model.SiteRefElevation = siteElevation;
         model.BuildingElevationOfRefHeight = buildingRefHeight;

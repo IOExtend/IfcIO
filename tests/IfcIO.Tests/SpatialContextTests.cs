@@ -1265,6 +1265,36 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, -1d)]
+    [InlineData(IfcSchema.Ifc4, -1d)]
+    [InlineData(IfcSchema.Ifc2x3, 2d)]
+    [InlineData(IfcSchema.Ifc4, 2d)]
+    public void ScaleModel_KeepsTheSourcePortPointingOutOfTheDuct(IfcSchema schema, double factor)
+    {
+        var source = IfcModel.Create("Port frame", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        var duct = source.AddExtrudedRectangle("Duct", 1, 2, 3, IfcVector3.Zero,
+            ifcType: schema == IfcSchema.Ifc4 ? "IFCDUCTSEGMENT" : "IFCFLOWSEGMENT");
+        duct.Ports.Add(new IfcDistributionPort("Outlet", IfcFlowDirection.Source, new(0, 0, 3), IfcVector3.UnitZ)
+        {
+            HostElement = duct,
+            ReferenceDirection = IfcVector3.UnitY,
+        });
+        var model = Open(source.ToStepString());
+        IfcPatch.ScaleModel(model, factor);
+
+        var reopened = Open(model.ToStepString());
+        var port = Assert.Single(reopened.AllPorts);
+        var mesh = Assert.Single(reopened.AllElements).GetEffectiveMesh()!;
+        Assert.Equal(new IfcVector3(0, 0, 3 * factor), port.Position);
+        Assert.Equal(Math.Min(0, port.Position.Z), mesh.Vertices.Min(v => v.Z));
+        Assert.Equal(Math.Max(0, port.Position.Z), mesh.Vertices.Max(v => v.Z));
+        Assert.Equal(Math.Sign(factor) * IfcVector3.UnitZ, port.Direction);
+        Assert.Equal(Math.Sign(factor) * IfcVector3.UnitY, port.ReferenceDirection);
+        Assert.Equal(IfcFlowDirection.Source, port.FlowDirection);
+    }
+
+    [Theory]
     [InlineData(double.MaxValue, 2d)]
     [InlineData(double.Epsilon, 0.5d)]
     public void ScaleModel_LeavesPortsAndGeometryUnchangedWhenAPortCannotBeScaled(double x, double factor)

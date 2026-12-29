@@ -1097,6 +1097,72 @@ public sealed partial class IfcModel
                         throw new InvalidDataException($"IFC filling '{filling.Name}' cannot fill more than one opening.");
         }
 
+        var siteElementIds = new List<int>();
+        var buildingElementIds = new List<int>();
+        var storeyContents = Storeys.Select(storey => new List<int>(storey.Elements.Count)).ToArray();
+        (int Placement, List<int> Elements)? RetainedContainer(IfcElement element) =>
+            sitePlacementId is int sitePlacement && _siteContents?.Contains(element) == true ? (sitePlacement, siteElementIds) :
+            _buildingContents?.Contains(element) == true ? (buildingPlacementId, buildingElementIds) : null;
+        (int Placement, List<int> Elements) FallbackContainer(IfcElement element, int storeyIndex) =>
+            RetainedContainer(element) ?? (storeyPlacementIds[storeyIndex], storeyContents[storeyIndex]);
+
+        Dictionary<IfcElement, int>? listedStoreys = null;
+        if (_containmentParents is { Count: > 0 })
+        {
+            listedStoreys = new Dictionary<IfcElement, int>();
+            for (int i = 0; i < Storeys.Count; i++)
+                foreach (var element in Storeys[i].Elements) listedStoreys.TryAdd(element, i);
+        }
+        var inheritedContainers = new Dictionary<IfcElement, (int Placement, List<int> Elements)?>();
+        var pendingContainers = new Stack<IfcElement>();
+        bool TryContainmentParent(IfcElement element, out IfcElement parent, out int storeyIndex)
+        {
+            if (element.HasImportedFallbackContainment)
+            {
+                if (openingOfFilling.TryGetValue(element, out var filled))
+                {
+                    (parent, storeyIndex) = (filled.Host, filled.StoreyIndex);
+                    return true;
+                }
+                if (_containmentParents?.TryGetValue(element, out var aggregate) == true)
+                {
+                    if (listedStoreys!.TryGetValue(aggregate, out storeyIndex))
+                    {
+                        parent = aggregate;
+                        return true;
+                    }
+                    if (openingOfFilling.TryGetValue(aggregate, out var aggregateOpening))
+                    {
+                        (parent, storeyIndex) = (aggregate, aggregateOpening.StoreyIndex);
+                        return true;
+                    }
+                }
+            }
+            parent = null!;
+            storeyIndex = -1;
+            return false;
+        }
+        // Resolve both kinds of inheritance before the placement walk consumes opening links.
+        void ResolveInheritedContainer(IfcElement element, int storeyIndex)
+        {
+            while (!inheritedContainers.ContainsKey(element) && TryContainmentParent(element, out var parent, out int parentIndex))
+            {
+                inheritedContainers.Add(element, null); // Break cycles at the repeated element's fallback.
+                pendingContainers.Push(element);
+                (element, storeyIndex) = (parent, parentIndex);
+            }
+            if (pendingContainers.Count == 0) return;
+            var container = inheritedContainers.GetValueOrDefault(element) ?? FallbackContainer(element, storeyIndex);
+            while (pendingContainers.TryPop(out var member)) inheritedContainers[member] = container;
+        }
+        foreach (var (filling, filled) in openingOfFilling) ResolveInheritedContainer(filling, filled.StoreyIndex);
+        if (_containmentParents is not null)
+            foreach (var child in _containmentParents.Keys)
+                if (listedStoreys!.TryGetValue(child, out int index)) ResolveInheritedContainer(child, index);
+
+        (int Placement, List<int> Elements) Container(IfcElement element, int storeyIndex) =>
+            inheritedContainers.GetValueOrDefault(element) ?? FallbackContainer(element, storeyIndex);
+
         int Place(IfcElement product, int parentPlacementId, int? relativeAxisId = null)
         {
             if (!elementPlacementMap.TryGetValue(product, out int placementId))
@@ -1118,10 +1184,10 @@ public sealed partial class IfcModel
                 (element, storeyIndex) = (filled.Host, filled.StoreyIndex);
             }
             // After climbing, use the placement of the host's container rather than the filling's container.
-            int placementId = elementPlacementMap.TryGetValue(element, out int existing) ? existing
-                : sitePlacementId is int sitePlacement && _siteContents?.Contains(element) == true
-                    ? Place(element, sitePlacement, siteElementAxisId ??= TranslatedPlacement(-siteOrigin))
-                    : Place(element, _buildingContents?.Contains(element) == true ? buildingPlacementId : storeyPlacementIds[storeyIndex]);
+            var container = Container(element, storeyIndex);
+            int placementId = elementPlacementMap.TryGetValue(element, out int existing) ? existing :
+                Place(element, container.Placement, container.Placement == sitePlacementId
+                    ? siteElementAxisId ??= TranslatedPlacement(-siteOrigin) : null);
             while (climbed.TryPop(out var next))
                 placementId = Place(next.Filling, Place(next.Opening, placementId));
             return placementId;
@@ -1129,31 +1195,6 @@ public sealed partial class IfcModel
 
         // Openings are emitted with their hosts rather than in the ordinary product map.
         var classifiedOpenings = new List<KeyValuePair<IfcElement, int>>();
-        var siteElementIds = new List<int>();
-        var buildingElementIds = new List<int>();
-        List<int>? RetainedContainerElements(IfcElement element) =>
-            _siteContents?.Contains(element) == true ? siteElementIds :
-            _buildingContents?.Contains(element) == true ? buildingElementIds : null;
-        var storeyContents = Storeys.Select(storey => new List<int>(storey.Elements.Count)).ToArray();
-        var fillingContainers = new Dictionary<IfcElement, List<int>?>();
-        var pendingContainers = new Stack<IfcElement>();
-        // Resolve live host links before the placement walk consumes them. A detached filling
-        // still has its imported fallback, but that fallback does not override a live host.
-        foreach (var (filling, filled) in openingOfFilling)
-        {
-            if (!filling.HasImportedFallbackContainment || !fillingContainers.TryAdd(filling, null)) continue;
-            pendingContainers.Push(filling);
-            var (host, storeyIndex) = (filled.Host, filled.StoreyIndex);
-            while (host.HasImportedFallbackContainment && openingOfFilling.TryGetValue(host, out var parent)
-                && fillingContainers.TryAdd(host, null))
-            {
-                pendingContainers.Push(host);
-                (host, storeyIndex) = (parent.Host, parent.StoreyIndex);
-            }
-            // If the chain loops, use the fallback at the repeated host rather than following it again.
-            var container = fillingContainers.GetValueOrDefault(host) ?? RetainedContainerElements(host) ?? storeyContents[storeyIndex];
-            while (pendingContainers.TryPop(out var member)) fillingContainers[member] = container;
-        }
 
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
@@ -1170,7 +1211,7 @@ public sealed partial class IfcModel
             for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
             {
                 var element = storey.Elements[eIdx];
-                var containerElements = fillingContainers.GetValueOrDefault(element) ?? RetainedContainerElements(element) ?? storeyElementIds;
+                var containerElements = Container(element, sIdx).Elements;
 
                 int prodPlacementId = PlaceElement(element, sIdx);
 
@@ -1228,7 +1269,7 @@ public sealed partial class IfcModel
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
                             string fillType = ProductTypeForWrite(filling);
                             int fillElemId = WriteOccurrence(filling, fillType, fillGuid, fillPlacementId, fillShapeId);
-                            (fillingContainers.GetValueOrDefault(filling) ?? RetainedContainerElements(filling) ?? containerElements).Add(fillElemId);
+                            (inheritedContainers.GetValueOrDefault(filling)?.Elements ?? RetainedContainer(filling)?.Elements ?? containerElements).Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
                             // A filling that only its opening holds has its property and quantity sets written here
                             WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);

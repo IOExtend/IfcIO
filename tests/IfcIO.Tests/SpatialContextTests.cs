@@ -900,6 +900,67 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_UnassignedPartsFollowAReattachedFilling(IfcSchema schema)
+    {
+        var authored = IfcModel.Create("Filling assembly", schema);
+        var ground = authored.AddStorey("Ground", 0);
+        var upper = authored.AddStorey("Upper", 3000);
+        var door = authored.AddExtrudedRectangle("Door", 100, 900, 2100, storey: ground, ifcType: "IFCDOOR");
+        foreach (string name in new[] { "Part", "Subpart", "Explicit part" })
+            authored.AddExtrudedRectangle(name, 50, 100, 2100, storey: ground, ifcType: "IFCBUILDINGELEMENTPART");
+        var previous = authored.AddExtrudedRectangle("Previous host", 200, 4000, 2700, storey: ground, ifcType: "IFCWALL");
+        var next = authored.AddExtrudedRectangle("Next host", 200, 4000, 2700, storey: upper, ifcType: "IFCWALL");
+        authored.AddOpening(previous, "Previous opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: door);
+        authored.AddOpening(next, "Next opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200));
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var originalDoor = Assert.Single(input.OfType("IFCDOOR"));
+        var host = Assert.Single(input.OfType("IFCWALL"), entity => entity.GetString(2) == previous.Name);
+        var site = Assert.Single(input.OfType("IFCSITE"));
+        var building = Assert.Single(input.OfType("IFCBUILDING"));
+        var parts = input.OfType("IFCBUILDINGELEMENTPART").ToDictionary(entity => entity.GetString(2)!);
+        var original = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(host.Id));
+        string owner = original.Arguments[1];
+        step = ReplaceEntity(step, original, $"{original.Arguments[0]},{owner},$,$,(#{host.Id}),#{site.Id}");
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal), $"""
+            #900001=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{originalDoor.Id},(#{parts["Part"].Id},#{parts["Explicit part"].Id}));
+            #900002=IFCRELAGGREGATES('{IfcGuid.NewGuid()}',{owner},$,$,#{parts["Part"].Id},(#{parts["Subpart"].Id}));
+            #900003=IFCRELCONTAINEDINSPATIALSTRUCTURE('{IfcGuid.NewGuid()}',{owner},$,$,(#{parts["Explicit part"].Id}),#{building.Id});
+
+            """);
+        var model = Open(step);
+        var oldOpening = Assert.Single(model.AllElements.Single(e => e.Name == previous.Name).Openings);
+        var newOpening = Assert.Single(model.AllElements.Single(e => e.Name == next.Name).Openings);
+        newOpening.Filling = Assert.IsType<IfcElement>(oldOpening.Filling);
+        oldOpening.Filling = null;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            string saved = model.ToStepString();
+            var written = Read(saved);
+            var savedUpper = Assert.Single(written.OfType("IFCBUILDINGSTOREY"), e => e.GetString(2) == upper.Name);
+            var savedBuilding = Assert.Single(written.OfType("IFCBUILDING"));
+            var filling = Assert.Single(written.OfType("IFCDOOR"));
+            Assert.Equal(originalDoor.GetString(0), filling.GetString(0));
+            var fills = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+            var opening = Assert.Single(written.OfType("IFCOPENINGELEMENT"), entity => entity.GetString(2) == newOpening.Name);
+            var savedHost = Assert.Single(written.OfType("IFCWALL"), entity => entity.GetString(2) == next.Name);
+            Assert.Equal(opening.Id, fills.GetRef(4));
+            Assert.Equal(filling.Id, fills.GetRef(5));
+            Assert.Equal(opening.GetRef(5), written.Find(filling.GetRef(5))!.GetRef(0));
+            Assert.Equal(savedHost.GetRef(5), written.Find(opening.GetRef(5))!.GetRef(0));
+            var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(filling.Id));
+            Assert.Equal(savedUpper.Id, containment.GetRef(5));
+            foreach (var (name, part) in parts)
+                AssertContainer(written, Assert.Single(written.OfType("IFCBUILDINGELEMENTPART"), e => e.GetString(0) == part.GetString(0)),
+                    name == "Explicit part" ? savedBuilding : savedUpper);
+            model = Open(saved);
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, -3)]
     [InlineData(IfcSchema.Ifc2x3, 3)]
     [InlineData(IfcSchema.Ifc4, -3)]

@@ -1095,7 +1095,7 @@ public static partial class IfcPatch
 
     /// <summary>
     /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, placed port positions,
-    /// the retained site origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
+    /// the retained site origin, and the site, building and storey elevations.
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
@@ -1103,6 +1103,9 @@ public static partial class IfcPatch
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
     /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
     /// and retained reference directions without changing their flow roles.
+    /// Material layer thicknesses, profile dimensions and usage lengths are not scaled. Saving warns when they
+    /// were left unchanged; for unit conversion with those materials use <see cref="Merge"/> with the target unit
+    /// on the first model and pass the unscaled source as a later input.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
     /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
@@ -1158,6 +1161,14 @@ public static partial class IfcPatch
         model.SiteRefElevation = siteElevation;
         model.BuildingElevationOfRefHeight = buildingRefHeight;
         model.BuildingElevationOfTerrain = buildingTerrain;
+
+        if (Math.Abs(scaleFactor) != 1 && (model.MaterialLayerSets.Count > 0 || model.MaterialProfileSets.Count > 0 ||
+            model.TypeProducts.Any(HasMaterialLengths) || scaled.Any(item =>
+                item.Element.MaterialLayerSet is not null || item.Element.MaterialProfileSet is not null ||
+                item.Element.TypeProduct is { } type && HasMaterialLengths(type))))
+            model.ScaledWithoutMaterialLengths = true;
+
+        static bool HasMaterialLengths(IfcTypeProduct type) => type.MaterialLayerSet is not null || type.MaterialProfileSet is not null;
 
         IfcVector3 ScalePortPosition(IfcDistributionPort port)
         {

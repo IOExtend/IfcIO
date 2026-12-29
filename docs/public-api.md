@@ -116,7 +116,7 @@ and their materials, and the profile member's optional priority. Usages retain o
 (the API getter returns 5 until set) and optional `ReferenceExtent`. Merge converts profile dimensions, offsets
 and extents to the first model's length unit without changing the source models. It refuses a merge if these
 values cannot be converted.
-Layer thickness and usage offsets follow the output length unit. An omitted layer material stays omitted until
+Mixed-unit Merge also converts layer thicknesses and usage offsets. An omitted layer material stays omitted until
 assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
 Unknown and omitted layer ventilation values are retained until `IsVentilated` is set. IFC4 also retains a layer's
 `Category` and `Priority`. IFC2x3 requires strictly positive layer thicknesses, so zero-thickness membranes are left out
@@ -182,6 +182,26 @@ Factory methods allocate element IDs across a model's storeys, including after i
 `IfcModel.AddStorey`, or pass a caller-created storey to a model factory before calling its own factories.
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
+
+### Converting model length units with materials
+
+`IfcPatch.ScaleModel` scales geometry but leaves material layer thicknesses, profile dimensions, and usage lengths
+unchanged. `SaveWarnings` flags this on the scaled model. Do not use `ScaleModel(0.001)` followed by setting
+`LengthUnit` to convert a model with those materials. Instead, merge the unscaled model into a first model that
+uses the desired unit:
+
+```csharp
+var source = IfcModel.Open("millimetres.ifc");
+var target = IfcModel.Create(source.ProjectName, source.Schema);
+target.LengthUnit = IfcLengthUnit.Metre;
+target.AngleUnit = source.AngleUnit;
+var converted = IfcPatch.Merge([target, source], source.ProjectName);
+converted.Save("metres.ifc");
+```
+
+This is a merge, not an in-place unit change: the first input supplies the project's spatial context. If the
+source's site, building or georeferencing must be retained, do not use a blank first model as a substitute for
+that context.
 
 ### Classifications
 

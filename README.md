@@ -246,8 +246,10 @@ mirrored a door or window operation read along the product's axes is omitted too
 scaling by a negative factor again restores the bodies and the operation.
 `ScaleModel` also scales placed port positions, the retained site origin, and the site and building elevations.
 Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
-Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
-and then set `LengthUnit` to `IfcLengthUnit.Metre`.
+Ports without a placement stay unplaced. `ScaleModel` does not scale material layer thicknesses, profile dimensions
+or usage lengths; `SaveWarnings` reports this. To convert from millimetres to metres while keeping those dimensions
+in sync with the geometry, use `IfcPatch.Merge` with a metre-based first model and the unscaled source as the second
+input. See the [unit conversion example](docs/public-api.md#converting-model-length-units-with-materials).
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 

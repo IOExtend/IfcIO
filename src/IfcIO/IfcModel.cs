@@ -52,6 +52,7 @@ public sealed partial class IfcModel
     /// ratio of a predecessor without a duration, which IFC2X3 gives only as elapsed time.
     /// </summary>
     public IReadOnlyList<string> SaveWarnings { get; private set; } = [];
+    internal bool ScaledWithoutMaterialLengths { get; set; }
     internal IReadOnlyList<string> QuantityImportWarnings { get; private set; } = [];
 
     /// <summary>
@@ -1031,6 +1032,9 @@ public sealed partial class IfcModel
         var w = new StepWriter();
         var saveWarnings = new List<string>();
         SaveWarnings = saveWarnings;
+        if (ScaledWithoutMaterialLengths)
+            saveWarnings.Add("ScaleModel did not scale material layer thicknesses, profile dimensions or usage lengths. " +
+                "Check them against the scaled geometry. For unit conversion, use IfcPatch.Merge with a target-unit model first and the unscaled source second.");
         // Each occurrence of a type names the same omitted ports.
         saveWarnings.AddRange(UnimportedPortWarnings
             .Concat(ReachableOccurrences.SelectMany(element => (IEnumerable<string>?)element.UnimportedPortWarnings ?? []))

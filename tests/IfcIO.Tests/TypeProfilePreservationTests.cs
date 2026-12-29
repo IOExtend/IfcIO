@@ -9,6 +9,44 @@ namespace IfcIO.Tests;
 
 public class TypeProfilePreservationTests
 {
+    [Fact]
+    public void ScaleModel_WarnsAboutUnscaledMaterialLengths_WhileMergeConvertsThem()
+    {
+        var source = IfcModel.Create("Millimetre sections", IfcSchema.Ifc4);
+        var beam = source.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        var type = source.GetOrCreateType("Beam type", "IFCBEAMTYPE");
+        type.MaterialProfileSet = new IfcMaterialProfileSet("Section", [new(beam.Solid!.Profile, new() { Name = "Steel" })]);
+        beam.TypeProduct = type;
+        string input = source.ToStepString();
+        var model = Open(input);
+
+        var metreTarget = IfcModel.Create("Metre sections", IfcSchema.Ifc4);
+        metreTarget.LengthUnit = IfcLengthUnit.Metre;
+        var merged = IfcPatch.Merge([metreTarget, model]);
+        foreach (var output in Twice(merged))
+        {
+            var project = Assert.Single(output.OfType("IFCPROJECT"));
+            var units = output.Find(project.GetRef(8))!;
+            var length = Assert.Single(units.GetRefList(0).Select(id => output.Find(id)!), unit => unit.GetRaw(1) == ".LENGTHUNIT.");
+            Assert.Equal(".METRE.", length.GetRaw(3));
+            Assert.Null(length.GetRaw(2));
+            var profile = AssignedProfile(output, Assert.Single(output.OfType("IFCBEAMTYPE")));
+            Assert.Equal(profile.Id, Assert.Single(output.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0));
+            Assert.Equal((0.2, 0.1), (profile.GetReal(3), profile.GetReal(4)));
+        }
+        Assert.DoesNotContain(merged.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+
+        IfcPatch.ScaleModel(model, 0.001);
+        model.LengthUnit = IfcLengthUnit.Metre;
+        var scaled = Parse(model.ToStepString());
+        var retained = AssignedProfile(scaled, Assert.Single(scaled.OfType("IFCBEAMTYPE")));
+        var body = scaled.Find(Assert.Single(scaled.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0))!;
+        Assert.Equal((200.0, 100.0), (retained.GetReal(3), retained.GetReal(4)));
+        Assert.Equal((0.2, 0.1), (body.GetReal(3), body.GetReal(4)));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal)
+            && warning.Contains("material", StringComparison.Ordinal) && warning.Contains("Merge", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

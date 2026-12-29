@@ -28,7 +28,8 @@ without losing the map datum. In that case `SourceFrame` exposes the origin and 
 `ToMapCoordinates` accepts model points in either case. It accounts separately for the placement-to-model
 transform used by geometry import and the WCS-relative map operation in IFC placement coordinates. A newly
 constructed conversion acts directly on model coordinates. IFC4 export writes the conversion relative to its
-written context; replacing a tilted conversion with a new one uses horizontal context axes.
+written context; replacing a tilted conversion with a new one uses horizontal context axes. Assigning an
+imported conversion with an explicit `SourceFrame` to another model keeps that conversion's source context.
 
 When import normalizes project lengths, it adjusts only the scale of the written operation; target coordinates
 stay in the named CRS's units. An omitted `MapUnit` stays omitted. Explicit map unit definitions are retained, even

@@ -368,6 +368,47 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData("Identity")]
+    [InlineData("Sloped")]
+    public void Save_PreservesProjectedWallVerticesAfterAssigningAnImportedConversion(string placement)
+    {
+        string localStep = LocalModel().ToStepString();
+        string step = WithWorldFrame(localStep, placement);
+        var file = Read(step);
+        var operation = Assert.Single(file.OfType("IFCMAPCONVERSION"));
+        var projected = WallVertices(Open(localStep)).Select(v => MapPlacementPoint(file, v)).ToArray();
+        var source = Open(step);
+        var target = Open(step.Replace($"#{operation.Id}={operation.Type}({operation.RawArgs});", "", StringComparison.Ordinal));
+        Assert.Null(target.MapConversion);
+        target.MapConversion = source.MapConversion;
+
+        var vertices = WallVertices(source);
+        Assert.Equal(vertices.Count, projected.Length);
+        Assert.Equal(vertices, WallVertices(target));
+        for (int i = 0; i < vertices.Count; i++)
+            AssertPoint(projected[i], target.MapConversion!.ToMapCoordinates(vertices[i]));
+
+        foreach (var model in new[] { source, target })
+        {
+            string saved = model.ToStepString();
+            for (int save = 0; save < 2; save++)
+            {
+                var reopened = Open(saved);
+                var actual = WallVertices(reopened);
+                Assert.Equal(vertices.Count, actual.Count);
+                for (int i = 0; i < vertices.Count; i++)
+                {
+                    var vertex = actual.MinBy(v => (v - vertices[i]).Length);
+                    AssertPoint(vertices[i], vertex);
+                    AssertPoint(projected[i], MapPoint(saved, vertex));
+                    AssertPoint(projected[i], reopened.MapConversion!.ToMapCoordinates(vertex));
+                }
+                saved = reopened.ToStepString();
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("Translated")]
     [InlineData("Oblique")]
     [InlineData("Tilted")]

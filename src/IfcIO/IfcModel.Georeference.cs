@@ -310,10 +310,16 @@ public sealed partial class IfcModel
         if (Schema != IfcSchema.Ifc4 || conversion is null)
             return IfcTransform.Identity;
 
+        // An explicit imported anchor is the composition of its own WCS with itself, not
+        // the receiving model's context. Keep that WCS when the operation is assigned elsewhere.
+        if (!conversion.Frame.IsExactIdentity)
+            return conversion.ImportedContext
+                ?? throw new InvalidDataException("Cannot write an explicit map source frame without its original context.");
+
         var frame = _mapConversionWorldFrame;
         // A replacement map acts on model coordinates. For a formerly tilted context, keep its datum
         // but use horizontal axes so an IFC4 map conversion can express the newly assigned operation.
-        if (conversion.Frame.IsExactIdentity && frame.Z != IfcVector3.UnitZ)
+        if (frame.Z != IfcVector3.UnitZ)
             frame = IfcTransform.Translation(frame.Origin);
         if (_importedMapParameters is { } imported && imported.Model.Scale == conversion.Scale
             && SameMapParameters(imported.Model, conversion))
@@ -330,9 +336,8 @@ public sealed partial class IfcModel
             conversion = rebased;
             return frame;
         }
-        // A model-space operation can still be written against an identity WCS if rebasing it
-        // would lose the datum. An imported explicit frame belongs to its retained context.
-        return conversion.Frame.IsExactIdentity ? IfcTransform.Identity : _mapConversionWorldFrame;
+        // A model-space operation can still be written against an identity WCS if rebasing it would lose the datum.
+        return IfcTransform.Identity;
     }
 
     internal void CopyMapConversionFrom(IfcModel source)

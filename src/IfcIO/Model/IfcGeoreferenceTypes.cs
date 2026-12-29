@@ -87,22 +87,20 @@ public sealed class IfcMapConversion
         Frame.IsExactIdentity ? null : (Frame.Origin, Frame.X, Frame.Y, Frame.Z);
 
     internal IfcTransform Frame { get; private set; } = IfcTransform.Identity;
-    private IfcTransform? _uncomposedContext;
+    internal IfcTransform? ImportedContext { get; private set; }
 
     internal void SetImportedContext(IfcTransform context)
     {
         // Geometry import applies the context to resolved IFC placement coordinates. The map
         // anchor is the WCS expressed in those placement coordinates, not the placement origin.
+        ImportedContext = context;
         Frame = context.Multiply(context);
-        var origin = Frame.Origin;
-        if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
-            _uncomposedContext = context;
     }
 
     internal void UsePlacementCoordinates(IfcTransform context)
     {
         Frame = context;
-        _uncomposedContext = null;
+        ImportedContext = null;
     }
 
     /// <summary>Converts a point in model coordinates to the target map coordinates.</summary>
@@ -120,7 +118,10 @@ public sealed class IfcMapConversion
 
         IfcVector3 Delta(IfcVector3 position, double factor)
         {
-            if (_uncomposedContext is not { } context) return position * factor - Frame.Origin * factor;
+            var anchor = Frame.Origin;
+            if (ImportedContext is not { } context
+                || (double.IsFinite(anchor.X) && double.IsFinite(anchor.Y) && double.IsFinite(anchor.Z)))
+                return position * factor - anchor * factor;
             // Keep the two translations separate when their sum is outside binary64.
             var origin = context.Origin * factor;
             return position * factor - origin - context.ApplyVector(origin);
@@ -197,7 +198,7 @@ public sealed class IfcMapConversion
             conversion.XAxisOrdinate = y * localX.X + x * localX.Y;
         }
         conversion.Frame = frame;
-        conversion._uncomposedContext = null;
+        conversion.ImportedContext = null;
         return conversion;
     }
 

@@ -362,7 +362,9 @@ public class TypeMaterialOverrideTests
             space.MaterialLayerSet = new(new IfcMaterialLayerSet(overrideName,
                 [new(new IfcMaterial { Name = "Unassigned" }, 0) { MaterialOmitted = true }])) { IsInventoryOnly = true };
 
-        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        // IFC4 cannot write these assignments. Convert the in-memory model so IFC2x3 still sees the override.
+        Assert.Empty(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains(overrideName, StringComparison.Ordinal));
         model.Schema = IfcSchema.Ifc2x3;
         if (inheritedMaterial)
         {

@@ -2439,28 +2439,33 @@ public sealed partial class IfcModel
         }
 
         foreach (var material in Materials) WriteMaterial(material);
-        // IFC2x3 WR21 and IFC4 NoVoidElement exclude subtraction features from material associations.
-        bool IsSubtractionFeature(IfcElement element, string? materialName)
+        bool CanAssociateMaterial(string targetClass, string targetName, string? materialName)
         {
-            // The space loop always emits IFCSPACE. Other products can be written as a different class than requested.
-            if (element is IfcSpace || writtenPortHosts[element].Type is not ("IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE")) return false;
-            saveWarnings.Add($"Material '{materialName}' on {writtenPortHosts[element].Type} '{element.Name}' is not associated: IFC does not allow material associations with subtraction features.");
-            return true;
+            // IFC2x3 WR21 and IFC4 NoVoidElement exclude subtraction features and virtual elements.
+            // IFC4 AllowedElements is narrower than IFC2x3 WR22; it excludes spatial objects and their types.
+            string? reason = targetClass switch
+            {
+                "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE" => "IFC does not allow material associations with subtraction features",
+                "IFCVIRTUALELEMENT" => "IFC does not allow material associations with virtual elements",
+                "IFCSPACE" or "IFCSPACETYPE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 =>
+                    $"IFC4 does not allow material associations with {targetClass}",
+                _ => null,
+            };
+            if (reason is null) return true;
+            string material = materialName is null ? "Material" : $"Material '{materialName}'";
+            saveWarnings.Add($"{material} on {targetClass} '{targetName}' is not associated: {reason}.");
+            return false;
         }
+        string MaterialTargetClass(IfcElement element) => element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
+
         foreach (var (element, id) in elementEntityMap)
         {
             if (element.OmittedMaterialWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
             if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null ||
-                (element.AssignedMaterial is null && element.RetainedMaterialList is null) ||
-                (element is not IfcSpace && writtenPortHosts[element].Type == "IFCVIRTUALELEMENT"))
+                (element.AssignedMaterial is null && element.RetainedMaterialList is null))
                 continue;
             string materialName = element.AssignedMaterial?.Name ?? string.Join(", ", element.RetainedMaterialList!.Select(m => m.Name));
-            if (IsSubtractionFeature(element, materialName)) continue;
-            if (Schema == IfcSchema.Ifc4 && element is IfcSpace)
-            {
-                saveWarnings.Add($"Material '{materialName}' on space '{element.Name}' is not associated: IFC4 does not allow material associations with IFCSPACE.");
-                continue;
-            }
+            if (!CanAssociateMaterial(MaterialTargetClass(element), element.Name, materialName)) continue;
             int matId = element.AssignedMaterial is { } material ? WriteMaterial(material) : WriteMaterialList(element.RetainedMaterialList!);
             w.Add("IFCRELASSOCIATESMATERIAL",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,({StepWriter.Ref(id)}),{StepWriter.Ref(matId)}");
@@ -2527,7 +2532,8 @@ public sealed partial class IfcModel
         string? lostLayerPlanesOf = null;
         foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialLayerSet is not null && !IsSubtractionFeature(elem, elem.MaterialLayerSet.ForLayerSet.LayerSetName))
+            if (elem.MaterialLayerSet is not null &&
+                CanAssociateMaterial(MaterialTargetClass(elem), elem.Name, elem.MaterialLayerSet.ForLayerSet.LayerSetName))
             {
                 var usage = elem.MaterialLayerSet;
                 var layerSet = usage.ForLayerSet;
@@ -2610,7 +2616,8 @@ public sealed partial class IfcModel
 
         foreach (var (elem, elemId) in elementEntityMap)
         {
-            if (elem.MaterialProfileSet is not null && !IsSubtractionFeature(elem, elem.MaterialProfileSet.ForProfileSet.Name))
+            if (elem.MaterialProfileSet is not null &&
+                CanAssociateMaterial(MaterialTargetClass(elem), elem.Name, elem.MaterialProfileSet.ForProfileSet.Name))
             {
                 var usage = elem.MaterialProfileSet;
                 var profileSet = CanonicalProfileSet(elem, usage.ForProfileSet)!;
@@ -2650,6 +2657,10 @@ public sealed partial class IfcModel
         // Types that share a GlobalId and agree on their material are written as one entity, associated once
         foreach (var (typeId, type) in writtenTypes)
         {
+            if (type.MaterialLayerSet is null && type.MaterialProfileSet is null &&
+                type.Material is null && type.RetainedMaterialList is null) continue;
+            if (!CanAssociateMaterial(typeIdMap[type].Entity, type.Name,
+                type.MaterialLayerSet?.LayerSetName ?? type.MaterialProfileSet?.Name ?? type.Material?.Name)) continue;
             int? definition = type.MaterialLayerSet is { } typeLayers ? LayerSetDefinition(typeLayers).Id
                 : type.MaterialProfileSet is { } typeProfiles
                     ? Schema == IfcSchema.Ifc4 ? ProfileSetId(typeProfiles) : ProfileSetMaterialId(typeProfiles)

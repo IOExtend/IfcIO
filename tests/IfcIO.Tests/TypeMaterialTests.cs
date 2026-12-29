@@ -8,6 +8,52 @@ namespace IfcIO.Tests;
 
 public class TypeMaterialTests
 {
+    [Fact]
+    public void Save_OmitsSpaceAndSpaceTypeMaterialsOnlyInIfc4()
+    {
+        var model = IfcModel.Create("Typed space", IfcSchema.Ifc2x3);
+        var brick = new IfcMaterial { Name = "Brick" };
+        var room = model.AddSpace("Room");
+        room.TypeProduct = model.GetOrCreateType("Room type", "IFCSPACETYPE");
+        room.TypeProduct.Material = brick;
+        room.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Finish",
+            [new IfcMaterialLayer(brick, 20)])) { IsInventoryOnly = true };
+        var wall = model.AddExtrudedRectangle("Wall", 100, 20, 300, ifcType: "IFCWALL");
+        wall.Material = brick;
+
+        var reopened = IfcModel.Open(new StringReader(model.ToStepString()));
+        var legacy = StepReader.Read(new StringReader(reopened.ToStepString()));
+        Assert.Equal("IFCMATERIALLAYERSET", MaterialFor(legacy, "IFCSPACE")?.Type);
+        Assert.Equal("IFCMATERIAL", MaterialFor(legacy, "IFCSPACETYPE")?.Type);
+        Assert.DoesNotContain(reopened.SaveWarnings, warning => warning.Contains("not associated", StringComparison.Ordinal));
+
+        reopened.Schema = IfcSchema.Ifc4;
+        for (int save = 0; save < 2; save++)
+        {
+            string output = reopened.ToStepString();
+            var upgraded = StepReader.Read(new StringReader(output));
+            Assert.Null(MaterialFor(upgraded, "IFCSPACE"));
+            Assert.Null(MaterialFor(upgraded, "IFCSPACETYPE"));
+            Assert.Equal("Brick", MaterialFor(upgraded, "IFCWALL")?.GetString(0));
+            var assignment = Assert.Single(upgraded.OfType("IFCRELDEFINESBYTYPE"));
+            Assert.Equal(Assert.Single(upgraded.OfType("IFCSPACETYPE")).Id, assignment.GetRef(5));
+            Assert.Equal(Assert.Single(upgraded.OfType("IFCSPACE")).Id, Assert.Single(assignment.GetRefList(4)));
+            if (save == 0)
+            {
+                Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("IFCSPACE 'Room'", StringComparison.Ordinal));
+                Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("IFCSPACETYPE 'Room type'", StringComparison.Ordinal));
+            }
+            reopened = IfcModel.Open(new StringReader(output));
+        }
+
+        static StepEntity? MaterialFor(StepFile step, string target)
+        {
+            int id = Assert.Single(step.OfType(target)).Id;
+            var relation = step.OfType("IFCRELASSOCIATESMATERIAL").SingleOrDefault(r => r.GetRefList(4).Contains(id));
+            return step.Find(relation?.GetRef(5));
+        }
+    }
+
     // IFC associates a type with its material layer set and each occurrence with a usage of the same set
     [Theory]
     [InlineData(IfcSchema.Ifc2x3)]

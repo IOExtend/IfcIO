@@ -392,6 +392,7 @@ internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
 public class IfcElement
 {
     internal IfcModel? ImportedContainmentModel { get; set; }
+    internal bool HasImportedFallbackContainment { get; set; }
     private string? _duplicateIdentity;
     internal string DuplicateIdentity => _duplicateIdentity ??= IfcGuid.NewGuid();
 

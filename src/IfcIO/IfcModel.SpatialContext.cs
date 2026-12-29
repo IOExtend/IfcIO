@@ -105,6 +105,12 @@ public sealed partial class IfcModel
     private bool SharesSiteIdentity(IfcElement element) => ReferenceEquals(element, _siteTerrain) &&
         element.GlobalId is { } guid && guid == SiteGlobalId && IfcGuid.Parse(guid) is not null;
 
+    internal void SetImportedFallbackContainment(IfcElement element)
+    {
+        element.HasImportedFallbackContainment = true;
+        element.ImportedContainmentModel = this;
+    }
+
     internal void CopySiteMembership(IfcModel source, IfcElement original, IfcElement clone)
     {
         if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
@@ -156,6 +162,7 @@ public sealed partial class IfcModel
     {
         if (!ReferenceEquals(element.ImportedContainmentModel, this) || !Storeys.Contains(destination)) return false;
         // Explicit assignment breaks inheritance from the parent; unassigned children follow this occurrence.
+        element.HasImportedFallbackContainment = false;
         _containmentParents?.Remove(element);
         var moving = new HashSet<IfcElement>(ReferenceEqualityComparer.Instance) { element };
         if (_containmentParents is { Count: > 0 } parents)

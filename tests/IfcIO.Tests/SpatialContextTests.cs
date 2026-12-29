@@ -655,6 +655,105 @@ public class SpatialContextTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, true, true)]
+    [InlineData(IfcSchema.Ifc4, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    [InlineData(IfcSchema.Ifc2x3, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, true, false)]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    [InlineData(IfcSchema.Ifc4, true, false)]
+    public void Save_ImportedFillingWithoutDirectContainmentFollowsItsCurrentHost(IfcSchema schema, bool explicitContainer, bool initiallyAttached)
+    {
+        var authored = IfcModel.Create("Moving fillings", schema);
+        var ground = authored.AddStorey("Ground", 0);
+        var upper = authored.AddStorey("Upper", 3000);
+        var door = authored.AddExtrudedRectangle("Door", 100, 900, 2100, storey: ground, ifcType: "IFCDOOR");
+        var original = authored.AddExtrudedRectangle("Original", 200, 4000, 2700, storey: upper, ifcType: "IFCWALL");
+        var next = authored.AddExtrudedRectangle("Next", 200, 4000, 2700, storey: upper, ifcType: "IFCWALL");
+        authored.AddOpening(original, "Original opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: door);
+        authored.AddOpening(next, "Next opening", solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200));
+        string step = authored.ToStepString();
+        var input = Read(step);
+        var originalDoor = Assert.Single(input.OfType("IFCDOOR"));
+        var host = Assert.Single(input.OfType("IFCWALL"), entity => entity.GetString(2) == "Original");
+        var other = Assert.Single(input.OfType("IFCWALL"), entity => entity.GetString(2) == "Next");
+        var site = Assert.Single(input.OfType("IFCSITE"));
+        var relation = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(host.Id));
+        step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(4).Append($"(#{other.Id})").Append(relation.GetRaw(5)!)));
+        step = step.Insert(step.LastIndexOf("ENDSEC;", StringComparison.Ordinal),
+            $"#900001=IFCRELCONTAINEDINSPATIALSTRUCTURE('{IfcGuid.NewGuid()}',{relation.GetRaw(1)},$,$,(#{host.Id}),#{site.Id});\n");
+        if (!explicitContainer)
+        {
+            var direct = Assert.Single(input.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(originalDoor.Id));
+            step = step.Replace($"#{direct.Id}={direct.Type}({direct.RawArgs});", "", StringComparison.Ordinal);
+        }
+        if (!initiallyAttached)
+        {
+            var link = Assert.Single(input.OfType("IFCRELFILLSELEMENT"));
+            step = step.Replace($"#{link.Id}={link.Type}({link.RawArgs});", "", StringComparison.Ordinal);
+            var groundStorey = Assert.Single(input.OfType("IFCBUILDINGSTOREY"), s => s.GetString(2) == "Ground");
+            step = ReplaceEntity(step, input.Find(originalDoor.GetRef(5))!, $"#{groundStorey.GetRef(5)},{input.Find(originalDoor.GetRef(5))!.GetRaw(1)}");
+        }
+
+        var model = Open(step);
+        var previousHost = model.AllElements.Single(e => e.Name == "Original");
+        var newHost = model.AllElements.Single(e => e.Name == "Next");
+        var oldOpening = Assert.Single(previousHost.Openings);
+        var newOpening = Assert.Single(newHost.Openings);
+        var filling = model.AllElements.Single(e => e.Name == "Door");
+        Assert.Same(initiallyAttached ? filling : null, oldOpening.Filling);
+        oldOpening.Filling = null;
+        newOpening.Filling = filling;
+        AssertWritten(model.ToStepString(), "Next opening", explicitContainer ? "Ground" : "Upper");
+        newOpening.Filling = null;
+        string fallback = explicitContainer ? "Ground" : initiallyAttached ? "Site" : model.Storeys[0].Name;
+        AssertWritten(model.ToStepString(), null, fallback);
+        oldOpening.Filling = filling;
+        model.AddElement(previousHost, model.Storeys.Single(s => s.Name == "Upper"));
+        AssertWritten(model.ToStepString(), "Original opening", explicitContainer ? "Ground" : "Upper");
+
+        // Extraction drops openings, not the distinction between direct containment and fallback.
+        var copy = model.Extract(e => e == filling).Extract(_ => true);
+        var copiedFilling = Assert.Single(copy.AllElements);
+        AssertWritten(copy.ToStepString(), null, fallback);
+        var copyHost = copy.AddExtrudedRectangle("Copy host", 200, 4000, 2700, storey: copy.AddStorey("Copy upper", 6000), ifcType: "IFCWALL");
+        var copyOpening = copy.AddOpening(copyHost, "Copy opening",
+            solid: new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 1000), 2200), filling: copiedFilling);
+        AssertWritten(copy.ToStepString(), "Copy opening", explicitContainer ? "Ground" : "Copy upper");
+        copyOpening.Filling = null;
+        AssertWritten(copy.ToStepString(), null, fallback);
+
+        void AssertWritten(string saved, string? openingName, string containerName)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var written = Read(saved);
+                var product = Assert.Single(written.OfType("IFCDOOR"));
+                Assert.Equal(originalDoor.GetString(0), product.GetString(0));
+                var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(product.Id));
+                var container = written.Find(containment.GetRef(5))!;
+                var parentPlacement = written.Find(product.GetRef(5))!.GetRef(0);
+                if (openingName is null)
+                {
+                    Assert.Empty(written.OfType("IFCRELFILLSELEMENT"));
+                    Assert.Equal(container.GetRef(5), parentPlacement);
+                }
+                else
+                {
+                    var fills = Assert.Single(written.OfType("IFCRELFILLSELEMENT"));
+                    var opening = written.Find(fills.GetRef(4))!;
+                    Assert.Equal(openingName, opening.GetString(2));
+                    Assert.Equal(product.Id, fills.GetRef(5));
+                    Assert.Equal(opening.GetRef(5), parentPlacement);
+                }
+                Assert.Equal(containerName, container.GetString(2));
+                saved = Open(saved).ToStepString();
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3, "IFCSITE")]
     [InlineData(IfcSchema.Ifc4, "IFCSITE")]
     [InlineData(IfcSchema.Ifc2x3, "IFCBUILDING")]

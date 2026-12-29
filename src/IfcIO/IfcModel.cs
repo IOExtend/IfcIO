@@ -1134,6 +1134,26 @@ public sealed partial class IfcModel
         List<int>? RetainedContainerElements(IfcElement element) =>
             _siteContents?.Contains(element) == true ? siteElementIds :
             _buildingContents?.Contains(element) == true ? buildingElementIds : null;
+        var storeyContents = Storeys.Select(storey => new List<int>(storey.Elements.Count)).ToArray();
+        var fillingContainers = new Dictionary<IfcElement, List<int>?>();
+        var pendingContainers = new Stack<IfcElement>();
+        // Resolve live host links before the placement walk consumes them. A detached filling
+        // still has its imported fallback, but that fallback does not override a live host.
+        foreach (var (filling, filled) in openingOfFilling)
+        {
+            if (!filling.HasImportedFallbackContainment || !fillingContainers.TryAdd(filling, null)) continue;
+            pendingContainers.Push(filling);
+            var (host, storeyIndex) = (filled.Host, filled.StoreyIndex);
+            while (host.HasImportedFallbackContainment && openingOfFilling.TryGetValue(host, out var parent)
+                && fillingContainers.TryAdd(host, null))
+            {
+                pendingContainers.Push(host);
+                (host, storeyIndex) = (parent.Host, parent.StoreyIndex);
+            }
+            // If the chain loops, use the fallback at the repeated host rather than following it again.
+            var container = fillingContainers.GetValueOrDefault(host) ?? RetainedContainerElements(host) ?? storeyContents[storeyIndex];
+            while (pendingContainers.TryPop(out var member)) fillingContainers[member] = container;
+        }
 
         for (int sIdx = 0; sIdx < Storeys.Count; sIdx++)
         {
@@ -1143,14 +1163,14 @@ public sealed partial class IfcModel
                 $"{StepWriter.Str(storey.GlobalId ?? IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storey.Name)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{(storey.ElevationOmitted ? "$" : StepWriter.RealRoundTrip(storey.Elevation))}");
             storeyIds.Add(storeyId);
 
-            var storeyElementIds = new List<int>(storey.Elements.Count);
+            var storeyElementIds = storeyContents[sIdx];
             // A space is a spatial structure element: it decomposes the storey instead of being contained in it
             var storeySpaceIds = new List<int>(storey.Spaces.Count);
 
             for (int eIdx = 0; eIdx < storey.Elements.Count; eIdx++)
             {
                 var element = storey.Elements[eIdx];
-                var containerElements = RetainedContainerElements(element) ?? storeyElementIds;
+                var containerElements = fillingContainers.GetValueOrDefault(element) ?? RetainedContainerElements(element) ?? storeyElementIds;
 
                 int prodPlacementId = PlaceElement(element, sIdx);
 
@@ -1208,7 +1228,7 @@ public sealed partial class IfcModel
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
                             string fillType = ProductTypeForWrite(filling);
                             int fillElemId = WriteOccurrence(filling, fillType, fillGuid, fillPlacementId, fillShapeId);
-                            (RetainedContainerElements(filling) ?? containerElements).Add(fillElemId);
+                            (fillingContainers.GetValueOrDefault(filling) ?? RetainedContainerElements(filling) ?? containerElements).Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
                             // A filling that only its opening holds has its property and quantity sets written here
                             WritePropertyAndQuantitySets(w, filling, fillElemId, ownerHistoryId, projectOtherUnitTypes);
@@ -1265,12 +1285,6 @@ public sealed partial class IfcModel
                 WritePropertyAndQuantitySets(w, space, spaceId, ownerHistoryId, projectOtherUnitTypes);
             }
 
-            if (storeyElementIds.Count > 0)
-            {
-                w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
-                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(storeyElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
-            }
-
             if (storeySpaceIds.Count > 0)
             {
                 w.Add("IFCRELAGGREGATES",
@@ -1278,6 +1292,10 @@ public sealed partial class IfcModel
             }
         }
 
+        for (int i = 0; i < storeyContents.Length; i++)
+            if (storeyContents[i].Count > 0)
+                w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
+                    $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(storeyContents[i].Select(StepWriter.Ref))},{StepWriter.Ref(storeyIds[i])}");
         if (siteElementIds.Count > 0 && siteId is int containingSite)
             w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
                 $"{StepWriter.Str(IfcGuid.NewGuid())},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(siteElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(containingSite)}");
@@ -3216,6 +3234,7 @@ public sealed partial class IfcModel
                 else spatialContainers.TryAdd(id, container.Id);
             }
         }
+        var directContainment = spatialContainers.Keys.ToHashSet();
         var inheritedContainers = InheritSpatialContainers(step, storeyMap, spatialContainers, productTypes,
             retainedSiteId, retainedBuildingId);
 
@@ -3608,6 +3627,8 @@ public sealed partial class IfcModel
                     model.AddSiteContent(element);
                 else if (retainedBuildingId.HasValue && containerId == retainedBuildingId)
                     model.AddBuildingContent(element);
+                if (entity.Id != retainedSiteId && !directContainment.Contains(entity.Id))
+                    model.SetImportedFallbackContainment(element);
             }
         }
         foreach (var (childId, parentId) in inheritedContainers)

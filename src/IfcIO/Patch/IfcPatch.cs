@@ -381,6 +381,7 @@ public static class IfcPatch
                 var clone = CloneElement(elem, nextId++, globalIds, replacements);
                 targetStorey.Elements.Add(clone);
                 target.CopySiteMembership(source, elem, clone);
+                if (elem.HasImportedFallbackContainment) target.SetImportedFallbackContainment(clone);
                 elementCopies.TryAdd(elem, clone);
             }
 
@@ -561,6 +562,7 @@ public static class IfcPatch
                         : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
                     if (modelIndex == 0) merged.CopySiteMembership(model, elem, clone);
+                    if (elem.HasImportedFallbackContainment) merged.SetImportedFallbackContainment(clone);
                     elementCopies.TryAdd(elem, clone);
                 }
             }

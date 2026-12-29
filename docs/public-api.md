@@ -40,6 +40,8 @@ their original container. Flattened aggregates and nests follow their host's con
 spatial assignment. `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` move an imported occurrence within
 the same model, even when assigned to its fallback storey. This also moves its unassigned parts. Adding it to a
 different model does not change the source model's containment.
+An imported filling with no direct spatial assignment saves under its current opening host's container.
+When detached, it uses its imported fallback. A filling with its own assignment keeps that container.
 When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
 inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with
 explicit positive Y. Otherwise incompatible references are omitted

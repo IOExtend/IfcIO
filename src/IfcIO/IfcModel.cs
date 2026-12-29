@@ -1323,7 +1323,17 @@ public sealed partial class IfcModel
                         IfcPhysicalOrVirtual.NotDefined => ".NOTDEFINED.",
                         _ => ".PHYSICAL.",
                     };
-                    string intExtBound = boundary.InternalOrExternal == IfcInternalOrExternal.External ? ".EXTERNAL." : ".INTERNAL.";
+                    string intExtBound = boundary.InternalOrExternal switch
+                    {
+                        IfcInternalOrExternal.External => ".EXTERNAL.",
+                        IfcInternalOrExternal.NotDefined => ".NOTDEFINED.",
+                        _ => ".INTERNAL.",
+                    };
+                    if (boundary.ImportedExternalKind is { } externalKind)
+                    {
+                        if (Schema == IfcSchema.Ifc4) intExtBound = externalKind;
+                        else saveWarnings.Add($"Boundary '{boundName}' of space '{space.Name}': {externalKind} is written as {intExtBound} in {Schema}.");
+                    }
 
                     string? connectionGeometry = boundary.ImportedConnectionGeometryId is int geometryId
                         ? $"connection geometry #{geometryId}" : boundary.ConnectionGeometry is not null ? "connection geometry" : null;
@@ -3811,7 +3821,9 @@ public sealed partial class IfcModel
                 string bName = relBound.GetString(2) ?? "Boundary";
                 string? bDesc = relBound.GetString(3);
                 var physVirtToken = relBound.GetToken(7);
-                string? intExtStr = relBound.GetString(8);
+                string intExt = relBound.GetToken(8).ToString().ToUpperInvariant();
+                string? externalKind = schema == IfcSchema.Ifc4 && intExt is ".EXTERNAL_EARTH." or ".EXTERNAL_WATER." or ".EXTERNAL_FIRE."
+                    ? intExt : null;
 
                 var bound = new IfcSpaceBoundary
                 {
@@ -3821,7 +3833,13 @@ public sealed partial class IfcModel
                         ? IfcPhysicalOrVirtual.Virtual
                         : physVirtToken.Equals(".NOTDEFINED.", StringComparison.OrdinalIgnoreCase)
                             ? IfcPhysicalOrVirtual.NotDefined : IfcPhysicalOrVirtual.Physical,
-                    InternalOrExternal = intExtStr?.Contains("EXTERNAL", StringComparison.OrdinalIgnoreCase) == true ? IfcInternalOrExternal.External : IfcInternalOrExternal.Internal,
+                    InternalOrExternal = intExt switch
+                    {
+                        ".EXTERNAL." or ".EXTERNAL_EARTH." or ".EXTERNAL_WATER." or ".EXTERNAL_FIRE." => IfcInternalOrExternal.External,
+                        ".NOTDEFINED." => IfcInternalOrExternal.NotDefined,
+                        _ => IfcInternalOrExternal.Internal,
+                    },
+                    ImportedExternalKind = externalKind,
                     RelatedBuildingElement = relElem,
                     ImportedConnectionGeometryId = relBound.GetTokenRef(6),
                 };

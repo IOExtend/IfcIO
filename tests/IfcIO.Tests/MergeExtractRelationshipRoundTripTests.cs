@@ -8,6 +8,54 @@ namespace IfcIO.Tests;
 
 public class MergeExtractRelationshipRoundTripTests
 {
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, ".EXTERNAL_EARTH.", IfcInternalOrExternal.External)]
+    [InlineData(IfcSchema.Ifc4, ".EXTERNAL_WATER.", IfcInternalOrExternal.External)]
+    [InlineData(IfcSchema.Ifc4, ".EXTERNAL_FIRE.", IfcInternalOrExternal.External)]
+    [InlineData(IfcSchema.Ifc4, ".EXTERNAL.", IfcInternalOrExternal.External)]
+    [InlineData(IfcSchema.Ifc4, ".NOTDEFINED.", IfcInternalOrExternal.NotDefined)]
+    [InlineData(IfcSchema.Ifc2x3, ".NOTDEFINED.", IfcInternalOrExternal.NotDefined)]
+    public void KeepBoundaryClassificationOnSaveAndCopy(IfcSchema schema, string classification, IfcInternalOrExternal value)
+    {
+        var source = IfcModel.Create("Source", schema);
+        var wall = source.AddExtrudedRectangle("Partition", 100, 1500, 2700, ifcType: "IFCBUILDINGELEMENTPROXY");
+        source.AddSpace("Room").Boundaries.Add(new() { Name = "Partition boundary", RelatedBuildingElement = wall });
+        string text = source.ToStepString();
+        var original = Assert.Single(Read(text).OfType("IFCRELSPACEBOUNDARY"));
+        text = text.Replace($"#{original.Id}=IFCRELSPACEBOUNDARY({original.RawArgs});",
+            $"#{original.Id}=IFCRELSPACEBOUNDARY({string.Join(',', original.Arguments.Take(8))},\\N\\ {classification} \\F\\);",
+            StringComparison.Ordinal);
+        var input = Open(text);
+        bool specialized = classification.StartsWith(".EXTERNAL_", StringComparison.Ordinal);
+        foreach (var model in new[] { input, input.Extract(_ => true), IfcModel.Merge([input, IfcModel.Create("Other", schema)]) })
+        {
+            string saved = model.ToStepString();
+            AssertBoundary(saved, classification);
+            var reopened = Open(saved);
+            Assert.Equal(value, Assert.Single(Assert.Single(reopened.AllSpaces).Boundaries).InternalOrExternal);
+            AssertBoundary(reopened.ToStepString(), classification);
+            Assert.DoesNotContain(model.SaveWarnings, w => w.Contains(classification, StringComparison.Ordinal));
+
+            reopened.Schema = schema == IfcSchema.Ifc4 ? IfcSchema.Ifc2x3 : IfcSchema.Ifc4;
+            AssertBoundary(reopened.ToStepString(), specialized ? ".EXTERNAL." : classification);
+            Assert.Equal(specialized, reopened.SaveWarnings.Any(w => w.Contains("Partition boundary", StringComparison.Ordinal) &&
+                w.Contains(classification, StringComparison.Ordinal)));
+        }
+
+        var edited = Assert.Single(Assert.Single(input.AllSpaces).Boundaries);
+        edited.InternalOrExternal = IfcInternalOrExternal.External;
+        AssertBoundary(input.ToStepString(), ".EXTERNAL.");
+
+        static void AssertBoundary(string text, string expected)
+        {
+            var step = Read(text);
+            var boundary = Assert.Single(step.OfType("IFCRELSPACEBOUNDARY"));
+            Assert.Equal(Assert.Single(step.OfType("IFCSPACE")).Id, boundary.GetRef(4));
+            Assert.Equal(Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY")).Id, boundary.GetRef(5));
+            Assert.Equal(expected, boundary.GetRaw(8));
+        }
+    }
+
     [Fact]
     public void CopiesReportOmittedBoundarySubtypes()
     {

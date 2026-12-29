@@ -112,6 +112,7 @@ public static partial class IfcPatch
                         Description = boundary.Description,
                         PhysicalOrVirtual = boundary.PhysicalOrVirtual,
                         InternalOrExternal = boundary.InternalOrExternal,
+                        ImportedExternalKind = boundary.ImportedExternalKind,
                         RelatedBuildingElement = related,
                         ImportedVirtualTarget = virtualTarget,
                         ImportedConnectionGeometryId = boundary.ImportedConnectionGeometryId,

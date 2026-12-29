@@ -263,6 +263,8 @@ Imported virtual delimiters with a surface mesh are still written as `IfcVirtual
 reference an opening in IFC4; IFC2x3 export omits that reference and reports it in `SaveWarnings`.
 Export reports omitted boundary connection geometry and omitted IFC4 first- and second-level boundaries of retained
 spaces in `SaveWarnings`, including after Extract or Merge.
+IFC4 space boundaries retain `EXTERNAL_EARTH`, `EXTERNAL_WATER` and `EXTERNAL_FIRE` until their classification is edited.
+IFC2x3 saves those values as `EXTERNAL` with a warning. Both schemas keep `NOTDEFINED`.
 Copied products, including spaces, openings and fillings, keep their classification associations.
 Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
 IFC4 can assign several property definitions in one relationship; export writes supported definitions as individual

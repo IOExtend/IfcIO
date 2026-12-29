@@ -613,7 +613,19 @@ public sealed class IfcSpaceBoundary
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public IfcPhysicalOrVirtual PhysicalOrVirtual { get; set; } = IfcPhysicalOrVirtual.Physical;
-    public IfcInternalOrExternal InternalOrExternal { get; set; } = IfcInternalOrExternal.Internal;
+    private IfcInternalOrExternal _internalOrExternal = IfcInternalOrExternal.Internal;
+
+    /// <summary>Whether this boundary is internal or external. Setting this value replaces any more specific imported IFC4 classification.</summary>
+    public IfcInternalOrExternal InternalOrExternal
+    {
+        get => _internalOrExternal;
+        set
+        {
+            _internalOrExternal = value;
+            ImportedExternalKind = null;
+        }
+    }
+    internal string? ImportedExternalKind { get; set; }
     public IfcElement? RelatedBuildingElement { get; set; }
     public IfcMesh? ConnectionGeometry { get; set; }
 

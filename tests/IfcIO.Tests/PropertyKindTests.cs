@@ -27,9 +27,10 @@ public class PropertyKindTests
         return IfcModel.Open(reader);
     }
 
-    private static string Source(IfcSchema schema, string records, int[] ids)
+    private static string Source(IfcSchema schema, string records, int[] ids, string? currency = null)
     {
         var model = IfcModel.Create("Kinds", schema);
+        if (currency is not null) model.AddCostSchedule("Budget", currency).AddCostItem("Item", unitRate: 1, quantity: 2);
         var element = model.AddExtrudedRectangle("Sample", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
         element.GetOrCreatePropertySet("Pset_Test").Add("Value", "placeholder");
         string step = model.ToStepString();
@@ -979,6 +980,40 @@ public class PropertyKindTests
         Assert.Null(reopened.Enumeration);
         Assert.Equal(["IFCLABEL", "IFCINTEGER"], reopened.Values.Select(v => v.Type.ToUpperInvariant()));
         Assert.Equal(["A", "7"], reopened.Values.Select(v => v.Value));
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, ".USD.")]
+    [InlineData(IfcSchema.Ifc4, "'USD'")]
+    public void Save_KeepsReferenceFreeMonetarySelectionWithTheWrittenCurrency(IfcSchema schema, string currencyToken)
+    {
+        const string choice = "'Quote',$,(IFCMONETARYMEASURE(3.)),$";
+        using var source = new StringReader(Source(schema, $"#9101=IFCPROPERTYENUMERATEDVALUE({choice});\n", [9101], "USD"));
+        var model = IfcModel.Open(source);
+        for (int round = 0; round < 2; round++)
+        {
+            string text = model.ToStepString();
+            var file = Read(text);
+            var assignment = file.Find(Assert.Single(file.OfType("IFCPROJECT")).GetRef(8));
+            Assert.NotNull(assignment);
+            Assert.Contains($"IFCMONETARYUNIT({currencyToken})", assignment.GetRefList(0).Select(id => Describe(file, id)));
+            Assert.Equal(choice, Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+            using var saved = new StringReader(text);
+            model = IfcModel.Open(saved);
+        }
+
+        Assert.Single(model.CostSchedules).Currency = "GBP";
+        AssertRefusal();
+        model.CostSchedules.Clear();
+        AssertRefusal();
+
+        void AssertRefusal()
+        {
+            using var target = new StringWriter();
+            target.Write("unchanged");
+            Assert.Contains("Quote", Assert.Throws<InvalidOperationException>(() => model.Save(target)).Message, StringComparison.Ordinal);
+            Assert.Equal("unchanged", target.ToString());
+        }
     }
 
     [Theory]

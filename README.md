@@ -409,8 +409,10 @@ including in Boolean operands. A closed composite of trimmed arcs on one circle 
 when the arcs join and cover the basis curve exactly once without reversing. Other curved composites, open
 outlines and disconnected outlines are not supported by this path.
 An arbitrary closed area profile bounded by a full 2D `IfcCircle` or `IfcEllipse` is written as an equivalent
-`IfcCircleProfileDef` or `IfcEllipseProfileDef`, including in Boolean operands. Unsupported boundary curves are not replaced by a
-zero-area profile: an incomplete Boolean is reported, and saving refuses it if no complete body fallback was read.
+`IfcCircleProfileDef` or `IfcEllipseProfileDef`, including in Boolean operands. For unsupported outline curve types,
+disconnected composite outlines and unreadable conics, the Boolean operand keeps a zero-area placeholder so
+the file can still be saved. `BooleanImportWarnings` reports the missing geometry; the placeholder does not
+reconstruct the original outline.
 
 Ordinary extrusions support `IfcRectangleHollowProfileDef` sections with sharp or independently rounded
 inner and outer corners. Wall thickness, both radii, the interior opening and profile placement are preserved,

@@ -87,8 +87,7 @@ public class CsgImportTests
         var model = IfcModel.Open(new StringReader(source));
         if (boundary is "open" or "gap")
         {
-            Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("first operand", StringComparison.Ordinal));
-            Assert.Throws<InvalidDataException>(() => model.ToStepString());
+            BooleanOperandTests.AssertUnreadableFirstOperandCanBeSaved(model);
             return;
         }
         string saved = model.ToStepString();

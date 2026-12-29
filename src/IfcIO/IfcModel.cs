@@ -7180,14 +7180,20 @@ public sealed partial class IfcModel
             return boolResult;
         }
 
-        if (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null)
+        if (HasUnreadableOutline(boolResult.FirstSolid) ||
+            (boolResult.FirstSolid is null && boolResult.FirstRevolved is null && boolResult.FirstMesh is null && boolResult.FirstBoolean is null))
             WarnSkipped("first", firstOpId);
-        if (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
-            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null)
+        if (HasUnreadableOutline(boolResult.SecondSolid) ||
+            (boolResult.SecondHalfSpace is null && boolResult.SecondBoundedHalfSpace is null && boolResult.SecondSolid is null
+            && boolResult.SecondRevolved is null && boolResult.SecondMesh is null && boolResult.SecondBoolean is null))
             WarnSkipped("second", secondOpId);
 
         active.Remove(itemEnt.Id);
         return boolResult;
+
+        static bool HasUnreadableOutline(IfcExtrudedAreaSolid? operand) =>
+            operand?.Profile is IfcArbitraryClosedProfileDef profile &&
+            profile.CurvePoints.All(point => point == IfcVector3.Zero);
 
         bool IsBakedCurvedSweep(StepEntity operand) => IsSweptDiskEntity(operand) || IsTaperedRevolution(operand) ||
             operand.Type.ToUpperInvariant() switch
@@ -7331,6 +7337,10 @@ public sealed partial class IfcModel
 
         if (profEnt.Type.Equals("IFCARBITRARYCLOSEDPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
+            // An unreadable outline has no mesh. Keep a zero-area section so a Boolean
+            // can retain the operand and be saved; the Boolean reader reports the loss.
+            IfcArbitraryClosedProfileDef UnreadableOutline() => new(Enumerable.Repeat(IfcVector3.Zero, 4), pName);
+
             int? curveId = profEnt.GetTokenRef(2);
             var curve = step.Find(curveId);
             if (isArea && curve is not null && IsEntity(curve, "IFCCOMPOSITECURVE"))
@@ -7341,7 +7351,7 @@ public sealed partial class IfcModel
                 // does not change the enclosed area, but the centre must be kept.
                 if (!isArea || curve.GetTokenReal(1) is not double radius || !Positive(radius) ||
                     !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
-                    return null;
+                    return UnreadableOutline();
                 var centre = ParseAxis2Placement(step, curve.GetTokenRef(0)).Origin;
                 return new IfcCircleProfileDef(radius, centre, pName);
             }
@@ -7350,7 +7360,7 @@ public sealed partial class IfcModel
                 if (!isArea || curve.GetTokenReal(1) is not double semiAxis1 || !Positive(semiAxis1) ||
                     curve.GetTokenReal(2) is not double semiAxis2 || !Positive(semiAxis2) ||
                     !HasValidCompositePlacement(step, curve, 0, dimensions: 2, allowOmitted: false))
-                    return null;
+                    return UnreadableOutline();
                 var conicPlacement = ParseAxis2Placement(step, curve.GetTokenRef(0));
                 // The profile itself carries the direction, just like a native IfcEllipseProfileDef.
                 return new IfcEllipseProfileDef(semiAxis1, semiAxis2, conicPlacement.Origin, pName,
@@ -7379,11 +7389,10 @@ public sealed partial class IfcModel
 
             if (isArea && curve?.Type.Equals("IFCCOMPOSITECURVE", StringComparison.OrdinalIgnoreCase) == true)
                 return ReadCompositeProfileRing(step, curve) is { } compositeRing
-                    ? new IfcArbitraryClosedProfileDef(compositeRing, pName) : null;
+                    ? new IfcArbitraryClosedProfileDef(compositeRing, pName) : UnreadableOutline();
 
-            // A missing operand is reported by the Boolean reader; do not replace it with a zero-area section.
             if (curve?.Type.Equals("IFCPOLYLINE", StringComparison.OrdinalIgnoreCase) != true)
-                return null;
+                return UnreadableOutline();
 
             // Ordinary sweeps have their own meshing budget, not the strict face-ring limit.
             int remaining = int.MaxValue;

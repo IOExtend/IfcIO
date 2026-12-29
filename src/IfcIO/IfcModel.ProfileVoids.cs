@@ -105,8 +105,11 @@ public sealed partial class IfcModel
         StepEntity? basis = null;
         IfcTransform frame = default;
         double axis1 = 0, axis2 = 0, firstStart = 0, previousEnd = 0;
+        // Cartesian trims use atan2, and parameter trims may be in a converted angle unit.
+        // Compare the joins modulo a turn without snapping the directed spans.
+        const double angularTolerance = 1e-9;
         bool increasing = false;
-        int turns = 0;
+        double totalSpan = 0;
         for (int i = 0; i < segments.Count; i++)
         {
             if (ctx.Step.Find(segments[i]) is not { } segment || !IsEntity(segment, "IFCCOMPOSITECURVESEGMENT") ||
@@ -139,12 +142,15 @@ public sealed partial class IfcModel
             if (Angle(arc, sameSense ? 1 : 2, pointFirst) is not double start ||
                 Angle(arc, sameSense ? 2 : 1, pointFirst) is not double end || start == end) return null;
             if (i == 0) firstStart = start;
-            else if (previousEnd != start) return null;
-            // On a closed monotone path, crossing this fixed angular seam once proves one full turn.
-            if ((increasing ? end < start : end > start) && ++turns > 1) return null;
+            else if (!SameAngle(previousEnd, start)) return null;
+            double span = increasing ? end - start : start - end;
+            totalSpan += span > 0 ? span : span + Math.Tau;
+            if (totalSpan > Math.Tau + angularTolerance) return null;
             previousEnd = end;
         }
-        return turns == 1 && previousEnd == firstStart ? basis : null;
+        return SameAngle(previousEnd, firstStart) && Math.Abs(totalSpan - Math.Tau) <= angularTolerance ? basis : null;
+
+        static bool SameAngle(double a, double b) => Math.Abs(Math.IEEERemainder(a - b, Math.Tau)) <= angularTolerance;
 
         double? Angle(StepEntity arc, int index, bool pointFirst)
         {

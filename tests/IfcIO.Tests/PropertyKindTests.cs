@@ -609,6 +609,51 @@ public class PropertyKindTests
         Assert.Equal([enumerations[0].Id, enumerations[0].Id, enumerations[1].Id], references);
     }
 
+    [Fact]
+    public void MigrateSchema_ShortensOversizedEnumerationNamesBeforeCheckingUniqueness()
+    {
+        string prefix = new('n', 254);
+        string boundary = prefix + "\U0001D5A0";
+        string longer = boundary + "x";
+        string numbered = prefix[..251] + " (2)";
+        var model = Opened(IfcSchema.Ifc2x3,
+            $"#9011=IFCPROPERTYENUMERATION({StepWriter.Str(boundary)},(IFCINTEGER(1)),$);\n" +
+            $"#9012=IFCPROPERTYENUMERATION({StepWriter.Str(longer)},(IFCINTEGER(2)),$);\n" +
+            $"#9101=IFCPROPERTYENUMERATEDVALUE('First',$,(IFCINTEGER(1)),#9011);\n" +
+            $"#9102=IFCPROPERTYENUMERATEDVALUE('Second',$,(IFCINTEGER(2)),#9012);\n", 9101, 9102);
+
+        Assert.Equal([boundary, longer], Read(model.ToStepString()).OfType("IFCPROPERTYENUMERATION").Select(e => e.GetString(0)));
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        for (int i = 0; i < 2; i++)
+        {
+            var file = Read(model.ToStepString());
+            var selections = file.OfType("IFCPROPERTYENUMERATEDVALUE").ToList();
+            Assert.Equal([boundary, numbered], selections.Select(e => file.Find(e.GetRef(3))!.GetString(0)));
+            if (i == 0)
+            {
+                string warning = Assert.Single(model.SaveWarnings);
+                Assert.Contains(longer, warning, StringComparison.Ordinal);
+                Assert.Contains(numbered, warning, StringComparison.Ordinal);
+            }
+            else Assert.Empty(model.SaveWarnings);
+            model = Reopened(model);
+        }
+    }
+
+    [Fact]
+    public void MigrateSchema_ShortensAnUnusedOversizedEnumerationName()
+    {
+        string shortened = new string('n', 254) + "\U0001D5A0";
+        var model = Opened(IfcSchema.Ifc2x3,
+            $"#9011=IFCPROPERTYENUMERATION({StepWriter.Str(shortened + "x")},(IFCINTEGER(1)),$);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Chosen',$,(IFCINTEGER(1)),#9011);\n", 9101);
+        IfcPatch.MigrateSchema(model, IfcSchema.Ifc4);
+        var file = Read(model.ToStepString());
+        var chosen = Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE"));
+        Assert.Equal(shortened, file.Find(chosen.GetRef(3))!.GetString(0));
+        Assert.Contains(shortened + "x", Assert.Single(model.SaveWarnings), StringComparison.Ordinal);
+    }
+
     // One character of the second name takes two UTF-16 units
     [Theory]
     [InlineData("n")]

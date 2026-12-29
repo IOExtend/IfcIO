@@ -291,9 +291,10 @@ public sealed partial class IfcModel
         }
 
         string attributes = $"{StepWriter.List(uniqueLiterals)},{unit}";
+        string baseName = Schema == IfcSchema.Ifc4 ? LabelPrefix(enumeration.Name, EnumerationLabelLimit) : enumeration.Name;
         for (int n = 1; ; n++)
         {
-            string name = n == 1 ? enumeration.Name : NumberedLabel(enumeration.Name, n);
+            string name = n == 1 ? baseName : NumberedLabel(baseName, n);
             if (!w.WrittenEnumerations.TryGetValue(name, out var sameName))
                 w.WrittenEnumerations[name] = sameName = [];
             int id = sameName.Find(e => e.Attributes == attributes).Id;
@@ -303,23 +304,33 @@ public sealed partial class IfcModel
                 sameName.Add((attributes, id));
             }
             if (id == 0) continue;
+            if (baseName != enumeration.Name)
+                w.SaveWarnings?.Add($"Property enumeration '{enumeration.Name}': renamed to '{name}' to fit the IFC4 label limit.");
             WarnOfMeasuresWrittenAsText(w, id, name, enumeration.Values, literals);
             prepared.Written = (id, literals);
             return prepared.Written;
         }
     }
 
+    private const int EnumerationLabelLimit = 255;
+
     // The name followed by " (n)", shortened by whole characters to stay within the 255 that an IfcLabel holds
     private static string NumberedLabel(string name, int n)
     {
         string suffix = FormattableString.Invariant($" ({n})");
-        int length = 0, room = 255 - suffix.Length;
+        return LabelPrefix(name, EnumerationLabelLimit - suffix.Length) + suffix;
+    }
+
+    private static string LabelPrefix(string name, int room)
+    {
+        if (name.Length <= room) return name;
+        int length = 0;
         foreach (var rune in name.EnumerateRunes())
         {
             if (room-- == 0) break;
             length += rune.Utf16SequenceLength;
         }
-        return string.Concat(name.AsSpan(0, length), suffix);
+        return name[..length];
     }
 
     // One warning for each written enumeration whose imported measures lost their type, and unit if they had one

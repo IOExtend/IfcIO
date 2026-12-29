@@ -86,7 +86,7 @@ public sealed class IfcDistributionPort
     }
 
     internal bool HasPlacement { get; set; } = true;
-    internal IfcVector3? ReferenceDirection { get; init; }
+    internal IfcVector3? ReferenceDirection { get; set; }
 
     /// <summary>
     /// How the port is attached to <see cref="HostElement"/>. IFC4 writes a nested port with IFCRELNESTS and a

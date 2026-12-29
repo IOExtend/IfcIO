@@ -211,6 +211,7 @@ Exports write standard-case elements as their ordinary parent class, for example
 the writer does not emit their required representations.
 An IFC4 `IfcVoidingFeature` with a body keeps its class and predefined type as the endpoint of its host's void
 relationship. IFC2x3 writes that endpoint as `IfcOpeningElement`.
+Both schemas prohibit material associations on subtraction features; `SaveWarnings` reports omitted material assignments.
 Standalone subtraction features are saved as building element proxies because they have no host void relationship.
 Element assemblies and surface features are saved as building element proxies because element aggregation is not
 written. IFC2x3 proxies marked `COMPLEX` or `PARTIAL` are saved as `ELEMENT` for the same reason.
@@ -233,6 +234,10 @@ lengths stay in the coordinate convention written with the geometry. User-define
 where the class does not require those measures. A negative factor mirrors the bodies, so while the bodies are
 mirrored a door or window operation read along the product's axes is omitted too, with an entry in `SaveWarnings`;
 scaling by a negative factor again restores the bodies and the operation.
+`ScaleModel` also scales placed port positions, the retained site origin, and the site and building elevations.
+Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
+Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
+and then set `LengthUnit` to `IfcLengthUnit.Metre`.
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
@@ -250,16 +255,39 @@ Ports whose placement chains use an unsupported placement (such as `IfcGridPlace
 instead of being given a partial position or frame.
 Import, network tracing, and export keep both links of a port with one incoming and one outgoing connection.
 A port link keeps its realizing element when that occurrence is written; otherwise export reports its omission in `SaveWarnings`.
+Extract and Merge copy storey elements and spaces, their openings with the fillings, space boundaries, and the groups,
+systems and zones of what they copy. Extract leaves out links to what it does not keep and groups that keep no member.
+If the same host is listed twice, each copy gets its own openings and retained fillings. Editing a copied opening's
+extrusion or its built-in profile does not change the source opening or a sibling copy.
+Copies keep imported occurrence attributes for same-schema export, including opening types and filling dimensions.
+Mixed-unit Merge converts retained lengths along with the bodies and refuses a conversion that cannot preserve a length.
+When the retained site's GlobalId matches an explicit occurrence or type ID, the occurrence or type takes precedence,
+even if the retained site has terrain geometry.
+If the same space is listed twice in one input, it is copied once, with its boundaries and ports.
+Virtual boundaries that share an imported delimiter keep sharing it after saving, separately for each merge input.
+Imported virtual delimiters with a surface mesh are still written as `IfcVirtualElement`. A virtual boundary can
+reference an opening in IFC4; IFC2x3 export omits that reference and reports it in `SaveWarnings`.
+Export reports omitted boundary connection geometry and omitted IFC4 first- and second-level boundaries of retained
+spaces in `SaveWarnings`, including after Extract or Merge.
+IFC4 space boundaries retain `EXTERNAL_EARTH`, `EXTERNAL_WATER` and `EXTERNAL_FIRE` until their classification is edited.
+IFC2x3 saves those values as `EXTERNAL` with a warning. Both schemas keep `NOTDEFINED`.
+Copied products, including spaces, openings and fillings, keep their classification associations.
+Property sets on groups, systems and zones are read and written in IFC2x3 and IFC4.
+IFC4 can assign several property definitions in one relationship; export writes supported definitions as individual
+assignments. Quantity sets on groups, systems and zones are omitted and reported in `SaveWarnings`.
+
 Extract and Merge copy ports on retained occurrences, and keep links between copied ports, including links across
-merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports
-links to omitted ports and ports on spaces, openings or opening-only fillings that the copy does not retain.
-Copies keep earlier port-omission warnings on the affected occurrences they retain, and those of the spaces they leave out.
+merge inputs. Repeating an input gives each copy its own links. `SaveWarnings` reports links to omitted ports.
+Copies keep earlier port-omission warnings on the affected occurrences they retain.
+Links within a repeated opening graph use its copy of the realizing element when present, then look for the first copy
+in that input. If neither exists, they keep a unique copy from another merge input without linking to its ports.
 Merge converts the ports of an input in a different length unit from the first model together with their hosts.
 Export may reverse a link created by `ConnectPorts`, or through `ConnectedPort`, when both ports have the same flow
 priority, to give each port at most one connection in each endpoint role. It keeps imported links and links with a
 direction determined by the port flows. If a port still exceeds IFC's limit of one link per role, all links are saved
 and `SaveWarnings` names the port once. Saving refuses a self-link without overwriting the destination.
-`AllPorts` includes ports attached to spaces, openings and the elements that fill openings. IFC2x3 cannot attach ports
+`AllOpenings`, `AllPorts` and validation include openings and ports reached through fills, even when the filling
+is not listed in a storey. `AllPorts` also includes ports attached to spaces. IFC2x3 cannot attach ports
 to spaces, so export omits those ports and their links and reports the omission in `SaveWarnings`.
 IFC2x3 port containment imports as fixed; upgrading to IFC4 nests those ports unless the caller marks them dynamic.
 Ports nested inside another port (for example connector pins) are not imported. Saving a model that contained
@@ -272,8 +300,9 @@ IFC4 export nests a dynamically attached port when its host is not written as a 
 the affected host and port in `SaveWarnings`. The CLI prints `SaveWarnings` to standard error after writing IFC or
 IFCZIP.
 Elements contained in a space are assigned to that space's storey. Nested product occurrences inherit their
-parent's storey unless their own spatial containment assigns them to a storey. A filling without explicit
-spatial containment inherits the storey of the element its opening voids.
+parent's storey unless their own spatial containment assigns them to a storey. An imported filling without
+explicit spatial containment saves in the opening host's storey, site, or building when that container is kept.
+A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 
 ## Supported geometry representations

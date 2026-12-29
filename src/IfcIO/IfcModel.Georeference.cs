@@ -133,6 +133,9 @@ public sealed partial class IfcModel
         double.TryParse(entity.GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
         && double.IsFinite(value) ? value : null;
 
+    internal bool HasWritableMapConversion => Schema == IfcSchema.Ifc4 && MapConversion is { } conversion
+        && MapConversionWriteProblem(conversion) is null;
+
     internal IfcMapConversion? MapConversionAfterRecentering(IfcVector3 offset, out IfcVector3 spatialOffset)
     {
         spatialOffset = MapSpatialOffset;
@@ -160,8 +163,13 @@ public sealed partial class IfcModel
         var newRoot = MapSpatialRootPlacements(newContext, spatialOffset);
         var oldSite = MapPlacementAsWritten(oldRoot.Site);
         var newSite = MapPlacementAsWritten(newRoot.Site);
-        var oldBuilding = oldSite.Multiply(MapPlacementAsWritten(oldRoot.Building));
-        var newBuilding = newSite.Multiply(MapPlacementAsWritten(newRoot.Building));
+        var oldBuilding = MapPlacementAsWritten(oldRoot.Building);
+        var newBuilding = MapPlacementAsWritten(newRoot.Building);
+        if (WritesSite && !BuildingOutsideSite)
+        {
+            oldBuilding = oldSite.Multiply(oldBuilding);
+            newBuilding = newSite.Multiply(newBuilding);
+        }
         double tolerance = MapTolerance(after.TargetCrs);
 
         // These placements are already in IFC placement coordinates. Only the map's WCS is
@@ -176,7 +184,7 @@ public sealed partial class IfcModel
                 throw new InvalidDataException($"Cannot recenter without moving the projected {datum} datum.");
         }
 
-        Check("site", oldSite.Origin, newSite.Origin);
+        if (WritesSite) Check("site", oldSite.Origin, newSite.Origin);
         Check("building", oldBuilding.Origin, newBuilding.Origin);
         foreach (var storey in Storeys)
         {
@@ -197,8 +205,8 @@ public sealed partial class IfcModel
     }
 
     // Spatial placements are composed without the WCS so a small local datum is not rounded away by a large WCS origin.
-    private void ReadMapSpatialPlacements(StepFile step, Dictionary<int, IfcBuildingStorey> storeys, double geometryScale,
-        ICollection<string>? warnings)
+    private void ReadMapSpatialPlacements(StepFile step, int? siteId, int? buildingId,
+        Dictionary<int, IfcBuildingStorey> storeys, double geometryScale, ICollection<string>? warnings)
     {
         var placements = new Dictionary<int, (IfcTransform World, bool Complete)>();
         IfcTransform? Placement(StepEntity? spatial)
@@ -213,8 +221,8 @@ public sealed partial class IfcModel
             return null;
         }
 
-        _mapSitePlacement = Placement(step.IndexedOfType("IFCSITE").FirstOrDefault());
-        _mapBuildingPlacement = Placement(step.IndexedOfType("IFCBUILDING").FirstOrDefault());
+        _mapSitePlacement = Placement(step.Find(siteId));
+        _mapBuildingPlacement = Placement(step.Find(buildingId));
         foreach (var (id, storey) in storeys)
             storey.ImportedMapPlacement = Placement(step.Find(id));
     }
@@ -223,11 +231,14 @@ public sealed partial class IfcModel
         IfcTransform context, IfcVector3 spatialOffset)
     {
         var site = MapSpatialPlacement(_mapSitePlacement, IfcTransform.Identity, context);
-        var building = MapSpatialPlacement(_mapBuildingPlacement, site, context);
+        bool buildingUnderSite = WritesSite && !BuildingOutsideSite;
+        var building = MapSpatialPlacement(_mapBuildingPlacement, buildingUnderSite ? site : IfcTransform.Identity, context);
         var shiftInContext = MapPlacementRelativeTo(context with { Origin = IfcVector3.Zero },
             IfcTransform.Translation(spatialOffset)).Origin;
-        // Shift the root datum once; each child follows through its local placement.
-        return (site with { Origin = site.Origin + shiftInContext }, MapPlacementRelativeTo(site, building), building, shiftInContext);
+        // Shift each root datum once; children follow through their local placements.
+        var buildingLocal = buildingUnderSite ? MapPlacementRelativeTo(site, building)
+            : building with { Origin = building.Origin + shiftInContext };
+        return (site with { Origin = site.Origin + shiftInContext }, buildingLocal, building, shiftInContext);
     }
 
     private IfcTransform MapStoreyLocalPlacement(IfcBuildingStorey storey, IfcTransform building, IfcTransform context) =>

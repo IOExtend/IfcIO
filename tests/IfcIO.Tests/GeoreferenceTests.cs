@@ -1136,6 +1136,58 @@ public class GeoreferenceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAndReset_KeepAnIndependentMappedBuildingDatum(bool keepSiblingSite)
+    {
+        string step = WithWorldFrame(WithSpatialPlacements(LocalModel().ToStepString()), "Sloped");
+        var file = Read(step);
+        var project = Assert.Single(file.OfType("IFCPROJECT"));
+        var site = Assert.Single(file.OfType("IFCSITE"));
+        var building = Assert.Single(file.OfType("IFCBUILDING"));
+        var aggregation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == project.Id);
+        var siteAggregation = Assert.Single(file.OfType("IFCRELAGGREGATES"), rel => rel.GetRef(4) == site.Id);
+        var buildingPlacement = file.Find(building.GetRef(5))!;
+        step = ReplaceEntity(step, buildingPlacement, ["$", buildingPlacement.Arguments[1]]);
+        var args = aggregation.Arguments.ToArray();
+        args[5] = keepSiblingSite ? $"(#{site.Id},#{building.Id})" : $"(#{building.Id})";
+        step = ReplaceEntity(step, aggregation, args)
+            .Replace($"#{siteAggregation.Id}={siteAggregation.Type}({siteAggregation.RawArgs});", "", StringComparison.Ordinal);
+        if (!keepSiblingSite)
+        {
+            var sitePlacement = file.Find(site.GetRef(5))!;
+            step = step.Replace($"#{site.Id}={site.Type}({site.RawArgs});", "", StringComparison.Ordinal)
+                .Replace($"#{sitePlacement.Id}={sitePlacement.Type}({sitePlacement.RawArgs});", "", StringComparison.Ordinal);
+        }
+
+        var imported = Open(step);
+        var types = keepSiblingSite ? new[] { "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY" } : ["IFCBUILDING", "IFCBUILDINGSTOREY"];
+        var datums = types.Select(type => SpatialDatum(step, type)).ToArray();
+        var corner = Bounds(imported).Max;
+        var projected = MapPoint(step, corner);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            string saved = imported.ToStepString();
+            var written = Read(saved);
+            Assert.Equal(keepSiblingSite ? 1 : 0, written.OfType("IFCSITE").Count());
+            var writtenBuilding = Assert.Single(written.OfType("IFCBUILDING"));
+            Assert.Equal(building.GetString(0), writtenBuilding.GetString(0));
+            Assert.Null(written.Find(writtenBuilding.GetRef(5))!.GetRef(0));
+            var relationship = Assert.Single(written.OfType("IFCRELAGGREGATES"), rel => rel.GetRefList(5).Contains(writtenBuilding.Id));
+            Assert.Equal("IFCPROJECT", written.Find(relationship.GetRef(4))!.Type);
+            for (int i = 0; i < types.Length; i++) AssertPoint(datums[i], SpatialDatum(saved, types[i]));
+            imported = Open(saved);
+            AssertPoint(corner, Bounds(imported).Max);
+            AssertPoint(projected, MapPoint(saved, corner));
+            if (pass == 0)
+            {
+                Assert.True(IfcPatch.ResetCoordinates(imported, out var offset, thresholdDistance: 1));
+                corner += offset;
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("Oblique")]
     [InlineData("Sloped")]
     public void Merge_AcceptsAnObliqueMapContextAfterRoundTrip(string kind)

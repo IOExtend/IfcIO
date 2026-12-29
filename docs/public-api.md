@@ -12,9 +12,47 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 |---|---|
 | `IfcModel` | Model container with project and building names, storeys, materials, and type products. `AllElements` enumerates elements across storeys. `Open`, `Save`, and `SaveZip` handle `.ifc` and `.ifczip`. |
 | `IfcElement` | Base BIM product element representing walls, slabs, columns, beams, doors, windows, pipes, ducts, and generic components. |
-| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects. |
+| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
 | `IfcMapConversion`, `IfcProjectedCrs` | `IfcModel.MapConversion` places the model in a projected coordinate reference system (IFC4 `IfcMapConversion` and `IfcProjectedCRS`). It is read from and written to IFC4 files only. |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
+
+An opened site's geographic reference is kept at its original origin when its local placement chain is upright
+and the model context's north direction can be preserved. When the model's world coordinate system has standard
+axes, its translation is included in the written site origin without changing `TrueNorth`. A site turned about Z
+is written with world-aligned axes at the same origin. If the source frame or north direction cannot be preserved,
+saving omits the site's latitude, longitude and reference elevation and reports
+the omission in `SaveWarnings`. A retained IFC4 map conversion can preserve the spatial datum directly.
+If that model context's conversion cannot be written, saving warns and does not use its informational `TrueNorth`
+as a replacement.
+`ResetCoordinates` (also `ifcio patch --reset-coords`) shifts placed ports and the retained site origin with the
+geometry. Ports without a placement stay unplaced, and the site's latitude, longitude and reference elevation
+still describe the same point on the site. If the translated site or a placed port would be non-finite, or if
+rounding would materially change a body vertex or port's position relative to a retained site, the reset returns
+`false` with a zero offset and leaves the model unchanged.
+A default site synthesized on save for a new model without site metadata is not a retained datum.
+In a file with several sites, the kept site is the first one, or the outermost site above the first
+building when that building does not belong to the first site. A building that no site of the file holds is
+written directly under the project, beside the site if there is one. If the input has a building but no site,
+saving does not add a site unless site metadata has been supplied.
+The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving writes the terrain
+as a separate `IfcBuildingElementProxy` in that site. If the site or another output object keeps the original GlobalId,
+the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Native terrain from a later merge
+input with the same site GlobalId gets a separate occurrence ID, even if the first input has no native terrain.
+In an `Extract` or `Merge` result, the retained site's terrain also gets a new GlobalId when another copied object has the site's.
+A merge uses the first input's site and building metadata.
+When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
+inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with
+explicit positive Y. Otherwise incompatible references are omitted
+with a warning in `SaveWarnings`; the merge does not geographically align the inputs.
+Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
+saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
+and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
+Without a retained map conversion, the writer places the building at world zero without shifting the geometry.
+If an imported building's placement is raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports
+the omission in `SaveWarnings`. This also
+applies when the source heights cancel exactly but placement rounding moves the imported datum by more than 1 nm.
+If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
+a new GlobalId and saving reports the collision in `SaveWarnings`.
 
 `IfcModel.SourceSchemaIdentifier` preserves the file's `FILE_SCHEMA` identifier, including any appended numeric
 object identifier. `IfcSchema.Ifc4x3` means subset import only: not every IFC4.3 entity is interpreted.
@@ -61,8 +99,8 @@ origins within a micrometre count as equal. The storey given to a file without s
 own, so it joins a storey of its name or elevation, adopting that storey's placement and recorded or omitted elevation.
 To merge using local coordinates only,
 explicitly clear the map conversion on every input first.
-`IfcPatch.ScaleModel` scales the bodies and storey elevations and leaves the map conversion and the placements
-read for the site, building and storeys as they are.
+`IfcPatch.ScaleModel` leaves the map conversion and the placement frames retained for mapped sites, buildings
+and storeys as they are. Bodies, placed port positions and elevation attributes are scaled.
 
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
@@ -77,18 +115,22 @@ The original element classes, hosts of imported openings and elements with ports
 body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
 An imported occurrence without direct containment uses the container of the element whose opening it fills,
 including when it is attached for the first time after import. Explicit containment takes precedence.
-An imported filling taken out of its opening is saved where the model lists it. Extract and Merge retain a copied
-filling's inherited container only until the filling is attached to a new opening.
+An imported filling taken out of its opening is saved where the model lists it. A filling that `Extract` copies
+without the element whose opening it filled keeps that element's container until it is attached to a new opening.
+A filling that no storey lists is contained with the listed element above it, and a listed filling without its own
+containment in such a filling's opening follows that element too.
 An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
 in that site or building again while it stays there, with its placement relative to the same spatial element, or to
-its opening for a filling when the opened model itself is saved. `IfcPatch.Extract` and `IfcPatch.Merge` do not keep
-the link between a filling and its opening, so they place the filling relative to the spatial element.
+its opening for a filling, also in the `IfcPatch.Extract` and `IfcPatch.Merge` results that keep its host. The terrain
+read from the body of the kept site is contained in that site, and the products that the site itself aggregates or
+nests follow it.
 `IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
 is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
 an element read from another site or building of the file is saved in its storey and reported in
-`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one site and one building too, and retains the direct
-or inherited containment of elements in an input's written site or building. Those elements are listed in the
-merged model's first storey, as they will be when the result is reopened.
+`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one building too, and one site if the first input's model
+writes one, and retains the direct or inherited containment of elements in an input's written site or building. Those
+elements are listed in the merged model's first storey, as they will be when the result is reopened. When the merged
+model has no site, elements of another input's site are saved in their storeys and reported in `SaveWarnings`.
 
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.

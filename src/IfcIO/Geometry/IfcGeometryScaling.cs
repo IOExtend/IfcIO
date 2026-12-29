@@ -85,7 +85,10 @@ internal static class IfcGeometryScaling
         switch (turned)
         {
             // Half a turn does not change these about their centres.
-            case IfcRectangleProfileDef p: p.Position = -p.Position; break;
+            case IfcRectangleProfileDef p:
+                p.Position = -p.Position;
+                if (p.ProfileXAxis is { } axis) p.ProfileXAxis = -axis;
+                break;
             case IfcRoundedRectangleProfileDef p: p.Position = -p.Position; break;
             case IfcRectangleHollowProfileDef p: p.Position = -p.Position; break;
             case IfcCircleProfileDef p: p.Position = -p.Position; break;
@@ -247,15 +250,22 @@ internal static class IfcGeometryScaling
         return profile;
     }
 
-    /// <summary>The profile with its lengths scaled, or null for a profile type that is not listed here.</summary>
-    internal static IfcProfileDef? Scale(IfcProfileDef profile, double k, bool requireRepresentable = false)
+    internal static bool TryScaleLength(double value, double scale, out double scaled)
     {
+        scaled = value * scale;
+        return double.IsFinite(scaled) && (scaled != 0 || value == 0);
+    }
+
+    /// <summary>The scaled profile, or null when the type or a required length cannot be represented.</summary>
+    internal static IfcProfileDef? Scale(IfcProfileDef profile, double k, bool requireRepresentableLengths = false)
+    {
+        bool lostLength = false;
         double Length(double value)
         {
-            double converted = value * k;
-            if (requireRepresentable && (!double.IsFinite(converted) || (converted == 0 && value != 0)))
-                throw new InvalidDataException("A material profile length exceeds the numeric range of the target unit.");
-            return converted;
+            double scaledValue = value * k;
+            if (requireRepresentableLengths && (!double.IsFinite(scaledValue) || scaledValue == 0 && value != 0))
+                lostLength = true;
+            return scaledValue;
         }
         double? Optional(double? value) => value is double length ? Length(length) : null;
         IfcVector3 Point(IfcVector3 value) => new(Length(value.X), Length(value.Y), Length(value.Z));
@@ -265,6 +275,7 @@ internal static class IfcGeometryScaling
             IfcRectangleProfileDef p => new IfcRectangleProfileDef
             {
                 XDim = Length(p.XDim), YDim = Length(p.YDim), Position = Point(p.Position),
+                ProfileXAxis = p.ProfileXAxis,
             },
             IfcRoundedRectangleProfileDef p => new IfcRoundedRectangleProfileDef
             {
@@ -346,10 +357,12 @@ internal static class IfcGeometryScaling
             },
             _ => null,
         };
+        if (lostLength) return null;
         if (scaled is not null)
         {
             scaled.ProfileName = profile.ProfileName;
             scaled.ProfileType = profile.ProfileType;
+            scaled.Source = profile.Source ?? profile;
             scaled.SourceProfile = profile.SourceProfile;
         }
         return scaled;

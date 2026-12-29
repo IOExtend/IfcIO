@@ -39,7 +39,7 @@ public class TypeLayerSetRoundTripTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Save_OmitsAndReportsAnIncompleteLayerSet(bool withOrdinaryLayer)
+    public void Save_PreservesSupportedEdgeOffsetsInTypeLayerSet(bool withOrdinaryLayer)
     {
         var model = CreateWall(IfcSchema.Ifc4, 0.2);
         if (withOrdinaryLayer)
@@ -55,11 +55,16 @@ public class TypeLayerSetRoundTripTests
 
         var reopened = IfcModel.Open(new StringReader(input));
         var step = StepReader.Read(new StringReader(reopened.ToStepString()));
-        Assert.Empty(step.OfType("IFCMATERIALLAYERSET"));
-        Assert.Empty(step.OfType("IFCMATERIALLAYERSETUSAGE"));
-        Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
-        Assert.Contains(reopened.TypeProductWriteWarnings, warning => warning.Contains("type material association", StringComparison.Ordinal));
-        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("Wall", StringComparison.Ordinal) && warning.Contains("layer set", StringComparison.Ordinal));
+        var set = Assert.Single(step.OfType("IFCMATERIALLAYERSET"));
+        Assert.Equal(withOrdinaryLayer ? 2 : 1, set.GetRefList(0).Count);
+        var layerWithOffsets = step.Find(set.GetRefList(0)[0])!;
+        Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", layerWithOffsets.Type);
+        Assert.Equal(".AXIS1.", layerWithOffsets.GetRaw(7));
+        Assert.Equal("(-0.01,0.01)", layerWithOffsets.GetRaw(8));
+        int type = Assert.Single(step.OfType("IFCWALLTYPE")).Id;
+        Assert.Equal(set.Id, Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(type)).GetRef(5));
+        Assert.Equal(set.Id, Assert.Single(step.OfType("IFCMATERIALLAYERSETUSAGE")).GetRef(0));
+        Assert.Empty(reopened.TypeProductWriteWarnings);
     }
 
     private static IfcModel CreateWall(IfcSchema schema, double thickness)

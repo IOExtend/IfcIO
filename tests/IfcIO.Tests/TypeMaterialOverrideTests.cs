@@ -161,7 +161,7 @@ public class TypeMaterialOverrideTests
         if (profiles)
             filling.MaterialProfileSet = new(new IfcMaterialProfileSet("Timber section", [new(filling.Solid.Profile, timber)]));
         else
-            filling.MaterialLayerSet = new(new IfcMaterialLayerSet("Timber build-up", [new(timber, 100)])) { IsInventoryOnly = true };
+            filling.MaterialLayerSet = new(new IfcMaterialLayerSet("Timber build-up", [new(timber, 100)])) { IsBareSet = true };
         model.AddOpening(host, "Opening", new IfcExtrudedAreaSolid(new IfcRectangleProfileDef(200, 200), 1000), filling: filling);
         Assert.DoesNotContain(filling, model.AllElements);
         for (int save = 0; save < 2; save++)
@@ -360,7 +360,7 @@ public class TypeMaterialOverrideTests
             space.MaterialProfileSet = new(new IfcMaterialProfileSet(overrideName, [new(new IfcRectangleProfileDef(200, 100))]));
         else
             space.MaterialLayerSet = new(new IfcMaterialLayerSet(overrideName,
-                [new(new IfcMaterial { Name = "Unassigned" }, 0) { MaterialOmitted = true }])) { IsInventoryOnly = true };
+                [new(new IfcMaterial { Name = "Unassigned" }, 0) { MaterialOmitted = true }])) { IsBareSet = true };
 
         // IFC4 cannot write these assignments. Convert the in-memory model so IFC2x3 still sees the override.
         Assert.Empty(StepReader.Read(new StringReader(model.ToStepString())).OfType("IFCRELASSOCIATESMATERIAL"));
@@ -419,7 +419,7 @@ public class TypeMaterialOverrideTests
         var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
         beam.TypeProduct = type;
         beam.MaterialLayerSet = new(new IfcMaterialLayerSet("Air build-up",
-            [new(new IfcMaterial { Name = "Unassigned" }, membrane ? 0 : 10) { MaterialOmitted = true }])) { IsInventoryOnly = true };
+            [new(new IfcMaterial { Name = "Unassigned" }, membrane ? 0 : 10) { MaterialOmitted = true }])) { IsBareSet = true };
         model = IfcModel.Open(new StringReader(model.ToStepString()));
         model.Schema = IfcSchema.Ifc2x3;
 
@@ -511,7 +511,7 @@ public class TypeMaterialOverrideTests
     }
 
     [Fact]
-    public void Save_DiagnosesUnsupportedOccurrenceOverrideWithoutWarningOnInheritedOrDirectMaterial()
+    public void Save_PreservesOccurrenceConstituentsAlongsideTypeMaterial()
     {
         var model = IfcModel.Create("Material overrides", IfcSchema.Ifc4);
         var type = new IfcTypeProduct { Name = "Steel beam", IfcType = "IFCBEAMTYPE", Material = new() { Name = "Steel" } };
@@ -537,18 +537,62 @@ public class TypeMaterialOverrideTests
         foreach (var candidate in new[] { imported, IfcPatch.Merge([imported]) })
         {
             var written = StepReader.Read(new StringReader(candidate.ToStepString()));
-            Assert.Contains(candidate.SaveWarnings, w => w.Contains("'Constituents'") && w.Contains("IFCMATERIALCONSTITUENTSET"));
-            Assert.DoesNotContain(candidate.SaveWarnings, w => w.Contains("'Direct'") || w.Contains("'Inherited'"));
+            Assert.DoesNotContain(candidate.SaveWarnings,
+                w => w.Contains("'Constituents'") || w.Contains("'Direct'") || w.Contains("'Inherited'"));
             Assert.Empty(candidate.TypeProductWriteWarnings);
+            int typeId = Assert.Single(written.OfType("IFCBEAMTYPE")).Id;
+            Assert.Equal("Steel", MaterialTarget(written, typeId).GetString(0));
             foreach (string name in new[] { "Inherited", "Direct", "Constituents" })
             {
                 int id = written.OfType("IFCBEAM").Single(e => e.GetString(2) == name).Id;
+                Assert.Equal(typeId, Assert.Single(written.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(id)).GetRef(5));
                 var assignments = written.OfType("IFCRELASSOCIATESMATERIAL").Where(r => r.GetRefList(4).Contains(id));
                 if (name == "Direct")
                     Assert.Equal("Timber", written.Find(Assert.Single(assignments).GetRef(5))!.GetString(0));
+                else if (name == "Constituents")
+                {
+                    var set = written.Find(Assert.Single(assignments).GetRef(5))!;
+                    Assert.Equal("IFCMATERIALCONSTITUENTSET", set.Type);
+                    var member = written.Find(Assert.Single(set.GetRefList(2)))!;
+                    Assert.Equal("Core", member.GetString(0));
+                    Assert.Equal("Timber", written.Find(member.GetRef(2))!.GetString(0));
+                }
                 else
                     Assert.Empty(assignments);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_PreservesTypeCenterlineProfileWithPrintSeparators(bool decorate)
+    {
+        var model = IfcModel.Create("Centerline profile", IfcSchema.Ifc4);
+        var centerline = new IfcCenterLineProfileDef([new(0, 0, 0), new(100, 0, 0), new(100, 80, 0)], 5);
+        var set = new IfcMaterialProfileSet("Bent strip", [new IfcMaterialProfile(centerline, new IfcMaterial { Name = "Steel" })]);
+        model.TypeProducts.Add(new IfcTypeProduct { Name = "Strip type", IfcType = "IFCBEAMTYPE", MaterialProfileSet = set });
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var polyline = Assert.Single(step.OfType("IFCPOLYLINE"));
+        if (decorate)
+        {
+            var points = polyline.GetRefList(0);
+            string record = $"#{polyline.Id}=IFCPOLYLINE({polyline.RawArgs});";
+            Assert.Contains(record, source);
+            source = source.Replace(record,
+                $"#{polyline.Id}=IFCPOLYLINE((#{points[0]},\\N\\#{points[1]},#{points[2]}));", StringComparison.Ordinal);
+        }
+
+        var reopened = IfcModel.Open(new StringReader(source));
+        var written = StepReader.Read(new StringReader(reopened.ToStepString()));
+        var writtenSet = MaterialTarget(written, Assert.Single(written.OfType("IFCBEAMTYPE")).Id);
+        Assert.Equal("IFCMATERIALPROFILESET", writtenSet.Type);
+        Assert.Equal("Bent strip", writtenSet.GetString(0));
+        var member = written.Find(Assert.Single(writtenSet.GetRefList(2)))!;
+        var profile = written.Find(member.GetRef(3))!;
+        Assert.Equal("IFCCENTERLINEPROFILEDEF", profile.Type);
+        Assert.Equal(5, profile.GetReal(3));
+        Assert.Equal(3, written.Find(profile.GetRef(2))!.GetRefList(0).Count);
     }
 }

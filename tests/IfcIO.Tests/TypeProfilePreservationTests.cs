@@ -86,8 +86,15 @@ public class TypeProfilePreservationTests
             IfcPatch.Merge([target, extracted]),
         })
         {
-            copy.ToStepString();
-            Assert.Single(copy.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+            var step = Parse(copy.ToStepString());
+            if (assignment.EndsWith("profile set", StringComparison.Ordinal))
+                Assert.Single(copy.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+            else
+            {
+                Assert.DoesNotContain(copy.SaveWarnings, warning => warning.Contains("ScaleModel", StringComparison.Ordinal));
+                Assert.Equal(copy.LengthUnit == IfcLengthUnit.Metre ? 0.02 : 20,
+                    Assert.Single(step.OfType("IFCMATERIALLAYER")).GetReal(1));
+            }
         }
 
         var plain = IfcPatch.Extract(model, element => element.Name == "Plain");
@@ -99,13 +106,12 @@ public class TypeProfilePreservationTests
     public void Merge_KeepsTheScaleWarningOnlyForTheCatalogueItKeeps()
     {
         var steel = new IfcMaterial { Name = "Steel" };
-        var layers = new IfcMaterialLayerSet("Build-up", [new IfcMaterialLayer(steel, 20)]);
-
         // A merge keeps unused types, but not the model's own list of sets.
+        var profiles = new IfcMaterialProfileSet("Section", [new(new IfcRectangleProfileDef(200, 100), steel)]);
         var typed = IfcModel.Create("Catalogue types", IfcSchema.Ifc4);
-        typed.GetOrCreateType("Beam type", "IFCBEAMTYPE").MaterialLayerSet = layers;
+        typed.GetOrCreateType("Beam type", "IFCBEAMTYPE").MaterialProfileSet = profiles;
         var untyped = IfcModel.Create("Catalogue sets", IfcSchema.Ifc4);
-        untyped.MaterialLayerSets.Add(layers);
+        untyped.MaterialProfileSets.Add(profiles);
         untyped.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
         IfcPatch.ScaleModel(typed, 0.001);
         IfcPatch.ScaleModel(untyped, 0.001);
@@ -116,7 +122,7 @@ public class TypeProfilePreservationTests
 
         var other = IfcModel.Create("Unscaled", IfcSchema.Ifc4);
         var type = other.GetOrCreateType("Wall type", "IFCWALLTYPE");
-        type.MaterialLayerSet = layers;
+        type.MaterialProfileSet = profiles;
         other.AddExtrudedRectangle("Wall", 1000, 20, 300, ifcType: "IFCWALL").TypeProduct = type;
         var dropped = IfcPatch.Merge([untyped, other]);
         dropped.ToStepString();
@@ -220,19 +226,20 @@ public class TypeProfilePreservationTests
     }
 
     [Theory]
-    [InlineData("circle boundary")]
+    [InlineData("unsupported boundary")]
     [InlineData("zero width")]
-    public void Save_OmitsAnIncompleteMaterialProfileSetIncludingItsWritableSibling(string defect)
+    public void Save_ReducesAnIncompleteMaterialProfileSetIncludingItsWritableSibling(string defect)
     {
         string input = Source(withSibling: true);
         var step = Parse(input);
         var profile = AssignedProfile(step, Assert.Single(step.OfType("IFCBEAMTYPE")));
         int pos = profile.GetRef(2)!.Value;
         int extra = step.Entities.Keys.Max() + 1;
-        if (defect == "circle boundary")
+        if (defect == "unsupported boundary")
         {
-            input = Replace(input, profile, "IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,'Circle outline',#{extra}");
-            input = Append(input, $"#{extra}=IFCCIRCLE(#{pos},0.1);");
+            input = Replace(input, profile, "IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,'Unsupported outline',#{extra}");
+            input = Append(input, $"#{extra}=IFCBEZIERCURVE(2,(#{extra + 1},#{extra + 2},#{extra + 1}),.UNSPECIFIED.,.T.,.F.);\n" +
+                $"#{extra + 1}=IFCCARTESIANPOINT((0.,0.));\n#{extra + 2}=IFCCARTESIANPOINT((1.,0.));");
         }
         else
             input = Replace(input, profile, profile.Type, $".AREA.,'Zero width',#{pos},0.,0.1");
@@ -240,9 +247,11 @@ public class TypeProfilePreservationTests
         var imported = Open(input);
         var output = Parse(imported.ToStepString());
         Assert.Empty(output.OfType("IFCMATERIALPROFILESET"));
-        Assert.Empty(output.OfType("IFCRELASSOCIATESMATERIAL"));
-        Assert.Contains(imported.TypeProductWriteWarnings, w => w.Contains("Beam type") && w.Contains("profile set"));
-        Assert.Contains(imported.SaveWarnings, w => w.Contains("'Beam'") && w.Contains("profile set"));
+        var typeInventory = Target(output, Assert.Single(output.OfType("IFCBEAMTYPE")));
+        Assert.Equal("IFCMATERIALCONSTITUENTSET", typeInventory.Type);
+        Assert.Equal(2, typeInventory.GetRefList(2).Count);
+        Assert.Equal(typeInventory.Id, Target(output, Assert.Single(output.OfType("IFCBEAM"))).Id);
+        Assert.Contains(imported.SaveWarnings, w => w.Contains("Cross section") && w.Contains("unsupported"));
     }
 
     [Fact]

@@ -23,7 +23,7 @@ public sealed partial class IfcModel
     {
         if (!CanWriteMaterialProfile(member.Profile))
             throw new InvalidDataException($"Cannot write material profile '{member.Name ?? member.Profile.ProfileName}': its profile definition is invalid or unsupported.");
-        return WriteProfileDef(w, member.Profile, preservePrecision: true, member.PlacementReference);
+        return WriteProfileDef(w, member.Profile, preservePrecision: true, member.ProfileXAxis);
     }
 
     private static void RequireMaterialProfiles(IfcMaterialProfileSet set)
@@ -50,8 +50,11 @@ public sealed partial class IfcModel
         if (record.Type == "IFCARBITRARYCLOSEDPROFILEDEF")
         {
             int remaining = IfcFaceTriangulator.MaxFaceVertices;
-            if (ReadClosedProfileRing(ctx, record.GetRef(2), ref remaining) is not { } ring) return null;
-            profile = new IfcArbitraryClosedProfileDef(ring, record.GetString(1) ?? "Profile");
+            if (ReadClosedProfileRing(ctx, record.GetRef(2), ref remaining) is { } ring)
+                profile = new IfcArbitraryClosedProfileDef(ring, record.GetString(1) ?? "Profile");
+            else if (ctx.Step.Find(record.GetRef(2)) is { Type: "IFCCIRCLE" or "IFCELLIPSE" or "IFCCOMPOSITECURVE" })
+                profile = ParseProfile(ctx, record, out _);
+            else return null;
         }
         else
         {
@@ -73,13 +76,16 @@ public sealed partial class IfcModel
             if (rotation.X != IfcVector3.UnitX) reference = rotation.X;
         }
 
+        if (profile is not null)
+        {
+            profile.SourceProfile = (ctx.ProfileSource, source.Id);
+            if (ctx.MaterialLinkedProfiles.TryGetValue(source.Id, out var identity)) profile.Source = identity;
+        }
         if (profile is not null && scale != 1)
         {
-            try { profile = IfcGeometryScaling.Scale(profile, scale, requireRepresentable: true); }
-            catch (InvalidDataException) { return null; }
+            profile = IfcGeometryScaling.Scale(profile, scale, requireRepresentableLengths: true);
         }
         if (profile is null || !CanWriteMaterialProfile(profile)) return null;
-        profile.SourceProfile = (ctx.ProfileSource, source.Id);
         return profile;
 
         bool Sharp(int index) => record.IsNullParameter(index) || record.GetReal(index) == 0;
@@ -105,13 +111,13 @@ public sealed partial class IfcModel
         {
             if (member.Profile.SourceProfile is not { } identity) return null;
             if (!members.TryAdd(identity, member) &&
-                (!ReferenceEquals(member.Profile, members[identity].Profile) || member.PlacementReference != members[identity].PlacementReference))
+                (!ReferenceEquals(member.Profile, members[identity].Profile) || member.ProfileXAxis != members[identity].ProfileXAxis))
                 return null;
         }
         return members.Count == composite.Profiles.Length && composite.Profiles.All(members.ContainsKey) ? members : null;
     }
 
-    private static bool CanWriteMaterialProfile(IfcProfileDef profile)
+    internal static bool CanWriteMaterialProfile(IfcProfileDef profile)
     {
         return profile switch
         {
@@ -140,7 +146,6 @@ public sealed partial class IfcModel
         };
 
         static bool Finite(IfcVector3 v) => double.IsFinite(v.X) && double.IsFinite(v.Y);
-        static bool Positive(double value) => value > 0 && double.IsFinite(value);
         static bool IsWritableRing(List<IfcVector3> ring)
         {
             int count = ring.Count;
@@ -151,24 +156,5 @@ public sealed partial class IfcModel
         }
     }
 
-    private static IfcMaterialProfileSetUsage? TryReadProfileUsage(StepEntity record, IfcMaterialProfileSet set, double scale)
-    {
-        var usage = new IfcMaterialProfileSetUsage(set) { StoredCardinalPoint = null };
-        var cardinal = record.GetToken(1);
-        if (!cardinal.SequenceEqual("$"))
-        {
-            if (!int.TryParse(cardinal, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int index) || index <= 0)
-                return null;
-            usage.StoredCardinalPoint = index;
-        }
-        var extent = record.GetToken(2);
-        if (!extent.SequenceEqual("$"))
-        {
-            if (!TryReadPropertyReal(extent, out double length) || !(length > 0)) return null;
-            double converted = length * scale;
-            if (!double.IsFinite(converted) || !(converted > 0)) return null;
-            usage.ReferenceExtent = converted;
-        }
-        return usage;
-    }
+    private static bool Positive(double value) => value > 0 && double.IsFinite(value);
 }

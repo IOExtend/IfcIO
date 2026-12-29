@@ -85,7 +85,7 @@ public class TypeLayerPreservationTests
             [new(new IfcMaterial { Name = "Brick" }, 0.2) { Category = "LoadBearing", Priority = 90 }]);
         source.MaterialLayerSets.Add(set);
         source.AddExtrudedRectangle("Wall", 1, 0.2, 3, ifcType: "IFCWALL").MaterialLayerSet =
-            new IfcMaterialLayerSetUsage(set) { IsInventoryOnly = true };
+            new IfcMaterialLayerSetUsage(set) { IsBareSet = true };
         var millimetres = IfcModel.Create("Base", IfcSchema.Ifc4);
         var imported = IfcModel.Open(new StringReader(source.ToStepString()));
 

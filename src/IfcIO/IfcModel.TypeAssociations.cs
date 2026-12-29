@@ -12,7 +12,7 @@ public sealed partial class IfcModel
         [.. profiles.MaterialProfiles.Select(profile => profile.Material).OfType<IfcMaterial>().Distinct()];
 
     private static IfcMaterial[] LayerMaterials(IEnumerable<IfcMaterialLayer> layers) =>
-        [.. layers.Where(layer => !layer.MaterialOmitted).Select(layer => layer.Material).Distinct()];
+        [.. layers.Where(layer => !(layer.MaterialOmitted || layer.HasMaterialPlaceholder)).Select(layer => layer.Material).Distinct()];
 
     private IfcMaterial[] DowngradedLayerMaterials(IfcMaterialLayerSet set)
     {
@@ -65,7 +65,7 @@ public sealed partial class IfcModel
             if (type.MaterialLayerSet is { } layers)
                 return model.WrittenLayers(layers) is { Count: 0 } && layers.Layers.Count > 0 ? Materials(LayerMaterials(layers.Layers))
                     : $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(model.WrittenLayers(layers).Select(layer =>
-                    $"({model.MaterialLayerArgs(layer.MaterialOmitted ? null : 0, layer)},{Material(layer.MaterialOmitted ? null : layer.Material)})"))})";
+                    $"({model.MaterialLayerArgs((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : 0, layer)},{Material((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : layer.Material)})"))})";
             if (type.MaterialProfileSet is { } profiles)
             {
                 if (model.Schema == IfcSchema.Ifc2x3) return Materials(ProfileSetMaterials(profiles));
@@ -73,10 +73,17 @@ public sealed partial class IfcModel
                     ? $"({StepWriter.Str(section.Name)},{StepWriter.Str(section.Label)})"
                     : profiles.CompositeProfile is not null || profiles.OmittedCompositeProfile ? "OMITTED" : "$";
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
-                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), ProfileValue(profile.Profile, profile.PlacementReference))})"))},{composite})";
+                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), ProfileValue(profile.Profile, profile.ProfileXAxis))})"))},{composite})";
             }
-            return type.Material is null && type.RetainedMaterialList is { } list ? MaterialList(list) : Material(type.Material);
+            return type.Material is not null ? Material(type.Material)
+                : type.RetainedMaterialList is { } list ? MaterialList(list)
+                : type.MaterialConstituentSet is { } constituents ? ConstituentValue(constituents) : "$";
         }
+
+        private string ConstituentValue(IfcMaterialConstituentSet set) => model.Schema == IfcSchema.Ifc2x3
+            ? MaterialList(set.Constituents.Select(member => member.Material))
+            : $"CONSTITUENTS({StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{StepWriter.List(set.Constituents.Select(member =>
+                $"({StepWriter.Str(member.Name)},{StepWriter.Str(member.Description)},{Material(member.Material)},{(member.Fraction is double fraction ? StepWriter.RealRoundTrip(fraction) : "$" )},{StepWriter.Str(member.Category)})"))})";
 
         private string Materials(IfcMaterial[] materials) =>
             materials.Length switch { 0 => "$", 1 => Material(materials[0]), _ => MaterialList(materials) };
@@ -93,7 +100,7 @@ public sealed partial class IfcModel
         }
 
         internal bool ProfileValuesAgree(IfcProfileDef sweep, IfcMaterialProfile member) =>
-            ProfileValue(sweep, null) == ProfileValue(member.Profile, member.PlacementReference);
+            ProfileValue(sweep, null) == ProfileValue(member.Profile, member.ProfileXAxis);
 
         private string ProfileValue(IfcProfileDef profile, IfcVector3? reference)
         {

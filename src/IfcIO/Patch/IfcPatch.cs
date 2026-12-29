@@ -429,6 +429,7 @@ public static partial class IfcPatch
     /// names of the inputs' buildings. Without a merged site, elements of another input's site are saved in their
     /// storeys with a save warning.
     /// </remarks>
+    /// <exception cref="InvalidDataException">A layer or profile assignment cannot be converted to the target length unit.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -608,6 +609,49 @@ public static partial class IfcPatch
         // The clones still have their containers here. Putting a filling into its copied opening takes that back.
         FinishCopies(copies, modelList, merged, output, keepEmptyGroups: true);
         return merged;
+    }
+
+    private static IfcMaterialLayerSetUsage ScaleMaterialLayerUsage(
+        IfcMaterialLayerSetUsage usage, IfcMaterialLayerSet set, double scale) =>
+        new(set, ScaleMaterialLength(usage.OffsetFromReferenceLine, scale, "layer offset"),
+            usage.LayerSetDirection, usage.DirectionSense)
+        {
+            IsBareSet = usage.IsBareSet,
+            ReferenceExtent = usage.ReferenceExtent is double extent ? ScaleMaterialLength(extent, scale, "layer reference extent") : null,
+            LengthNormalizationWarning = usage.LengthNormalizationWarning,
+        };
+
+    private static void ReplaceScaledLayerUsage(IfcElement element, IfcMaterialLayerSetUsage previous, IfcMaterialLayerSetUsage scaled)
+    {
+        if (ReferenceEquals(element.LayerUsageWithLostPlanes, previous)) element.LayerUsageWithLostPlanes = scaled;
+        element.MaterialLayerSet = scaled;
+    }
+
+    private static IfcMaterialLayerSet ScaleMaterialLayerSet(IfcMaterialLayerSet source, double scale) =>
+        new(source.LayerSetName, source.Layers.Select(layer =>
+            new IfcMaterialLayer(layer.Material, ScaleMaterialLength(layer.LayerThickness, scale, "layer thickness"), layer.IsVentilated, layer.Name)
+            {
+                Description = layer.Description,
+                Category = layer.Category,
+                HasMaterialPlaceholder = layer.HasMaterialPlaceholder,
+                RetainedVentilationToken = layer.RetainedVentilationToken,
+                MaterialOmitted = layer.MaterialOmitted,
+                Priority = layer.Priority,
+                EdgeOffsets = layer.EdgeOffsets is { } offsets
+                    ? (offsets.Direction, ScaleMaterialLength(offsets.Start, scale, "layer start offset"), ScaleMaterialLength(offsets.End, scale, "layer end offset"))
+                    : null,
+            }))
+        {
+            Description = source.Description,
+            LayerSetNameOmitted = source.LayerSetNameOmitted,
+            UnsupportedMemberIds = source.UnsupportedMemberIds,
+        };
+
+    private static double ScaleMaterialLength(double length, double scale, string field)
+    {
+        if (!IfcGeometryScaling.TryScaleLength(length, scale, out double scaled))
+            throw new InvalidDataException($"Material {field} cannot be represented after scaling.");
+        return scaled;
     }
 
     // The new project of an extract or merge keeps the source's site and building, by their GlobalIds too
@@ -910,6 +954,8 @@ public static partial class IfcPatch
         clone.LayerUsageWithLostPlanes = source.LayerUsageWithLostPlanes;
         clone.MaterialProfileSet = source.MaterialProfileSet;
         clone.OmittedMaterialWarnings = source.OmittedMaterialWarnings;
+        clone.MaterialConstituentSet = source.MaterialConstituentSet;
+        clone.ImportedMaterialList = source.ImportedMaterialList;
         clone.SurfaceMaterial = source.SurfaceMaterial;
         clone.Mesh = convertedBody ?? (source.Mesh is not null ? IfcMesh.Create(
             newId,
@@ -1101,7 +1147,8 @@ public static partial class IfcPatch
 
     /// <summary>
     /// Uniformly scales the bodies of all elements, spaces, openings and their fillings, placed port positions,
-    /// the retained site origin, and the site, building and storey elevations.
+    /// the retained site origin, and the site, building and storey elevations (e.g. by 0.001 to convert mm to m).
+    /// Material layer thicknesses, offsets and reference extents scale by the factor's magnitude.
     /// </summary>
     /// <remarks>
     /// Bodies are converted from their current sweeps or Boolean operands, as in <see cref="Merge"/>: Boolean results keep
@@ -1109,13 +1156,13 @@ public static partial class IfcPatch
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
     /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
     /// and retained reference directions without changing their flow roles.
-    /// Material layer thicknesses, profile dimensions and usage lengths are not scaled. Saving warns when they
+    /// Material profile dimensions and profile usage extents are not scaled. Saving warns when they
     /// were left unchanged, also from <see cref="Extract(IfcModel, Func{IfcElement, bool}, string)"/> and
     /// <see cref="Merge"/> results that keep them; for unit conversion with those materials use <see cref="Merge"/>
     /// with the target unit on the first model and pass the unscaled source as a later input.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The scaling factor is zero or not finite.</exception>
-    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate or elevation cannot be scaled. The model is left unchanged.</exception>
+    /// <exception cref="InvalidDataException">A body would lose Boolean operands or its shape, or a coordinate, elevation or material layer length cannot be scaled. The model is left unchanged.</exception>
     public static void ScaleModel(IfcModel model, double scaleFactor)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -1123,7 +1170,7 @@ public static partial class IfcPatch
             throw new ArgumentOutOfRangeException(nameof(scaleFactor), "The scaling factor must be finite and nonzero.");
         if (Math.Abs(scaleFactor - 1.0) < 1e-9) return;
 
-        // Preflight the spatial lengths, ports and bodies before changing the model.
+        // Preflight the spatial lengths, ports, material layers and bodies before changing the model.
         var siteOrigin = model.WritesSite && model.SiteOrigin is { } site
             ? new IfcVector3(ScaleSpatialLength(site.X, "site origin"), ScaleSpatialLength(site.Y, "site origin"),
                 ScaleSpatialLength(site.Z, "site origin"))
@@ -1140,7 +1187,19 @@ public static partial class IfcPatch
         }
         var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct()
             .Select(port => (Port: port, Position: ScalePortPosition(port))).ToArray();
-        var scaled = ElementsWithBodies(model)
+        var elements = ElementsWithBodies(model);
+        var scaledLayerSets = new Dictionary<IfcMaterialLayerSet, IfcMaterialLayerSet>();
+        double materialScale = Math.Abs(scaleFactor);
+        var catalogueLayers = model.MaterialLayerSets.Select(ScaledLayerSet).ToArray();
+        var layerTypes = model.TypeProducts.Concat(elements.Select(element => element.TypeProduct).OfType<IfcTypeProduct>())
+            .Distinct().Where(type => type.MaterialLayerSet is not null)
+            .ToDictionary(type => type, type => type.WithMaterialSets(ScaledLayerSet(type.MaterialLayerSet!), type.MaterialProfileSet));
+        var layerUsages = elements.Where(e => e.MaterialLayerSet is not null).Select(e =>
+        {
+            var usage = e.MaterialLayerSet!;
+            return (Element: e, Inherited: e.MaterialIsInherited, Previous: usage, Scaled: ScaleMaterialLayerUsage(usage, ScaledLayerSet(usage.ForLayerSet), materialScale));
+        }).ToArray();
+        var scaled = elements
             .Select(e => (Element: e, Body: ScaleBody(e, e.Mesh?.Id ?? e.Id, scaleFactor, model.Schema, e.TakesPartInCut))).ToList();
         foreach (var (element, (mesh, solid, revolution, boolean, warning)) in scaled)
         {
@@ -1151,6 +1210,16 @@ public static partial class IfcPatch
             element.Solid = solid;
             element.RevolvedSolid = revolution;
             element.BooleanMeshFallback = IfcBooleanMeshFallback.None;
+        }
+        for (int i = 0; i < catalogueLayers.Length; i++) model.MaterialLayerSets[i] = catalogueLayers[i];
+        for (int i = 0; i < model.TypeProducts.Count; i++)
+            if (layerTypes.TryGetValue(model.TypeProducts[i], out var type)) model.TypeProducts[i] = type;
+        foreach (var element in elements)
+            if (element.TypeProduct is { } previousType && layerTypes.TryGetValue(previousType, out var type)) element.TypeProduct = type;
+        foreach (var (element, inherited, previous, usage) in layerUsages)
+        {
+            ReplaceScaledLayerUsage(element, previous, usage);
+            if (inherited) element.MarkInheritedMaterial();
         }
         foreach (var (storey, elevation) in elevations) storey.Elevation = elevation;
         foreach (var (port, position) in placedPorts)
@@ -1169,7 +1238,14 @@ public static partial class IfcPatch
         model.BuildingElevationOfRefHeight = buildingRefHeight;
         model.BuildingElevationOfTerrain = buildingTerrain;
 
-        if (Math.Abs(scaleFactor) != 1 && (model.MaterialLayerSets.Count > 0 || model.MaterialProfileSets.Count > 0 ||
+        IfcMaterialLayerSet ScaledLayerSet(IfcMaterialLayerSet set)
+        {
+            if (scaledLayerSets.TryGetValue(set, out var existing)) return existing;
+            var scaledSet = ScaleMaterialLayerSet(set, materialScale);
+            scaledLayerSets.Add(set, scaledSet);
+            return scaledSet;
+        }
+        if (Math.Abs(scaleFactor) != 1 && (model.MaterialProfileSets.Count > 0 ||
             model.TypeProducts.Any(HasMaterialLengths) || scaled.Any(item => HasMaterialLengths(item.Element))))
             model.ScaledWithoutMaterialLengths = true;
 
@@ -1193,10 +1269,10 @@ public static partial class IfcPatch
     }
 
     private static bool HasMaterialLengths(IfcTypeProduct type) =>
-        type.MaterialLayerSet is not null || type.MaterialProfileSet is not null;
+        type.MaterialProfileSet is not null;
 
     private static bool HasMaterialLengths(IfcElement element) =>
-        element.MaterialLayerSet is not null || element.MaterialProfileSet is not null ||
+        element.MaterialProfileSet is not null ||
         element.TypeProduct is { } type && HasMaterialLengths(type);
 
     // A geometry edit can make a retained dimension stale; the enum, counts and labels do not depend on scale.

@@ -287,17 +287,47 @@ public partial class SweptDiskImportTests
         Assert.Contains("cannot be read", Assert.Single(overBudget.SkippedRepresentationItems).Reason);
     }
 
-    [Fact]
-    public void Open_TrimmedCircleGivenByPoints_MatchesTheParameterForm()
+    [Theory]
+    [InlineData("(#41)", "10.,0.,0.")]
+    [InlineData("(\\N\\#41)", "10.,0.,0.")]
+    [InlineData("\\N\\(#41)\\F\\", "10.,0.,0.")]
+    [InlineData("(#41)", "\\F\\10.,0.,0.")]
+    public void Open_TrimmedCircleGivenByPoints_MatchesTheParameterForm(string firstTrim, string coordinates)
     {
-        var byPoints = Required(Open("IFC4", "IFCTRIMMEDCURVE(#40,(#41),(#42),.T.,.CARTESIAN.)", XyCircle + """
-            #41=IFCCARTESIANPOINT((10.,0.,0.));
+        var model = Open("IFC4", $"IFCTRIMMEDCURVE(#40,{firstTrim},(#42),.T.,.CARTESIAN.)", XyCircle + $"""
+            #41=IFCCARTESIANPOINT(({coordinates}));
             #42=IFCCARTESIANPOINT((0.,10.,0.));
-            """, "$,$", degrees: true));
+            """, "$,$", degrees: true);
+        var byPoints = Required(model);
         var byAngle = Required(Open("IFC4", QuarterByAngle, XyCircle, "$,$", degrees: true));
 
         Assert.Equal(byAngle.Vertices.Count, byPoints.Vertices.Count);
         for (int i = 0; i < byAngle.Vertices.Count; i++) AssertNear(byAngle.Vertices[i], byPoints.Vertices[i], 1e-9);
+        AssertSameBoundsAfterExport(model, byPoints);
+    }
+
+    [Theory]
+    [InlineData("10.,0.")]
+    [InlineData("10.,0.,1.E999")]
+    public void Open_TrimmedDiskRejectsCartesianTrimsWithoutThreeFiniteCoordinates(string coordinates)
+    {
+        var model = Open("IFC4", "IFCTRIMMEDCURVE(#40,(#41),(#42),.T.,.CARTESIAN.)", XyCircle + $"""
+            #41=IFCCARTESIANPOINT(({coordinates}));
+            #42=IFCCARTESIANPOINT((0.,10.,0.));
+            """, "$,$");
+        Assert.Null(Mesh(model));
+        Assert.Single(model.SkippedRepresentationItems);
+    }
+
+    [Fact]
+    public void Open_TrimmedCircle_ReadsTrimsBesidePrintControls()
+    {
+        var separated = Required(Open("IFC4",
+            "IFCTRIMMEDCURVE(#40,(\\N\\IFCPARAMETERVALUE(0.)),(IFCPARAMETERVALUE\\N\\(\\F\\90.)),.T.,.PARAMETER.)",
+            XyCircle, "$,$", degrees: true));
+        var plain = Required(Open("IFC4", QuarterByAngle, XyCircle, "$,$", degrees: true));
+
+        Assert.Equal(plain.Vertices, separated.Vertices);
     }
 
     [Fact]

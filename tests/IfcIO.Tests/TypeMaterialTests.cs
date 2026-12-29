@@ -17,7 +17,7 @@ public class TypeMaterialTests
         room.TypeProduct = model.GetOrCreateType("Room type", "IFCSPACETYPE");
         room.TypeProduct.Material = brick;
         room.MaterialLayerSet = new IfcMaterialLayerSetUsage(new IfcMaterialLayerSet("Finish",
-            [new IfcMaterialLayer(brick, 20)])) { IsInventoryOnly = true };
+            [new IfcMaterialLayer(brick, 20)])) { IsBareSet = true };
         var wall = model.AddExtrudedRectangle("Wall", 100, 20, 300, ifcType: "IFCWALL");
         wall.Material = brick;
 
@@ -206,7 +206,7 @@ public class TypeMaterialTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Save_OmitsTheEntireProfileSetWhenAMemberHasUnsupportedOffsets(bool hasOrdinarySibling)
+    public void Save_ReducesTheEntireProfileSetWhenAMemberHasUnsupportedOffsets(bool hasOrdinarySibling)
     {
         var model = IfcModel.Create("Typed profiles", IfcSchema.Ifc4);
         var steel = new IfcMaterial { Name = "Steel" };
@@ -226,9 +226,14 @@ public class TypeMaterialTests
         var reopened = IfcModel.Open(new StringReader(decorated));
         var output = StepReader.Read(new StringReader(reopened.ToStepString()));
         Assert.Empty(output.OfType("IFCMATERIALPROFILESET"));
-        Assert.Empty(output.OfType("IFCRELASSOCIATESMATERIAL"));
-        Assert.Contains(reopened.TypeProductWriteWarnings, warning => warning.Contains("Beam type") && warning.Contains("profile set"));
-        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("Element 'Beam'") && warning.Contains("profile set"));
+        int typeId = Assert.Single(output.OfType("IFCBEAMTYPE")).Id;
+        int beamId = Assert.Single(output.OfType("IFCBEAM")).Id;
+        int? TargetId(int id) => Assert.Single(output.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(id)).GetRef(5);
+        Assert.Equal(TargetId(typeId), TargetId(beamId));
+        var inventory = output.Find(TargetId(typeId))!;
+        Assert.Equal("IFCMATERIALCONSTITUENTSET", inventory.Type);
+        Assert.All(inventory.GetRefList(2), id => Assert.Equal("Steel", output.Find(output.Find(id)!.GetRef(2))!.GetString(0)));
+        Assert.Contains(reopened.SaveWarnings, warning => warning.Contains("Section") && warning.Contains("unsupported"));
     }
 
     // As Revit exports IFC4: the wall type has the layer set, the wall a usage of it

@@ -84,7 +84,7 @@ public sealed partial class IfcModel
     {
         var step = ctx.Step;
         if (IsTaperedRevolution(operand) &&
-            ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is { } sweep &&
+            ReadComposedMirroredSectionSweepPlacement(step, StepEntity.ParseRef(operand.GetToken(1))) is { } sweep &&
             step.Find(operand.GetRef(0)) is { } profile &&
             profile.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
@@ -92,7 +92,7 @@ public sealed partial class IfcModel
             return double.IsFinite(AbsMax(taperCentre)) ? taperCentre : null;
         }
         if (!UsesComposedMirroredSectionExtrusion(step, operand) || !HasValidMirroredExtrusion(step, operand) ||
-            ReadComposedMirroredSectionSweepPlacement(step, operand.GetRef(1)) is not { } position ||
+            ReadComposedMirroredSectionSweepPlacement(step, StepEntity.ParseRef(operand.GetToken(1))) is not { } position ||
             ReadMirroredLocalSection(ctx, step.Find(operand.GetRef(0))!) is not { } section)
             return null;
         var centre = position.Apply(section.Frame.Origin);

@@ -59,6 +59,7 @@ public static partial class IfcPatch
         {
             var copy = scale == 1 ? CloneElement(element, output.NextId++) : ScaledClone(element, output.NextId++, scale, schema);
             if (scale != 1) ConvertMaterials(element, copy);
+            if (element.MaterialIsInherited) copy.MarkInheritedMaterial();
             if (sharesSiteIdentity)
             {
                 // Only the first copy represents the retained site's terrain. FinishCopies settles its ID.
@@ -85,15 +86,7 @@ public static partial class IfcPatch
         private IfcMaterialLayerSet ConvertLayerSet(IfcMaterialLayerSet source)
         {
             if (_layerSets.TryGetValue(source, out var set)) return set;
-            set = new IfcMaterialLayerSet(source.LayerSetName, source.Layers.Select(layer => new IfcMaterialLayer(
-                layer.Material, ScaleMaterialLength(layer.LayerThickness, source.LayerSetName), name: layer.Name)
-            {
-                Description = layer.Description,
-                Category = layer.Category,
-                Priority = layer.Priority,
-                MaterialOmitted = layer.MaterialOmitted,
-                VentilationToken = layer.VentilationToken,
-            })) { Description = source.Description };
+            set = ScaleMaterialLayerSet(source, scale);
             _layerSets.Add(source, set);
             return set;
         }
@@ -104,34 +97,37 @@ public static partial class IfcPatch
             try
             {
                 set = new IfcMaterialProfileSet(source.Name, source.MaterialProfiles.Select(member => new IfcMaterialProfile(
-                    ConvertMaterialProfile(member.Profile),
+                    ConvertMaterialProfile(member),
                     member.Material, member.Name)
                 {
                     Description = member.Description,
                     Category = member.Category,
                     Priority = member.Priority,
-                    PlacementReference = member.PlacementReference,
+                    ProfileXAxis = member.ProfileXAxis,
                 }))
                 {
                     Description = source.Description,
                     CompositeProfile = source.CompositeProfile,
                     OmittedCompositeProfile = source.OmittedCompositeProfile,
+                    UnsupportedMemberId = source.UnsupportedMemberId,
                 };
             }
             catch (InvalidDataException ex)
             {
                 throw new InvalidDataException($"Cannot convert material profile set '{source.Name}': {ex.Message}", ex);
             }
+            set.UnsupportedMemberMaterials.AddRange(source.UnsupportedMemberMaterials);
             _profileSets.Add(source, set);
             return set;
         }
 
-        private IfcProfileDef ConvertMaterialProfile(IfcProfileDef source)
+        private IfcProfileDef ConvertMaterialProfile(IfcMaterialProfile member)
         {
+            var source = member.Profile;
             if (!_materialProfileDefs.TryGetValue(source, out var profile))
             {
-                profile = IfcGeometryScaling.Scale(source, scale, requireRepresentable: true) ??
-                    throw new InvalidDataException($"Unsupported profile type {source.GetType().Name}.");
+                profile = IfcGeometryScaling.Scale(source, scale, requireRepresentableLengths: true) ??
+                    throw new InvalidDataException($"Material profile '{member.Name}' cannot be converted to the merged project's length unit.");
                 _materialProfileDefs.Add(source, profile);
             }
             return profile;
@@ -153,16 +149,15 @@ public static partial class IfcPatch
             if (element.TypeProduct is { } type) copy.TypeProduct = ConvertType(type);
             if (element.MaterialLayerSet is { } usage)
             {
-                copy.MaterialLayerSet = new IfcMaterialLayerSetUsage(ConvertLayerSet(usage.ForLayerSet),
-                    ScaleMaterialLength(usage.OffsetFromReferenceLine, element.Name), usage.LayerSetDirection, usage.DirectionSense)
-                { IsInventoryOnly = usage.IsInventoryOnly };
+                copy.MaterialLayerSet = ScaleMaterialLayerUsage(usage, ConvertLayerSet(usage.ForLayerSet), scale);
                 if (ReferenceEquals(usage, element.LayerUsageWithLostPlanes))
                     copy.LayerUsageWithLostPlanes = copy.MaterialLayerSet;
             }
             if (element.MaterialProfileSet is { } profileUsage)
                 copy.MaterialProfileSet = new IfcMaterialProfileSetUsage(ConvertProfileSet(profileUsage.ForProfileSet))
                 {
-                    IsInventoryOnly = profileUsage.IsInventoryOnly,
+                    IsBareSet = profileUsage.IsBareSet,
+                    LengthNormalizationWarning = profileUsage.LengthNormalizationWarning,
                     StoredCardinalPoint = profileUsage.StoredCardinalPoint,
                     ReferenceExtent = profileUsage.ReferenceExtent is double extent
                         ? ScaleMaterialLength(extent, element.Name) : null,

@@ -11,6 +11,7 @@ public sealed class IfcMaterial
 {
     public required string Name { get; set; }
     public string? Description { get; set; }
+    /// <summary>The optional IFC4 material category.</summary>
     public string? Category { get; set; }
     public double R { get; set; } = 0.8;
     public double G { get; set; } = 0.8;
@@ -398,9 +399,11 @@ public sealed class IfcTypeProduct
     public IfcMaterial? Material
     {
         get => _material;
-        set { _material = value; RetainedMaterialList = null; }
+        set { _material = value; RetainedMaterialList = null; ImportedMaterialList = null; MaterialConstituentSet = null; }
     }
     internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? ImportedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model
@@ -532,15 +535,43 @@ public class IfcElement
     public IfcMaterial? Material
     {
         get => _material ?? SurfaceMaterial;
-        set { _material = value; RetainedMaterialList = null; }
+        set
+        {
+            _material = value;
+            RetainedMaterialList = null;
+            if (ReferenceEquals(MaterialConstituentSet, ImportedMaterialList) || ReferenceEquals(MaterialConstituentSet, _inheritedMaterial))
+                MaterialConstituentSet = null;
+            ImportedMaterialList = null;
+            if (_inheritedMaterial is IfcMaterial) _inheritedMaterial = null;
+        }
     }
     /// <summary>Explicit visual appearance, separate from the assigned construction material.</summary>
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;
+    // Keep the effective material visible on imported occurrences without writing a second association.
+    // Editing a bare usage's alignment makes it an explicit occurrence override.
+    private object? _inheritedMaterial;
+    internal void MarkInheritedMaterial() => _inheritedMaterial =
+        (object?)MaterialLayerSet ?? (object?)MaterialProfileSet ?? (object?)MaterialConstituentSet ?? _material;
+    internal bool MaterialIsInherited =>
+        MaterialLayerSet is { } layers ? layers.IsBareSet && ReferenceEquals(layers, _inheritedMaterial) :
+        MaterialProfileSet is { } profiles ? profiles.IsBareSet && profiles.ReferenceExtent is null && ReferenceEquals(profiles, _inheritedMaterial) :
+        MaterialConstituentSet is { } constituents ? ReferenceEquals(constituents, _inheritedMaterial) :
+        _material is not null && ReferenceEquals(_material, _inheritedMaterial);
     internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? ImportedMaterialList { get; set; }
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
     internal List<string>? OmittedMaterialWarnings { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
+    internal IfcMaterialProfileSetUsage? ActiveMaterialProfileSet => MaterialLayerSet is null ? MaterialProfileSet : null;
+    /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>
+    public IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
+
+    internal IfcMaterialConstituentSet? GetActiveMaterialConstituentSet(IfcSchema schema) =>
+        MaterialLayerSet is null && MaterialProfileSet is null &&
+        MaterialConstituentSet is { } set && (schema != IfcSchema.Ifc2x3 || set.Constituents.Count > 0)
+            ? set : null;
+
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];

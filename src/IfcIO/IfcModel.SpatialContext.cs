@@ -111,10 +111,10 @@ public sealed partial class IfcModel
         element.ImportedContainmentModel = this;
     }
 
-    internal void CopySiteMembership(IfcModel source, IfcElement original, IfcElement clone)
+    internal void CopySiteMembership(IfcModel source, IfcElement original, IfcElement clone, bool retainTerrainIdentity = true)
     {
-        if (ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
-        if (source._siteContents?.Contains(original) == true) AddSiteContent(clone);
+        if (retainTerrainIdentity && ReferenceEquals(original, source._siteTerrain)) _siteTerrain = clone;
+        if (source._siteContents?.Contains(original) == true && WritesSite) AddSiteContent(clone);
         if (source._buildingContents?.Contains(original) == true) AddBuildingContent(clone);
     }
 

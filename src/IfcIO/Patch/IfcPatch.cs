@@ -572,7 +572,7 @@ public static class IfcPatch
                         ? CloneElement(elem, nextId++, globalIds, replacements)
                         : ScaledClone(elem, nextId++, globalIds, replacements, scale, merged.Schema);
                     merged.AddElement(clone, targetStorey);
-                    if (modelIndex == 0) merged.CopySiteMembership(model, elem, clone);
+                    merged.CopySiteMembership(model, elem, clone, retainTerrainIdentity: modelIndex == 0);
                     if (elem.HasImportedFallbackContainment) merged.SetImportedFallbackContainment(clone);
                     elementCopies.TryAdd(elem, clone);
                 }

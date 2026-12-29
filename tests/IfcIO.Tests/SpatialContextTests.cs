@@ -1788,6 +1788,57 @@ public class SpatialContextTests
         Assert.Equal(SiteGuid, Assert.Single(written.OfType("IFCBUILDINGELEMENTPROXY")).GetString(0));
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Merge_KeepsDirectMembershipFromBothInputOrders(IfcSchema schema)
+    {
+        var authored = Described(schema, metres: true);
+        authored.AddStorey("Upper", 3);
+        authored.AddExtrudedRectangle("Building wall", 1, 2, 3, storey: authored.Storeys[^1], ifcType: "IFCWALL");
+        string step = authored.ToStepString();
+        var file = Read(step);
+        var walls = file.OfType("IFCWALL").ToArray();
+        foreach (var wall in walls)
+        {
+            string containerType = wall.GetString(2) == "Building wall" ? "IFCBUILDING" : "IFCSITE";
+            var container = Assert.Single(file.OfType(containerType));
+            var relation = Assert.Single(file.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(wall.Id));
+            step = ReplaceEntity(step, relation, string.Join(',', relation.Arguments.Take(5).Append($"#{container.Id}")));
+        }
+        var source = Open(step);
+        var other = IfcModel.Create("Other", schema);
+        other.LengthUnit = source.LengthUnit;
+        other.SiteName = "Other site";
+        other.SiteGlobalId = IfcGuid.NewGuid();
+        other.BuildingGlobalId = IfcGuid.NewGuid();
+        other.BuildingDescription = "Other building";
+        other.AddExtrudedRectangle("Storey wall", 1, 2, 3, ifcType: "IFCWALL");
+
+        foreach (var (first, second) in new[] { (source, other), (other, source) })
+        {
+            var model = IfcPatch.Merge([first, second]);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string saved = model.ToStepString();
+                var written = Read(saved);
+                var site = Assert.Single(written.OfType("IFCSITE"));
+                var building = Assert.Single(written.OfType("IFCBUILDING"));
+                Assert.Equal(first.SiteGlobalId, site.GetString(0));
+                Assert.Equal(first.SiteName, site.GetString(2));
+                Assert.Equal(first.BuildingGlobalId, building.GetString(0));
+                Assert.Equal(first.BuildingDescription, building.GetString(3));
+                foreach (var wall in walls)
+                    AssertContainer(written, Assert.Single(written.OfType("IFCWALL"), entity => entity.GetString(0) == wall.GetString(0)),
+                        wall.GetString(2) == "Building wall" ? building : site);
+                var storeyWall = Assert.Single(written.OfType("IFCWALL"), entity => entity.GetString(2) == "Storey wall");
+                var containment = Assert.Single(written.OfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"), rel => rel.GetRefList(4).Contains(storeyWall.Id));
+                Assert.Equal("IFCBUILDINGSTOREY", written.Find(containment.GetRef(5))!.Type);
+                model = Open(saved);
+            }
+        }
+    }
+
     [Fact]
     public void ExtractAndMerge_KeepTheSiteAndBuildingOfTheSource()
     {

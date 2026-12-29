@@ -42,6 +42,8 @@ the same model, even when assigned to its fallback storey. This also moves its u
 different model does not change the source model's containment.
 An imported filling with no direct spatial assignment saves under its current opening host's container.
 When detached, it uses its imported fallback. A filling with its own assignment keeps that container.
+A merge uses the first input's site and building metadata. Elements from every input keep their site or building
+containment when that container is present in the output.
 When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
 inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with
 explicit positive Y. Otherwise incompatible references are omitted

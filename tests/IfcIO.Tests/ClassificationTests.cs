@@ -491,10 +491,14 @@ public class ClassificationTests
         Assert.Equal(otherClassification ? 1 : written, classified);
     }
 
-    [Fact]
-    public void Open_ReadsTheClassificationOfAnElementType()
+    [Theory]
+    [InlineData("", "", "")]
+    [InlineData("\\N\\", "", "")]
+    [InlineData("", "\\F\\", "")]
+    [InlineData("", "", "\\N\\")]
+    public void Open_ReadsTheClassificationOfAnElementType(string labelSeparator, string sourceSeparator, string listSeparator)
     {
-        var model = IfcModel.Open(new StringReader("""
+        var model = IfcModel.Open(new StringReader($$"""
             ISO-10303-21;
             HEADER;
             FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');
@@ -519,14 +523,24 @@ public class ClassificationTests
             #16=IFCRELCONTAINEDINSPATIALSTRUCTURE('9YvctVUKr0kugbFTf53O9L',$,$,$,(#14),#10);
             #17=IFCWALLTYPE('CYvctVUKr0kugbFTf53O9L',$,'Solid 200',$,$,$,$,$,$,.SOLIDWALL.);
             #18=IFCRELDEFINESBYTYPE('DYvctVUKr0kugbFTf53O9L',$,$,$,(#14),#17);
-            #20=IFCCLASSIFICATION('NBS','2015',$,'Uniclass',$,$,$);
-            #22=IFCCLASSIFICATIONREFERENCE($,'Pr_20_93',$,#20,$,$);
+            #20=IFCCLASSIFICATION('NBS','2015',$,{{labelSeparator}}'Uniclass',$,$,{{listSeparator}}({{listSeparator}}'A,B',{{listSeparator}}'C''D'{{listSeparator}}){{listSeparator}});
+            #22=IFCCLASSIFICATIONREFERENCE({{labelSeparator}}$,{{labelSeparator}}'Pr_20_93',$,{{sourceSeparator}}#24,$,$);
             #23=IFCRELASSOCIATESCLASSIFICATION('AYvctVUKr0kugbFTf53O9L',$,$,$,(#17),#22);
+            #24=IFCCLASSIFICATIONREFERENCE($,'Parent',$,{{sourceSeparator}}#20,$,$);
             ENDSEC;
             END-ISO-10303-21;
             """));
-        var reference = Assert.Single(Assert.Single(model.TypeProducts).Classifications);
-        Assert.Equal(("Pr_20_93", "Uniclass"), (reference.Identification, reference.Classification?.Name));
-        Assert.Empty(Assert.Single(model.AllElements).Classifications);
+        for (int save = 0; save < 2; save++)
+        {
+            var reference = Assert.Single(Assert.Single(model.TypeProducts).Classifications);
+            Assert.Equal("Pr_20_93", reference.Identification);
+            Assert.Null(reference.Location);
+            Assert.Equal("Parent", reference.ParentReference?.Identification);
+            var system = Assert.IsType<IfcClassification>(reference.ParentReference?.Classification);
+            Assert.Equal("Uniclass", system.Name);
+            Assert.Equal(["A,B", "C'D"], system.ReferenceTokens);
+            Assert.Empty(Assert.Single(model.AllElements).Classifications);
+            model = IfcModel.Open(new StringReader(model.ToStepString()));
+        }
     }
 }

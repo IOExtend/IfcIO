@@ -3391,11 +3391,11 @@ public sealed partial class IfcModel
         {
             var facets = new List<string>();
             bool hasInModelItems = false;
-            foreach (int facetId in entity.GetRefList(0))
+            foreach (int facetId in entity.GetTokenRefList(0, requireAll: true))
             {
                 var facet = step.Find(facetId);
                 if (facet is null || !facet.Type.Equals("IFCCLASSIFICATIONNOTATIONFACET", StringComparison.OrdinalIgnoreCase)
-                    || facet.GetString(0) is not { } value)
+                    || facet.GetTokenString(0) is not { } value)
                     throw new InvalidDataException($"Invalid classification notation facet #{facetId}.");
                 facets.Add(value);
                 hasInModelItems |= classificationItemFacets.Contains(facetId);
@@ -3418,8 +3418,9 @@ public sealed partial class IfcModel
         {
             if (!visited.Add(entity.Id)) throw new InvalidDataException($"Classification source cycle at #{entity.Id}.");
             pending.Add(entity);
-            if (entity.GetRaw(3) is null) break;
-            var source = step.Find(entity.GetRef(3));
+            var sourceToken = entity.GetToken(3);
+            if (sourceToken is "" or "$" or "*") break;
+            var source = step.Find(StepEntity.ParseRef(sourceToken));
             if (source is not null && source.Type.Equals("IFCCLASSIFICATION", StringComparison.OrdinalIgnoreCase))
             {
                 system = ReadClassification(step, source, schema, systems);
@@ -3434,11 +3435,11 @@ public sealed partial class IfcModel
             entity = pending[i];
             parent = new IfcClassificationReference
             {
-                Location = entity.GetString(0),
-                Identification = entity.GetString(1),
-                Name = entity.GetString(2),
-                Description = ifc2x3 ? null : entity.GetString(4),
-                Sort = ifc2x3 ? null : entity.GetString(5),
+                Location = entity.GetTokenString(0),
+                Identification = entity.GetTokenString(1),
+                Name = entity.GetTokenString(2),
+                Description = ifc2x3 ? null : entity.GetTokenString(4),
+                Sort = ifc2x3 ? null : entity.GetTokenString(5),
                 Classification = system,
                 ParentReference = parent,
             };
@@ -3455,22 +3456,24 @@ public sealed partial class IfcModel
         bool ifc2x3 = schema == IfcSchema.Ifc2x3;
         system = new IfcClassification
         {
-            Name = entity.GetString(3) ?? string.Empty,
-            Source = entity.GetString(0),
-            Edition = entity.GetString(1),
-            EditionDate = ifc2x3 ? ReadClassificationCalendarDate(step, entity) : entity.GetString(2),
-            Description = ifc2x3 ? null : entity.GetString(4),
-            Location = ifc2x3 ? null : entity.GetString(5),
+            Name = entity.GetTokenString(3) ?? string.Empty,
+            Source = entity.GetTokenString(0),
+            Edition = entity.GetTokenString(1),
+            EditionDate = ifc2x3 ? ReadClassificationCalendarDate(step, entity) : entity.GetTokenString(2),
+            Description = ifc2x3 ? null : entity.GetTokenString(4),
+            Location = ifc2x3 ? null : entity.GetTokenString(5),
         };
-        if (!ifc2x3 && entity.GetRaw(6) is { } tokens)
+        var tokens = entity.GetToken(6);
+        if (!ifc2x3 && tokens is not ("" or "$" or "*"))
         {
             if (tokens.Length < 3 || tokens[0] != '(' || tokens[^1] != ')')
                 throw new InvalidDataException($"Invalid classification reference tokens on #{entity.Id}.");
-            foreach (string token in StepEntity.ParseArguments(tokens[1..^1]))
+            foreach (string item in StepEntity.ParseArguments(tokens[1..^1].ToString()))
             {
+                var token = StepWriter.TrimSeparators(item);
                 if (token.Length < 2 || token[0] != '\'' || token[^1] != '\'')
                     throw new InvalidDataException($"Invalid classification reference token on #{entity.Id}.");
-                system.ReferenceTokens.Add(StepEntity.DecodeString(token)!);
+                system.ReferenceTokens.Add(StepEntity.DecodeString(token, entity.Revision)!);
             }
         }
         systems[entity.Id] = system;
@@ -3479,10 +3482,13 @@ public sealed partial class IfcModel
 
     private static string? ReadClassificationCalendarDate(StepFile step, StepEntity system)
     {
-        if (system.GetRaw(2) is null) return null;
-        var date = step.Find(system.GetRef(2));
+        var token = system.GetToken(2);
+        if (token is "" or "$" or "*") return null;
+        var date = step.Find(StepEntity.ParseRef(token));
         if (date is null || !date.Type.Equals("IFCCALENDARDATE", StringComparison.OrdinalIgnoreCase)
-            || date.GetInt(0) is not int day || date.GetInt(1) is not int month || date.GetInt(2) is not int year
+            || !int.TryParse(date.GetToken(0), NumberStyles.Integer, CultureInfo.InvariantCulture, out int day)
+            || !int.TryParse(date.GetToken(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int month)
+            || !int.TryParse(date.GetToken(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out int year)
             || !IsClassificationCalendarDate(year, month, day))
             throw new InvalidDataException($"Invalid classification edition date on #{system.Id}.");
         return FormattableString.Invariant($"{year:D4}-{month:D2}-{day:D2}");
@@ -4322,7 +4328,7 @@ public sealed partial class IfcModel
         var classificationItemFacets = new HashSet<int>();
         if (schema == IfcSchema.Ifc2x3)
             foreach (var item in step.IndexedOfType("IFCCLASSIFICATIONITEM"))
-                if (item.GetRef(0) is int facetId) classificationItemFacets.Add(facetId);
+                if (item.GetTokenRef(0) is int facetId) classificationItemFacets.Add(facetId);
         foreach (var relClass in step.IndexedOfType("IFCRELASSOCIATESCLASSIFICATION"))
         {
             int? referenceId = relClass.GetTokenRef(5);

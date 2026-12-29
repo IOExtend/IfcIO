@@ -1196,4 +1196,85 @@ public class PropertyKindTests
         var single = Assert.IsType<IfcPropertySingleValue>(Assert.Single(Properties(model)));
         Assert.Equal("flat", single.Value);
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void MergeAndExtract_KeepStructuredPropertiesOfSpacesAndGroups(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Groups", schema);
+        var element = model.AddExtrudedRectangle("Member", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var layers = new IfcPropertyListValue { Name = "Layers", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } };
+        var shared = new IfcComplexProperty { Name = "Shared", UsageName = "Usage", Properties = { layers } };
+        var room = model.AddSpace("Room", "101", grossFloorArea: 12);
+        foreach (var set in new[]
+        {
+            element.GetOrCreatePropertySet("Pset_Element"),
+            room.GetOrCreatePropertySet("Pset_Space"),
+            model.AddGroup("Group", elements: [element]).GetOrCreatePropertySet("Pset_Group"),
+            model.AddSystem("System", "PLUMBING", [element]).GetOrCreatePropertySet("Pset_System"),
+            model.AddZone("Zone", "OCCUPANCY", [room]).GetOrCreatePropertySet("Pset_Zone"),
+        })
+            set.Properties.Add(shared);
+
+        static IfcProperty[] Held(IfcModel model) => new[]
+        {
+            Assert.Single(model.AllElements).PropertySets,
+            Assert.Single(model.AllSpaces).PropertySets,
+            Assert.Single(model.Groups).PropertySets,
+            Assert.Single(model.Systems).PropertySets,
+            Assert.Single(model.Zones).PropertySets,
+        }.Select(sets => Assert.Single(Assert.Single(sets, s => s.Name != "Qto_SpaceBaseQuantities").Properties)).ToArray();
+
+        foreach (var copy in new[] { IfcPatch.Extract(model, _ => true), IfcPatch.Merge([model, IfcModel.Create("Empty", schema)]) })
+        {
+            var held = Held(copy);
+            var copied = Assert.IsType<IfcComplexProperty>(held[0]);
+            Assert.NotSame(shared, copied);
+            Assert.NotSame(layers, Assert.Single(copied.Properties));
+            Assert.All(held, property => Assert.Same(copied, property));
+            Assert.All(Held(Reopened(copy)), property => Assert.Equal("Layers: 1; 2", property.ToString()));
+        }
+    }
+
+    private static readonly string[] GroupTypes = ["IFCGROUP", "IFCSYSTEM", "IFCDISTRIBUTIONSYSTEM", "IFCZONE"];
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("system")]
+    [InlineData("zone")]
+    public void SetProperty_LeavesASetThatTheFileAlsoGivesAGroup(string kind)
+    {
+        var model = IfcModel.Create("Shared", IfcSchema.Ifc4);
+        var element = model.AddExtrudedRectangle("Member", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        element.GetOrCreatePropertySet("Pset_Shared").Add("Value", "Original");
+        IfcGroup holder = kind switch
+        {
+            "group" => model.AddGroup("Holder", elements: [element]),
+            "system" => model.AddSystem("Holder", "PLUMBING", [element]),
+            _ => model.AddZone("Holder", "OCCUPANCY", [model.AddSpace("Room", "101")]),
+        };
+
+        // One relation gives the set to the element and to the group, system or zone
+        string step = model.ToStepString();
+        var file = Read(step);
+        var relation = Assert.Single(file.OfType("IFCRELDEFINESBYPROPERTIES"), r => r.GetRaw(5) ==
+            StepWriter.Ref(Assert.Single(file.OfType("IFCPROPERTYSET"), s => s.GetString(2) == "Pset_Shared").Id));
+        var written = Assert.Single(GroupTypes.SelectMany(file.OfType));
+        string objects = relation.GetRaw(4)!;
+        step = step.Replace(relation.RawArgs,
+            relation.RawArgs.Replace(objects, $"{objects[..^1]},{StepWriter.Ref(written.Id)})", StringComparison.Ordinal),
+            StringComparison.Ordinal);
+        using var reader = new StringReader(step);
+        var opened = IfcModel.Open(reader);
+        var held = Assert.Single(opened.Groups.Concat(opened.Systems).Concat(opened.Zones));
+        Assert.Equal(holder.Name, held.Name);
+        var edited = Assert.Single(opened.AllElements);
+        Assert.Same(Assert.Single(edited.PropertySets), Assert.Single(held.PropertySets));
+
+        Assert.Equal(1, IfcPatch.SetProperties(opened, "IfcBuildingElementProxy", "Pset_Shared", "Value", "Edited"));
+
+        Assert.Equal("Edited", Assert.Single(edited.PropertySets).GetValue("Value"));
+        Assert.Equal("Original", Assert.Single(held.PropertySets).GetValue("Value"));
+    }
 }

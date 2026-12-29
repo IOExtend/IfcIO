@@ -79,9 +79,24 @@ public sealed class StepEntity
 
     private List<int> ReadRefList(int index, bool trimSeparators, bool requireAll = false)
     {
-        var result = new List<int>();
-        if (!TryGetArgument(index, out var arg)) return result;
+        if (!TryGetArgument(index, out var arg)) return [];
         if (trimSeparators) arg = StepWriter.TrimSeparators(arg);
+        return ParseRefList(arg, trimSeparators, requireAll);
+    }
+
+    internal List<int> GetTypedRefList(int index, string type)
+    {
+        var token = GetToken(index);
+        if (!token.StartsWith(type, StringComparison.OrdinalIgnoreCase)) return [];
+        var parameter = StepWriter.TrimSeparators(token[type.Length..]);
+        return parameter.Length >= 2 && parameter[0] == '(' && parameter[^1] == ')'
+            ? ParseRefList(StepWriter.TrimSeparators(parameter[1..^1]), trimSeparators: true)
+            : [];
+    }
+
+    private static List<int> ParseRefList(ReadOnlySpan<char> arg, bool trimSeparators, bool requireAll = false)
+    {
+        var result = new List<int>();
         if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
 
         var inner = arg[1..^1];

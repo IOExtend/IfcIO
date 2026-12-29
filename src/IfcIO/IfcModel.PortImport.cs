@@ -7,10 +7,6 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    // Spaces, openings and the elements that fill openings carry ports too.
-    internal IEnumerable<IfcElement> PortHosts => AllElements.Concat(AllSpaces).Concat(AllOpenings)
-        .Concat(AllOpenings.Select(o => o.Filling).OfType<IfcElement>());
-
     // Ports nested in another port, or in an object that is not imported such as an element type, cannot be kept. Each
     // such nest is recorded on the imported occurrences whose export would lose it, so that an extracted model carries
     // it only with them.
@@ -46,7 +42,7 @@ public sealed partial class IfcModel
                 foreach (int id in relation.GetTokenRefList(4))
                     Link(typeId, id);
 
-        var hosts = model.PortHosts.ToHashSet();
+        var hosts = new HashSet<IfcElement>(model.ReachableOccurrences, ReferenceEqualityComparer.Instance);
         var visited = new HashSet<int>();
         var pending = new Stack<int>();
         var omittedNests = new Dictionary<int, List<int>>();

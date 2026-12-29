@@ -389,6 +389,25 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void Save_DoesNotAssociateAnOpeningWithItsMaterialSet(IfcSchema schema)
+    {
+        var model = IfcModel.Create("Opening materials", schema);
+        var wall = new IfcElement { Id = 1, Name = "Wall", IfcType = "IFCWALL" };
+        model.AddElement(wall);
+        var opening = new IfcOpeningElement { Id = 2, Name = "Hole" };
+        opening.MaterialLayerSet = new(new IfcMaterialLayerSet("Hole layers", [new(new IfcMaterial { Name = "Steel" }, 10)]));
+        wall.Openings.Add(opening);
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+
+        Assert.Single(step.OfType("IFCOPENINGELEMENT"));
+        Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("Hole layers", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_Ifc2x3DoesNotDropAMaterialFreeLayerOverrideOfSteel(bool membrane)

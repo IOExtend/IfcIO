@@ -192,11 +192,9 @@ public static class IfcValidator
         }
 
         // 4. Elements & Geometric Integrity
-        var allElements = model.AllElements.ToList();
-
-        for (int e = 0; e < allElements.Count; e++)
+        foreach (var element in model.ReachableOccurrences)
         {
-            var element = allElements[e];
+            if (element is IfcSpace) continue; // Spaces have separate spatial checks below.
             string elemDesc = $"{element.IfcType} '{element.Name}' (ID {element.Id})";
 
             CheckGlobalId(element.GlobalId, elemDesc);
@@ -213,17 +211,6 @@ public static class IfcValidator
             }
 
             ValidateGeometry(element, elemDesc, ifc2x3, issues);
-
-            // Openings validation
-            if (element.Openings.Count > 0)
-            {
-                foreach (var opening in element.Openings)
-                {
-                    string opDesc = $"Opening '{opening.Name}' (ID {opening.Id}) in {elemDesc}";
-                    CheckGlobalId(opening.GlobalId, opDesc);
-                    ValidateGeometry(opening, opDesc, ifc2x3, issues);
-                }
-            }
 
             // Property set validation
             ValidatePropertySets(element.PropertySets, elemDesc, issues);

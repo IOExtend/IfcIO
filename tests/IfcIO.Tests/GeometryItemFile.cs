@@ -52,8 +52,16 @@ internal static class GeometryItemFile
     public static IfcModel OpenPlaced(string schema, StepBody body, string representationType, int placement, params int[] items)
         => OpenCore(schema, body, representationType, null, placement, items);
 
-    private static IfcModel OpenCore(string schema, StepBody body, string representationType, int? fallback, int placement, int[] items)
+    public static IfcModel OpenWithDegreeUnit(string schema, StepBody body, string representationType, params int[] items)
+        => OpenCore(schema, body, representationType, null, 6, items, useDegrees: true);
+
+    private static IfcModel OpenCore(string schema, StepBody body, string representationType, int? fallback, int placement, int[] items, bool useDegrees = false)
     {
+        string angleUnits = useDegrees ? """
+            #12=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
+            #13=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.017453292519943295),#4);
+            #14=IFCCONVERSIONBASEDUNIT(#12,.PLANEANGLEUNIT.,'DEGREE',#13);
+            """ : "";
         string ifc = $$"""
             ISO-10303-21;
             HEADER;
@@ -61,7 +69,7 @@ internal static class GeometryItemFile
             ENDSEC;
             DATA;
             #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Geometry items',$,$,$,$,(#7),#2);
-            #2=IFCUNITASSIGNMENT((#3,#4));
+            #2=IFCUNITASSIGNMENT((#3,#{{(useDegrees ? 14 : 4)}}));
             #3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
             #4=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
             #5=IFCCARTESIANPOINT((0.,0.,0.));
@@ -71,6 +79,7 @@ internal static class GeometryItemFile
             #9=IFCSHAPEREPRESENTATION(#7,'Body','{{representationType}}',({{string.Join(",", items.Select(id => "#" + id))}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9{{(fallback is int id ? $",#{id}" : "")}}));
             #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#8,#10,$,$);
+            {{angleUnits}}
             {{body}}
             ENDSEC;
             END-ISO-10303-21;

@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 using Xunit;
 using static IfcIO.Tests.GeometryItemFile;
 
@@ -67,6 +68,35 @@ public sealed class TaperedRevolutionTests
             Assert.Equal(mesh.TriangleCount, reopened.TriangleCount);
             Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
             AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max, 1e-7);
+        }
+    }
+
+    [Theory]
+    [InlineData("IFC4")]
+    [InlineData("IFC4X3_ADD2")]
+    public void Open_DegreeTaperMatchesRadianControl(string schema)
+    {
+        var radianBody = new StepBody();
+        var degreeBody = new StepBody();
+        var radian = Open(schema, radianBody, "AdvancedSweptSolid", Taper(radianBody));
+        var degrees = OpenWithDegreeUnit(schema, degreeBody, "AdvancedSweptSolid", Taper(degreeBody, angle: 90));
+        Assert.Equal(IfcPlaneAngleUnit.Degree, degrees.AngleUnit);
+        Assert.Empty(degrees.SkippedRepresentationItems);
+        var expected = Mesh(radian);
+        var actual = Mesh(degrees);
+        Assert.NotNull(expected);
+        Assert.NotNull(actual);
+        AssertClosed(actual);
+        Assert.Equal(expected.Indices, actual.Indices);
+        Assert.Equal(expected.Vertices.Count, actual.Vertices.Count);
+        Assert.All(expected.Vertices.Zip(actual.Vertices), pair => Assert.True((pair.First - pair.Second).Length < 1e-9));
+        Assert.Equal(SignedVolume(expected), SignedVolume(actual), 9);
+        if (schema == "IFC4")
+        {
+            var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(degrees))));
+            Assert.NotNull(reopened);
+            Assert.Equal(SignedVolume(actual), SignedVolume(reopened), 7);
+            AssertBox(reopened, actual.BoundingBox.Min, actual.BoundingBox.Max, 1e-7);
         }
     }
 
@@ -1329,13 +1359,19 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 7);
     }
 
-    private static int BoundedHalfSpace(StepBody body, IfcVector3 point, IfcVector3 normal, bool agreement)
+    // A shift moves the boundary coordinates one way and Position the other, so the corners stay where they are.
+    // It assumes a +Y axis, where local X is world +X and local Y is world -Z.
+    private static int BoundedHalfSpace(StepBody body, IfcVector3 point, IfcVector3 normal, bool agreement,
+        double shift = 0, bool clockwise = false)
     {
         int placement = body.Axis(point, normal);
         int plane = body.Add($"IFCPLANE(#{placement})");
-        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20), p3 = body.Point(20, 20), p4 = body.Point(-20, 20);
+        int position = body.Axis(point + new IfcVector3(-shift, 0, shift), normal);
+        int p1 = body.Point(shift - 20, shift - 20), p2 = body.Point(shift + 20, shift - 20);
+        int p3 = body.Point(shift + 20, shift + 20), p4 = body.Point(shift - 20, shift + 20);
+        if (clockwise) (p2, p4) = (p4, p2);
         int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p1}))");
-        return body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},{(agreement ? ".T." : ".F.")},#{placement},#{boundary})");
+        return body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},{(agreement ? ".T." : ".F.")},#{position},#{boundary})");
     }
 
     private static int Cube(StepBody body, double x, double y, double baseZ, double size)
@@ -1383,6 +1419,588 @@ public sealed class TaperedRevolutionTests
         Assert.Equal(agreement ? 196 : 0, Mesh(model)?.TriangleCount ?? 0);
         string saved = SaveText(model);
         Assert.NotNull(IfcModel.Open(new StringReader(saved)));
+    }
+
+    [Theory]
+    [InlineData("DIFFERENCE", true)]
+    [InlineData("INTERSECTION", true)]
+    [InlineData("DIFFERENCE", false)]
+    [InlineData("INTERSECTION", false)]
+    public void Open_BoundedClipOfEmptyTaperDoesNotDiscardDisjointUnion(string operation, bool tessellation)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, new IfcVector3(0, 0, 0), IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.{operation}.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        AssertBox(mesh, new IfcVector3(9.75, -0.25, 0), new IfcVector3(10.25, 0.25, 0.5));
+        model.UseTessellationInIfc4 = tessellation;
+        var reopened = IfcModel.Open(new StringReader(SaveText(model)));
+        Assert.Empty(reopened.SkippedRepresentationItems);
+        Assert.Empty(reopened.BooleanImportWarnings);
+        var reopenedMesh = Mesh(reopened);
+        Assert.NotNull(reopenedMesh);
+        Assert.Equal(0.125, SignedVolume(reopenedMesh), 9);
+        AssertBox(reopenedMesh, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    [Theory]
+    [InlineData("0.,0.,1.", false)]
+    [InlineData("0.,1.,5.E-14", false)]
+    [InlineData("0.,1.,1.E-170", true)]
+    public void Open_FirstBoundedCutterUsesExplicitProjectedReference(string ratios, bool tessellation)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        var origin = new IfcVector3(0, -2, 0);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(origin, IfcVector3.UnitY)})");
+        int position = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, -2, 0)},"
+            + $"#{body.Direction(0, 1, 0)},#{body.Add($"IFCDIRECTION(({ratios}))")})");
+        int a = body.Point(-1, -1), b = body.Point(6, -1), c = body.Point(6, 6), d = body.Point(-1, 6);
+        int boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        int first = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.F.,#{position},#{boundary})");
+        int clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, new(0, 10, 0), IfcVector3.UnitY, false);
+        clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clip},#{second})");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clip},#{Cube(body, 10, 0, 0, 0.5)})");
+        var model = Open("IFC4", body, "CSG", union);
+        model.UseTessellationInIfc4 = tessellation;
+        Assert.Empty(model.BooleanImportWarnings);
+        Assert.Empty(model.SkippedRepresentationItems);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.InRange(SignedVolume(mesh), 11.059, 11.060);
+        var reopened = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(SaveText(model)))));
+        Assert.Equal(SignedVolume(mesh), SignedVolume(reopened), 8);
+        AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    [Theory]
+    [InlineData(false, 0.125)]
+    [InlineData(true, 1)]
+    public void Open_EmptyOrdinaryClipNeedsValidSourcePlane(bool zeroAxis, double expectedVolume)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int plane = body.Add($"IFCPLANE(#{body.Axis(new(0, 0, -10), zeroAxis ? IfcVector3.Zero : IfcVector3.UnitZ)})");
+        int first = body.Add($"IFCHALFSPACESOLID(#{plane},.F.)");
+        int empty = body.Add($"IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{Cube(body, 10, 0, 0, 0.5)})");
+        AssertRepeatedClip(body, union, expectedVolume);
+    }
+
+    [Theory]
+    [InlineData("1.,1.,1.", "1.,4.,-5.", "1.,0.,0.", 1)]
+    [InlineData("1.,1.,1.", "1.,4.,-4.99", "1.,0.,0.", 0.125)]
+    [InlineData("1.,1.,1.", "1.,4.,-5.00000000000000001", "1.,0.,0.", 0.125)]
+    [InlineData("0.,1.,0.", "0.3,0.4,0.", "3.,4.,0.", 1)]
+    [InlineData("0.,1.,0.", "0.,1.,0.", "0.,1.,1.E-170", 0.125)]
+    public void Open_EmptyBoundedClipChecksStoredPlacementRatios(string normal, string axis, string reference, double expectedVolume)
+    {
+        var body = new StepBody();
+        int point = body.Point(0, 0, 0);
+        int plane = body.Add($"IFCPLANE(#{Placement(normal, "1.,0.,0.")})");
+        int position = Placement(axis, reference);
+        int a = body.Point(-20, -20), b = body.Point(20, -20), c = body.Point(20, 20), d = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        AssertRepeatedClip(body, RepeatedClipUnion(body, plane, position, boundary), expectedVolume);
+
+        int Direction(string ratios) => body.Add($"IFCDIRECTION(({ratios}))");
+        int Placement(string z, string x) => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{Direction(z)},#{Direction(x)})");
+    }
+
+    [Theory]
+    [InlineData("plain polyline", 0.125)]
+    [InlineData("polyline", 0.125)]
+    [InlineData("indexed", 0.125)]
+    [InlineData("implicit indexed", 0.125)]
+    [InlineData("trailing comma", 1)]
+    [InlineData("invalid index", 1)]
+    public void Open_EmptyBoundedClipReadsBoundarySeparators(string kind, double expectedVolume)
+    {
+        var body = new StepBody();
+        int position = body.Axis(IfcVector3.Zero, IfcVector3.UnitY);
+        int plane = body.Add($"IFCPLANE(#{position})");
+        int boundary;
+        if (kind == "plain polyline")
+        {
+            int a = body.Point(-20, -20), b = body.Point(20, -20), c = body.Point(20, 20), d = body.Point(-20, 20);
+            boundary = body.Add($"IFCPOLYLINE((#{a},#{b},#{c},#{d},#{a}))");
+        }
+        else if (kind is "polyline" or "trailing comma")
+        {
+            int a = body.Point(-20, -20), b = body.Add(@"IFCCARTESIANPOINT((\F\20.\N\,-20.))");
+            int c = body.Point(20, 20), d = body.Point(-20, 20);
+            string tail = kind == "trailing comma" ? @",\N\" : "";
+            boundary = body.Add($@"IFCPOLYLINE(\N\(#{a},\N\#{b}\F\,#{c},#{d},#{a}{tail})\F\)");
+        }
+        else
+        {
+            bool implicitSegments = kind == "implicit indexed";
+            string closing = implicitSegments ? ",(-20.,-20.)" : "";
+            int points = body.Add($@"IFCCARTESIANPOINTLIST2D(\N\((-20.,-20.),\F\(\N\20.,-20.)\N\,(20.,20.),(-20.,20.){closing})\F\)");
+            int last = kind == "invalid index" ? 5 : 1;
+            string segments = implicitSegments ? @"\N\$\F\" : $@"(\N\IFCLINEINDEX\F\((1,\N\2,3)),IFCLINEINDEX((3,4,{last})))";
+            boundary = body.Add($@"IFCINDEXEDPOLYCURVE(\N\#{points}\F\,{segments},.F.)");
+        }
+        AssertRepeatedClip(body, RepeatedClipUnion(body, plane, position, boundary), expectedVolume);
+    }
+
+    [Fact]
+    public void Open_AllocationsForRepeatedEmptyClipsGrowWithChainLength()
+    {
+        double Allocation(int clips)
+        {
+            var body = new StepBody();
+            int taper = Taper(body);
+            int position = body.Axis(new(0, -2, 0), IfcVector3.UnitY);
+            int plane = body.Add($"IFCPLANE(#{position})");
+            var ring = Enumerable.Range(0, 384).Select(i =>
+            {
+                double angle = i * Math.Tau / 384, radius = (i % 2 == 0 ? 22 : 20);
+                return body.Point(radius * Math.Cos(angle), radius * Math.Sin(angle));
+            }).ToArray();
+            int boundary = body.Add("IFCPOLYLINE((" + string.Join(",", ring.Append(ring[0]).Select(id => $"#{id}")) + "))");
+            int cutoff = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.F.,#{position},#{boundary})");
+            int first = BoundedHalfSpace(body, new(0, -2, 0), IfcVector3.UnitY, false);
+            int clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+            for (int i = 1; i < clips; i++)
+                clip = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clip},#{cutoff})");
+            int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clip},#{Cube(body, 10, 0, 0, 0.5)})");
+            _ = Open("IFC4", body, "CSG", union);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var model = Open("IFC4", body, "CSG", union);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.Empty(model.SkippedRepresentationItems);
+            Assert.Equal(0.125, SignedVolume(Assert.IsType<IfcMesh>(Mesh(model))), 9);
+            return allocated;
+        }
+
+        double one = Allocation(1), sixteen = Allocation(16), thirtyTwo = Allocation(32);
+        Assert.True(thirtyTwo - one < 2.5 * (sixteen - one), $"Allocated {one:N0}, {sixteen:N0}, {thirtyTwo:N0} bytes.");
+    }
+
+    private static int RepeatedClipUnion(StepBody body, int plane, int position, int boundary)
+    {
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        return body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{Cube(body, 10, 0, 0, 0.5)})");
+    }
+
+    private static void AssertRepeatedClip(StepBody body, int union, double expectedVolume)
+    {
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Assert.IsType<IfcMesh>(Mesh(model));
+        Assert.Equal(expectedVolume, SignedVolume(mesh), 9);
+        if (expectedVolume == 1)
+        {
+            Assert.NotEmpty(model.BooleanImportWarnings);
+            AssertBox(mesh, new(19.5, -0.5, 0), new(20.5, 0.5, 1));
+        }
+        else
+        {
+            Assert.Empty(model.BooleanImportWarnings);
+            Assert.Empty(model.SkippedRepresentationItems);
+            AssertBox(mesh, new(9.75, -0.25, 0), new(10.25, 0.25, 0.5));
+        }
+        var reopened = Assert.IsType<IfcMesh>(Mesh(IfcModel.Open(new StringReader(SaveText(model)))));
+        Assert.Equal(expectedVolume, SignedVolume(reopened), 9);
+        AssertBox(reopened, mesh.BoundingBox.Min, mesh.BoundingBox.Max);
+    }
+
+    // At 2^40 the shoelace sum of the raw boundary coordinates rounds to zero.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Open_BoundedCutterFarFromItsPositionStillClips(bool shiftSecond, bool clockwise)
+    {
+        const double shift = 1099511627776;
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false,
+            shiftSecond ? 0 : shift, clockwise);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        if (shiftSecond)
+        {
+            int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true, shift, clockwise);
+            clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{clipped},#{second})");
+        }
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        AssertClosed(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        using var saved = new StringReader(SaveText(model));
+        var reopened = Mesh(IfcModel.Open(saved));
+        Assert.NotNull(reopened);
+        Assert.Equal(0.125, SignedVolume(reopened), 9);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,1)))")]
+    [InlineData("(IFCLINEINDEX((1,2,3,4,1)))")]
+    public void Open_ClosedIndexedSecondCutterKeepsEmptyTaper(string? segments)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int placement = body.Axis(IfcVector3.Zero, IfcVector3.UnitY);
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        string closing = segments is null ? ",(-20.,-20.)" : "";
+        int points = body.Add($"IFCCARTESIANPOINTLIST2D(((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.){closing}))");
+        int boundary = body.Add($"IFCINDEXEDPOLYCURVE(#{points},{segments ?? "$"},.F.)");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{placement},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+    }
+
+    [Fact]
+    public void Open_EmptyBoundedClipAcceptsOmittedOptionalDirections()
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int placement = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, 0)},$,$)");
+        int plane = body.Add($"IFCPLANE(#{placement})");
+        int p1 = body.Point(-20, -20), p2 = body.Point(20, -20), p3 = body.Point(20, 20), p4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{p1},#{p2},#{p3},#{p4},#{p1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{placement},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+    }
+
+    [Theory]
+    [InlineData("2D position location")]
+    [InlineData("2D base surface location")]
+    [InlineData("2D position axis")]
+    [InlineData("2D position reference")]
+    [InlineData("2D base surface axis")]
+    [InlineData("2D base surface reference")]
+    [InlineData("lone position axis")]
+    [InlineData("lone position reference")]
+    [InlineData("star position directions")]
+    [InlineData("missing position directions")]
+    public void Open_SecondBoundedCutterWithMalformedAxis2PlacementSelectsCompleteFallback(string defect)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int point = body.Point(0, 0, 0);
+        int flatPoint = body.Point(0, 0);
+        int axis = body.Direction(0, 1, 0);
+        int flatDirection = body.Add("IFCDIRECTION((0.,1.))");
+        int reference = body.Direction(1, 0, 0);
+        int planePlacement = defect switch
+        {
+            "2D base surface location" => body.Add($"IFCAXIS2PLACEMENT3D(#{flatPoint},#{axis},#{reference})"),
+            "2D base surface axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{flatDirection},#{reference})"),
+            "2D base surface reference" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{axis},#{flatDirection})"),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int position = defect switch
+        {
+            "2D position location" => body.Add($"IFCAXIS2PLACEMENT3D(#{flatPoint},#{axis},#{reference})"),
+            "2D position axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{flatDirection},#{reference})"),
+            "2D position reference" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{axis},#{flatDirection})"),
+            "lone position axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{axis},$)"),
+            "lone position reference" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},$,#{reference})"),
+            "star position directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},*,*)"),
+            "missing position directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point})"),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int plane = body.Add($"IFCPLANE(#{planePlacement})");
+        int c1 = body.Point(-20, -20), c2 = body.Point(20, -20), c3 = body.Point(20, 20), c4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{c1},#{c2},#{c3},#{c4},#{c1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1, SignedVolume(mesh), 9);
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(1, SignedVolume(reopened), 9);
+    }
+
+    [Theory]
+    [InlineData("axis reference")]
+    [InlineData("reference direction")]
+    [InlineData("direction ratio")]
+    [InlineData("location component")]
+    [InlineData("omitted directions")]
+    [InlineData("base surface axis reference")]
+    public void Open_EmptyBoundedClipAcceptsPrintControlsInSecondCutterPlacement(string defect)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int point = body.Point(0, 0, 0);
+        int axis = body.Direction(0, 1, 0);
+        int reference = body.Direction(1, 0, 0);
+        int planePlacement = defect switch
+        {
+            "base surface axis reference" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},\\N\\#{axis}\\F\\,#{reference})"),
+            "omitted directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},\\N\\$\\F\\,\\N\\$\\F\\)"),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int position = defect switch
+        {
+            "axis reference" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},\\N\\#{axis}\\F\\,#{reference})"),
+            "reference direction" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{axis},\\F\\#{reference}\\N\\)"),
+            "direction ratio" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},#{body.Add("IFCDIRECTION((0.,\\N\\1.\\F\\,0.))")},#{reference})"),
+            "location component" => body.Add(
+                $"IFCAXIS2PLACEMENT3D(#{body.Add("IFCCARTESIANPOINT((\\N\\0.\\F\\,0.,0.))")},#{axis},#{reference})"),
+            "omitted directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point},\\N\\$\\F\\,\\N\\$\\F\\)"),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int plane = body.Add($"IFCPLANE(#{planePlacement})");
+        int c1 = body.Point(-20, -20), c2 = body.Point(20, -20), c3 = body.Point(20, 20), c4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{c1},#{c2},#{c3},#{c4},#{c1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(0.125, SignedVolume(reopened), 9);
+    }
+
+    [Theory]
+    [InlineData("nearly perpendicular extrusion")]
+    [InlineData("nearly parallel reference direction")]
+    public void Open_EmptyBoundedClipAcceptsNearlyPerpendicularAxisAndReference(string defect)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int planePlacement = body.Axis(IfcVector3.Zero, IfcVector3.UnitY);
+        int position = defect switch
+        {
+            "nearly perpendicular extrusion" => body.Axis(IfcVector3.Zero, new IfcVector3(0, 5e-10, 1)),
+            _ => body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, 0)},#{body.Direction(0, 1, 0)},#{body.Direction(0, 1, 5e-10)})"),
+        };
+        int plane = body.Add($"IFCPLANE(#{planePlacement})");
+        int c1 = body.Point(-20, -20), c2 = body.Point(20, -20), c3 = body.Point(20, 20), c4 = body.Point(-20, 20);
+        int boundary = body.Add($"IFCPOLYLINE((#{c1},#{c2},#{c3},#{c4},#{c1}))");
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Empty(model.SkippedRepresentationItems);
+        Assert.Empty(model.BooleanImportWarnings);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(0.125, SignedVolume(mesh), 9);
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(0.125, SignedVolume(reopened), 9);
+    }
+
+    [Fact]
+    public void Open_FirstBoundedCutterWithOpenPolylineSelectsCompleteFallback()
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int firstPlacement = body.Axis(new IfcVector3(0, -2, 0), IfcVector3.UnitY);
+        int firstPlane = body.Add($"IFCPLANE(#{firstPlacement})");
+        int c1 = body.Point(-20, -20), c2 = body.Point(20, -20), c3 = body.Point(20, 20), c4 = body.Point(-20, 20);
+        int firstBoundary = body.Add($"IFCPOLYLINE((#{c1},#{c2},#{c3},#{c4}))");
+        int first = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{firstPlane},.F.,#{firstPlacement},#{firstBoundary})");
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1, SignedVolume(mesh), 9);
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(1, SignedVolume(reopened), 9);
+    }
+
+    [Theory]
+    [InlineData("perpendicular")]
+    [InlineData("collinear")]
+    [InlineData("open")]
+    [InlineData("3D")]
+    [InlineData("open indexed")]
+    [InlineData("3D indexed")]
+    [InlineData("disconnected segments")]
+    [InlineData("coincident join indices")]
+    [InlineData("open duplicate closure")]
+    [InlineData("empty line index")]
+    [InlineData("single index line index")]
+    [InlineData("unresolved position location")]
+    [InlineData("malformed position location")]
+    [InlineData("parallel position directions")]
+    [InlineData("unresolved position axis")]
+    [InlineData("zero base surface axis")]
+    [InlineData("parallel base surface directions")]
+    [InlineData("malformed base surface location")]
+    public void Open_MalformedSecondBoundedCutterSelectsCompleteFallback(string defect)
+    {
+        var body = new StepBody();
+        int taper = Taper(body);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{taper},#{first})");
+        int point0 = body.Point(0, 0, 0);
+        int planePlacement = defect switch
+        {
+            "zero base surface axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 0, 0)},#{body.Direction(1, 0, 0)})"),
+            "parallel base surface directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 0, 1)},#{body.Direction(0, 0, 1)})"),
+            "malformed base surface location" => body.Add(
+                $"IFCAXIS2PLACEMENT3D(#{body.Add("IFCCARTESIANPOINT(('x',0.,0.))")},#{body.Direction(0, 0, 1)},#{body.Direction(1, 0, 0)})"),
+            "unresolved position axis" => body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int position = defect switch
+        {
+            "perpendicular" => body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            "unresolved position location" => body.Add($"IFCAXIS2PLACEMENT3D(#9999,#{body.Direction(0, 1, 0)},#{body.Direction(1, 0, 0)})"),
+            "malformed position location" => body.Add(
+                $"IFCAXIS2PLACEMENT3D(#{body.Add("IFCCARTESIANPOINT(('x',0.,0.))")},#{body.Direction(0, 1, 0)},#{body.Direction(1, 0, 0)})"),
+            "parallel position directions" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#{body.Direction(0, 1, 0)},#{body.Direction(0, 1, 0)})"),
+            "unresolved position axis" => body.Add($"IFCAXIS2PLACEMENT3D(#{point0},#9999,#{body.Direction(1, 0, 0)})"),
+            "zero base surface axis" or "parallel base surface directions" or "malformed base surface location" =>
+                body.Axis(IfcVector3.Zero, IfcVector3.UnitZ),
+            _ => body.Axis(IfcVector3.Zero, IfcVector3.UnitY),
+        };
+        int plane = body.Add($"IFCPLANE(#{planePlacement})");
+        int Polyline(params (double X, double Y)[] corners) => body.Add("IFCPOLYLINE((" + string.Join(",",
+            corners.Select(c => "#" + (defect == "3D" ? body.Point(c.X, c.Y, 0) : body.Point(c.X, c.Y)))) + "))");
+        int Indexed(string points, string segments) => body.Add(
+            $"IFCINDEXEDPOLYCURVE(#{body.Add($"IFCCARTESIANPOINTLIST2D({points})")},{segments},.F.)");
+        int boundary = defect switch
+        {
+            "perpendicular" => Polyline((-20, -20), (20, -20), (20, 20), (-20, -20)),
+            "collinear" => Polyline((-20, -20), (20, -20), (40, -20), (-20, -20)),
+            "open" => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20)),
+            "3D" => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)),
+            "open indexed" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))", "$"),
+            "3D indexed" => Indexed("((-20.,-20.,0.),(20.,-20.,0.),(20.,20.,0.),(-20.,20.,0.),(-20.,-20.,0.))", "$"),
+            "disconnected segments" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4,1)))"),
+            "coincident join indices" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.),(20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((5,4,1)))"),
+            "open duplicate closure" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.),(0.,0.),(-20.,-20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,6)))"),
+            "empty line index" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX(()),IFCLINEINDEX((3,4,1)))"),
+            "single index line index" => Indexed("((-20.,-20.),(20.,-20.),(20.,20.),(-20.,20.))",
+                "(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3)),IFCLINEINDEX((3,4,1)))"),
+            _ => Polyline((-20, -20), (20, -20), (20, 20), (-20, 20), (-20, -20)),
+        };
+        int second = body.Add($"IFCPOLYGONALBOUNDEDHALFSPACE(#{plane},.T.,#{position},#{boundary})");
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        int fallback = Cube(body, 20, 0, 0, 1);
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{fallback}))");
+        var model = OpenWithFallback("IFC4", body, "CSG", rep, union);
+        var mesh = Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1, SignedVolume(mesh), 9);
+        AssertBox(mesh, new(19.5, -0.5, 0), new(20.5, 0.5, 1));
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+        var reopened = Mesh(IfcModel.Open(new StringReader(SaveText(model))));
+        Assert.NotNull(reopened);
+        Assert.Equal(1, SignedVolume(reopened), 9);
+    }
+
+    [Fact]
+    public void Open_OrdinaryRepeatedBoundedClipRetainsUnsupportedDiagnostic()
+    {
+        var body = new StepBody();
+        int box = Cube(body, 0, 0, 0, 1);
+        int first = BoundedHalfSpace(body, new IfcVector3(0, -2, 0), IfcVector3.UnitY, false);
+        int empty = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{box},#{first})");
+        int second = BoundedHalfSpace(body, IfcVector3.Zero, IfcVector3.UnitY, true);
+        int clipped = body.Add($"IFCBOOLEANRESULT(.DIFFERENCE.,#{empty},#{second})");
+        int cube = Cube(body, 10, 0, 0, 0.5);
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{clipped},#{cube})");
+        var model = Open("IFC4", body, "CSG", union);
+        Assert.Contains(model.BooleanImportWarnings, warning => warning.Contains("polygonal bounded half-space", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BoundedClipOfMissingNestedOperandStillReportsUnevaluated()
+    {
+        var incomplete = new IfcBooleanResult { Operator = IfcBooleanOperator.Difference,
+            FirstMesh = IfcMesh.Create(0, "Empty", [], []) };
+        var clip = new IfcBooleanResult
+        {
+            FirstBoolean = incomplete,
+            SecondBoundedHalfSpace = new IfcPolygonalBoundedHalfSpace(new IfcHalfSpaceSolid(),
+                IfcTransform.Identity, [new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0)])
+            {
+                HasClosed2DSource = true,
+                HasValidSourceFrame = true,
+            },
+        };
+        var warnings = new List<string>();
+        Assert.False(incomplete.HasRequiredOperands());
+        Assert.True(IfcHalfSpaceBody.IsValidBoundedCutter(clip.SecondBoundedHalfSpace!));
+        Assert.Empty(clip.ToMesh("Incomplete", null, warnings.Add, allowEmptyBoundedClip: true).Indices);
+        Assert.Contains("polygonal bounded half-space", Assert.Single(warnings), StringComparison.Ordinal);
     }
 
     [Fact]

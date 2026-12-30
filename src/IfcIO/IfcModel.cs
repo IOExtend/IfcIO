@@ -6600,6 +6600,9 @@ public sealed partial class IfcModel
         }
 
         if ((selected ?? incompleteBody) is not { } chosen) return null;
+        // A complete, deliberately invisible TIN (including a mapped TIN) prevents
+        // substitution of another representation but contributes no product geometry.
+        if (chosen.Mesh.TriangleCount == 0 && !chosen.HasBoolean && !chosen.Incomplete) return null;
         refinableSweep = chosen.Parametric?.RefinableSweep;
         if (elementLog is not null) elementLog.ImportedItems += (selectedLog ?? incompleteBodyLog)?.ImportedItems ?? 0;
         material = chosen.Material;
@@ -6654,6 +6657,7 @@ public sealed partial class IfcModel
 
         var itemIds = repEnt.GetRefList(3);
         var parts = new List<(IfcMesh Mesh, bool Placed)>(itemIds.Count);
+        IfcMesh? invisibleTin = null;
         for (int i = 0; i < itemIds.Count; i++)
         {
             int itemId = itemIds[i];
@@ -6697,6 +6701,13 @@ public sealed partial class IfcModel
                 ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, itemEnt, skipped));
                 continue;
             }
+            if (mesh.TriangleCount == 0 && !itemIncomplete &&
+                (itemEnt.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase) ||
+                 itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase)))
+            {
+                invisibleTin ??= mesh;
+                continue;
+            }
             bool noTriangles = mesh.TriangleCount == 0 && (itemParametric?.Boolean is not { } boolean || !HasBooleanBase(boolean));
             if (noTriangles)
             {
@@ -6725,7 +6736,7 @@ public sealed partial class IfcModel
             inWorldFrame |= placed;
         }
 
-        if (parts.Count == 0) return null;
+        if (parts.Count == 0) return incomplete ? null : invisibleTin;
         if (parts.Count == 1)
             return inWorldFrame && !parts[0].Placed ? placementPath.PlaceInWorld(parts[0].Mesh) : parts[0].Mesh;
 
@@ -7755,7 +7766,8 @@ public sealed partial class IfcModel
             itemEnt.Type.Equals("IFCSHELLBASEDSURFACEMODEL", StringComparison.OrdinalIgnoreCase))
             return ParseFacetedShells(ctx, itemEnt, meshName, isBrep, ref incomplete);
 
-        if (itemEnt.Type.Equals("IFCTRIANGULATEDFACESET", StringComparison.OrdinalIgnoreCase))
+        if (itemEnt.Type.Equals("IFCTRIANGULATEDFACESET", StringComparison.OrdinalIgnoreCase) ||
+            itemEnt.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase))
             return ParseTriangulatedFaceSet(ctx, itemEnt, meshName, ref incomplete);
         if (itemEnt.Type.Equals("IFCPOLYGONALFACESET", StringComparison.OrdinalIgnoreCase))
             return ParsePolygonalFaceSet(ctx, itemEnt, meshName, ref incomplete);

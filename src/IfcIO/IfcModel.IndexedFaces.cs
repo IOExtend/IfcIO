@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
@@ -8,6 +9,23 @@ public sealed partial class IfcModel
 {
     private static IfcMesh? ParseTriangulatedFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
     {
+        bool terrain = item.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase);
+        var faces = ParseStepList(item.GetRaw(3));
+        int[]? flags = null;
+        if (terrain)
+        {
+            if (ctx.Schema != IfcSchema.Ifc4x3) return RejectGeometryItem(ctx, item, "TIN requires IFC4.3");
+            if (!item.GetToken(2).Equals(".F.", StringComparison.OrdinalIgnoreCase))
+                return RejectGeometryItem(ctx, item, "a TIN must be an open shell");
+            var rawFlags = ParseStepList(item.GetRaw(5));
+            if (faces.Count == 0 || rawFlags.Count != faces.Count)
+                return RejectGeometryItem(ctx, item, "TIN needs one flag per triangle");
+            flags = new int[rawFlags.Count];
+            for (int i = 0; i < flags.Length; i++)
+                if (!int.TryParse(rawFlags[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out flags[i]))
+                    return RejectGeometryItem(ctx, item, "TIN has an invalid triangle flag");
+        }
+
         var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
 
@@ -15,13 +33,24 @@ public sealed partial class IfcModel
         var pointNumbers = ParseStepList(pointNumberList);
         if (pointNumberList is not null && pointNumbers.Count == 0) return null;
         // Before IFC4 Addendum 2 this slot held NormalIndex, a list of triplets.
-        if (pointNumbers.Count > 0 && pointNumbers[0].StartsWith('(')) pointNumbers.Clear();
+        if (pointNumbers.Count > 0 && pointNumbers[0].StartsWith('('))
+        {
+            if (terrain) return RejectGeometryItem(ctx, item, "TIN has an invalid point-number index");
+            pointNumbers.Clear();
+        }
 
         var indices = new List<int>();
-        var faces = ParseStepList(item.GetRaw(3));
-        foreach (var tuple in faces)
+        int visibleFaces = faces.Count;
+        for (int i = 0; i < faces.Count; i++)
         {
-            var parts = ParseStepList(tuple);
+            // Negative flags denote hidden holes/voids (including future negative values).
+            // Breakline flags do not change the triangle's positions or winding.
+            if (flags is not null && flags[i] < 0)
+            {
+                visibleFaces--;
+                continue;
+            }
+            var parts = ParseStepList(faces[i]);
             if (parts.Count != 3 || !TryResolveVertex(parts[0], pointNumbers, vertices, out int a)
                 || !TryResolveVertex(parts[1], pointNumbers, vertices, out int b)
                 || !TryResolveVertex(parts[2], pointNumbers, vertices, out int c)) continue;
@@ -30,7 +59,10 @@ public sealed partial class IfcModel
             indices.Add(c);
         }
 
-        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, faces.Count, indices.Count / 3, ref incomplete);
+        // Preserve a deliberately empty TIN as a successful representation until selection,
+        // so its hidden surface is not replaced with a fallback representation.
+        if (terrain && visibleFaces == 0) return IfcMesh.Create(item.Id, meshName, [], []);
+        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, visibleFaces, indices.Count / 3, ref incomplete);
     }
 
     private static IfcMesh? ParsePolygonalFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)

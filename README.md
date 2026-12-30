@@ -242,6 +242,8 @@ materials from its written type. Zero-thickness layers are omitted in IFC2x3; on
 to associating their materials without the set. `SaveWarnings` reports whether there was material to associate.
 When saving a written type link, an untouched inherited occurrence follows edits to the type's material;
 an explicit occurrence assignment remains an override.
+Ordered material lists already present in IFC4 retain their list form at their type and occurrence associations
+unless the occurrence is edited to add details that require a constituent set.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.

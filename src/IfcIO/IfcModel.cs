@@ -2562,7 +2562,7 @@ public sealed partial class IfcModel
         bool KeepsInheritedMaterial(IfcElement element, int occurrenceId) =>
             element.MaterialIsInherited && assignedMaterialTypeIds?.ContainsKey(occurrenceId) == true;
 
-        var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
+        var constituentSetMap = new Dictionary<(IfcMaterialConstituentSet Set, bool AsList), int>();
         var profileMaterialMap = new Dictionary<IfcMaterialProfileSet, int?>();
         var directProfileSets = new HashSet<IfcMaterialProfileSet>();
         foreach (var profiles in MaterialProfileSets)
@@ -2607,7 +2607,8 @@ public sealed partial class IfcModel
                 !element.MaterialIsInherited && WrittenType(element) is not null && ProfileSetMaterialId(profileSet) is int fallback)
                 matId = fallback;
             else if (set is not null)
-                matId = WriteConstituentSet(set, profileUsage is null, Schema == IfcSchema.Ifc2x3);
+                matId = WriteConstituentSet(set, profileUsage is null, keepList: element.ImportedSchema == IfcSchema.Ifc4 &&
+                    ReferenceEquals(set, element.ImportedMaterialList) && set.Constituents.Count > 0 && !HasConstituentDetails(set));
             else if (element.AssignedMaterial is { } material)
                 matId = WriteMaterial(material);
             else
@@ -2622,16 +2623,18 @@ public sealed partial class IfcModel
             return inventory.Constituents.Count == 0 ? null : WriteConstituentSet(inventory, false);
         }
 
+        static bool HasConstituentDetails(IfcMaterialConstituentSet set) => set.Name is not null || set.Description is not null ||
+            set.Constituents.Any(c => c.Name is not null || c.Description is not null ||
+                c.Category is not null || c.Fraction is not null || c.InvalidFractionOmitted);
+
         int WriteConstituentSet(IfcMaterialConstituentSet set, bool reportOmittedDetails, bool keepList = false)
         {
-            if (constituentSetMap.TryGetValue(set, out int matId)) return matId;
-            // IFC2X3 has a plain list of the materials
-            if (Schema == IfcSchema.Ifc2x3 || keepList)
+            bool asList = Schema == IfcSchema.Ifc2x3 || keepList;
+            if (constituentSetMap.TryGetValue((set, asList), out int matId)) return matId;
+            if (asList)
             {
                 // Reduced profile sets already report the loss of their details.
-                if (reportOmittedDetails && (set.Name is not null || set.Description is not null ||
-                    set.Constituents.Any(c => c.Name is not null || c.Description is not null ||
-                        c.Category is not null || c.Fraction is not null || c.InvalidFractionOmitted)))
+                if (reportOmittedDetails && Schema == IfcSchema.Ifc2x3 && HasConstituentDetails(set))
                     saveWarnings.Add($"Material constituent set '{set.Name}' is written as a material list in IFC2X3; its set and constituent details are omitted.");
                 matId = w.Add("IFCMATERIALLIST",
                     StepWriter.List(set.Constituents.Select(c => StepWriter.Ref(WriteMaterial(c.Material)))));
@@ -2659,7 +2662,7 @@ public sealed partial class IfcModel
                 matId = w.Add("IFCMATERIALCONSTITUENTSET",
                     $"{StepWriter.Str(set.Name)},{StepWriter.Str(set.Description)},{members}");
             }
-            constituentSetMap[set] = matId;
+            constituentSetMap[(set, asList)] = matId;
             return matId;
         }
 
@@ -5442,7 +5445,8 @@ public sealed partial class IfcModel
             else if (constituentSetMap.TryGetValue(materialId, out var constituents))
             {
                 elem.MaterialConstituentSet = constituents;
-                if (step.Find(materialId)?.Type == "IFCMATERIALLIST" && elem.TypeProduct is not null) elem.ImportedMaterialList = constituents;
+                if (step.Find(materialId)?.Type == "IFCMATERIALLIST" && (schema == IfcSchema.Ifc4 || elem.TypeProduct is not null))
+                    elem.ImportedMaterialList = constituents;
             }
             else return false;
             return true;

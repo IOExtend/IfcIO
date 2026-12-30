@@ -676,6 +676,52 @@ public class TypeMaterialOverrideTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Save_Ifc4KeepsAnImportedOrderedMaterialListOnBothTargets(bool editOccurrenceDetails)
+    {
+        var model = IfcModel.Create("Ordered materials", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 200, 100, 1500, ifcType: "IFCWALL");
+        var set = new IfcMaterialConstituentSet();
+        set.Constituents.Add(new() { Material = new() { Name = "Zinc" } });
+        set.Constituents.Add(new() { Material = new() { Name = "Aluminium" } });
+        wall.MaterialConstituentSet = set;
+        wall.TypeProduct = new IfcTypeProduct { IfcType = "IFCWALLTYPE", Name = "Wall type", MaterialConstituentSet = set };
+        string source = model.ToStepString();
+        var step = StepReader.Read(new StringReader(source));
+        var original = Assert.Single(step.OfType("IFCMATERIALCONSTITUENTSET"));
+        var members = original.GetRefList(2).Select(id => step.Find(id)!).ToArray();
+        source = source.Replace($"#{original.Id}={original.Type}({original.RawArgs});",
+            $"#{original.Id}=IFCMATERIALLIST(({string.Join(',', members.Select(m => m.GetRaw(2)))}));", StringComparison.Ordinal);
+        foreach (var member in members)
+            source = source.Replace($"#{member.Id}={member.Type}({member.RawArgs});", "", StringComparison.Ordinal);
+
+        var imported = IfcModel.Open(new StringReader(source));
+        if (editOccurrenceDetails)
+            Assert.Single(imported.AllElements).MaterialConstituentSet!.Constituents[0].Category = "Outer finish";
+        foreach (var candidate in new[] { imported, IfcPatch.Merge([imported]) })
+        {
+            string text = candidate.ToStepString();
+            for (int save = 0; save < 2; save++)
+            {
+                var written = StepReader.Read(new StringReader(text));
+                var typeList = MaterialTarget(written, Assert.Single(written.OfType("IFCWALLTYPE")).Id);
+                Assert.Equal("IFCMATERIALLIST", typeList.Type);
+                Assert.Equal(["Zinc", "Aluminium"], typeList.GetRefList(0).Select(id => written.Find(id)!.GetString(0)));
+                var occurrence = MaterialTarget(written, Assert.Single(written.OfType("IFCWALL")).Id);
+                if (editOccurrenceDetails)
+                {
+                    Assert.Equal("IFCMATERIALCONSTITUENTSET", occurrence.Type);
+                    var outer = Assert.Single(occurrence.GetRefList(2).Select(id => written.Find(id)), m => m?.GetString(4) == "Outer finish");
+                    Assert.Equal("Zinc", written.Find(outer!.GetRef(2))!.GetString(0));
+                }
+                else Assert.Equal(typeList.Id, occurrence.Id);
+                if (save == 0) text = IfcModel.Open(new StringReader(text)).ToStepString();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Save_PreservesTypeCenterlineProfileWithPrintSeparators(bool decorate)
     {
         var model = IfcModel.Create("Centerline profile", IfcSchema.Ifc4);

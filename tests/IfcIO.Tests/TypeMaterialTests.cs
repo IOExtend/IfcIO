@@ -184,6 +184,55 @@ public class TypeMaterialTests
         }
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc4, "Bronze", null, 2)]
+    [InlineData(IfcSchema.Ifc2x3, "Bronze", null, 2)]
+    [InlineData(IfcSchema.Ifc4, "Copper", "Finish", 2)]
+    [InlineData(IfcSchema.Ifc2x3, "Copper", "Finish", 1)]
+    [InlineData(IfcSchema.Ifc4, "Copper", null, 1)]
+    [InlineData(IfcSchema.Ifc2x3, "Copper", null, 1)]
+    public void Merge_ComparesTheMaterialsActuallyWrittenForIncompleteProfileTypes(
+        IfcSchema schema, string secondOffsetMaterial, string? secondCategory, int expectedTypeCount)
+    {
+        var model = IfcPatch.Merge([Input("First", "Copper", null), Input("Second", secondOffsetMaterial, secondCategory)]);
+        model.Schema = schema;
+        for (int save = 0; save < 2; save++)
+        {
+            string output = model.ToStepString();
+            var step = Read(output);
+            Assert.Equal(expectedTypeCount, step.OfType("IFCBEAMTYPE").Select(type => type.GetString(0)).Distinct().Count());
+            Assert.Equal(save == 0 && expectedTypeCount == 2, model.TypeProductWriteWarnings.Any(w =>
+                w.Contains("a type with a different definition", StringComparison.Ordinal)));
+            foreach (var beam in step.OfType("IFCBEAM"))
+            {
+                var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(beam.Id));
+                int type = assignment.GetRef(5)!.Value;
+                bool second = beam.GetString(2) == "Second";
+                Assert.Null(FindMaterial(step, beam.Id));
+                Assert.Equal(["Timber", second ? secondOffsetMaterial : "Copper"], InventoryNames(step, type));
+                if (schema == IfcSchema.Ifc4)
+                {
+                    var inventory = FindMaterial(step, type)!;
+                    var member = Assert.Single(inventory.GetRefList(2).Select(id => step.Find(id)), c => c?.GetString(0) == "Offset member");
+                    Assert.Equal(second ? secondCategory : null, member!.GetString(4));
+                }
+            }
+            model = Open(output);
+        }
+
+        static IfcModel Input(string name, string offsetMaterial, string? category)
+        {
+            var model = IfcModel.Create(name, IfcSchema.Ifc4);
+            var type = model.GetOrCreateType("Beam type", "IFCBEAMTYPE");
+            type.GlobalId = IfcGuid.FromKey("shared-beam-type");
+            var section = MixedSection(offsetMaterial, true);
+            section.MaterialProfiles[1].Category = category;
+            type.MaterialProfileSet = section;
+            model.AddExtrudedRectangle(name, 200, 190, 6000, ifcType: "IFCBEAM").TypeProduct = type;
+            return Open(WithOffsetProfile(model.ToStepString()));
+        }
+    }
+
     [Fact]
     public void Save_OmitsSpaceAndSpaceTypeMaterialsOnlyInIfc4()
     {

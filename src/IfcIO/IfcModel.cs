@@ -2515,8 +2515,7 @@ public sealed partial class IfcModel
         IfcMaterialConstituentSet ReduceProfileSet(IfcMaterialProfileSet profiles)
         {
             if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
-            reduced = new IfcMaterialConstituentSet { Name = profiles.Name, Description = profiles.Description };
-            reduced.Constituents.AddRange(ReadProfileInventory(profiles));
+            reduced = ProfileInventory(profiles);
             string reason = Schema != IfcSchema.Ifc4 ? "IFC2X3 has no material profile sets"
                 : profiles.OmittedCompositeProfile ? "its composite profile cannot be retained"
                 : $"its member #{profiles.UnsupportedMemberId} is missing or unsupported";

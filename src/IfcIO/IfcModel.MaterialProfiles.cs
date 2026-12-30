@@ -11,6 +11,13 @@ public sealed partial class IfcModel
     private static bool IsCompleteProfileSet(IfcMaterialProfileSet profiles) =>
         profiles.UnsupportedMemberId is null && !profiles.OmittedCompositeProfile;
 
+    private static IfcMaterialConstituentSet ProfileInventory(IfcMaterialProfileSet profiles)
+    {
+        var inventory = new IfcMaterialConstituentSet { Name = profiles.Name, Description = profiles.Description };
+        inventory.Constituents.AddRange(ReadProfileInventory(profiles));
+        return inventory;
+    }
+
     private string MaterialArgs(IfcMaterial material) => StepWriter.Str(material.Name) +
         (Schema == IfcSchema.Ifc4 ? $",{StepWriter.Str(material.Description)},{StepWriter.Str(material.Category)}" : "");
 

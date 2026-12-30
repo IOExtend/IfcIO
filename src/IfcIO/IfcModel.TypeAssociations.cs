@@ -68,7 +68,11 @@ public sealed partial class IfcModel
                     $"({model.MaterialLayerArgs((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : 0, layer)},{Material((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : layer.Material)})"))})";
             if (type.MaterialProfileSet is { } profiles)
             {
-                if (model.Schema == IfcSchema.Ifc2x3) return Materials(ProfileSetMaterials(profiles));
+                if (model.Schema == IfcSchema.Ifc2x3 || !IsCompleteProfileSet(profiles))
+                {
+                    var inventory = ProfileInventory(profiles);
+                    return inventory.Constituents.Count == 0 ? "$" : ConstituentValue(inventory);
+                }
                 string composite = profiles.CompositeProfile is { } section && CompositeProfileMembers(profiles) is not null
                     ? $"({section.IsCurveProfile},{StepWriter.Str(section.Name)},{StepWriter.Str(section.Label)})"
                     : profiles.CompositeProfile is not null || profiles.OmittedCompositeProfile ? "OMITTED" : "$";

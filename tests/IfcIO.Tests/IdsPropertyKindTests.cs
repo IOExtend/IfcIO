@@ -49,7 +49,7 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
 
     private static IfcModel Wall(string schema, string records, params int[] ids) => Wall(schema, records, ids, null);
 
-    private static IfcModel Wall(string schema, string records, int[] ids, int? projectLengthUnit)
+    private static IfcModel Wall(string schema, string records, int[] ids, int? projectUnit, string projectUnitType = ".LENGTHUNIT.")
     {
         var model = IfcModel.Create("Ids", IfcSchema.Ifc4);
         model.LengthUnit = IfcLengthUnit.Metre;
@@ -62,12 +62,14 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
             var placeholder = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
             string list = "(" + string.Join(",", ids.Select(id => $"#{id}")) + ")";
             step = step.Replace($"({StepWriter.Ref(placeholder.Id)}));", $"{list});", StringComparison.Ordinal);
-            if (projectLengthUnit is int lengthUnit)
+            if (projectUnit is int replacement)
             {
-                var unit = Assert.Single(file.OfType("IFCSIUNIT"), u => u.GetRaw(1) == ".LENGTHUNIT.");
-                string assignment = $"IFCUNITASSIGNMENT(({StepWriter.Ref(unit.Id)},";
-                Assert.Contains(assignment, step);
-                step = step.Replace(assignment, $"IFCUNITASSIGNMENT((#{lengthUnit},", StringComparison.Ordinal);
+                var unit = Assert.Single(file.OfType("IFCSIUNIT"), u => u.GetRaw(1) == projectUnitType);
+                var assignment = Assert.Single(file.OfType("IFCUNITASSIGNMENT"));
+                string units = string.Join(",", assignment.GetRefList(0)!.Select(id => StepWriter.Ref(id == unit.Id ? replacement : id)));
+                string written = $"IFCUNITASSIGNMENT({assignment.GetRaw(0)})";
+                Assert.Contains(written, step);
+                step = step.Replace(written, $"IFCUNITASSIGNMENT(({units}))", StringComparison.Ordinal);
             }
         }
         int end = step.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
@@ -809,6 +811,44 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
             Assert.True(Passes(candidate, "Value", expected, type));
             Assert.False(Passes(candidate, "Value", "24", type));
             Assert.False(Passes(candidate, "Value", expected == "12" ? "2" : "12", type));
+        }
+    }
+
+    // Units a project or a property can declare that have no scale of their own: an offset unit, a derived unit, and a
+    // conversion over a derived unit
+    private const string OverrideUnits =
+        "#9102=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#9009);\n" +
+        "#9103=IFCCONVERSIONBASEDUNITWITHOFFSET(#9041,.LENGTHUNIT.,'doubled metre',#9102,0.);\n" +
+        "#9104=IFCCONVERSIONBASEDUNITWITHOFFSET(#9041,.LENGTHUNIT.,'shifted metre',#9102,4.);\n" +
+        "#9105=IFCDERIVEDUNITELEMENT(#9001,2);\n" +
+        "#9106=IFCDERIVEDUNIT((#9105),.USERDEFINED.,'derived square millimetre');\n" +
+        "#9107=IFCMEASUREWITHUNIT(IFCAREAMEASURE(645.16),#9106);\n" +
+        "#9108=IFCCONVERSIONBASEDUNIT(#9109,.AREAUNIT.,'square inch',#9107);\n" +
+        "#9109=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);\n" +
+        "#9110=IFCCONTEXTDEPENDENTUNIT(#9041,.LENGTHUNIT.,'pace');\n" +
+        "#9111=IFCDERIVEDUNITELEMENT(#9110,2);\n" +
+        "#9112=IFCDERIVEDUNIT((#9111),.USERDEFINED.,'square pace');\n" +
+        "#9113=IFCMEASUREWITHUNIT(IFCREAL(2.),#9112);\n" +
+        "#9114=IFCCONVERSIONBASEDUNIT(#9109,.AREAUNIT.,'two square paces',#9113);\n";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConversionOverADerivedUnit_IsComparedInSiAndKeepsItsType(bool projectDefault)
+    {
+        var model = Wall("IFC4", $"#9101=IFCPROPERTYSINGLEVALUE('Value',$,IFCAREAMEASURE(2000.),{(projectDefault ? "$" : "#9108")});\n"
+            + OverrideUnits, [9101], projectDefault ? 9108 : null, ".AREAUNIT.");
+
+        using var reader = new StringReader(model.ToStepString());
+        var file = StepReader.Read(reader);
+        var property = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
+        Assert.Equal("IFCAREAMEASURE(2000.)", property.GetRaw(2));
+        Assert.Equal("IFCCONVERSIONBASEDUNIT", file.Find(property.GetRef(3))?.Type);
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.True(Passes(candidate, "Value", "1.29032", "IFCAREAMEASURE"));
+            Assert.False(Passes(candidate, "Value", "2000", "IFCAREAMEASURE"));
         }
     }
 

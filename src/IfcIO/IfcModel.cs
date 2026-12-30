@@ -3870,8 +3870,8 @@ public sealed partial class IfcModel
                     // The scale reader handles standard units. Preserve a dimension-checked derived or affine
                     // unit as an override so IDS can evaluate its graph, and save with the original nominal.
                     var copied = hasExplicitUnit ? CopyOtherUnit(ParseCopiedUnitRef(unitToken), unitType) : ProjectOtherUnit(unitType).Unit;
-                    if (copied is not null && (copied.Records[^1].Type == "IFCDERIVEDUNIT"
-                        || copied.Records.Any(record => record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET")))
+                    if (copied is not null && copied.Records.Any(record => record.Type is "IFCDERIVEDUNIT"
+                        or "IFCCONVERSIONBASEDUNITWITHOFFSET"))
                     {
                         ownUnit = copied;
                         canKeepUnit = true;

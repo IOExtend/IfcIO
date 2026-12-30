@@ -1505,6 +1505,23 @@ public class PropertyKindTests
     }
 
     [Fact]
+    public void Diff_ComparesTableCurveInterpolation()
+    {
+        const string table = "#9101=IFCPROPERTYTABLEVALUE('Curve',$,(IFCREAL(1.),IFCREAL(100.)),(IFCREAL(1.),IFCREAL(10.)),$,$,$,.LINEAR.);\n";
+        string source = Source(IfcSchema.Ifc4, table, [9101]);
+        using var baselineReader = new StringReader(source);
+        var baseline = IfcModel.Open(baselineReader);
+
+        using var sameReader = new StringReader(source);
+        Assert.Empty(IfcDiffEngine.Compare(baseline, IfcModel.Open(sameReader)).Modified);
+
+        using var reader = new StringReader(source.Replace(".LINEAR.", ".LOG_LOG.", StringComparison.Ordinal));
+        var report = IfcDiffEngine.Compare(baseline, IfcModel.Open(reader));
+        var change = Assert.Single(Assert.Single(report.Modified).PropertyChanges);
+        Assert.Equal(("Pset_Test", "Curve"), (change.PropertySet, change.PropertyName));
+    }
+
+    [Fact]
     public void Diff_IgnoresComplexChildOrderButKeepsListOrderAndDuplicateNames()
     {
         string source = Source(IfcSchema.Ifc4,

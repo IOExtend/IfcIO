@@ -332,7 +332,9 @@ public static class IfcDiffEngine
         (IfcPropertyListValue left, IfcPropertyListValue right) => SameValues(left.Values, right.Values),
         (IfcPropertyEnumeratedValue left, IfcPropertyEnumeratedValue right) => SameValues(left.Values, right.Values),
         (IfcPropertyBoundedValue left, IfcPropertyBoundedValue right) => SameBounds(left, right),
-        (IfcPropertyTableValue left, IfcPropertyTableValue right) => SameValues(left.DefiningValues, right.DefiningValues)
+        (IfcPropertyTableValue left, IfcPropertyTableValue right) =>
+            IfcModel.EffectiveCurveInterpolation(left.CurveInterpolation) == IfcModel.EffectiveCurveInterpolation(right.CurveInterpolation)
+            && SameValues(left.DefiningValues, right.DefiningValues)
             && SameValues(left.DefinedValues, right.DefinedValues),
         _ => false,
     };

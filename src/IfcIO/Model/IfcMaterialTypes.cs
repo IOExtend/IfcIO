@@ -68,6 +68,7 @@ public sealed class IfcMaterialLayer
 public sealed class IfcMaterialLayerSet
 {
     internal List<int>? UnsupportedMemberIds { get; set; }
+    internal List<IfcMaterial>? UnsupportedMemberMaterials { get; set; }
     private string _layerSetName = "Material Layer Set";
     public string LayerSetName
     {

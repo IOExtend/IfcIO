@@ -725,6 +725,82 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true, true)]
+    public void Save_Ifc4KeepsDirectLayerOverrideWhenThicknessCannotBeNormalized(bool overflow, bool hasMaterial, bool typeHasMaterial, bool twoLayers = false)
+    {
+        var seed = IfcModel.Create("Direct layer override", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        var wall = seed.AddExtrudedRectangle("Wall", 0.2, 0.1, 1.5, ifcType: "IFCWALL");
+        wall.TypeProduct = new() { IfcType = "IFCWALLTYPE", Name = "Wall type", Material = typeHasMaterial ? new() { Name = "Steel" } : null };
+        var layer = new IfcMaterialLayer(new() { Name = "Wood" }, 0.25, isVentilated: !hasMaterial) { MaterialOmitted = !hasMaterial };
+        var layers = new IfcMaterialLayerSet("Direct layers", [layer]);
+        if (twoLayers) layers.Layers.Add(new(new() { Name = "Brick" }, 0.125));
+        wall.MaterialLayerSet = new(layers) { IsBareSet = true };
+        string source = seed.ToStepString().Replace(".LENGTHUNIT.,$,.METRE.", ".LENGTHUNIT.,.KILO.,.METRE.", StringComparison.Ordinal);
+        var inputLayers = StepReader.Read(new StringReader(source)).OfType("IFCMATERIALLAYER").ToArray();
+        if (overflow)
+            foreach (var inputLayer in inputLayers)
+                source = source.Replace($"#{inputLayer.Id}={inputLayer.Type}({inputLayer.RawArgs});",
+                    $"#{inputLayer.Id}={inputLayer.Type}({inputLayer.GetRaw(0) ?? "$"},1.E+308,{string.Join(',', inputLayer.Arguments.Skip(2))});", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+        Assert.Equal(overflow ? 0 : 1, Assert.Single(model.AllElements).MaterialLayerSet!.ForLayerSet.Layers.Count);
+        var target = IfcModel.Create("Millimetres", IfcSchema.Ifc4);
+        target.LengthUnit = IfcLengthUnit.Millimetre;
+        foreach (var candidate in new[] { model, IfcPatch.Extract(model, _ => true), IfcPatch.Merge([target, model]) })
+        {
+            string saved = candidate.ToStepString();
+            if (overflow) Assert.Contains(candidate.SaveWarnings, warning => inputLayers.All(layer => warning.Contains($"#{layer.Id}", StringComparison.Ordinal)));
+            for (int save = 0; save < 2; save++)
+            {
+                var step = StepReader.Read(new StringReader(saved));
+                int typeId = Assert.Single(step.OfType("IFCWALLTYPE")).Id;
+                if (typeHasMaterial) Assert.Equal("Steel", MaterialTarget(step, typeId).GetString(0));
+                int wallId = Assert.Single(step.OfType("IFCWALL")).Id;
+                Assert.Equal(typeId, Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(wallId)).GetRef(5));
+                if (overflow && !hasMaterial && !typeHasMaterial)
+                    Assert.DoesNotContain(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(wallId));
+                else
+                {
+                    var assignment = MaterialTarget(step, wallId);
+                    if (!overflow)
+                    {
+                        Assert.Equal("IFCMATERIALLAYERSET", assignment.Type);
+                        var writtenLayer = step.Find(Assert.Single(assignment.GetRefList(0)))!;
+                        Assert.Equal(hasMaterial ? "Wood" : null, step.Find(writtenLayer.GetRef(0))?.GetString(0));
+                        Assert.Equal(candidate.LengthUnit == IfcLengthUnit.Metre ? 250 : 250000, writtenLayer.GetReal(1));
+                    }
+                    else if (twoLayers)
+                    {
+                        Assert.Equal("IFCMATERIALCONSTITUENTSET", assignment.Type);
+                        Assert.Equal(["Wood", "Brick"], assignment.GetRefList(2).Select(id => step.Find(step.Find(id)!.GetRef(2))!.GetString(0)));
+                    }
+                    else if (hasMaterial)
+                    {
+                        Assert.Equal("IFCMATERIAL", assignment.Type);
+                        Assert.Equal("Wood", assignment.GetString(0));
+                    }
+                    else
+                    {
+                        Assert.Equal("IFCMATERIALCONSTITUENTSET", assignment.Type);
+                        Assert.Null(assignment.GetRaw(2));
+                    }
+                }
+                var reopened = IfcModel.Open(new StringReader(saved));
+                Assert.Equal(overflow && hasMaterial && !twoLayers ? "Wood" : null, Assert.Single(reopened.AllElements).AssignedMaterial?.Name);
+                if (save == 0) saved = reopened.ToStepString();
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4, false, false)]
     [InlineData(IfcSchema.Ifc4, false, true)]
     [InlineData(IfcSchema.Ifc4, true, false)]

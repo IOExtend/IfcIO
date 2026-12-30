@@ -684,6 +684,7 @@ public static partial class IfcPatch
             Description = source.Description,
             LayerSetNameOmitted = source.LayerSetNameOmitted,
             UnsupportedMemberIds = source.UnsupportedMemberIds,
+            UnsupportedMemberMaterials = source.UnsupportedMemberMaterials,
         };
 
     private static double ScaleMaterialLength(double length, double scale, string field)

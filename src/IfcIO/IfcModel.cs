@@ -1329,8 +1329,8 @@ public sealed partial class IfcModel
             if (!typeToElementsMap.TryGetValue(typeId, out var related))
                 typeToElementsMap[typeId] = related = [];
             related.Add(occurrenceId);
-            if (element.MaterialIsInherited || Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null ||
-                element.MaterialProfileSet is not null || element.MaterialConstituentSet is { Constituents.Count: 0 }))
+            if (element.MaterialIsInherited || element.MaterialLayerSet is not null || Schema == IfcSchema.Ifc2x3 &&
+                (element.MaterialProfileSet is not null || element.MaterialConstituentSet is { Constituents.Count: 0 }))
                 (assignedMaterialTypeIds ??= [])[occurrenceId] = typeId;
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
@@ -2702,8 +2702,18 @@ public sealed partial class IfcModel
                 string members = string.Join(", ", unsupported.Select(id => $"#{id}"));
                 if (ls.Layers.Count == 0)
                 {
-                    saveWarnings.Add($"Material layer set '{ls.LayerSetName}' is not written: incomplete layer set or usage with no supported layers ({members}).");
-                    return layerSetMap[ls] = (null, false);
+                    var materials = ls.UnsupportedMemberMaterials?.Distinct().ToArray() ?? [];
+                    int? inventory;
+                    if (Schema == IfcSchema.Ifc4 && materials.Length > 1)
+                    {
+                        var set = new IfcMaterialConstituentSet { Name = ls.AssignedLayerSetName, Description = ls.Description };
+                        foreach (var material in materials) set.Constituents.Add(new() { Material = material });
+                        inventory = WriteConstituentSet(set, false);
+                    }
+                    else inventory = WriteMaterials(materials);
+                    saveWarnings.Add($"Material layer set '{ls.LayerSetName}' is not written: incomplete layer set or usage with no supported layers ({members})." +
+                        (inventory is not null ? " Only its materials are retained." : ""));
+                    return layerSetMap[ls] = (inventory, false);
                 }
                 saveWarnings.Add($"Material layer set '{ls.LayerSetName}' is written without missing or unsupported layers {members}.");
             }
@@ -2747,25 +2757,32 @@ public sealed partial class IfcModel
         }
         foreach (var ls in MaterialLayerSets) LayerSetDefinition(ls);
 
-        void RequireNoInheritedMaterials(IfcElement elem, int occurrenceId, string overrideName)
+        (IfcTypeProduct? Type, IReadOnlyList<IfcMaterial> Materials) WrittenInheritedMaterials(int occurrenceId)
         {
             if (assignedMaterialTypeIds is null || !assignedMaterialTypeIds.TryGetValue(occurrenceId, out int typeId))
-                return;
+                return (null, []);
             var inherited = writtenTypes[typeId];
-            if (MaterialAssociationRestriction(typeIdMap[inherited].Entity) is not null) return;
-            IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
+            if (MaterialAssociationRestriction(typeIdMap[inherited].Entity) is not null) return (null, []);
+            IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers
+                ? Schema == IfcSchema.Ifc4 ? LayerMaterials(layers.Layers) : DowngradedLayerMaterials(layers)
                 // Includes unsupported members, which a reduced set writes too.
                 : inherited.MaterialProfileSet is { } profiles ? ReadProfileInventory(profiles).Select(member => member.Material).Distinct().ToArray()
                 : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? inherited.MaterialConstituentSet?.Constituents.Select(member => member.Material).ToArray() ?? [];
+            return (inherited, materials);
+        }
+        void RequireNoInheritedMaterials(IfcElement elem, int occurrenceId, string overrideName)
+        {
+            var (inherited, materials) = WrittenInheritedMaterials(occurrenceId);
             if (materials.Count > 0)
                 throw new InvalidDataException($"Element '{elem.Name}': IFC2x3 cannot keep the material-free override '{overrideName}'. " +
-                    $"Omitting it would inherit {string.Join(", ", materials.Select(material => $"'{material.Name}'"))} from type '{inherited.Name}'.");
+                    $"Omitting it would inherit {string.Join(", ", materials.Select(material => $"'{material.Name}'"))} from type '{inherited!.Name}'.");
         }
 
         var omittedExtents = new HashSet<IfcMaterialLayerSet>();
         var materialUsageWarnings = new HashSet<string>(StringComparer.Ordinal);
         int lostLayerPlanes = 0;
         string? lostLayerPlanesOf = null;
+        Dictionary<IfcMaterialLayerSet, int>? emptyLayerOverrides = null;
         foreach (var (elem, elemId) in elementEntityMap)
         {
             if (elem.MaterialLayerSet is not null && !KeepsInheritedMaterial(elem, elemId) &&
@@ -2780,8 +2797,17 @@ public sealed partial class IfcModel
                 var (definition, isSet) = LayerSetDefinition(layerSet);
                 if (definition is not int materialId)
                 {
-                    RequireNoInheritedMaterials(elem, elemId, layerSet.LayerSetName);
-                    continue;
+                    if (Schema == IfcSchema.Ifc2x3)
+                    {
+                        RequireNoInheritedMaterials(elem, elemId, layerSet.LayerSetName);
+                        continue;
+                    }
+                    if (WrittenInheritedMaterials(elemId).Materials.Count == 0) continue;
+                    // IFC4 permits an omitted constituent list; keep the direct, material-free override.
+                    emptyLayerOverrides ??= [];
+                    if (!emptyLayerOverrides.TryGetValue(layerSet, out materialId))
+                        emptyLayerOverrides[layerSet] = materialId = WriteConstituentSet(
+                            new() { Name = layerSet.AssignedLayerSetName, Description = layerSet.Description }, false);
                 }
 
                 if (usage.LengthNormalizationWarning is { } warning && materialUsageWarnings.Add(warning)) saveWarnings.Add(warning);
@@ -5229,7 +5255,13 @@ public sealed partial class IfcModel
             foreach (int id in layIds)
             {
                 if (layerMap.TryGetValue(id, out var layer)) ls.Layers.Add(layer);
-                else (ls.UnsupportedMemberIds ??= []).Add(id);
+                else
+                {
+                    (ls.UnsupportedMemberIds ??= []).Add(id);
+                    if (step.Find(id) is { Type: "IFCMATERIALLAYER" or "IFCMATERIALLAYERWITHOFFSETS" } omitted &&
+                        StepEntity.ParseRef(omitted.GetToken(0)) is int materialId && materialMap.TryGetValue(materialId, out var material))
+                        (ls.UnsupportedMemberMaterials ??= []).Add(material);
+                }
             }
             if (layIds.Count == 0) ls.UnsupportedMemberIds = [lsEnt.Id];
             if (ls.UnsupportedMemberIds is not null) omittedLayerSets[lsEnt.Id] = lsEnt.Id;

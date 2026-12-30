@@ -3859,7 +3859,7 @@ public sealed partial class IfcModel
             else if (PropertyUnitType(nominalType) is { } unitType)
             {
                 unitFactor = hasExplicitUnit
-                    ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
+                    ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema, allowZeroOffset: false)
                     : projectPropertyUnits[unitType].Factor;
                 if (unitType == ".PLANEANGLEUNIT." && (!hasExplicitUnit || (angleUnit is not null && unitId == angleUnit.Id)))
                     unitFactor = ReadAsDegree(unitFactor);
@@ -3867,8 +3867,8 @@ public sealed partial class IfcModel
                 unitUnresolved = !canKeepUnit && (hasExplicitUnit || (!noProjectUnits && !projectPropertyUnits[unitType].IsAbsent));
                 if (unitUnresolved && schema != IfcSchema.Ifc2x3)
                 {
-                    // A scale alone cannot describe an offset. Retain the validated unit for affine SI conversion
-                    // and write it as an override rather than interpreting its nominal in the output project unit.
+                    // Retain affine units even at zero offset: IFC4's factor direction differs from that of
+                    // a plain conversion unit. Write the original nominal with its validated unit override.
                     var copied = hasExplicitUnit ? CopyOtherUnit(ParseCopiedUnitRef(unitToken), unitType) : ProjectOtherUnit(unitType).Unit;
                     if (copied is not null && copied.Records.Any(record => record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"))
                     {

@@ -719,15 +719,30 @@ public class IdsPropertyKindTests
     [InlineData("IFCLENGTHMEASURE", "2.", "10.", "1", true)]
     [InlineData("IFCNUMERICMEASURE", "1.", "10.", "2", false)]
     [InlineData("IFCLENGTHMEASURE", "1.", "0.", "12", false)]
+    [InlineData("IFCLENGTHMEASURE", "2.", "0.", "6", false)]
+    [InlineData("IFCLENGTHMEASURE", "2.", "0.", "6", true)]
+    [InlineData("IFCNUMERICMEASURE", "2.", "0.", "6", false)]
+    [InlineData("IFCLENGTHMEASURE", "2.", "4.", "4", false)]
+    [InlineData("IFCNUMERICMEASURE", "2.", "4.", "4", false)]
     public void OffsetLengthUnit_IsComparedInSi(string type, string factor, string offset, string expected, bool projectDefault)
     {
         string unit = projectDefault ? "$" : "#9103";
         var model = Wall("IFC4", $"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{type}(12.),{unit});\n" +
             $"#9102=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE({factor}),#9009);\n" +
             $"#9103=IFCCONVERSIONBASEDUNITWITHOFFSET(#9041,.LENGTHUNIT.,'shifted metre',#9102,{offset});\n", [9101], projectDefault ? 9103 : null);
+        using var reader = new StringReader(model.ToStepString());
+        var file = StepReader.Read(reader);
+        var property = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
+        Assert.Equal($"{type}(12.)", property.GetRaw(2));
+        var writtenUnit = file.Find(property.GetRef(3));
+        Assert.NotNull(writtenUnit);
+        Assert.Equal("IFCCONVERSIONBASEDUNITWITHOFFSET", writtenUnit.Type);
+        Assert.Equal(offset, writtenUnit.GetRaw(4));
+
         foreach (var candidate in new[] { model, Reopen(model) })
         {
             Assert.True(Passes(candidate, "Value", expected, type));
+            Assert.False(Passes(candidate, "Value", "24", type));
             Assert.False(Passes(candidate, "Value", expected == "12" ? "2" : "12", type));
         }
     }

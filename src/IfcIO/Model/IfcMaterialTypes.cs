@@ -18,6 +18,7 @@ public sealed class IfcMaterialLayer
         {
             _material = value;
             HasMaterialPlaceholder = false;
+            MaterialOmitted = false;
         }
     }
     // The public layer API expects a material even for a gap imported without one. An edited one is a real material.
@@ -27,6 +28,7 @@ public sealed class IfcMaterialLayer
         get => _hasMaterialPlaceholder && _material is { Name: PlaceholderName, Category: null, R: 0.8, G: 0.8, B: 0.8, Alpha: 1.0 };
         set => _hasMaterialPlaceholder = value;
     }
+    internal bool MaterialOmitted { get; set; }
     internal const string PlaceholderName = "DefaultMaterial";
     public double LayerThickness { get; set; }
     private bool _isVentilated;
@@ -42,6 +44,7 @@ public sealed class IfcMaterialLayer
     // UNKNOWN and omission both project to false, but neither means FALSE in STEP.
     internal string? RetainedVentilationToken { get; set; }
     internal (string Direction, double Start, double End)? EdgeOffsets { get; set; }
+    public int? Priority { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
     public string? Category { get; set; }
@@ -65,6 +68,7 @@ public sealed class IfcMaterialLayer
 public sealed class IfcMaterialLayerSet
 {
     internal List<int>? UnsupportedMemberIds { get; set; }
+    internal List<IfcMaterial>? UnsupportedMemberMaterials { get; set; }
     private string _layerSetName = "Material Layer Set";
     public string LayerSetName
     {
@@ -158,7 +162,9 @@ public sealed class IfcMaterialLayerSetUsage
 public sealed class IfcMaterialProfile
 {
     public string? Name { get; set; }
+    public string? Description { get; set; }
     public string? Category { get; set; }
+    public int? Priority { get; set; }
     public IfcMaterial? Material { get; set; }
     private IfcProfileDef _profile = null!;
     public required IfcProfileDef Profile
@@ -166,12 +172,18 @@ public sealed class IfcMaterialProfile
         get => _profile;
         set
         {
-            if (!ReferenceEquals(_profile, value)) ProfileXAxis = null;
+            if (!ReferenceEquals(_profile, value))
+            {
+                ProfileXAxis = null;
+                IsCurveProfile = false;
+            }
             _profile = value;
         }
     }
     // Some profile classes store only the offset; their parsed X axis is separate.
     internal IfcVector3? ProfileXAxis { get; set; }
+    internal bool IsCurveProfile { get; set; }
+    internal int? OmittedPrioritySourceId { get; set; }
 
     public IfcMaterialProfile() { }
 
@@ -191,12 +203,15 @@ public sealed class IfcMaterialProfile
 public sealed class IfcMaterialProfileSet
 {
     internal int? UnsupportedMemberId { get; set; }
-    internal bool HasUnsupportedCompositeProfile { get; set; }
     // IDS needs these labels even when there is no writable profile geometry.
     internal List<(IfcMaterial? Material, string? Name, string? Category)> UnsupportedMemberMaterials { get; } = [];
     public string Name { get; set; } = "Material Profile Set";
     public string? Description { get; set; }
     public List<IfcMaterialProfile> MaterialProfiles { get; } = [];
+    internal CompositeSection? CompositeProfile { get; set; }
+    internal bool OmittedCompositeProfile { get; set; }
+
+    internal sealed record CompositeSection(string? Name, string? Label, (object Scope, int Id)[] Profiles, bool IsCurveProfile);
 
     public IfcMaterialProfileSet() { }
 
@@ -225,10 +240,15 @@ public sealed class IfcMaterialProfileSetUsage
 {
     public required IfcMaterialProfileSet ForProfileSet { get; set; }
     internal bool IsBareSet { get; set; }
-    internal double? ReferenceExtent { get; set; }
+    public double? ReferenceExtent { get; set; }
     internal string? LengthNormalizationWarning { get; set; }
     // The public default is not an explicit alignment in an imported usage.
     internal bool CardinalPointOmitted { get; set; }
+    internal int? StoredCardinalPoint
+    {
+        get => CardinalPointOmitted ? null : _cardinalPoint;
+        set { _cardinalPoint = value ?? 5; CardinalPointOmitted = !value.HasValue; }
+    }
     private int _cardinalPoint = 5;
 
     /// <summary>

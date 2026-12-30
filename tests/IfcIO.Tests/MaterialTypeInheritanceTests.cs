@@ -155,7 +155,13 @@ public sealed class MaterialTypeInheritanceTests
     {
         var step = StepReader.Read(new StringReader(source));
         var product = Assert.Single(step.OfType("IFCBUILDINGELEMENTPROXY"), entity => entity.GetString(2) == name);
-        var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), entity => entity.GetRefList(4).Contains(product.Id));
+        int targetId = product.Id;
+        if (name == "Inherited" && expected is "IFCMATERIALLAYERSET" or "IFCMATERIALPROFILESET")
+        {
+            Assert.DoesNotContain(step.OfType("IFCRELASSOCIATESMATERIAL"), entity => entity.GetRefList(4).Contains(product.Id));
+            targetId = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), entity => entity.GetRefList(4).Contains(product.Id)).GetRef(5)!.Value;
+        }
+        var relation = Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), entity => entity.GetRefList(4).Contains(targetId));
         Assert.Equal(expected, step.Find(relation.GetRef(5))!.Type);
     }
 

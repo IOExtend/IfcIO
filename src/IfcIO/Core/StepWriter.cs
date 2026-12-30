@@ -29,7 +29,7 @@ internal enum Iso8859Revision
 public sealed class StepWriter
 {
     private int _nextId = 1;
-    private readonly List<(int Id, string Type, string Args)> _entities = new(4096);
+    private readonly List<(int Id, string Type, string Args)> _entities;
     internal bool HasFullSchemaClassification { get; set; }
 
     // Model objects already written to this file, so that one shared by several entities is written once
@@ -50,6 +50,10 @@ public sealed class StepWriter
     internal HashSet<int> WarnedEnumerations { get; } = [];
     // Validation in the output schema is shared by all values using the same copied unit and measure kind.
     internal Dictionary<(ImportedPropertyUnit Unit, string? Kind), bool> CheckedPropertyUnits { get; } = [];
+
+    public StepWriter() : this(4096) { }
+
+    internal StepWriter(int capacity) => _entities = new(capacity);
 
     public int NextId() => _nextId++;
 

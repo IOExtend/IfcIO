@@ -11,6 +11,8 @@ public abstract class IfcProfileDef
     public string ProfileType { get; set; } = "AREA";
     /// <summary>What this profile was read or scaled from. Copies of one source are written as one definition while they are equal.</summary>
     internal object? Source { get; set; }
+    // Identity, not equality of dimensions, establishes an original material/sweep link.
+    internal (object Scope, int Id)? SourceProfile { get; set; }
     internal virtual bool HasVoids => false;
 
     /// <summary>

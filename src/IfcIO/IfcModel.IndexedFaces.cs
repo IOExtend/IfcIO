@@ -118,13 +118,13 @@ public sealed partial class IfcModel
         string type = is2D ? "IFCCARTESIANPOINTLIST2D" : "IFCCARTESIANPOINTLIST3D";
         if (pointList is null || !pointList.Type.Equals(type, StringComparison.OrdinalIgnoreCase)) return null;
         if (ctx.CartesianPointLists.TryGetValue(pointListId, out var cached)) return cached;
-        var tuples = ParseStepList(pointList.GetRaw(0));
+        var tuples = ParseStepList(pointList.GetToken(0).ToString());
         if (charge) ctx.ChargeVertices(tuples.Count);
         var points = new IfcVector3?[tuples.Count];
         int dimensions = is2D ? 2 : 3;
         for (int i = 0; i < tuples.Count; i++)
         {
-            var coordinates = ParseStepList(tuples[i]);
+            var coordinates = ParseStepList(StepWriter.TrimSeparators(tuples[i]).ToString());
             double z = 0;
             if (coordinates.Count == dimensions && TryCoordinate(coordinates[0], out double x)
                 && TryCoordinate(coordinates[1], out double y)
@@ -135,7 +135,7 @@ public sealed partial class IfcModel
         return points;
 
         static bool TryCoordinate(string value, out double coordinate) =>
-            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
+            double.TryParse(StepWriter.TrimSeparators(value), NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate) && double.IsFinite(coordinate);
     }
 
     private static bool TryResolveVertex(string token, List<string> pointNumbers, IfcVector3?[] points, out int index)

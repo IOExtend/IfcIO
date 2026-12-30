@@ -363,6 +363,7 @@ internal static class IfcGeometryScaling
             scaled.ProfileName = profile.ProfileName;
             scaled.ProfileType = profile.ProfileType;
             scaled.Source = profile.Source ?? profile;
+            scaled.SourceProfile = profile.SourceProfile;
         }
         return scaled;
     }

@@ -10,6 +10,7 @@ namespace IfcIO.Model;
 public sealed class IfcMaterial
 {
     public required string Name { get; set; }
+    public string? Description { get; set; }
     /// <summary>The optional IFC4 material category.</summary>
     public string? Category { get; set; }
     public double R { get; set; } = 0.8;
@@ -416,6 +417,25 @@ public sealed class IfcTypeProduct
     public string? Tag { get; set; }
     public string? ApplicableOccurrence { get; set; }
     public List<IfcPropertySet> PropertySets { get; } = [];
+    /// <summary>The classification items the type is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
+    public List<IfcClassificationReference> Classifications { get; } = [];
+    /// <summary>
+    /// The material layer set of the type, such as a wall type's build-up; each occurrence refers to it through its own
+    /// <see cref="IfcMaterialLayerSetUsage"/> (IFCRELASSOCIATESMATERIAL).
+    /// </summary>
+    public IfcMaterialLayerSet? MaterialLayerSet { get; set; }
+    /// <summary>The material profile set of the type, such as a beam type's section (IFCRELASSOCIATESMATERIAL).</summary>
+    public IfcMaterialProfileSet? MaterialProfileSet { get; set; }
+    private IfcMaterial? _material;
+    /// <summary>The single material of the type, when it has neither a layer set nor a profile set.</summary>
+    public IfcMaterial? Material
+    {
+        get => _material;
+        set { _material = value; RetainedMaterialList = null; ImportedMaterialList = null; MaterialConstituentSet = null; }
+    }
+    internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? ImportedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
 
     // The attributes after the eighth, as read, so that a type saved again in its file's schema and entity keeps its
     // predefined type and the other values IfcIO does not model
@@ -425,6 +445,14 @@ public sealed class IfcTypeProduct
     internal IReadOnlyDictionary<string, PropertyDecimal?>? ImportedUnitFactors { get; set; }
     internal bool DeclaredInProject { get; set; }
     internal List<string>? OmittedDefinitionData { get; set; }
+
+    internal IfcTypeProduct WithMaterialSets(IfcMaterialLayerSet? layers, IfcMaterialProfileSet? profiles)
+    {
+        var copy = (IfcTypeProduct)MemberwiseClone();
+        copy.MaterialLayerSet = layers;
+        copy.MaterialProfileSet = profiles;
+        return copy;
+    }
 
     public IfcPropertySet GetOrCreatePropertySet(string name)
     {
@@ -536,11 +564,42 @@ public class IfcElement
     internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
-    public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }
+    public IfcMaterial? Material
+    {
+        get => _material ?? SurfaceMaterial;
+        set
+        {
+            _material = value;
+            RetainedMaterialList = null;
+            if (ReferenceEquals(MaterialConstituentSet, ImportedMaterialList) || ReferenceEquals(MaterialConstituentSet, _inheritedMaterial))
+                MaterialConstituentSet = null;
+            ImportedMaterialList = null;
+            if (_inheritedMaterial is IfcMaterial) _inheritedMaterial = null;
+        }
+    }
     /// <summary>Explicit visual appearance, separate from the assigned construction material.</summary>
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;
+    // Keep the effective material visible on imported occurrences without writing a second association.
+    // Editing a bare usage's alignment or giving it another set makes it an explicit occurrence override.
+    private object? _inheritedMaterial;
+    private object? _inheritedMaterialSet;
+    internal void MarkInheritedMaterial()
+    {
+        _inheritedMaterial = (object?)MaterialLayerSet ?? (object?)MaterialProfileSet ?? (object?)MaterialConstituentSet ?? _material;
+        _inheritedMaterialSet = (object?)MaterialLayerSet?.ForLayerSet ?? MaterialProfileSet?.ForProfileSet;
+    }
+    internal bool MaterialIsInherited =>
+        MaterialLayerSet is { } layers ? layers.IsBareSet && ReferenceEquals(layers, _inheritedMaterial) &&
+            ReferenceEquals(layers.ForLayerSet, _inheritedMaterialSet) :
+        MaterialProfileSet is { } profiles ? profiles.IsBareSet && profiles.ReferenceExtent is null && ReferenceEquals(profiles, _inheritedMaterial) &&
+            ReferenceEquals(profiles.ForProfileSet, _inheritedMaterialSet) :
+        MaterialConstituentSet is { } constituents ? ReferenceEquals(constituents, _inheritedMaterial) :
+        _material is not null && ReferenceEquals(_material, _inheritedMaterial);
+    internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }
+    internal IfcMaterialConstituentSet? ImportedMaterialList { get; set; }
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
+    internal List<string>? OmittedMaterialWarnings { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
     internal IfcMaterialProfileSetUsage? ActiveMaterialProfileSet => MaterialLayerSet is null ? MaterialProfileSet : null;
     /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>

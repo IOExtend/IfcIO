@@ -282,7 +282,9 @@ public sealed class MaterialProfileSchemaTests
             #900007=IFCMATERIAL('Aluminium',$,$);
             #900008=IFCMATERIALPROFILE('Left',$,#900006,#{sweep.GetRef(0)},$,'Web');
             #900009=IFCMATERIALPROFILE('Right',$,#900007,#900004,$,'Flange');
-            #900010=IFCMATERIALPROFILESET('Twin',$,(#900008,#900009),/* composite */#900005);
+            #900013=IFCRECTANGLEPROFILEDEF(.AREA.,'Different profile',#900002,1.,1.);
+            #900014=IFCCOMPOSITEPROFILEDEF(.AREA.,'Different composite',(#{sweep.GetRef(0)},#900013),$);
+            #900010=IFCMATERIALPROFILESET('Twin',$,(#900008,#900009),/* composite */#900014);
             #900011=IFCMATERIALPROFILESETUSAGE(#900010,5,$);
             #900012=IFCRELASSOCIATESMATERIAL('{IfcGuid.NewGuid()}',$,$,$,(#{occurrence.Id}),#900011);
 

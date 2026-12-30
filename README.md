@@ -234,9 +234,26 @@ are retained independently of the converted measures. An occurrence's retained p
 when its written type supplies one, and so are an IFC4 door's operation type, a window's partitioning type and a
 reinforcing bar's surface. The writer places every product on the world axes, so for a door or window that was turned
 against them it also omits an operation or partitioning that is read along the product's axes; `SaveWarnings` reports
-it. Door and window width and height are kept. `SaveWarnings` reports when the placement or `Axis` that
-locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with a body but without the
-extrusion that defines its reference plane.
+it. Door and window width and height are kept. Material layer set usages keep their values. `SaveWarnings` reports
+when the placement or `Axis` that locates the layers is lost, or when an IFC4 slab with `AXIS3` usage is written with
+a body but without the extrusion that defines its reference plane.
+The layer alignment warning also applies after a mixed-unit merge. Saving rejects empty material layer and
+profile sets. IFC4 saves require finite, nonnegative layer thicknesses, layer and profile priorities from 0 to 100 when
+specified, and writable profile definitions for all material profile members.
+IFC4 keeps the original `AREA` or `CURVE` type of supported material profiles without changing the swept body.
+An invalid optional priority on an imported material profile is omitted and reported in `SaveWarnings`.
+IFC4 keeps a bare material profile set association without adding a usage unless alignment is explicitly set.
+IFC4 keeps the material set's composite profile when its child profiles can be written; composite
+sweep bodies are still written as meshes, and `SaveWarnings` reports the lost link to the body. An unchanged
+ordinary extrusion can share its original profile record with the material assignment. IFC4 keeps an explicit
+empty constituent set when reducing an occurrence profile override with no material. Saving as IFC2x3 refuses
+to drop a material-free profile, layer or constituent override if doing so would make the occurrence inherit
+materials from its written type. Zero-thickness layers are omitted in IFC2x3; only when all layers are omitted does the writer fall back
+to associating their materials without the set. `SaveWarnings` reports whether there was material to associate.
+When saving a written type link, an untouched inherited occurrence follows edits to the type's material;
+its unstyled body stays unstyled, and an explicit occurrence material or body style remains an override.
+Ordered material lists already present in IFC4 retain their list form at their type and occurrence associations
+unless the occurrence is edited to add details that require a constituent set.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.
@@ -248,8 +265,10 @@ scaling by a negative factor again restores the bodies and the operation.
 Material layer thicknesses, usage and edge offsets, and reference extents scale by the factor's magnitude.
 If a layer length cannot be represented after scaling, the operation leaves the model unchanged.
 Negative factors reverse placed ports' connector axes and retained reference directions without changing their flow roles.
-Ports without a placement stay unplaced. To convert a model from millimetres to metres, scale by `0.001`
-and then set `LengthUnit` to `IfcLengthUnit.Metre`.
+Ports without a placement stay unplaced. `ScaleModel` does not scale material profile dimensions or profile usage
+extents; `SaveWarnings` reports this. To convert from millimetres to metres while keeping those dimensions
+in sync with the geometry, use `IfcPatch.Merge` with a metre-based first model and the unscaled source as the second
+input. See the [unit conversion example](docs/public-api.md#converting-model-length-units-with-materials).
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 
@@ -317,7 +336,10 @@ explicit spatial containment saves in the opening host's storey, site, or buildi
 A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 If normalizing the project's length unit would make a material layer's thickness or edge offsets non-finite,
-or round a nonzero value to zero, the layer is omitted. If this happens to a layer usage's offset, export
+or round a nonzero value to zero, the layer is omitted. Any readable layers stay associated with their occurrence
+or type. If no layer in an occurrence assignment survives, export keeps the readable materials without the set.
+IFC4 keeps an empty constituent override if the occurrence would otherwise inherit materials from its type.
+If normalization cannot preserve a layer usage's offset, export
 keeps the bare layer set without alignment; if it happens only to the optional reference extent, export
 omits that extent. `SaveWarnings` identifies the affected source records.
 The same length check applies to a material profile usage's optional reference extent. Import keeps an

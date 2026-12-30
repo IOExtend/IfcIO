@@ -150,8 +150,30 @@ compatible nominal datatypes are retained with unit conversion where supported; 
 No empty property set is written. IFC4 requires unique names among a type's property sets: same-named sets with matching descriptions and
 compatible properties are combined. Conflicting sets keep their supported data under a unique name and generate a
 warning. IFC4 type dimensions use the written project units when conversion is supported.
-Material and classification associations on a type are not exported, and their omission is reported;
-supported occurrence associations are handled separately.
+A type keeps its classification references (`IfcTypeProduct.Classifications`) and its material, material layer set
+or material profile set; unsupported type material associations are reported. `SaveWarnings` also identifies
+unsupported occurrence material overrides, which can leave the occurrence inheriting its type's material.
+IFC4 cannot associate materials with an `IfcSpace`, `IfcSpaceType` or `IfcSpatialZoneType`; export omits those
+links and reports them in `SaveWarnings`. IFC2x3 keeps valid material links on spaces and space types.
+An imported profile set with an unreadable or unsupported member (such as `IfcMaterialProfileWithOffsets`)
+is omitted in full, including any usage of that set. The omission is reported in `TypeProductWriteWarnings`
+(types) or `SaveWarnings` (occurrences).
+IFC2x3 profile sets with multiple materials are exported as an ordered `IfcMaterialList`. Existing material lists
+are retained on types and occurrences until the caller sets their `Material` property.
+IFC4 retains the profile's planar placement, the separate descriptions and categories of material profiles
+and their materials, and the profile member's optional priority. Usages retain omitted cardinal points
+(the API getter returns 5 until set) and optional `ReferenceExtent`. Merge converts profile dimensions, offsets
+and extents to the first model's length unit without changing the source models. It refuses a merge if these
+values cannot be converted.
+Mixed-unit Merge also converts layer thicknesses and usage offsets. An omitted layer material stays omitted until
+assigned. Invalid layer material references or unreadable required usage offsets are reported, not defaulted.
+Unknown and omitted layer ventilation values are retained until `IsVentilated` is set. IFC4 also retains a layer's
+`Category` and `Priority`. IFC2x3 requires strictly positive layer thicknesses, so zero-thickness membranes are left out
+of a set saved to IFC2x3, with an entry in `SaveWarnings`; a set of membranes only is replaced by its materials.
+A source layer set with unsupported or missing
+members is omitted as a whole;
+type and occurrence omissions are reported in `TypeProductWriteWarnings` and `SaveWarnings`, respectively.
+Types that share a `GlobalId` are written as one entity only when these agree too.
 
 IFC4 export writes `IfcDoorType` or `IfcWindowType` instead of the deprecated `IfcDoorStyle` or `IfcWindowStyle`,
 even for catalogue entries. Conversion in either direction keeps compatible operation or partitioning values and
@@ -217,9 +239,31 @@ Factory methods allocate element IDs across a model's storeys, including after i
 Factory calls reserve IDs already in the registered storeys' element and space lists. Export avoids collisions
 among generated product GlobalIds and does not rewrite explicit GlobalIds.
 
+### Converting model length units with materials
+
+`IfcPatch.ScaleModel` scales geometry and material layer lengths but leaves material profile dimensions and usage
+extents unchanged. `SaveWarnings` flags this on the scaled model, and on `Extract` and `Merge` results that keep
+those profiles. Do not use `ScaleModel(0.001)` followed by setting
+`LengthUnit` to convert a model with those materials. Instead, merge the unscaled model into a first model that
+uses the desired unit:
+
+```csharp
+var source = IfcModel.Open("millimetres.ifc");
+var target = IfcModel.Create(source.ProjectName, source.Schema);
+target.LengthUnit = IfcLengthUnit.Metre;
+target.AngleUnit = source.AngleUnit;
+var converted = IfcPatch.Merge([target, source], source.ProjectName);
+converted.Save("metres.ifc");
+```
+
+This is a merge, not an in-place unit change: the first input supplies the project's spatial context. If the
+source's site, building or georeferencing must be retained, do not use a blank first model as a substitute for
+that context.
+
 ### Classifications
 
-`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces.
+`IfcElement.Classifications` holds classification associations on exported elements, openings and spaces, and
+`IfcTypeProduct.Classifications` those on element types.
 Both writer schemas retain item references and system edition dates. On IFC4 round trips an entire system
 can be associated without an item (`IsSystemAssociation`). `ParentReference` exposes the immediate parent
 of an item, while `Classification` resolves the system at the top of the chain. IFC4 also retains the system
@@ -504,8 +548,9 @@ of circular hollow profiles as unsupported.
 
 `IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
 or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
-the material assignment (single material, layer set, profile set, constituent set or list) on its type
-and saves the resulting assignment on the occurrence; an explicit occurrence assignment takes precedence.
+the material assignment (single material, layer set, profile set, constituent set or list) on its type.
+Saving keeps that association on the type without adding a second association to an occurrence that inherits it.
+An explicit occurrence assignment takes precedence, including a constituent set that overrides a single type material.
 A bare layer or profile set stays bare until alignment is explicitly assigned.
 An imported profile usage with no cardinal point writes it as omitted until `CardinalPoint` is set,
 even though the getter returns the default `5`.
@@ -528,10 +573,10 @@ reports the omission in `SaveWarnings`, including when migrating an IFC2x3 mater
 A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
 the set. In IFC4 this applies to sets with missing members, unrepresentable dimensions or placements,
 unsupported profiles (such as an arbitrary closed profile with an unsupported boundary curve or an
-`IfcMaterialProfileWithOffsets`), or a composite profile reference. Their elements get a constituent set
-with the members' materials, names and categories. IFC2x3 has no material profile entities, so every
-profile set becomes an `IfcMaterialList`. Members without a material are left out of these fallbacks, and a set
-without any material leaves no association. `SaveWarnings` lists the omitted names and categories of those members.
+`IfcMaterialProfileWithOffsets`), or a composite profile reference that does not match the members. The association
+retains the members' materials, names and categories in a constituent set. IFC2x3 has no material profile entities,
+so it keeps the materials as an `IfcMaterialList` or a single material. Members without a material are left out of
+these fallbacks, and a set without any material leaves no association. `SaveWarnings` lists the omitted names and categories of those members.
 IDS matches those labels in the imported profile set but cannot match them through the reduced association after
 reopening: a required match may fail and a prohibited match may pass. When an IFC4 profile set can be written whole,
 its members without a material and their labels are retained.

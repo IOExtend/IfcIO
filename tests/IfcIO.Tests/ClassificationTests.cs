@@ -403,4 +403,144 @@ public class ClassificationTests
             records += $"\n#9011=IFCRELASSOCIATESCLASSIFICATION('1YvctVUKr0kugbFTf53O9L',#{owner},$,$,(#{second}),#{target});";
         return InsertRecords(source, records);
     }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, "")]
+    [InlineData(IfcSchema.Ifc4, "")]
+    [InlineData(IfcSchema.Ifc2x3, @"\N\")]
+    [InlineData(IfcSchema.Ifc4, @"\N\")]
+    public void SaveAndOpen_KeepsTheClassificationsOfAnElementType(IfcSchema schema, string separator)
+    {
+        var model = IfcModel.Create("Classified types", schema);
+        var uniclass = new IfcClassification { Name = "Uniclass", Source = "NBS", Edition = "2015" };
+        var product = new IfcClassificationReference { Identification = "Pr_20_93", Name = "Unit structure", Classification = uniclass };
+        var walls = new IfcClassificationReference { Identification = "EF_25_10", Name = "Walls", Classification = uniclass };
+        var type = new IfcTypeProduct { Name = "Solid 200", IfcType = "IFCWALLTYPE" };
+        type.Classifications.Add(product);
+        type.Classifications.Add(walls);
+        var wall = model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL");
+        wall.TypeProduct = type;
+        wall.Classifications.Add(walls);
+        model.TypeProducts.Add(type);
+
+        string saved = model.ToStepString();
+        var step = StepReader.Read(new StringReader(saved));
+        var typeEntity = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var relations = step.OfType("IFCRELASSOCIATESCLASSIFICATION").ToList();
+        Assert.Equal(2, relations.Count);
+        Assert.All(relations, r => Assert.Contains(typeEntity.Id, r.GetRefList(4)));
+
+        foreach (var relation in relations)
+            saved = saved.Replace($"),{StepWriter.Ref(relation.GetRef(5)!.Value)});",
+                $"),{separator}{StepWriter.Ref(relation.GetRef(5)!.Value)});", StringComparison.Ordinal);
+        var reopened = IfcModel.Open(new StringReader(saved));
+        var readType = Assert.Single(reopened.TypeProducts);
+        // A classification relation relates a set of objects, so a reader does not get the order of an object's items back
+        Assert.Equal(["EF_25_10", "Pr_20_93"], readType.Classifications.Select(c => c.Identification).Order());
+        Assert.All(readType.Classifications, c => Assert.Equal("Uniclass", c.Classification?.Name));
+        Assert.Same(readType.Classifications[0].Classification, readType.Classifications[1].Classification);
+        var readWall = Assert.Single(reopened.AllElements);
+        Assert.Same(readType, readWall.TypeProduct);
+        Assert.Contains(Assert.Single(readWall.Classifications), readType.Classifications);
+
+        var again = Assert.Single(IfcModel.Open(new StringReader(reopened.ToStepString())).TypeProducts);
+        Assert.Equal(["EF_25_10", "Pr_20_93"], again.Classifications.Select(c => c.Identification).Order());
+
+        if (separator.Length != 0)
+        {
+            foreach (var relation in relations)
+                saved = saved.Replace($"),{separator}{StepWriter.Ref(relation.GetRef(5)!.Value)});", $"),{separator}$);", StringComparison.Ordinal);
+            var missing = IfcModel.Open(new StringReader(saved));
+            missing.ToStepString();
+            Assert.Contains(missing.TypeProductWriteWarnings, warning => warning.Contains("type classification association", StringComparison.Ordinal));
+        }
+    }
+
+    // Types that share a GlobalId are written as one entity only when they agree, classifications and material included
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 2)]
+    [InlineData(false, true, 2)]
+    public void Save_WritesTypesThatShareAGlobalIdOnceOnlyWhenTheirClassificationAndMaterialAgree(
+        bool otherClassification, bool otherMaterial, int written)
+    {
+        var model = IfcModel.Create("Shared types", IfcSchema.Ifc4);
+        var walls = new IfcClassificationReference { Identification = "EF_25_10", Classification = new IfcClassification { Name = "Uniclass" } };
+        var brick = new IfcMaterial { Name = "Brick" };
+        IfcTypeProduct Type(bool other, bool otherMat)
+        {
+            var type = new IfcTypeProduct { Name = "Solid 200", IfcType = "IFCWALLTYPE", GlobalId = "2O2Fr$t4X7Zf8NOew3FLOH",
+                Material = otherMat ? new IfcMaterial { Name = "Stone" } : brick };
+            if (!other) type.Classifications.Add(walls);
+            model.TypeProducts.Add(type);
+            model.AddExtrudedRectangle("Wall", 1000, 200, 3000, ifcType: "IFCWALL").TypeProduct = type;
+            return type;
+        }
+        Type(false, false);
+        Type(otherClassification, otherMaterial);
+
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var types = step.OfType("IFCWALLTYPE").ToList();
+        Assert.Equal(written, types.Count);
+        foreach (var type in types)
+        {
+            Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(type.Id));
+            Assert.True(step.OfType("IFCRELASSOCIATESCLASSIFICATION").Count(r => r.GetRefList(4).Contains(type.Id)) <= 1);
+        }
+        int classified = types.Count(t => step.OfType("IFCRELASSOCIATESCLASSIFICATION").Any(r => r.GetRefList(4).Contains(t.Id)));
+        Assert.Equal(otherClassification ? 1 : written, classified);
+    }
+
+    [Theory]
+    [InlineData("", "", "")]
+    [InlineData("\\N\\", "", "")]
+    [InlineData("", "\\F\\", "")]
+    [InlineData("", "", "\\N\\")]
+    public void Open_ReadsTheClassificationOfAnElementType(string labelSeparator, string sourceSeparator, string listSeparator)
+    {
+        var model = IfcModel.Open(new StringReader($$"""
+            ISO-10303-21;
+            HEADER;
+            FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');
+            FILE_NAME('classified.ifc','2026-01-01T00:00:00',(''),(''),'','','');
+            FILE_SCHEMA(('IFC4'));
+            ENDSEC;
+            DATA;
+            #1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Classified',$,$,$,$,(#4),#2);
+            #2=IFCUNITASSIGNMENT((#3));
+            #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+            #4=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);
+            #5=IFCAXIS2PLACEMENT3D(#6,$,$);
+            #6=IFCCARTESIANPOINT((0.,0.,0.));
+            #7=IFCLOCALPLACEMENT($,#5);
+            #8=IFCSITE('1YvctVUKr0kugbFTf53O9L',$,'Site',$,$,#7,$,$,.ELEMENT.,$,$,$,$,$);
+            #9=IFCBUILDING('2YvctVUKr0kugbFTf53O9L',$,'Building',$,$,#7,$,$,.ELEMENT.,$,$,$);
+            #10=IFCBUILDINGSTOREY('3YvctVUKr0kugbFTf53O9L',$,'Level 0',$,$,#7,$,$,.ELEMENT.,0.);
+            #11=IFCRELAGGREGATES('4YvctVUKr0kugbFTf53O9L',$,$,$,#1,(#8));
+            #12=IFCRELAGGREGATES('5YvctVUKr0kugbFTf53O9L',$,$,$,#8,(#9));
+            #13=IFCRELAGGREGATES('6YvctVUKr0kugbFTf53O9L',$,$,$,#9,(#10));
+            #14=IFCWALL('7YvctVUKr0kugbFTf53O9L',$,'Wall',$,$,#7,$,$,$);
+            #16=IFCRELCONTAINEDINSPATIALSTRUCTURE('9YvctVUKr0kugbFTf53O9L',$,$,$,(#14),#10);
+            #17=IFCWALLTYPE('CYvctVUKr0kugbFTf53O9L',$,'Solid 200',$,$,$,$,$,$,.SOLIDWALL.);
+            #18=IFCRELDEFINESBYTYPE('DYvctVUKr0kugbFTf53O9L',$,$,$,(#14),#17);
+            #20=IFCCLASSIFICATION('NBS','2015',$,{{labelSeparator}}'Uniclass',$,$,{{listSeparator}}({{listSeparator}}'A,B',{{listSeparator}}'C''D'{{listSeparator}}){{listSeparator}});
+            #22=IFCCLASSIFICATIONREFERENCE({{labelSeparator}}$,{{labelSeparator}}'Pr_20_93',$,{{sourceSeparator}}#24,$,$);
+            #23=IFCRELASSOCIATESCLASSIFICATION('AYvctVUKr0kugbFTf53O9L',$,$,$,(#17),#22);
+            #24=IFCCLASSIFICATIONREFERENCE($,'Parent',$,{{sourceSeparator}}#20,$,$);
+            ENDSEC;
+            END-ISO-10303-21;
+            """));
+        for (int save = 0; save < 2; save++)
+        {
+            var reference = Assert.Single(Assert.Single(model.TypeProducts).Classifications);
+            Assert.Equal("Pr_20_93", reference.Identification);
+            Assert.Null(reference.Location);
+            Assert.Equal("Parent", reference.ParentReference?.Identification);
+            var system = Assert.IsType<IfcClassification>(reference.ParentReference?.Classification);
+            Assert.Equal("Uniclass", system.Name);
+            Assert.Equal(["A,B", "C'D"], system.ReferenceTokens);
+            Assert.Empty(Assert.Single(model.AllElements).Classifications);
+            model = IfcModel.Open(new StringReader(model.ToStepString()));
+        }
+    }
 }

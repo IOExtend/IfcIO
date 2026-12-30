@@ -13,7 +13,7 @@ public sealed partial class IfcModel
 
         int remaining = IfcFaceTriangulator.MaxFaceVertices;
         if (ReadClosedProfileRing(ctx, entity.GetRef(2), ref remaining) is not { } outer ||
-            ReadCompleteRefs(entity, 3) is not { Count: > 0 } innerRefs)
+            entity.GetTokenRefList(3, requireAll: true) is not { Count: > 0 } innerRefs)
             return null;
 
         var holes = new List<List<IfcVector3>>();
@@ -32,9 +32,10 @@ public sealed partial class IfcModel
         if (curve is null || !curve.Type.Equals("IFCINDEXEDPOLYCURVE", StringComparison.OrdinalIgnoreCase))
             return ReadClosedProfilePolyline(ctx.Step, id, ref remaining);
 
-        if (ctx.Schema == IfcSchema.Ifc2x3 || (!curve.IsNullParameter(2) && curve.GetBool(2) != false) ||
-            ReadCartesianPointList(ctx, curve.GetRef(0), is2D: true) is not { Length: >= 3 } points ||
-            ReadIndexedLinearCurve(curve, points, closeRing: true) is not { Count: >= 4 } ring ||
+        var selfIntersect = curve.GetToken(2);
+        if (ctx.Schema == IfcSchema.Ifc2x3 || (!selfIntersect.SequenceEqual("$") && !selfIntersect.Equals(".F.", StringComparison.OrdinalIgnoreCase)) ||
+            ReadCartesianPointList(ctx, curve.GetTokenRef(0), is2D: true) is not { Length: >= 3 } points ||
+            ReadIndexedLinearCurve(curve, points, closeRing: true, maxPoints: remaining + 1) is not { Count: >= 4 } ring ||
             ring.Count - 1 > remaining)
             return null;
 

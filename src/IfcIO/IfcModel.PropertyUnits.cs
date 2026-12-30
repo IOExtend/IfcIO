@@ -33,20 +33,23 @@ public sealed partial class IfcModel
         };
     }
 
-    private static (PropertyDecimal? Factor, bool IsAbsent) ReadProjectPropertyUnitFactor(
+    private static (PropertyDecimal? ScaleFactor, PropertyDecimal? PropertyFactor, bool IsAbsent) ReadProjectUnitFactors(
         StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
         // IfcUnitAssignment has one attribute, its Units list
         if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] })
-            return (null, false);
+            return (null, null, false);
         // Every member is read: a broken reference does not establish that a default was absent.
-        if (!TryReadUnitReferences(list, out var ids)) return (null, false);
+        if (!TryReadUnitReferences(list, out var ids)) return (null, null, false);
         var members = ids.Select(id => step.Find(id)).ToList();
-        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, false);
+        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, null, false);
         // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
         var matches = members.Where(unit => unit!.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-        return (matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema, allowZeroOffset: false) : null,
-            matches.Count == 0);
+        if (matches.Count != 1) return (null, null, matches.Count == 0);
+        // Properties retain offset units for affine comparison. Quantities and product attributes can still
+        // use a scale when every offset in the chain is zero.
+        var propertyFactor = ReadPropertyUnitFactor(step, matches[0], unitType, schema, allowZeroOffset: false);
+        return (propertyFactor ?? ReadPropertyUnitFactor(step, matches[0], unitType, schema), propertyFactor, false);
     }
 
     // The Units list of an IfcUnitAssignment: a parenthesised list of references

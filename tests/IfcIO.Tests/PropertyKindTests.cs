@@ -971,6 +971,42 @@ public class PropertyKindTests
     }
 
     [Theory]
+    [InlineData("1.", true)]
+    [InlineData("1.0", true)]
+    [InlineData("2.,0.5", true)]
+    [InlineData("60.", false)]
+    public void Save_ComparesConversionChainsOfReferenceFreeTimeSelectionsToTheWrittenSeconds(string factors, bool saved)
+    {
+        string[] parts = factors.Split(',');
+        string records = "#9020=IFCDIMENSIONALEXPONENTS(0,0,1,0,0,0,0);\n" +
+            $"#9021=IFCMEASUREWITHUNIT(IFCTIMEMEASURE({parts[0]}),{(parts.Length == 1 ? "#9022" : "#9024")});\n" +
+            "#9022=IFCSIUNIT(*,.TIMEUNIT.,$,.SECOND.);\n";
+        if (parts.Length == 2)
+            records += $"#9023=IFCMEASUREWITHUNIT(IFCTIMEMEASURE({parts[1]}),#9022);\n" +
+                "#9024=IFCCONVERSIONBASEDUNIT(#9020,.TIMEUNIT.,'inner',#9023);\n";
+        records += "#9025=IFCCONVERSIONBASEDUNIT(#9020,.TIMEUNIT.,'scaled',#9021);\n" +
+            "#9101=IFCPROPERTYENUMERATEDVALUE('Duration',$,(IFCTIMEMEASURE(3.)),$);\n";
+        string source = Source(IfcSchema.Ifc2x3, records, [9101]);
+        var assignment = Assert.Single(Read(source).OfType("IFCUNITASSIGNMENT"));
+        source = source.Replace($"IFCUNITASSIGNMENT({assignment.RawArgs});",
+            $"IFCUNITASSIGNMENT({assignment.RawArgs[..^1]},#9025));", StringComparison.Ordinal);
+        using var reader = new StringReader(source);
+        var model = IfcModel.Open(reader);
+        model.AddWorkSchedule("Plan");
+        if (!saved)
+        {
+            using var target = new StringWriter();
+            target.Write("unchanged");
+            Assert.Contains("Duration", Assert.Throws<InvalidOperationException>(() => model.Save(target)).Message, StringComparison.Ordinal);
+            Assert.Equal("unchanged", target.ToString());
+            return;
+        }
+
+        var file = Read(model.ToStepString());
+        Assert.Equal("'Duration',$,(IFCTIMEMEASURE(3.)),$", Assert.Single(file.OfType("IFCPROPERTYENUMERATEDVALUE")).RawArgs);
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc2x3)]
     [InlineData(IfcSchema.Ifc4)]
     public void Save_KeepsMixedTypesInAnEnumerationWithoutAReference(IfcSchema schema)

@@ -35,6 +35,10 @@ public sealed partial class IfcModel
 
     private static readonly string[] CurveInterpolations = ["LINEAR", "LOG_LINEAR", "LOG_LOG", "NOTDEFINED"];
 
+    // The interpolation as it is written to an IFC4 table, or null when it has none
+    internal static string? EffectiveCurveInterpolation(string? interpolation) =>
+        interpolation?.ToUpperInvariant() is { } name && Array.IndexOf(CurveInterpolations, name) >= 0 ? name : null;
+
     private static string? ReadEnumerationName(ReadOnlySpan<char> token)
     {
         if (token.Length < 3 || token[0] != '.' || token[^1] != '.') return null;
@@ -521,7 +525,7 @@ public sealed partial class IfcModel
                 string definingList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defining[i]));
                 string definedList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defined[i]));
                 string interpolation = ifc2x3 ? ""
-                    : table.CurveInterpolation?.ToUpperInvariant() is { } name && Array.IndexOf(CurveInterpolations, name) >= 0 ? $",.{name}." : ",$";
+                    : EffectiveCurveInterpolation(table.CurveInterpolation) is { } name ? $",.{name}." : ",$";
                 return w.Add("IFCPROPERTYTABLEVALUE",
                     $"{head},{definingList},{definedList},{StepWriter.Str(table.Expression)},{definingUnit},{definedUnit}{interpolation}");
             }
@@ -555,6 +559,38 @@ public sealed partial class IfcModel
         Dictionary<string, (string Type, string Arguments)> writtenOtherUnits) =>
         OtherMeasureUnitType(value.ImportedNominalType, Schema) is { } kind
         && writtenOtherUnits.TryGetValue(kind, out var written)
-        && unit.Records.Count == 1 && unit.Records[0].Type == written.Type
-        && PropertyUnitArguments(unit.Records[0], [], Schema) == written.Arguments;
+        && IsEquivalentWrittenUnit(unit, written.Type, written.Arguments);
+
+    // A copied unit has the meaning of the written unit when it is the same record, or when a chain of
+    // conversion-based units scales to exactly one of the written SI unit.
+    private bool IsEquivalentWrittenUnit(ImportedPropertyUnit unit, string writtenType, string writtenArguments)
+    {
+        var records = unit.Records;
+        if (writtenType != "IFCSIUNIT")
+            return records.Count == 1 && records[0].Type == writtenType
+                && PropertyUnitArguments(records[0], [], Schema) == writtenArguments;
+
+        var scale = new PropertyDecimal(1, 0);
+        int index = records.Count - 1;
+        for (int steps = 0; index >= 0 && index < records.Count && steps < records.Count; steps++)
+        {
+            var record = records[index];
+            if (record.Type == "IFCSIUNIT")
+                return scale == new PropertyDecimal(1, 0)
+                    && PropertyUnitArguments(record, [], Schema) == writtenArguments;
+            if (record.Type != "IFCCONVERSIONBASEDUNIT"
+                || record.Arguments is not [_, ImportedUnitToken _, _, ImportedUnitReference factorRef]
+                || factorRef.Index < 0 || factorRef.Index >= records.Count
+                || records[factorRef.Index] is not { Type: "IFCMEASUREWITHUNIT", Arguments: [ImportedUnitToken factorToken, ImportedUnitReference unitRef] }
+                || unitRef.Index < 0 || unitRef.Index >= records.Count) return false;
+            string token = factorToken.Token;
+            int open = token.IndexOf('(');
+            if (open <= 0 || token[^1] != ')') return false;
+            var literal = StepWriter.TrimSeparators(token.AsSpan(open + 1, token.Length - open - 2));
+            if (literal.IsEmpty || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return false;
+            scale = scale.Multiply(factor);
+            index = unitRef.Index;
+        }
+        return false;
+    }
 }

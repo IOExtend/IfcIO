@@ -103,6 +103,19 @@ public class IdsPropertyKindTests
     }
 
     [Theory]
+    [InlineData("IFCPROPERTYSINGLEVALUE('Value',$,IFCLABEL(''),$)")]
+    [InlineData("IFCPROPERTYSINGLEVALUE('Value',$,$,$)")]
+    [InlineData("IFCPROPERTYTABLEVALUE('Value',$,(IFCREAL(1.)),(IFCLABEL('a')),$,$,$,$)")]
+    [InlineData("IFCPROPERTYLISTVALUE('Value',$,(IFCLABEL('a')),$)")]
+    public void NameOnlyProhibition_RejectsAnExistingProperty(string record)
+    {
+        var model = Wall($"#9101={record};\n", 9101);
+        var failure = Assert.Single(Validate(model, "Value", null, cardinality: "prohibited").Failures);
+        Assert.Contains("is present", failure.Message);
+        Assert.True(Passes(model, "Absent", null, cardinality: "prohibited"));
+    }
+
+    [Theory]
     [InlineData("Gloss", null, true)]
     [InlineData("gloss", "ifclabel", false)]
     [InlineData("Gloss", "ifclabel", true)]

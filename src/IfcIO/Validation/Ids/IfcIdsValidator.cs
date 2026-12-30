@@ -222,9 +222,11 @@ public static class IfcIdsValidator
 
             string label = PropertyLabel(pset, baseName);
             string? dataType = DataType(pr);
+            var cardinality = ReadCardinality(pr);
+            bool presenceOnly = cardinality == IdsCardinality.Prohibited && expectedVal is null && dataType is null;
             bool matches = HasProperty(elem, pset, baseName, expectedVal, dataType,
-                out var property, out bool unconvertible, out bool populated);
-            string? msg = ReadCardinality(pr) switch
+                out var property, out bool unconvertible, out bool populated, presenceOnly);
+            string? msg = cardinality switch
             {
                 IdsCardinality.Required when property is null => $"Missing required property '{label}'",
                 _ when !matches && unconvertible => $"Property '{label}' has a value that cannot be converted to SI",
@@ -464,7 +466,7 @@ public static class IfcIdsValidator
         string.IsNullOrEmpty(pset) ? baseName ?? string.Empty : $"{pset}.{baseName}";
 
     private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType,
-        out IfcProperty? property, out bool unconvertible, out bool populated)
+        out IfcProperty? property, out bool unconvertible, out bool populated, bool presenceOnly = false)
     {
         property = null;
         unconvertible = false;
@@ -481,6 +483,7 @@ public static class IfcIdsValidator
 
             if (ps.Properties.Find(p => p.Name.Equals(baseName, StringComparison.Ordinal)) is not { } found) continue;
             property = found;
+            if (presenceOnly) return found is not IfcComplexProperty;
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
             // them equals it in SI units

@@ -748,6 +748,34 @@ public class IdsPropertyKindTests
     }
 
     [Theory]
+    [InlineData("IFC4", "IFCAREAMEASURE", "#9103")]
+    [InlineData("IFC2X3", "IFCAREAMEASURE", "#9103")]
+    [InlineData("IFC4", "IFCNUMERICMEASURE", "#9103")]
+    [InlineData("IFC4", "IFCAREAMEASURE", "#9104")]
+    public void AreaInSquareMillimetres_IsComparedInSi(string schema, string type, string unit)
+    {
+        var model = Wall(schema, $"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{type}(2500000.),{unit});\n" +
+            "#9102=IFCDERIVEDUNITELEMENT(#9001,2);\n" +
+            "#9103=IFCDERIVEDUNIT((#9102),.USERDEFINED.,'derived square millimetre');\n" +
+            "#9104=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);\n", 9101);
+
+        Assert.True(Passes(model, "Value", "2.5", type));
+        Assert.False(Passes(model, "Value", "2500000", type));
+        Assert.True(Passes(Reopen(model), "Value", "2.5", type));
+        if (unit != "#9103") return;
+
+        using var reader = new StringReader(model.ToStepString());
+        var file = StepReader.Read(reader);
+        var property = Assert.Single(file.OfType("IFCPROPERTYSINGLEVALUE"));
+        var writtenUnit = file.Find(property.GetRef(3));
+        Assert.NotNull(writtenUnit);
+        Assert.Equal("IFCDERIVEDUNIT", writtenUnit.Type);
+        var component = file.Find(Assert.Single(writtenUnit.GetRefList(0)!));
+        Assert.Equal(2, component?.GetInt(1));
+        Assert.Equal(".MILLI.", file.Find(component?.GetRef(0))?.GetRaw(2));
+    }
+
+    [Theory]
     [InlineData("#9999")]
     [InlineData("#9024")]
     public void InvalidLengthUnit_IsNotComparedAsSi(string unit)

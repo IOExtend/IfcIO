@@ -3865,12 +3865,13 @@ public sealed partial class IfcModel
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
                 unitUnresolved = !canKeepUnit && (hasExplicitUnit || (!noProjectUnits && !projectPropertyUnits[unitType].IsAbsent));
-                if (unitUnresolved && schema != IfcSchema.Ifc2x3)
+                if (unitUnresolved)
                 {
-                    // Retain affine units even at zero offset: IFC4's factor direction differs from that of
-                    // a plain conversion unit. Write the original nominal with its validated unit override.
+                    // The scale reader handles standard units. Preserve a dimension-checked derived or affine
+                    // unit as an override so IDS can evaluate its graph, and save with the original nominal.
                     var copied = hasExplicitUnit ? CopyOtherUnit(ParseCopiedUnitRef(unitToken), unitType) : ProjectOtherUnit(unitType).Unit;
-                    if (copied is not null && copied.Records.Any(record => record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET"))
+                    if (copied is not null && (copied.Records[^1].Type == "IFCDERIVEDUNIT"
+                        || copied.Records.Any(record => record.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET")))
                     {
                         ownUnit = copied;
                         canKeepUnit = true;

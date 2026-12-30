@@ -433,7 +433,8 @@ public static class IfcIdsValidator
                 continue;
             }
 
-            var property = ps.Properties.Find(p => p.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase));
+            var property = ps.Properties.OfType<IfcPropertySingleValue>()
+                .FirstOrDefault(p => p.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase));
             if (property?.Value is { } value)
             {
                 propertyFound = true;

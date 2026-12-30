@@ -52,7 +52,7 @@ public sealed record IfcPropertyChange(
     string PropertyName,
     string? OldValue,
     string? NewValue,
-    string ChangeType // "Added", "Removed", "Modified"
+    string ChangeType // "Added", "Removed", "Modified", "Incomplete" (property graph comparison exceeded its limit)
 );
 
 /// <summary>

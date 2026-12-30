@@ -251,6 +251,187 @@ public class IfcSceneReaderTests
     }
 
     [Fact]
+    public void Read_PropertiesOfOtherKinds_KeepTheirTextAndNameNestedPropertiesAfterTheirComplexProperty()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], new IfcMaterial { Name = "Brick" }, model.AddStorey("Level 1", 0), "IFCWALL");
+        var pset = wall.GetOrCreatePropertySet("Pset_Kinds");
+        pset.Properties.Add(new IfcPropertyListValue { Name = "Sizes", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } });
+        pset.Properties.Add(new IfcComplexProperty
+        {
+            Name = "Glazing",
+            UsageName = "Glazing",
+            Properties = { IfcPropertySingleValue.FromText("Gas", "Argon"), new IfcComplexProperty { Name = "Pane", UsageName = "Pane", Properties = { IfcPropertySingleValue.FromInt("Count", 2) } } },
+        });
+        var opened = SaveAndOpen(model);
+
+        var doc = Valid(Read(opened)).Document;
+        var set = Assert.Single(doc.PropertySets, s => s.Name == "Pset_Kinds");
+        Assert.Equal(
+            [
+                ("ifc:Pset_Kinds.Sizes", SceneValue.FromText("1; 2")),
+                ("ifc:Pset_Kinds.Glazing.Gas", SceneValue.FromText("Argon")),
+                ("ifc:Pset_Kinds.Glazing.Pane.Count", SceneValue.FromText("2")),
+            ],
+            set.Properties.Select(p => (p.Key!, p.Value)));
+    }
+
+    [Fact]
+    public void Read_NestedPropertyKeysDoNotCollideWithLiteralDotsOrReservedSuffixes()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var pset = wall.GetOrCreatePropertySet("Pset_Kinds");
+        pset.Properties.Add(new IfcComplexProperty
+        {
+            Name = "Glazing",
+            UsageName = "Glazing",
+            Properties = { IfcPropertySingleValue.FromText("Gas", "Argon") },
+        });
+        pset.Add("Glazing.Gas", "top level");
+        pset.Add("Glazing.Gas (2)", "reserved");
+
+        var set = Assert.Single(Valid(Read(SaveAndOpen(model))).Document.PropertySets, s => s.Name == "Pset_Kinds");
+        Assert.Equal(set.Properties.Count, set.Properties.Select(p => p.Key).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(SceneValue.FromText("top level"), Assert.Single(set.Properties, p => p.Key == "ifc:Pset_Kinds.Glazing.Gas").Value);
+        Assert.Equal(SceneValue.FromText("reserved"), Assert.Single(set.Properties, p => p.Key == "ifc:Pset_Kinds.Glazing.Gas (2)").Value);
+        Assert.Equal(SceneValue.FromText("Argon"), Assert.Single(set.Properties, p => p.Key == "ifc:Pset_Kinds.Glazing.Gas (3)").Value);
+    }
+
+    [Fact]
+    public void Read_CollidingNestedKeysAreIndependentOfPropertySetOrder()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var pset = wall.GetOrCreatePropertySet("Pset_Kinds");
+        pset.Properties.AddRange([
+            new IfcComplexProperty { Name = "A.B", UsageName = "Group", Properties = { IfcPropertySingleValue.FromText("C", "first") } },
+            new IfcComplexProperty { Name = "A", UsageName = "Group", Properties = { IfcPropertySingleValue.FromText("B.C", "second") } },
+        ]);
+        pset.Add("Unrelated", "control");
+        (string?, SceneValue)[] Keys() => Assert.Single(Valid(Read(SaveAndOpen(model))).Document.PropertySets, s => s.Name == "Pset_Kinds")
+            .Properties.Select(p => (p.Key, p.Value)).OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+        var keys = Keys();
+        pset.Properties.Reverse();
+        Assert.Equal(keys, Keys());
+        Assert.Equal([("ifc:Pset_Kinds.A.B.C", SceneValue.FromText("second")),
+            ("ifc:Pset_Kinds.A.B.C (2)", SceneValue.FromText("first")),
+            ("ifc:Pset_Kinds.Unrelated", SceneValue.FromText("control"))], keys);
+    }
+
+    [Fact]
+    public void Read_ComplexPropertyTraversalSkipsCyclesButKeepsSharedChildren()
+    {
+        var model = IfcModel.Create("Kinds", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var outer = new IfcComplexProperty { Name = "Outer", UsageName = "Outer" };
+        var inner = new IfcComplexProperty { Name = "Inner", UsageName = "Inner" };
+        outer.Properties.AddRange([inner, outer]);
+        inner.Properties.AddRange([outer, IfcPropertySingleValue.FromText("Gas", "Argon")]);
+        wall.GetOrCreatePropertySet("Pset_Kinds").Properties.AddRange([outer, inner]);
+
+        var set = Assert.Single(Read(model).Document.PropertySets, s => s.Name == "Pset_Kinds");
+        Assert.Equal(["ifc:Pset_Kinds.Outer.Inner.Gas", "ifc:Pset_Kinds.Inner.Gas"], set.Properties.Select(p => p.Key));
+    }
+
+    [Fact]
+    public void Read_LargeFlatPropertySet_KeepsAllProperties()
+    {
+        var model = IfcModel.Create("Flat properties", IfcSchema.Ifc4);
+        var proxy = model.AddExtrudedRectangle("Proxy", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var set = proxy.GetOrCreatePropertySet("Pset_Flat");
+        for (int i = 0; i <= IfcPropertyDisplayLimits.MaxEntries; i++)
+            set.Properties.Add(IfcPropertySingleValue.FromText($"Value{i}", "retained"));
+        using var input = new StringReader(model.ToStepString());
+        var result = Read(IfcModel.Open(input));
+
+        var sceneSet = Assert.Single(result.Document.PropertySets, p => p.Name == "Pset_Flat");
+        Assert.Equal(IfcPropertyDisplayLimits.MaxEntries + 1, sceneSet.Properties.Count);
+        Assert.Equal($"ifc:Pset_Flat.Value{IfcPropertyDisplayLimits.MaxEntries}", sceneSet.Properties[^1].Key);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "property-set-omitted");
+    }
+
+    [Fact]
+    public void Read_SharedComplexPropertyGraph_OmitsWholePropertySetWithWarning()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Proxy", Mm(Triangle), [0, 1, 2], ifcType: "IFCBUILDINGELEMENTPROXY");
+        wall.GetOrCreatePropertySet("Pset_Keep").Add("Name", "Value");
+        wall.GetOrCreatePropertySet("Pset_Small").Properties.Add(SharedComplexGraph(1));
+        var pset = wall.GetOrCreatePropertySet("Pset_Shared");
+        pset.Add("Ordinary", "kept text");
+        pset.Properties.Add(SharedComplexGraph(16));
+
+        string step = model.ToStepString();
+        Assert.True(step.Length < 20_000, $"Compact IFC was {step.Length} characters.");
+        using var input = new StringReader(step);
+        var result = Read(IfcModel.Open(input));
+
+        Assert.Equal(["ifc:Pset_Keep", "ifc:Pset_Small"], result.Document.PropertySets.Select(p => p.Key));
+        var keep = result.Document.PropertySets[0];
+        Assert.Equal("ifc:Pset_Keep.Name", Assert.Single(keep.Properties).Key);
+        Assert.Equal(SceneValue.FromText("Value"), Assert.Single(keep.Properties).Value);
+        var small = result.Document.PropertySets[1];
+        Assert.Equal(["Group.Left0.Left", "Group.Left0.Right", "Group.Right0.Left", "Group.Right0.Right"],
+            small.Properties.Select(p => p.Name));
+        Assert.Equal([keep.Id, small.Id], Assert.Single(ElementsOfKind(result.Document)).PropertySetIds);
+        var warning = Assert.Single(result.Diagnostics);
+        Assert.Equal(SceneSeverity.Warning, warning.Severity);
+        Assert.Equal("property-set-omitted", warning.Code);
+        Assert.Null(warning.SourceId);
+        Assert.Contains("Pset_Shared", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Read_SharedOmittedPropertySet_IsReportedOnce()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var first = model.AddMesh("First", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var second = model.AddMesh("Second", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        var pset = first.GetOrCreatePropertySet("Pset_Shared");
+        pset.Properties.Add(SharedComplexGraph(14));
+        second.PropertySets.Add(pset);
+
+        var result = Read(model);
+
+        Assert.Empty(result.Document.PropertySets);
+        Assert.All(ElementsOfKind(result.Document), e => Assert.Empty(e.PropertySetIds));
+        var warning = Assert.Single(result.Diagnostics);
+        Assert.Equal((SceneSeverity.Warning, "property-set-omitted"), (warning.Severity, warning.Code));
+    }
+
+    [Fact]
+    public void Read_DeepComplexPropertyChain_OmitsWholePropertySetWithWarning()
+    {
+        var model = IfcModel.Create("Budget", IfcSchema.Ifc4);
+        var wall = model.AddMesh("Wall", Mm(Triangle), [0, 1, 2], ifcType: "IFCWALL");
+        IfcProperty node = IfcPropertySingleValue.FromText("Leaf", "value");
+        for (int i = 0; i < 40; i++)
+        {
+            node = new IfcComplexProperty { Name = $"Level{i}", UsageName = "Group", Properties = { node } };
+        }
+        wall.GetOrCreatePropertySet("Pset_Deep").Properties.Add(node);
+
+        var result = Read(model);
+
+        Assert.Empty(result.Document.PropertySets);
+        Assert.Equal("property-set-omitted", Assert.Single(result.Diagnostics).Code);
+    }
+
+    private static IfcComplexProperty SharedComplexGraph(int depth)
+    {
+        IfcProperty left = IfcPropertySingleValue.FromText("Left", "value");
+        IfcProperty right = IfcPropertySingleValue.FromText("Right", "value");
+        for (int i = 0; i < depth; i++)
+        {
+            (left, right) = (
+                new IfcComplexProperty { Name = $"Left{i}", UsageName = "Group", Properties = { left, right } },
+                new IfcComplexProperty { Name = $"Right{i}", UsageName = "Group", Properties = { left, right } });
+        }
+        return new IfcComplexProperty { Name = "Group", UsageName = "Group", Properties = { left, right } };
+    }
+
+    [Fact]
     public void Read_SavedModel_KeepsPropertiesQuantitiesGlobalIdsAndReportsElementsWithoutGeometry()
     {
         var model = IfcModel.Create("Properties");

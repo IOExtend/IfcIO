@@ -28,6 +28,8 @@ public static partial class IfcPatch
         private readonly Dictionary<IfcMaterialProfileSet, IfcMaterialProfileSet> _profileSets = new();
         private readonly Dictionary<IfcProfileDef, IfcProfileDef> _materialProfileDefs = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<IfcTypeProduct, IfcTypeProduct> _types = new();
+        // A property that occurrences or groups of this input share is copied once
+        private readonly PropertyCopies _properties = new();
 
         // A filling that a storey lists is copied as that storey's element; any other is held only by its opening.
         // Built only for an input that has fillings, so that copying from a flat model does not grow with its size.
@@ -57,7 +59,7 @@ public static partial class IfcPatch
 
         private IfcElement CopyOccurrence(IfcElement element, bool sharesSiteIdentity = false)
         {
-            var copy = scale == 1 ? CloneElement(element, output.NextId++) : ScaledClone(element, output.NextId++, scale, schema);
+            var copy = scale == 1 ? CloneElement(element, output.NextId++, _properties) : ScaledClone(element, output.NextId++, _properties, scale, schema);
             if (scale != 1) ConvertMaterials(element, copy);
             if (element.MaterialIsInherited) copy.MarkInheritedMaterial();
             if (sharesSiteIdentity)
@@ -269,7 +271,7 @@ public static partial class IfcPatch
                     ((IfcZone)(IfcGroup)copy).Spaces.AddRange(zone.Spaces.Select(space => Elements.GetValueOrDefault(space)).OfType<IfcSpace>());
                 // An extract keeps a group only when it keeps one of its members; a merge keeps every group.
                 if (!keepEmpty && copy.Elements.Count == 0 && copy is not IfcZone { Spaces.Count: > 0 }) continue;
-                copy.PropertySets.AddRange(group.PropertySets.Select(ClonePropertySet));
+                copy.PropertySets.AddRange(group.PropertySets.Select(_properties.CopySet));
                 copy.OmittedQuantitySetNames = group.OmittedQuantitySetNames;
                 string? id = group.GlobalId;
                 while (string.IsNullOrEmpty(id) || !output.GlobalIds.Add(id)) id = IfcGuid.NewGuid();

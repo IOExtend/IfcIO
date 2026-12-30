@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using IfcIO.Patch;
 
 namespace IfcIO.Model;
 
@@ -199,14 +200,15 @@ public static class IfcCsvBridge
 
         // Apply only after the whole input was read without error. The first values create the missing sets and
         // properties in the order and with the types that writing every row would give. The last values follow in
-        // the order of the rows, because elements can share a property set.
+        // row order, including when multiple columns target the same property.
+        var sharedSets = IfcPatch.FindSharedPropertySets(model);
         foreach (var update in stagedUpdates)
         {
-            SetElementProperty(update.Element, update.PsetName, update.PropName, update.FirstValue);
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.FirstValue, sharedSets);
         }
         foreach (var update in stagedUpdates.OrderBy(u => u.LastWrite))
         {
-            SetElementProperty(update.Element, update.PsetName, update.PropName, update.LastValue);
+            SetElementProperty(update.Element, update.PsetName, update.PropName, update.LastValue, sharedSets);
         }
 
         return (elementsUpdated, propsUpdated);
@@ -281,33 +283,42 @@ public static class IfcCsvBridge
         return string.Empty;
     }
 
-    private static void SetElementProperty(IfcElement element, string? psetName, string propName, object value)
+    private static void SetElementProperty(IfcElement element, string? psetName, string propName, object value,
+        HashSet<IfcPropertySet> sharedSets)
     {
-        psetName ??= "Pset_Custom";
-        var pset = element.PropertySets.FirstOrDefault(p => p.Name.Equals(psetName, StringComparison.OrdinalIgnoreCase));
-        if (pset is null)
-        {
-            pset = new IfcPropertySet(psetName);
-            element.PropertySets.Add(pset);
-        }
+        var pset = IfcPatch.PropertySetForEdit(element, psetName ?? "Pset_Custom", sharedSets);
 
-        var prop = pset.Properties.FirstOrDefault(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
-        if (prop is null)
+        int index = pset.Properties.FindIndex(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 || pset.Properties[index] is not IfcPropertySingleValue prop)
         {
-            if (value is int intVal) pset.Add(propName, intVal);
-            else if (value is double dVal) pset.Add(propName, dVal);
-            else if (value is bool bVal) pset.Add(propName, bVal);
-            else pset.Add(propName, value.ToString() ?? string.Empty);
+            var created = value switch
+            {
+                int intVal => IfcPropertySingleValue.FromInt(propName, intVal),
+                double dVal => IfcPropertySingleValue.FromReal(propName, dVal),
+                bool bVal => IfcPropertySingleValue.FromBool(propName, bVal),
+                _ => IfcPropertySingleValue.FromText(propName, value.ToString() ?? string.Empty),
+            };
+            // A CSV cell holds one value: a property of another kind with this name is replaced in place
+            if (index < 0) pset.Properties.Add(created);
+            else
+            {
+                created.Name = pset.Properties[index].Name;
+                created.Description = pset.Properties[index].Description;
+                pset.Properties[index] = created;
+            }
         }
         else
         {
-            prop.Value = value switch
+            // Other elements may hold the same property object, so only this set gets the edited copy
+            var edited = (IfcPropertySingleValue)prop.Clone();
+            edited.Value = value switch
             {
                 bool b => b ? ".T." : ".F.",
                 int i => i.ToString(CultureInfo.InvariantCulture),
                 double d => d.ToString("G15", CultureInfo.InvariantCulture),
                 _ => value.ToString() ?? string.Empty
             };
+            pset.Properties[index] = edited;
         }
     }
 

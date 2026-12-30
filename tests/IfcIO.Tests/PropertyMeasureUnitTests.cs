@@ -166,6 +166,44 @@ public class PropertyMeasureUnitTests
             explicitUnit ? "IFCMONETARYUNIT('USD')" : null);
     }
 
+    // A list of unitless monetary values is not given the currency that the written project gains either
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessListOfMeasuresANewCurrency(bool addCurrency)
+    {
+        string source = Source(IfcSchema.Ifc4, "IFCMONETARYMEASURE(8.)", "$", "", "")
+            .Replace("IFCPROPERTYSINGLEVALUE('Value',$,IFCMONETARYMEASURE(8.),$)",
+                "IFCPROPERTYLISTVALUE('Value',$,(IFCMONETARYMEASURE(8.),IFCMONETARYMEASURE(9.)),$)", StringComparison.Ordinal);
+        Assert.Contains("IFCPROPERTYLISTVALUE", source, StringComparison.Ordinal);
+        using var reader = new StringReader(source);
+        var model = IfcModel.Open(reader);
+        if (addCurrency) model.AddCostSchedule("Estimate", "EUR");
+
+        var list = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE"));
+        Assert.Equal(addCurrency ? "(IFCTEXT('8.'),IFCTEXT('9.'))" : "(IFCMONETARYMEASURE(8.),IFCMONETARYMEASURE(9.))", list.GetRaw(2));
+        Assert.True(list.IsNullParameter(3));
+    }
+
+    // Nor a list of unitless time values the seconds that an IFC2X3 work schedule makes the written project declare
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_DoesNotGiveAnImplicitlyUnitlessListOfTimeMeasuresTheTimeUnitOfAWorkSchedule(bool addSchedule)
+    {
+        string source = Source(IfcSchema.Ifc2x3, "IFCTIMEMEASURE(8.)", "$", "", "")
+            .Replace("IFCPROPERTYSINGLEVALUE('Value',$,IFCTIMEMEASURE(8.),$)",
+                "IFCPROPERTYLISTVALUE('Value',$,(IFCTIMEMEASURE(8.),IFCTIMEMEASURE(9.)),$)", StringComparison.Ordinal);
+        Assert.Contains("IFCPROPERTYLISTVALUE", source, StringComparison.Ordinal);
+        using var reader = new StringReader(source);
+        var model = IfcModel.Open(reader);
+        if (addSchedule) model.AddWorkSchedule("Plan");
+
+        var list = Assert.Single(Read(model.ToStepString()).OfType("IFCPROPERTYLISTVALUE"));
+        Assert.Equal(addSchedule ? "(IFCTEXT('8.'),IFCTEXT('9.'))" : "(IFCTIMEMEASURE(8.),IFCTIMEMEASURE(9.))", list.GetRaw(2));
+        Assert.True(list.IsNullParameter(3));
+    }
+
     // An IFC2X3 work schedule makes the written project declare seconds, which an unitless time measure would inherit
     [Theory]
     [InlineData(false, "$")]
@@ -400,17 +438,29 @@ public class PropertyMeasureUnitTests
         Assert.Single(file.OfType("IFCDERIVEDUNIT"));
     }
 
-    // The copied unit is checked against the schema it was read in. Another schema may spell a currency differently, have
-    // no unit with an offset, or measure sound power in decibels instead of watts.
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT(.EUR.);\n")]
-    [InlineData(IfcSchema.Ifc4, "IFCMONETARYMEASURE(99.5)", "#9020", "#9020=IFCMONETARYUNIT('EUR');\n")]
+    [InlineData(IfcSchema.Ifc2x3, IfcSchema.Ifc4, ".EUR.", "'EUR'")]
+    [InlineData(IfcSchema.Ifc4, IfcSchema.Ifc2x3, "'EUR'", ".EUR.")]
+    public void MigrateAndMerge_KeepTheMonetaryMeasureInAnotherSchema(IfcSchema schema, IfcSchema other, string from, string to)
+    {
+        const string nominal = "IFCMONETARYMEASURE(99.5)";
+        IfcModel Source() => Opened(schema, nominal, "#9020", records: $"#9020=IFCMONETARYUNIT({from});\n");
+        AssertKeeps(Source(), nominal, $"IFCMONETARYUNIT({from})");
+
+        var migrated = Source();
+        IfcPatch.MigrateSchema(migrated, other);
+        AssertKeeps(migrated, nominal, $"IFCMONETARYUNIT({to})");
+        AssertKeeps(IfcPatch.Merge([Source(), IfcModel.Create("Other", IfcSchema.Ifc4)]), nominal, "IFCMONETARYUNIT('EUR')");
+    }
+
+    // The target schema may have no unit with an offset or measure sound power in decibels instead of watts.
+    [Theory]
     [InlineData(IfcSchema.Ifc4, "IFCTHERMODYNAMICTEMPERATUREMEASURE(99.5)", "#9020",
         "#9020=IFCCONVERSIONBASEDUNITWITHOFFSET(#9021,.THERMODYNAMICTEMPERATUREUNIT.,'fahrenheit',#9022,-459.67);\n" +
         "#9021=IFCDIMENSIONALEXPONENTS(0,0,0,0,1,0,0);\n" +
         "#9022=IFCMEASUREWITHUNIT(IFCTHERMODYNAMICTEMPERATUREMEASURE(0.5555555555555556),#9003);\n")]
     [InlineData(IfcSchema.Ifc2x3, "IFCSOUNDPOWERMEASURE(99.5)", "$", "")]
-    public void MigrateAndMerge_WriteAMeasureWithAUnitAsTextInAnotherSchema(IfcSchema schema, string nominal, string unit, string records)
+    public void MigrateAndMerge_WriteAMeasureAsTextWhenTheTargetCannotKeepItsUnit(IfcSchema schema, string nominal, string unit, string records)
     {
         IfcModel Source() => Opened(schema, nominal, unit, records: ThermalTransmittanceUnit + records);
         Assert.Equal(nominal, SavedProperty(Read(Source().ToStepString())).GetRaw(2));
@@ -459,7 +509,7 @@ public class PropertyMeasureUnitTests
     {
         // The thermal transmittance unit and the mass units are in the file, but only those listed are used
         var model = Opened(schema, nominal, unit, projectUnits, ThermalTransmittanceUnit + MassUnits + records);
-        string decoded = Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value;
+        string decoded = Assert.IsType<IfcPropertySingleValue>(Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties)).Value;
         var property = SavedProperty(Read(model.ToStepString()));
         Assert.Equal($"IFCTEXT({StepWriter.Str(decoded)})", property.GetRaw(2));
         Assert.True(property.IsNullParameter(3));
@@ -660,7 +710,7 @@ public class PropertyMeasureUnitTests
     public void Save_WritesAnEditedMeasureAsTextWithoutItsUnit()
     {
         var model = Opened(IfcSchema.Ifc4, "IFCMASSMEASURE(12.5)", projectUnits: "#9010", records: MassUnits);
-        Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties).Value = "13";
+        Assert.IsType<IfcPropertySingleValue>(Assert.Single(Assert.Single(Assert.Single(model.AllElements).PropertySets).Properties)).Value = "13";
         var property = SavedProperty(Read(model.ToStepString()));
         Assert.Equal("IFCTEXT('13')", property.GetRaw(2));
         Assert.True(property.IsNullParameter(3));

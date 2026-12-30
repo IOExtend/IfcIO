@@ -492,7 +492,8 @@ public static class IfcIdsValidator
             // them equals it in SI units
             foreach (var (value, type, literal, typeMatches, asText) in FacetValues(found, dataType, enumerationSlots))
             {
-                if (string.IsNullOrWhiteSpace(value.Value) || (type.Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
+                if (string.IsNullOrEmpty(value.Value) || (expectedVal is null && string.IsNullOrWhiteSpace(value.Value))
+                    || (type.Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
                     && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
                 populated = true;
                 if (!typeMatches) continue;

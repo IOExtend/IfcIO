@@ -102,7 +102,7 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
               </specifications>
             </ids>
             """;
-        return model.ValidateIds(XDocument.Parse(ids));
+        return model.ValidateIds(XDocument.Parse(ids, LoadOptions.PreserveWhitespace));
     }
 
     [Theory]
@@ -228,6 +228,26 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
             Assert.Empty(Validate(candidate, "Value", "Matte", "IFCLABEL", inApplicability: inApplicability).Failures);
             Assert.Single(Validate(candidate, "Value", "Gloss", "IFCLABEL", inApplicability: inApplicability).Failures);
             Assert.Single(Validate(candidate, "Value", "", "IFCLABEL", inApplicability: inApplicability).Failures);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void LabelLiteral_MatchesWhitespaceWithoutMatchingEmptyText(bool list, bool inApplicability)
+    {
+        string Property(string name, string label) => list
+            ? $"IFCPROPERTYLISTVALUE('{name}',$,(IFCLABEL('{label}')),$)"
+            : $"IFCPROPERTYSINGLEVALUE('{name}',$,IFCLABEL('{label}'),$)";
+        var model = Wall($"#9101={Property("Space", " ")};\n#9102={Property("Empty", "")};\n", 9101, 9102);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.Empty(Validate(candidate, "Space", " ", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Single(Validate(candidate, "Space", "  ", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Single(Validate(candidate, "Space", "", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Single(Validate(candidate, "Empty", "", "IFCLABEL", inApplicability: inApplicability).Failures);
         }
     }
 

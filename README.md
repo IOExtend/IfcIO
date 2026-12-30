@@ -87,6 +87,7 @@ Warnings and errors go to standard error. Reports and normal progress go to stan
 Property set and property names are case-sensitive. An occurrence property overrides a type property only
 when both names match exactly. XML Schema restrictions on these fields are reported as unsupported.
 Property set names, property names and text literals are compared exactly, including leading and trailing spaces.
+Whitespace-only text can match an explicit literal, but a requirement with no value specified still requires nonblank text.
 A prohibition with no value or data type checks for the property's presence, even when its value is empty
 or it is a table. Complex properties are not covered.
 Selections without an enumeration reference retain each value's IFC data type. For a table with repeated

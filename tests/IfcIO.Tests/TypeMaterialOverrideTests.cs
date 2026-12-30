@@ -674,6 +674,57 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_DoesNotBakeInheritedMaterialIntoAnUnstyledBody(bool clear)
+    {
+        var seed = IfcModel.Create("Type appearance", IfcSchema.Ifc4);
+        var steel = new IfcMaterial { Name = "Steel", R = 1, G = 0, B = 0 };
+        var paint = new IfcMaterial { Name = "Paint", R = 0, G = 1, B = 0 };
+        var type = new IfcTypeProduct { IfcType = "IFCWALLTYPE", Name = "Wall type", Material = steel };
+        foreach (string name in new[] { "Inherited", "Painted", "Direct", "Detached", "Incompatible" })
+        {
+            var wall = seed.AddExtrudedRectangle(name, 200, 100, 1500, ifcType: "IFCWALL");
+            wall.TypeProduct = type;
+            if (name == "Direct") wall.Material = steel;
+            if (name == "Painted") wall.SurfaceMaterial = paint;
+        }
+        string source = seed.ToStepString();
+        var input = StepReader.Read(new StringReader(source));
+        // Keep Steel's material definition representation but strip its body style from the direct control.
+        var directStyle = Assert.Single(input.OfType("IFCSTYLEDITEM"), s => s.GetRef(0) is not null && s.GetString(2) == "Steel");
+        source = source.Replace($"#{directStyle.Id}={directStyle.Type}({directStyle.RawArgs});", "", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        var walls = model.AllElements.ToDictionary(wall => wall.Name);
+        Assert.Null(walls["Inherited"].SurfaceMaterial);
+        Assert.Equal(1, walls["Inherited"].GetEffectiveMaterial()!.R);
+        walls["Detached"].TypeProduct = null;
+        walls["Incompatible"].TypeProduct = new() { IfcType = "IFCBEAMTYPE", Name = "Beam type" };
+        Assert.Single(model.TypeProducts).Material = clear ? null : new() { Name = "Wood", R = 0, G = 0, B = 1 };
+
+        string saved = model.ToStepString();
+        for (int save = 0; save < 2; save++)
+        {
+            var step = StepReader.Read(new StringReader(saved));
+            var inherited = Assert.Single(step.OfType("IFCWALL"), w => w.GetString(2) == "Inherited");
+            var shape = step.Find(inherited.GetRef(6))!;
+            var body = step.Find(Assert.Single(shape.GetRefList(2)))!;
+            int item = Assert.Single(body.GetRefList(3));
+            Assert.DoesNotContain(step.OfType("IFCSTYLEDITEM"), s => s.GetRef(0) == item);
+            var reopened = IfcModel.Open(new StringReader(saved));
+            var actual = reopened.AllElements.ToDictionary(wall => wall.Name);
+            Assert.NotNull(actual["Inherited"].TypeProduct);
+            Assert.Equal(clear ? null : 1d, actual["Inherited"].GetEffectiveMaterial()?.B);
+            Assert.Equal(1, actual["Painted"].SurfaceMaterial!.G);
+            Assert.Equal(1, actual["Direct"].GetEffectiveMaterial()!.R);
+            Assert.Equal(1, actual["Detached"].GetEffectiveMaterial()!.R);
+            Assert.Null(actual["Incompatible"].TypeProduct);
+            Assert.Equal(1, actual["Incompatible"].GetEffectiveMaterial()!.R);
+            if (save == 0) saved = reopened.ToStepString();
+        }
+    }
+
+    [Theory]
     [InlineData(IfcSchema.Ifc4, false, false)]
     [InlineData(IfcSchema.Ifc4, false, true)]
     [InlineData(IfcSchema.Ifc4, true, false)]

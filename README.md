@@ -241,7 +241,7 @@ to drop a material-free profile, layer or constituent override if doing so would
 materials from its written type. Zero-thickness layers are omitted in IFC2x3; only when all layers are omitted does the writer fall back
 to associating their materials without the set. `SaveWarnings` reports whether there was material to associate.
 When saving a written type link, an untouched inherited occurrence follows edits to the type's material;
-an explicit occurrence assignment remains an override.
+its unstyled body stays unstyled, and an explicit occurrence material or body style remains an override.
 Ordered material lists already present in IFC4 retain their list form at their type and occurrence associations
 unless the occurrence is edited to add details that require a constituent set.
 Changing `LengthUnit` changes only the declared unit; retained occurrence

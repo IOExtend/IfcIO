@@ -1311,13 +1311,18 @@ public sealed partial class IfcModel
             writtenPortHosts[element] = (occurrenceId, w.EntityAt(w.EntityCount - 1).Type);
 
         // Call immediately after writing the occurrence: AddIfcProduct may have chosen a different STEP class.
-        void TrackTypeAssignment(IfcElement element, int occurrenceId)
+        void TrackTypeAssignment(IfcElement element, int occurrenceId, List<int>? deferredStyleItems)
         {
             if (element.TypeProduct is not { } type) return;
             string occurrenceClass = w.EntityAt(w.EntityCount - 1).Type;
             var (typeId, typeClass, _) = typeIdMap[type];
             if (!CanAssignProductType(Schema, occurrenceClass, typeClass))
             {
+                if (deferredStyleItems is { Count: > 0 } && element.GetEffectiveMaterial() is { } appearance)
+                {
+                    int styleId = GetOrCreateSurfaceStyle(w, appearance, styleCache);
+                    foreach (int item in deferredStyleItems) WriteBodyStyle(w, item, styleId, appearance);
+                }
                 typeWriteWarnings.Add($"Omitted type assignment for '{element.Name}': written {occurrenceClass} cannot use {typeClass} '{type.Name}'.");
                 return;
             }
@@ -1330,14 +1335,14 @@ public sealed partial class IfcModel
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
-        int WriteOccurrence(IfcElement element, string entity, string guid, int placementId, int shapeId)
+        int WriteOccurrence(IfcElement element, string entity, string guid, int placementId, int shapeId, List<int>? deferredStyleItems)
         {
             int id = AddIfcProduct(w, entity, guid, ownerHistoryId, element, placementId, shapeId, saveWarnings, WrittenType(element));
             TrackPortHost(element, id);
             if (Schema == IfcSchema.Ifc4 && shapeId > 0 && element.MaterialLayerSet?.LayerSetDirection == ".AXIS3." &&
                 writtenPortHosts[element].Type == "IFCSLAB")
                 (slabsWithWrittenBody ??= []).Add(element);
-            TrackTypeAssignment(element, id);
+            TrackTypeAssignment(element, id, deferredStyleItems);
             return id;
         }
         int nextCollision = 2;
@@ -1380,7 +1385,15 @@ public sealed partial class IfcModel
         IfcMaterialProfileSet? CanonicalProfileSet(IfcElement element, IfcMaterialProfileSet? set) =>
             set is not null && ReferenceEquals(set, element.TypeProduct?.MaterialProfileSet) && WrittenType(element) is { } output
                 ? writtenTypes[output.Id].MaterialProfileSet ?? set : set;
-        int WriteShape(IfcElement element)
+        int WriteBody(IfcElement element, out List<int>? deferredStyleItems, int? sharedProfile = null)
+        {
+            // A written type link supplies the inherited appearance; the import snapshot is only a fallback.
+            // The final occurrence class (and therefore the validity of the link) is known after writing the body.
+            deferredStyleItems = element.SurfaceMaterial is null && element.MaterialIsInherited && element.TypeProduct is not null &&
+                element.GetEffectiveMaterial() is not null ? [] : null;
+            return WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles, sharedProfile, deferredStyleItems);
+        }
+        int WriteShape(IfcElement element, out List<int>? deferredStyleItems)
         {
             int? sharedProfile = null;
             IfcMaterialProfileSet? set = null;
@@ -1401,7 +1414,7 @@ public sealed partial class IfcModel
                     }
                 }
             }
-            int shape = WriteElementShape(w, element, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles, sharedProfile);
+            int shape = WriteBody(element, out deferredStyleItems, sharedProfile);
             if (shape > 0 && sharedProfile is null && set is { UnsupportedMemberId: null, OmittedCompositeProfile: false } &&
                 (set.CompositeProfile is not null || element.TypeProduct is not null && element.Solid is { } body && set.MaterialProfiles.Any(member =>
                     member.Profile.SourceProfile is { } source && source == body.Profile.SourceProfile)))
@@ -1530,12 +1543,12 @@ public sealed partial class IfcModel
                 var writtenContainer = WrittenContainer(entry);
                 int prodPlacementId = PlaceElement(element, ContainerPlacement(writtenContainer, storeyPlacementId));
 
-                int prodShapeId = WriteShape(element);
+                int prodShapeId = WriteShape(element, out var deferredStyleItems);
 
                 string elemGuid = ProductGuid(element, "IfcIO");
                 string ifcType = ProductTypeForWrite(element);
 
-                int elemId = WriteOccurrence(element, ifcType, elemGuid, prodPlacementId, prodShapeId);
+                int elemId = WriteOccurrence(element, ifcType, elemGuid, prodPlacementId, prodShapeId, deferredStyleItems);
                 var containerIds = writtenContainer switch
                 {
                     ImportedSpatialContainer.Site => siteElementIds,
@@ -1565,7 +1578,7 @@ public sealed partial class IfcModel
                     foreach (var opening in host.Host.Openings)
                     {
                         int openPlacementId = Place(opening, host.PlacementId);
-                        int openShapeId = WriteElementShape(w, opening, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
+                        int openShapeId = WriteBody(opening, out var deferredOpeningStyles);
 
                         string openGuid = ProductGuid(opening, "IfcIO-Opening");
                         bool isVoidingFeature = string.Equals(opening.IfcType, "IFCVOIDINGFEATURE", StringComparison.OrdinalIgnoreCase);
@@ -1576,7 +1589,7 @@ public sealed partial class IfcModel
                         int openElemId = AddIfcProduct(w, keepFeature ? "IFCVOIDINGFEATURE" : "IFCOPENINGELEMENT", openGuid,
                             ownerHistoryId, opening, openPlacementId, openShapeId, saveWarnings, writeSubtractionFeature: true);
                         TrackPortHost(opening, openElemId);
-                        TrackTypeAssignment(opening, openElemId);
+                        TrackTypeAssignment(opening, openElemId, deferredOpeningStyles);
                         elementEntityMap[opening] = openElemId;
 
                         w.Add("IFCRELVOIDSELEMENT",
@@ -1601,11 +1614,11 @@ public sealed partial class IfcModel
                             }
 
                             int fillPlacementId = Place(filling, openPlacementId);
-                            int fillShapeId = WriteShape(filling);
+                            int fillShapeId = WriteShape(filling, out var deferredFillingStyles);
 
                             string fillGuid = ProductGuid(filling, "IfcIO-Filling");
                             string fillType = ProductTypeForWrite(filling);
-                            int fillElemId = WriteOccurrence(filling, fillType, fillGuid, fillPlacementId, fillShapeId);
+                            int fillElemId = WriteOccurrence(filling, fillType, fillGuid, fillPlacementId, fillShapeId, deferredFillingStyles);
                             containerIds.Add(fillElemId);
                             elementEntityMap[filling] = fillElemId;
                             // A filling that only its opening holds has its property and quantity sets written here
@@ -1629,9 +1642,10 @@ public sealed partial class IfcModel
                     $"{StepWriter.Ref(storeyPlacementId)},{StepWriter.Ref(BakedProductAxis(storeyPlacementId))}");
 
                 int spaceShapeId = 0;
+                List<int>? deferredSpaceStyles = null;
                 if (space.GetEffectiveMesh() is not null)
                 {
-                    spaceShapeId = WriteElementShape(w, space, bodySubContextId, styleCache, useTessellation, sharedSweepProfiles);
+                    spaceShapeId = WriteBody(space, out deferredSpaceStyles);
                 }
                 string spaceShapeRef = spaceShapeId > 0 ? StepWriter.Ref(spaceShapeId) : "$";
 
@@ -1655,7 +1669,7 @@ public sealed partial class IfcModel
                     if (Schema == IfcSchema.Ifc4) TrackPortHost(space, spaceId);
                     else saveWarnings.Add($"IFC ports and connections on space '{space.Name}' are not written: IFC2x3 requires the port host to be an IfcElement.");
                 }
-                TrackTypeAssignment(space, spaceId);
+                TrackTypeAssignment(space, spaceId, deferredSpaceStyles);
 
                 storeySpaceIds.Add(spaceId);
                 elementEntityMap[space] = spaceId;
@@ -5798,26 +5812,27 @@ public sealed partial class IfcModel
         return identifier[..brace].TrimEnd(' ');
     }
 
+    private static void WriteBodyStyle(StepWriter w, int item, int styleId, IfcMaterial appearance) =>
+        w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(item)},({StepWriter.Ref(styleId)}),{StepWriter.Str(appearance.Name)}");
+
     private int WriteElementShape(StepWriter w, IfcElement element, int bodySubContextId, Dictionary<SurfaceStyleKey, int> styleCache,
-        bool useTessellation, Dictionary<IfcProfileDef, int> sharedSweepProfiles, int? sharedProfile = null)
+        bool useTessellation, Dictionary<IfcProfileDef, int> sharedSweepProfiles, int? sharedProfile, List<int>? deferredStyleItems)
     {
         if (element.BooleanMeshFallback is IfcBooleanMeshFallback.Complete or IfcBooleanMeshFallback.Incomplete && element.BooleanResult is null)
             throw new InvalidDataException($"Element '{element.Name}' has a Boolean body that cannot be written without losing operands.");
 
-        int? styleId = null;
-        var appearance = element.GetEffectiveMaterial();
-        if (appearance is not null)
+        var appearance = deferredStyleItems is null ? element.GetEffectiveMaterial() : null;
+        int? styleId = appearance is null ? null : GetOrCreateSurfaceStyle(w, appearance, styleCache);
+        void StyleItem(int item)
         {
-            styleId = GetOrCreateSurfaceStyle(w, appearance, styleCache);
+            if (styleId is int style) WriteBodyStyle(w, item, style, appearance!);
+            else deferredStyleItems?.Add(item);
         }
 
         if (element.Solid is { } solid)
         {
             int solidGeomId = WriteExtrudedAreaSolid(w, solid, sharedProfile ?? SharedProfileId(solid.Profile));
-            if (styleId.HasValue)
-            {
-                w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
-            }
+            StyleItem(solidGeomId);
             int shapeRepId = w.Add("IFCSHAPEREPRESENTATION",
                 $"{StepWriter.Ref(bodySubContextId)},'Body','SweptSolid',({StepWriter.Ref(solidGeomId)})");
             return w.Add("IFCPRODUCTDEFINITIONSHAPE",
@@ -5827,10 +5842,7 @@ public sealed partial class IfcModel
         if (element.RevolvedSolid is { } revolution && CanWriteRevolution(revolution))
         {
             int solidGeomId = WriteRevolvedAreaSolid(w, revolution);
-            if (styleId.HasValue)
-            {
-                w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
-            }
+            StyleItem(solidGeomId);
             int shapeRepId = w.Add("IFCSHAPEREPRESENTATION",
                 $"{StepWriter.Ref(bodySubContextId)},'Body','SweptSolid',({StepWriter.Ref(solidGeomId)})");
             return w.Add("IFCPRODUCTDEFINITIONSHAPE",
@@ -5840,10 +5852,7 @@ public sealed partial class IfcModel
         if (element.BooleanResult is not null)
         {
             int solidGeomId = WriteBooleanResult(w, element.BooleanResult, useTessellation, SharedProfileId);
-            if (styleId.HasValue)
-            {
-                w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(solidGeomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
-            }
+            StyleItem(solidGeomId);
             string repType = CanWriteClipping(element.BooleanResult) ? "Clipping" : "CSG";
             int shapeRepId = w.Add("IFCSHAPEREPRESENTATION",
                 $"{StepWriter.Ref(bodySubContextId)},'Body',{StepWriter.Str(repType)},({StepWriter.Ref(solidGeomId)})");
@@ -5856,11 +5865,8 @@ public sealed partial class IfcModel
         {
             var (repType, geomIds) = WriteBodyMesh(w, mesh, useTessellation && element.IfcType != "IFCVIRTUALELEMENT");
 
-            if (styleId.HasValue)
-            {
-                foreach (int geomId in geomIds)
-                    w.Add("IFCSTYLEDITEM", $"{StepWriter.Ref(geomId)},({StepWriter.Ref(styleId.Value)}),{StepWriter.Str(appearance?.Name)}");
-            }
+            if (styleId.HasValue || deferredStyleItems is not null)
+                foreach (int geomId in geomIds) StyleItem(geomId);
 
             int shapeRepId = w.Add("IFCSHAPEREPRESENTATION",
                 $"{StepWriter.Ref(bodySubContextId)},'Body',{StepWriter.Str(repType)},{StepWriter.List(geomIds.Select(StepWriter.Ref))}");

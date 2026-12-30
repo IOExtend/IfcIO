@@ -888,6 +888,29 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PropertyAndSetNames_AreComparedWithTheirSpaces(bool inApplicability)
+    {
+        var model = Wall("#9101=IFCPROPERTYSINGLEVALUE('Finish',$,IFCLABEL('plain'),$);\n" +
+            "#9102=IFCPROPERTYSINGLEVALUE('Finish ',$,IFCLABEL('padded'),$);\n", 9101, 9102);
+        model.AllElements.Single().GetOrCreatePropertySet("Pset_Test ").Add("Finish", "other");
+
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            bool Matches(string set, string name, string value) => Validate(candidate, name, value, inApplicability: inApplicability,
+                restriction: $"<simpleValue>{set}</simpleValue>", restrictionField: "propertySet").Failures.Count == 0;
+            Assert.True(Matches("Pset_Test", "Finish", "plain"));
+            Assert.True(Matches("Pset_Test", "Finish ", "padded"));
+            Assert.False(Matches("Pset_Test", "Finish ", "plain"));
+            Assert.False(Matches("Pset_Test", "Finish", "padded"));
+            Assert.True(Matches("Pset_Test ", "Finish", "other"));
+            Assert.False(Matches("Pset_Test ", "Finish", "plain"));
+            Assert.False(Matches("Pset_Test", "Finish", "other"));
+        }
+    }
+
+    [Theory]
     [InlineData("IFC4", "IFCAREAMEASURE", "#9103")]
     [InlineData("IFC2X3", "IFCAREAMEASURE", "#9103")]
     [InlineData("IFC4", "IFCNUMERICMEASURE", "#9103")]

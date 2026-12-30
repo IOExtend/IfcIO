@@ -181,8 +181,8 @@ public static class IfcIdsValidator
             string? unknownProperty = null;
             foreach (var pe in propElems)
             {
-                string? pset = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
-                string? baseName = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
+                string? pset = GetPropertyName(pe, "propertySet");
+                string? baseName = GetPropertyName(pe, "baseName");
                 string? expectedVal = GetPropertyLiteral(pe);
 
                 if (HasProperty(elem, pset, baseName, expectedVal, DataType(pe), enumerationSlots, out _, out bool unconvertible, out _)) continue;
@@ -217,8 +217,8 @@ public static class IfcIdsValidator
         var propReqs = requirementsElem.Elements().Where(e => IsProperty(e) && !IsRestricted(e));
         foreach (var pr in propReqs)
         {
-            string? pset = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
-            string? baseName = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
+            string? pset = GetPropertyName(pr, "propertySet");
+            string? baseName = GetPropertyName(pr, "baseName");
             string? expectedVal = GetPropertyLiteral(pr);
 
             if (string.IsNullOrEmpty(baseName)) continue;
@@ -664,6 +664,15 @@ public static class IfcIdsValidator
         const double Epsilon = 1e-6;
         double delta = Math.Abs(expected) * Epsilon + Epsilon;
         return actual > expected - delta && actual < expected + delta;
+    }
+
+    // A simpleValue is an xs:string, so the spaces of a property or set name count. Inline text without one is not
+    // IDS 1.0 and stays trimmed, as its indentation would become part of the name.
+    private static string? GetPropertyName(XElement facet, string field)
+    {
+        var parent = facet.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(field, StringComparison.OrdinalIgnoreCase));
+        bool simple = parent?.Elements().Any(e => e.Name.LocalName.Equals("simpleValue", StringComparison.OrdinalIgnoreCase)) == true;
+        return GetFacetValue(parent, trim: !simple);
     }
 
     private static string? GetPropertyLiteral(XElement facet) => GetFacetValue(

@@ -397,7 +397,15 @@ public sealed partial class IfcModel
     // enumerated value or table and no range without a bound, and a complex property needs at least one property
     private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
         Dictionary<string, (string Type, string Arguments)> writtenOtherUnits)
-        => WriteProperty(w, property, openComplexProperties, writtenOtherUnits, 0, out _);
+    {
+        // Bound expansion within one complex root, not reuse across independent writes.
+        if (Schema == IfcSchema.Ifc2x3 && property is IfcComplexProperty)
+        {
+            w.VisitedIfc2x3ComplexChildren?.Clear();
+            w.RepeatedIfc2x3ComplexChildVisits = 0;
+        }
+        return WriteProperty(w, property, openComplexProperties, writtenOtherUnits, 0, out _);
+    }
 
     private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
         Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, int depth, out int height)

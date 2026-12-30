@@ -1611,6 +1611,11 @@ public class PropertyKindTests
         Assert.Equal(92, children.Count);
         Assert.Equal(children.Count, children.Distinct().Count());
 
+        // Each root fits the budget on its own, but their combined expansion does not.
+        var twoRoots = SharedGraph(13);
+        IfcPatch.MigrateSchema(twoRoots, IfcSchema.Ifc2x3);
+        Assert.Equal(16_382, Read(twoRoots.ToStepString()).OfType("IFCCOMPLEXPROPERTY").Count());
+
         var large = SharedGraph(15);
         var complex = Read(large.ToStepString()).OfType("IFCCOMPLEXPROPERTY").ToList();
         Assert.Equal(30, complex.Count);
@@ -1638,6 +1643,61 @@ public class PropertyKindTests
             NewSet(model).Properties.AddRange(level);
             return Reopened(model);
         }
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    public void Save_Ifc2x3WritesSharedShallowComplexPropertiesOnManyOccurrences(IfcSchema sourceSchema, bool extract)
+    {
+        const int wallCount = 2_000;
+        const int childCount = 10;
+        var model = IfcModel.Create("Shared property set", sourceSchema);
+        var storey = model.AddStorey("Level");
+        var set = new IfcPropertySet { Name = "Pset_Shared" };
+        var root = new IfcComplexProperty { Name = "Root", UsageName = "Shared" };
+        for (int i = 0; i < childCount; i++)
+            root.Properties.Add(IfcPropertySingleValue.FromInt($"Child{i}", i));
+        set.Properties.Add(root);
+        for (int i = 0; i < wallCount; i++)
+            storey.AddWall($"Wall {i}").PropertySets.Add(set);
+
+        if (extract) model = IfcPatch.Extract(model, _ => true);
+        if (sourceSchema == IfcSchema.Ifc4)
+        {
+            model = Reopened(model);
+            IfcPatch.MigrateSchema(model, IfcSchema.Ifc2x3);
+        }
+
+        string step = model.ToStepString();
+        var roots = Read(step).OfType("IFCCOMPLEXPROPERTY").ToList();
+        Assert.Equal(wallCount, roots.Count);
+        var childIds = new HashSet<int>();
+        foreach (var record in roots)
+        {
+            var ids = record.GetRefList(3);
+            Assert.Equal(childCount, ids.Count);
+            Assert.All(ids, id => Assert.True(childIds.Add(id), $"Child #{id} has more than one complex parent."));
+        }
+
+        using var reader = new StringReader(step);
+        var reopened = IfcModel.Open(reader);
+        Assert.Equal(IfcSchema.Ifc2x3, reopened.Schema);
+        Assert.Equal(wallCount, reopened.AllElements.Count());
+        Assert.All(reopened.AllElements, wall =>
+        {
+            var reopenedSet = Assert.Single(wall.PropertySets, p => p.Name == set.Name);
+            var complex = Assert.IsType<IfcComplexProperty>(Assert.Single(reopenedSet.Properties));
+            Assert.Equal(root.Name, complex.Name);
+            Assert.Equal(childCount, complex.Properties.Count);
+            for (int i = 0; i < childCount; i++)
+            {
+                var child = Assert.IsType<IfcPropertySingleValue>(complex.Properties[i]);
+                var original = (IfcPropertySingleValue)root.Properties[i];
+                Assert.Equal((original.Name, original.Value), (child.Name, child.Value));
+            }
+        });
     }
 
     [Theory]

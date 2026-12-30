@@ -40,6 +40,16 @@ internal static class IdsSiValues
         return numerator.DivideAndRound(conversion.Denominator)?.ToString("R", CultureInfo.InvariantCulture);
     }
 
+    // The number of a literal in a retained unit, expressed in a unit of the given SI factor. The conversion is the one
+    // of the SI comparison, so a number saved this way is audited as before. Null when the unit has no conversion.
+    internal static double? ConvertToUnit(ImportedPropertyUnit unit, IfcSchema schema, string literal, PropertyDecimal targetFactor)
+    {
+        if (Conversion(unit.Records, unit.Records.Count - 1, schema, 0) is not { } conversion
+            || PropertyDecimal.Parse(Inner(literal)) is not { } nominal
+            || nominal.Multiply(conversion.Numerator).Add(conversion.Offset) is not { } numerator) return null;
+        return numerator.DivideAndRound(conversion.Denominator.Multiply(targetFactor));
+    }
+
     // (nominal * Numerator + Offset) / Denominator. A context dependent or monetary unit has no SI conversion.
     private readonly record struct UnitConversion(PropertyDecimal Numerator, PropertyDecimal Denominator, PropertyDecimal Offset);
 

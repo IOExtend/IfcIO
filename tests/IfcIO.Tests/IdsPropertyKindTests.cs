@@ -831,6 +831,41 @@ public class IdsPropertyKindTests(ITestOutputHelper output)
         "#9113=IFCMEASUREWITHUNIT(IFCREAL(2.),#9112);\n" +
         "#9114=IFCCONVERSIONBASEDUNIT(#9109,.AREAUNIT.,'two square paces',#9113);\n";
 
+    // A selection without an enumeration reference has no place for a unit, so it is saved in the project unit
+    [Theory]
+    [InlineData(".LENGTHUNIT.", 9103, "IFCLENGTHMEASURE", "12.", IfcLengthUnit.Metre, "IFCLENGTHMEASURE(6.)", "6")]
+    [InlineData(".LENGTHUNIT.", 9103, "IFCLENGTHMEASURE", "12.", IfcLengthUnit.Millimetre, "IFCLENGTHMEASURE(6000.)", "6")]
+    [InlineData(".LENGTHUNIT.", 9104, "IFCPOSITIVELENGTHMEASURE", "12.", IfcLengthUnit.Metre, "IFCPOSITIVELENGTHMEASURE(4.)", "4")]
+    [InlineData(".AREAUNIT.", 9108, "IFCAREAMEASURE", "2000.", IfcLengthUnit.Metre, "IFCAREAMEASURE(1.29032)", "1.29032")]
+    public void SelectionWithoutAnEnumeration_IsSavedInTheProjectUnit(string unitType, int unit, string type, string nominal,
+        IfcLengthUnit saveIn, string written, string si)
+    {
+        var model = Wall("IFC4", $"#9101=IFCPROPERTYENUMERATEDVALUE('Value',$,({type}({nominal})),$);\n" + OverrideUnits,
+            [9101], unit, unitType);
+        Assert.True(Passes(model, "Value", si, type));
+        model.LengthUnit = saveIn;
+
+        string record = $"IFCPROPERTYENUMERATEDVALUE('Value',$,({written}),$)";
+        Assert.Contains(record, model.ToStepString());
+        var reopened = Reopen(model);
+        Assert.True(Passes(reopened, "Value", si, type));
+        Assert.Contains(record, reopened.ToStepString());
+    }
+
+    // A converted value that its type cannot hold, or a unit with no conversion, is reported and written as text
+    [Theory]
+    [InlineData(".LENGTHUNIT.", 9104, "IFCPOSITIVELENGTHMEASURE", "1.")]
+    [InlineData(".AREAUNIT.", 9114, "IFCAREAMEASURE", "5.")]
+    public void SelectionThatCannotBeConverted_IsSavedAsTextWithAWarning(string unitType, int unit, string type, string nominal)
+    {
+        var model = Wall("IFC4", $"#9101=IFCPROPERTYENUMERATEDVALUE('Value',$,({type}({nominal})),$);\n" + OverrideUnits,
+            [9101], unit, unitType);
+
+        Assert.Contains($"IFCPROPERTYENUMERATEDVALUE('Value',$,(IFCTEXT('{nominal}')),$)", model.ToStepString());
+        Assert.Contains(model.SaveWarnings, warning => warning.Contains("'Value'", StringComparison.Ordinal)
+            && warning.Contains("without its unit", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

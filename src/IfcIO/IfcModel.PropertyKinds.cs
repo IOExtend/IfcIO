@@ -2,6 +2,7 @@ using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Schema;
+using IfcIO.Validation.Ids;
 
 namespace IfcIO;
 
@@ -98,9 +99,27 @@ public sealed partial class IfcModel
         // The property is written without a unit override. Convert its magnitude to the written project unit.
         if (PropertyDecimal.Parse(token) is not { } nominal || nominal.Multiply(sourceFactor).DivideAndRound(targetFactor) is not double converted)
             return null;
-        // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
-        string text = double.IsSubnormal(converted) ? StepReal(converted.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(converted);
-        return $"{nominalType}({text})";
+        return $"{nominalType}({ConvertedReal(converted)})";
+    }
+
+    // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
+    private static string ConvertedReal(double value) =>
+        double.IsSubnormal(value) ? StepReal(value.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(value);
+
+    // A length, area, volume or plane angle in a derived or offset unit keeps that unit as an override, which a
+    // selection without an enumeration reference has no place for. It is written in the project unit instead,
+    // converted as IDS compares it. False when the value holds no such unit; the literal is null when the unit has no
+    // conversion or the converted number does not fit the type.
+    private bool TryWriteInProjectUnit(IfcValue value, out string? literal)
+    {
+        literal = null;
+        if (value.ImportedUnit is not { } unit || value.ImportedNominalType is not { } nominalType
+            || WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor
+            || ImportedLiteral(value, nominalType, allowEdit: true) is not { } source) return false;
+        if (IdsSiValues.ConvertToUnit(unit, value.ImportedSchema, source, targetFactor) is double converted)
+            literal = ReadImportedPropertyLiteral(ConvertedReal(converted) + ")", nominalType, value.Value, Schema,
+                Iso8859Revision.Current);
+        return true;
     }
 
     internal static string? ImportedLiteral(IfcValue value, string nominalType, bool allowEdit)
@@ -515,6 +534,13 @@ public sealed partial class IfcModel
                     literals = new List<string>(enumerated.Values.Count);
                     foreach (var selection in enumerated.Values)
                     {
+                        if (TryWriteInProjectUnit(selection, out string? converted))
+                        {
+                            if (converted is null)
+                                w.SaveWarnings?.Add($"Enumerated property '{enumerated.Name}': wrote a selection as IFCTEXT, without its unit, which cannot be converted to the project unit.");
+                            literals.Add(converted ?? TextPropertyLiteral(selection));
+                            continue;
+                        }
                         string? literal = WriteImportedValue(w, selection, writtenOtherUnits, allowEdit: true);
                         if (HasImportedUnit(selection) && (literal is null ||
                             (selection.ImportedUnit is { } unit && !IsWrittenProjectUnit(selection, unit, writtenOtherUnits))))

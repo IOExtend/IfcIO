@@ -2557,19 +2557,10 @@ public sealed partial class IfcModel
         }
         string MaterialTargetClass(IfcElement element) => element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
 
-        bool KeepsInheritedMaterial(IfcElement element, int occurrenceId)
-        {
-            if (!element.MaterialIsInherited || assignedMaterialTypeIds?.TryGetValue(occurrenceId, out int typeId) != true ||
-                element.TypeProduct is not { } type || MaterialAssociationRestriction(typeIdMap[writtenTypes[typeId]].Entity) is not null)
-                return false;
-            // The link can survive even if the type or its material was edited after import.
-            if (type.MaterialLayerSet is { } layers) return ReferenceEquals(layers, element.MaterialLayerSet?.ForLayerSet);
-            if (type.MaterialProfileSet is { } profiles) return ReferenceEquals(profiles, element.ActiveMaterialProfileSet?.ForProfileSet);
-            if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) return false;
-            if (type.Material is { } material) return element.MaterialConstituentSet is null && ReferenceEquals(material, element.AssignedMaterial);
-            return element.MaterialConstituentSet is { } constituents &&
-                ReferenceEquals(constituents, type.RetainedMaterialList is not null ? type.ImportedMaterialList : type.MaterialConstituentSet);
-        }
+        // The occurrence's inherited assignment is an import snapshot, not a direct override. Only use it
+        // as a fallback if the type link is not written, regardless of how the type's material has changed.
+        bool KeepsInheritedMaterial(IfcElement element, int occurrenceId) =>
+            element.MaterialIsInherited && assignedMaterialTypeIds?.ContainsKey(occurrenceId) == true;
 
         var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         var profileMaterialMap = new Dictionary<IfcMaterialProfileSet, int?>();
@@ -5503,7 +5494,7 @@ public sealed partial class IfcModel
             }
         }
 
-        // An imported type does not retain its material association. Materialize the inherited assignment on its occurrences.
+        // Expose the inherited material on the occurrence for inspection, without turning it into a direct assignment.
         if (typeMaterialIds.Count > 0)
         {
             foreach (var relation in typeRelations)

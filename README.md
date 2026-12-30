@@ -240,6 +240,8 @@ empty constituent set when reducing an occurrence profile override with no mater
 to drop a material-free profile, layer or constituent override if doing so would make the occurrence inherit
 materials from its written type. Zero-thickness layers are omitted in IFC2x3; only when all layers are omitted does the writer fall back
 to associating their materials without the set. `SaveWarnings` reports whether there was material to associate.
+When saving a written type link, an untouched inherited occurrence follows edits to the type's material;
+an explicit occurrence assignment remains an override.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid
 `ObjectType`; without one, the writer omits or resets that enum without discarding other attributes.

@@ -632,6 +632,50 @@ public class TypeMaterialOverrideTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Save_UneditedInheritedOccurrenceFollowsEditedTypeMaterial(bool clear)
+    {
+        var source = IfcModel.Create("Edited type material", IfcSchema.Ifc4);
+        var steel = new IfcMaterial { Name = "Steel" };
+        var type = new IfcTypeProduct { IfcType = "IFCWALLTYPE", Name = "Wall type", Material = steel };
+        foreach (string name in new[] { "Inherited", "Direct", "Detached", "Edited occurrence" })
+        {
+            var wall = source.AddExtrudedRectangle(name, 200, 100, 1500, ifcType: "IFCWALL");
+            wall.TypeProduct = type;
+            if (name == "Direct") wall.Material = steel;
+        }
+        var model = IfcModel.Open(new StringReader(source.ToStepString()));
+        var walls = model.AllElements.ToDictionary(wall => wall.Name);
+        Assert.Same(walls["Direct"].AssignedMaterial, walls["Inherited"].AssignedMaterial);
+        walls["Detached"].TypeProduct = null;
+        walls["Edited occurrence"].Material = walls["Edited occurrence"].AssignedMaterial;
+        Assert.Single(model.TypeProducts).Material = clear ? null : new() { Name = "Wood" };
+
+        foreach (var candidate in new[] { model, IfcPatch.Extract(model, _ => true), IfcPatch.Merge([model]) })
+        {
+            string text = candidate.ToStepString();
+            for (int save = 0; save < 2; save++)
+            {
+                var step = StepReader.Read(new StringReader(text));
+                int typeId = Assert.Single(step.OfType("IFCWALLTYPE")).Id;
+                Assert.Equal(clear ? null : "Wood", DirectMaterial(typeId));
+                int inherited = step.OfType("IFCWALL").Single(w => w.GetString(2) == "Inherited").Id;
+                Assert.Equal(typeId, Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(inherited)).GetRef(5));
+                Assert.Null(DirectMaterial(inherited));
+                foreach (var wall in step.OfType("IFCWALL").Where(w => w.Id != inherited))
+                    Assert.Equal("Steel", DirectMaterial(wall.Id));
+                var reopened = IfcModel.Open(new StringReader(text));
+                Assert.Equal(clear ? null : "Wood", reopened.AllElements.Single(w => w.Name == "Inherited").AssignedMaterial?.Name);
+                if (save == 0) text = reopened.ToStepString();
+
+                string? DirectMaterial(int id) => step.OfType("IFCRELASSOCIATESMATERIAL").SingleOrDefault(r => r.GetRefList(4).Contains(id)) is { } relation
+                    ? step.Find(relation.GetRef(5))!.GetString(0) : null;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Save_PreservesTypeCenterlineProfileWithPrintSeparators(bool decorate)
     {
         var model = IfcModel.Create("Centerline profile", IfcSchema.Ifc4);

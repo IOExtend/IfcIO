@@ -162,7 +162,7 @@ public class CsvBridgeTests
         for (int i = 0; i < notes.Length; i++)
         {
             source.Storeys[0].Elements[i].Name = $"{delimiter}Two\nlines \"{i}\"";
-            sourcePsets[i].Properties[0].Value = notes[i];
+            ((IfcPropertySingleValue)sourcePsets[i].Properties[0]).Value = notes[i];
             sourcePsets[i].Add("Multi\r\nline", notes[^(i + 1)]);
         }
 
@@ -190,7 +190,7 @@ public class CsvBridgeTests
     public void ExportCsv_QuotesValuesThatWouldSplitAtTheDelimiter(string delimiter, string value, string field)
     {
         var (model, psets) = CreateWalls(1);
-        psets[0].Properties[0].Value = value;
+        ((IfcPropertySingleValue)psets[0].Properties[0]).Value = value;
 
         using var writer = new StringWriter();
         model.ExportCsv(writer, ["Note"], delimiter);
@@ -213,7 +213,7 @@ public class CsvBridgeTests
         var error = Assert.Throws<FormatException>(() => model.ImportCsv(new StringReader(csv), ";"));
 
         Assert.Contains($"line {line.ToString(CultureInfo.InvariantCulture)} ", error.Message, StringComparison.Ordinal);
-        Assert.All(psets, pset => Assert.Equal("old", Assert.Single(pset.Properties).Value));
+        Assert.All(psets, pset => Assert.Equal("old", Assert.IsType<IfcPropertySingleValue>(Assert.Single(pset.Properties)).Value));
         Assert.All(model.AllElements, element => Assert.Single(element.PropertySets));
     }
 
@@ -354,23 +354,24 @@ public class CsvBridgeTests
 
         Assert.Equal((3, 6), result);
         Assert.Equal(["Note", "Count", "Other"], psets[0].Properties.Select(p => p.Name));
-        Assert.Equal("IfcInteger", psets[0].Properties[1].Type);
+        Assert.Equal("IfcInteger", ((IfcPropertySingleValue)psets[0].Properties[1]).Type);
         Assert.Equal("three", psets[0].GetValue("Count"));
         Assert.Equal("c", psets[0].GetValue("Other"));
     }
 
     [Theory]
-    [InlineData("1;a\n2;b\n1;c\n", "c")]
-    [InlineData("1;a\n1;b\n2;c\n", "c")]
-    [InlineData("2;a\n1;b\n2;c\n1;d\n", "d")]
-    public void ImportCsv_SharedPropertySet_TakesTheValueOfTheLastRow(string rows, string expected)
+    [InlineData("1;a\n2;b\n1;c\n", "c", "b")]
+    [InlineData("1;a\n1;b\n2;c\n", "b", "c")]
+    [InlineData("2;a\n1;b\n2;c\n1;d\n", "d", "c")]
+    public void ImportCsv_SharedPropertySet_TakesTheLastValueForEachElement(string rows, string first, string second)
     {
         var (model, psets) = CreateWalls(2);
         model.AllElements.Last().PropertySets[0] = psets[0];
 
         model.ImportCsv(new StringReader("Id;Pset.Note\n" + rows), ";");
 
-        Assert.Equal(expected, psets[0].GetValue("Note"));
+        Assert.Equal([first, second], model.AllElements.Select(e => e.PropertySets[0].GetValue("Note")));
+        Assert.Equal("old", psets[0].GetValue("Note"));
     }
 
     [Fact]

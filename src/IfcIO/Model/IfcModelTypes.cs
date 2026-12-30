@@ -23,33 +23,27 @@ public sealed class IfcMaterial
 /// <summary>
 /// A single typed property value.
 /// </summary>
-public sealed class IfcPropertySingleValue
+public sealed class IfcPropertySingleValue : IfcProperty
 {
-    public string Name { get; set; } = string.Empty;
-    internal string? Description { get; set; }
-    public string Value { get; set; } = string.Empty;
-    private string _type = "IfcText";
-    public string Type
-    {
-        get => _type;
-        set
-        {
-            _type = value;
-            ImportedNominalType = null;
-            ImportedStepValue = null;
-        }
-    }
-    // Keep the STEP nominal type for comparisons without changing the existing export representation.
-    internal string? ImportedNominalType { get; set; }
+    // The nominal value with its type and, when imported, the literal and unit it was read with
+    internal IfcValue Nominal { get; private init; } = new();
 
-    // The supported typed literal, decoded value and schema as read. A supported dimensional measure also
-    // keeps the source unit's factor to SI so a different project unit need not change its physical value.
-    internal string? ImportedStepValue { get; set; }
-    internal string? ImportedValue { get; set; }
-    internal IfcSchema ImportedSchema { get; set; }
-    internal PropertyDecimal? ImportedUnitFactor { get; set; }
+    public string Value { get => Nominal.Value; set => Nominal.Value = value; }
+
+    /// <summary>The IFC type written when the value is created or changed; setting it drops the imported type.</summary>
+    public string Type { get => Nominal.Type; set => Nominal.Type = value; }
+
+    // Keep the STEP nominal type for comparisons without changing the existing export representation.
+    internal string? ImportedNominalType { get => Nominal.ImportedNominalType; set => Nominal.ImportedNominalType = value; }
+    internal string? ImportedStepValue { get => Nominal.ImportedStepValue; set => Nominal.ImportedStepValue = value; }
+    internal string? ImportedValue { get => Nominal.ImportedValue; set => Nominal.ImportedValue = value; }
+    internal IfcSchema ImportedSchema { get => Nominal.ImportedSchema; set => Nominal.ImportedSchema = value; }
+    internal PropertyDecimal? ImportedUnitFactor { get => Nominal.ImportedUnitFactor; set => Nominal.ImportedUnitFactor = value; }
     // The unit of a measure kept with its own unit, written as the property's Unit; null when it was read without one
-    internal ImportedPropertyUnit? ImportedUnit { get; set; }
+    internal ImportedPropertyUnit? ImportedUnit { get => Nominal.ImportedUnit; set => Nominal.ImportedUnit = value; }
+
+    internal static IfcPropertySingleValue FromNominal(string name, string? description, IfcValue nominal) =>
+        new() { Name = name, Description = description, Nominal = nominal };
 
     public static IfcPropertySingleValue FromText(string name, string value) =>
         new() { Name = name, Value = value, Type = "IfcText" };
@@ -62,7 +56,7 @@ public sealed class IfcPropertySingleValue
 
     // G15 keeps stored values short, but rounds values near double.MaxValue out of range ("1.79769313486232E+308"
     // reads back as infinity); those keep their round-trip text.
-    private static string RealText(double value)
+    internal static string RealText(double value)
     {
         string text = value.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
         return double.IsFinite(value) && !double.IsFinite(double.Parse(text, System.Globalization.CultureInfo.InvariantCulture))
@@ -72,6 +66,11 @@ public sealed class IfcPropertySingleValue
 
     public static IfcPropertySingleValue FromBool(string name, bool value) =>
         new() { Name = name, Value = value ? ".T." : ".F.", Type = "IfcBoolean" };
+
+    /// <summary>The value as text.</summary>
+    public override string ToString() => Value;
+
+    internal override IfcProperty Clone() => FromNominal(Name, Description, Nominal.Clone());
 }
 
 /// <summary>
@@ -80,8 +79,11 @@ public sealed class IfcPropertySingleValue
 public sealed class IfcPropertySet
 {
     public string Name { get; set; } = string.Empty;
+    /// <summary>
+    /// The properties of the set, of any kind. <see cref="GetValue"/> and the <c>Add</c> overloads work with single values.
+    /// </summary>
+    public List<IfcProperty> Properties { get; } = [];
     internal string? Description { get; set; }
-    public List<IfcPropertySingleValue> Properties { get; } = [];
     internal List<string>? OmittedProperties { get; set; }
 
     public IfcPropertySet() { }
@@ -96,8 +98,36 @@ public sealed class IfcPropertySet
     public void Add(string name, double value) => Properties.Add(IfcPropertySingleValue.FromReal(name, value));
     public void Add(string name, bool value) => Properties.Add(IfcPropertySingleValue.FromBool(name, value));
 
+    /// <summary>The value of the single-value property of that name, or null when there is none.</summary>
     public string? GetValue(string propName) =>
-        Properties.Find(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase))?.Value;
+        (Properties.Find(p => p is IfcPropertySingleValue && p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase))
+            as IfcPropertySingleValue)?.Value;
+
+    // Sets the text of the single value of that name, keeping its type; a property of another kind with that name is
+    // replaced in place by a text value, and a missing one is added
+    internal void SetText(string propName, string value)
+    {
+        int index = Properties.FindIndex(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) Add(propName, value);
+        else if (Properties[index] is IfcPropertySingleValue single)
+        {
+            // Other elements may hold the same property object, so only this set gets the edited copy
+            var edited = (IfcPropertySingleValue)single.Clone();
+            edited.Value = value;
+            Properties[index] = edited;
+        }
+        else
+        {
+            var original = Properties[index];
+            var replacement = IfcPropertySingleValue.FromText(original.Name, value);
+            replacement.Description = original.Description;
+            Properties[index] = replacement;
+        }
+    }
+
+    /// <summary>The property of that name, of any kind, or null.</summary>
+    public IfcProperty? Find(string propName) =>
+        Properties.Find(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

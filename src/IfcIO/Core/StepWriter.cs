@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using IfcIO.Model;
 
 namespace IfcIO.Core;
 
@@ -33,6 +34,22 @@ public sealed class StepWriter
 
     // Model objects already written to this file, so that one shared by several entities is written once
     internal Dictionary<object, int> WrittenObjects { get; } = new(ReferenceEqualityComparer.Instance);
+    // The height of a reusable property subtree also constrains placements reached through a different parent.
+    internal Dictionary<object, (int Id, int Height)> WrittenProperties { get; } = new(ReferenceEqualityComparer.Instance);
+    internal HashSet<IfcProperty>? VisitedIfc2x3ComplexChildren { get; set; }
+    internal int RepeatedIfc2x3ComplexChildVisits { get; set; }
+
+    // Property enumerations written so far by name, with the attributes after the name, as their names are unique in a file
+    internal Dictionary<string, (string Attributes, int Id)> WrittenEnumerations { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<(string Stem, int Digits), EnumerationSuffixSearch> EnumerationSuffixes { get; } = [];
+    // Each enumeration that a property referred to, so that further references do not work through its values again
+    internal Dictionary<IfcPropertyEnumeration, PreparedEnumeration> PreparedEnumerations { get; } = new(ReferenceEqualityComparer.Instance);
+    // Where warnings about the values of this file go. A writer that only compares definitions has none.
+    internal List<string>? SaveWarnings { get; init; }
+    // The written enumerations that a warning already names
+    internal HashSet<int> WarnedEnumerations { get; } = [];
+    // Validation in the output schema is shared by all values using the same copied unit and measure kind.
+    internal Dictionary<(ImportedPropertyUnit Unit, string? Kind), bool> CheckedPropertyUnits { get; } = [];
 
     public int NextId() => _nextId++;
 

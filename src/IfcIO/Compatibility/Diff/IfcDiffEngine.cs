@@ -194,14 +194,15 @@ public static class IfcDiffEngine
 
                 if (!propsA.TryGetValue(pKey, out var aVal))
                 {
-                    diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, null, bVal, "Added"));
+                    diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, null, bVal.ToString(), "Added"));
                     hasChange = true;
+                    continue;
                 }
-                else if (!string.Equals(aVal, bVal, StringComparison.Ordinal))
-                {
-                    diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, aVal, bVal, "Modified"));
-                    hasChange = true;
-                }
+                var comparison = ComparePropertyValues(aVal, bVal);
+                if (comparison == PropertyComparison.Equal) continue;
+                diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, aVal.ToString(), bVal.ToString(),
+                    comparison == PropertyComparison.Incomplete ? "Incomplete" : "Modified"));
+                hasChange = true;
             }
 
             foreach (var (pKey, aVal) in propsA)
@@ -212,7 +213,7 @@ public static class IfcDiffEngine
                     string pset = dotIdx >= 0 ? pKey[..dotIdx] : "PropertySet";
                     string pName = dotIdx >= 0 ? pKey[(dotIdx + 1)..] : pKey;
 
-                    diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, aVal, null, "Removed"));
+                    diff.PropertyChanges.Add(new IfcPropertyChange(pset, pName, aVal.ToString(), null, "Removed"));
                     hasChange = true;
                 }
             }
@@ -271,18 +272,88 @@ public static class IfcDiffEngine
         return string.Create(CultureInfo.InvariantCulture, $"{elem.IfcType}#{elem.Id}_{elem.Name}");
     }
 
-    private static Dictionary<string, string> FlattenProperties(IfcElement elem)
+    private static Dictionary<string, IfcProperty> FlattenProperties(IfcElement elem)
     {
-        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var dict = new Dictionary<string, IfcProperty>(StringComparer.OrdinalIgnoreCase);
         foreach (var pset in elem.PropertySets)
         {
             foreach (var prop in pset.Properties)
             {
                 string key = $"{pset.Name}.{prop.Name}";
-                dict[key] = prop.Value;
+                dict[key] = prop;
             }
         }
         return dict;
+    }
+
+    private enum PropertyComparison { Equal, Different, Incomplete }
+
+    private static PropertyComparison ComparePropertyValues(IfcProperty before, IfcProperty after)
+    {
+        if (ReferenceEquals(before, after)) return PropertyComparison.Equal;
+        if (before is not IfcComplexProperty || after is not IfcComplexProperty)
+            return SameLeafValues(before, after) ? PropertyComparison.Equal : PropertyComparison.Different;
+
+        // Visit each pair once, including when an authored graph has a cycle. Budget the child edges of
+        // unique pairs, not the expanded display paths, and never claim equality if we have work left.
+        int remaining = 100_000;
+        var seen = new HashSet<(IfcProperty, IfcProperty)>();
+        var pending = new Stack<(IfcProperty, IfcProperty)>();
+        pending.Push((before, after));
+        while (pending.TryPop(out var pair))
+        {
+            var (a, b) = pair;
+            if (ReferenceEquals(a, b) || !seen.Add(pair)) continue;
+            if (a is IfcComplexProperty left && b is IfcComplexProperty right)
+            {
+                if (left.UsageName != right.UsageName || left.Properties.Count != right.Properties.Count)
+                    return PropertyComparison.Different;
+                remaining -= left.Properties.Count;
+                if (remaining < 0) return PropertyComparison.Incomplete;
+                // HasProperties is a SET. Keep same-name entries in file order without dropping any.
+                var leftChildren = left.Properties.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
+                var rightChildren = right.Properties.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
+                for (int i = leftChildren.Count - 1; i >= 0; i--)
+                {
+                    var childA = leftChildren[i];
+                    var childB = rightChildren[i];
+                    if (childA.Name != childB.Name) return PropertyComparison.Different;
+                    pending.Push((childA, childB));
+                }
+            }
+            else if (!SameLeafValues(a, b)) return PropertyComparison.Different;
+        }
+        return PropertyComparison.Equal;
+    }
+
+    private static bool SameLeafValues(IfcProperty a, IfcProperty b) => (a, b) switch
+    {
+        (IfcPropertySingleValue left, IfcPropertySingleValue right) => left.Value == right.Value,
+        (IfcPropertyListValue left, IfcPropertyListValue right) => SameValues(left.Values, right.Values),
+        (IfcPropertyEnumeratedValue left, IfcPropertyEnumeratedValue right) => SameValues(left.Values, right.Values),
+        (IfcPropertyBoundedValue left, IfcPropertyBoundedValue right) => SameBounds(left, right),
+        (IfcPropertyTableValue left, IfcPropertyTableValue right) =>
+            IfcModel.EffectiveCurveInterpolation(left.CurveInterpolation) == IfcModel.EffectiveCurveInterpolation(right.CurveInterpolation)
+            && SameValues(left.DefiningValues, right.DefiningValues)
+            && SameValues(left.DefinedValues, right.DefinedValues),
+        _ => false,
+    };
+
+    private static bool SameValues(List<IfcValue> a, List<IfcValue> b)
+    {
+        if (a.Count != b.Count) return false;
+        var units = new Dictionary<ImportedPropertyUnit, string>();
+        for (int i = 0; i < a.Count; i++)
+            if (!IfcModel.SameStructuredValue(a[i], b[i], units)) return false;
+        return true;
+    }
+
+    private static bool SameBounds(IfcPropertyBoundedValue a, IfcPropertyBoundedValue b)
+    {
+        var units = new Dictionary<ImportedPropertyUnit, string>();
+        return IfcModel.SameStructuredValue(a.LowerBound, b.LowerBound, units)
+            && IfcModel.SameStructuredValue(a.UpperBound, b.UpperBound, units)
+            && IfcModel.SameStructuredValue(a.SetPoint, b.SetPoint, units);
     }
 
     private static Dictionary<string, double> FlattenQuantities(IfcElement elem)

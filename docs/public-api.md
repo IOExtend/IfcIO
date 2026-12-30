@@ -411,6 +411,64 @@ For an `IfcEllipseProfileDef`, `IfcQuantityCalculator.ComputeProfilePerimeter` e
 complete elliptic integral with normalized semi-axes rather than using mesh segments. Area remains analytic; perimeter
 and ordinary perpendicular extrusion surface quantities are independent of the profile placement.
 
+## Properties
+
+| Type | Description |
+|---|---|
+| `IfcPropertySet` | A named set of properties of an element. `Properties` holds properties of every kind below, in file order. `GetValue` and the `Add` overloads work with single values; `Find` returns a property of any kind by name. |
+| `IfcProperty` | Base type of the property kinds, with `Name` and `Description`. `ToString` gives the property's value as text. |
+| `IfcPropertySingleValue` | One value with its IFC type. |
+| `IfcPropertyEnumeratedValue` | Values chosen from an `IfcPropertyEnumeration`, which lists the allowed values and can be shared by several properties. |
+| `IfcPropertyListValue` | An ordered list of values of one type. |
+| `IfcPropertyBoundedValue` | An upper bound, a lower bound and a set point. IFC2X3 has no set point. |
+| `IfcPropertyTableValue` | Pairs of defining and defined values, with an expression and, in IFC4, a curve interpolation. |
+| `IfcComplexProperty` | Nested properties of any kind, with a `UsageName`. |
+| `IfcValue` | One value of a property: `Type`, such as `IfcLabel` or `IfcLengthMeasure`, and `Value` as text. |
+
+An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
+Lengths, areas, volumes and plane angles are converted to the written project unit. `IfcNumericMeasure`,
+`IfcCountMeasure`, `IfcContextDependentMeasure`, `IfcReal` and `IfcInteger` can keep a validated explicit unit without implying a project default.
+A schema change keeps a copied unit when its definition is valid and its meaning is unchanged in the target schema.
+Monetary units translate between IFC2X3 currency enum members and IFC4 labels where the target can represent the currency.
+Imported `IfcValue.Type` identifies the original
+wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
+keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
+Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
+Values sharing one slot are written as text when their types or units cannot be written together. An enumerated value
+without an enumeration reference can keep mixed types. Enumeration membership compares the IFC type and exact value,
+including units for imported measures. Saving refuses a unit-bearing selection
+that cannot be matched or, without an enumeration reference, preserved in the written project units. When a referenced
+enumeration's allowed measures cannot keep their type and unit, it is written as text, including its selections, and
+`SaveWarnings` names it. An enumeration's name is unique in a file: a different enumeration with a name already used is
+written with " (2)" or a higher number after it, the name shortened so that the result fits the 255 characters of an
+`IfcLabel`.
+Saving also refuses a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
+bounds would become equal when converted to the written project unit. A table is written up to its shorter column
+and keeps the first pair for each genuinely equal defining value.
+IFC4 lists, ranges and tables keep their declared units even when their values are omitted.
+
+Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
+write, and within each input model's copied occurrence and group properties in Extract and Merge. Saving as IFC2X3 writes separate
+copies to respect its one-parent limit. IFC2X3 export refuses expansion beyond 16,384 repeated visits to shared children
+within each top-level complex property of a set. Flat sets and unique children do not consume this budget.
+Setting `Value` on a shared property object changes it for every element that
+holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
+complex properties on a path and refuse deeper trees rather than truncating them. Saving keeps distinct children with
+the same name for compatibility and reports the IFC rule violation in `SaveWarnings`. Type comparison and diff ignore
+the order of differently named complex children, not the order of list or table values. Diff compares children with
+the same name in their original order. It compares values in structured slots by IFC type and unit, using physical
+magnitude when it can compare units by scale; its displayed before and after values are still text.
+Display text, including the HTML viewer and the old/new values in the diff, visits at most 10,000 nested entries per complex
+property. Shared children count each time they are reached. A limit ends the text with `... (display limit reached)`;
+this does not remove properties from the model or its STEP export. Diff compares property values separately, visiting
+each pair of shared nodes once. If a comparison exceeds 100,000 child edges across those pairs, the diff includes the
+element under `Modified` with an `Incomplete` property result rather than treating it as unchanged.
+In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
+complex property in either schema, nor a property set that is left with no property.
+`SaveWarnings` reports IFC4 set points and curve interpolations omitted in IFC2X3, even if the property is not written.
+`IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are
+reported in `TypeProductWriteWarnings` on save.
+
 ## Import & Export
 
 | Type | Description |

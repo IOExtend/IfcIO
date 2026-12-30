@@ -25,6 +25,8 @@ public static partial class IfcPatch
         internal readonly Dictionary<IfcElement, IfcElement> Elements = [];
         internal double Scale => scale;
         private readonly List<(IfcElement Source, IfcElement Copy)> _repeatedHosts = [];
+        // A property that occurrences or groups of this input share is copied once
+        private readonly PropertyCopies _properties = new();
 
         // A filling that a storey lists is copied as that storey's element; any other is held only by its opening.
         // Built only for an input that has fillings, so that copying from a flat model does not grow with its size.
@@ -55,8 +57,8 @@ public static partial class IfcPatch
         private IfcElement CloneOccurrence(IfcElement element)
         {
             int id = output.NextId++;
-            if (scale == 1) return CloneElement(element, id);
-            var clone = ScaledClone(element, id, scale, schema);
+            if (scale == 1) return CloneElement(element, id, _properties);
+            var clone = ScaledClone(element, id, _properties, scale, schema);
             if (element.MaterialLayerSet is { } usage)
             {
                 var sets = output.ScaledLayerSets ??= [];
@@ -205,7 +207,7 @@ public static partial class IfcPatch
                     ((IfcZone)(IfcGroup)copy).Spaces.AddRange(zone.Spaces.Select(space => Elements.GetValueOrDefault(space)).OfType<IfcSpace>());
                 // An extract keeps a group only when it keeps one of its members; a merge keeps every group.
                 if (!keepEmpty && copy.Elements.Count == 0 && copy is not IfcZone { Spaces.Count: > 0 }) continue;
-                copy.PropertySets.AddRange(group.PropertySets.Select(ClonePropertySet));
+                copy.PropertySets.AddRange(group.PropertySets.Select(_properties.CopySet));
                 copy.OmittedQuantitySetNames = group.OmittedQuantitySetNames;
                 string? id = group.GlobalId;
                 while (string.IsNullOrEmpty(id) || !output.GlobalIds.Add(id)) id = IfcGuid.NewGuid();

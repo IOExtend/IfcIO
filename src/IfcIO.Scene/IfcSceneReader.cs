@@ -213,8 +213,7 @@ public static class IfcSceneReader
         };
         foreach (var pset in element.PropertySets)
         {
-            sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name,
-                pset.Properties.Select(p => (p.Name, SceneValue.FromText(p.Value)))));
+            AddPropertySet(doc, sceneElement, sets, diagnostics, pset);
         }
         foreach (var qset in element.QuantitySets)
         {
@@ -257,6 +256,112 @@ public static class IfcSceneReader
         else instance.Color = DefaultColor(element);
         doc.Instances.Add(instance);
         return null;
+    }
+
+    private static void AddPropertySet(
+        SceneDocument doc,
+        SceneElement sceneElement,
+        Dictionary<object, int> sets,
+        List<SceneDiagnostic> diagnostics,
+        IfcPropertySet pset)
+    {
+        if (sets.TryGetValue(pset, out int existing))
+        {
+            if (existing > 0) sceneElement.PropertySetIds.Add(existing);
+            return;
+        }
+        if (!FitsPropertyDisplayBudget(pset.Properties))
+        {
+            // 0 marks a set omitted for the display budget, so a set shared by elements is reported once.
+            sets.Add(pset, 0);
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "property-set-omitted",
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Property set '{pset.Name}' was omitted from the scene: its display projection exceeds {IfcPropertyDisplayLimits.MaxEntries} entries or {IfcPropertyDisplayLimits.MaxDepth} complex property levels."),
+                null));
+            return;
+        }
+        sceneElement.PropertySetIds.Add(SetId(doc, sets, pset, pset.Name, PropertyValues(pset.Properties)));
+    }
+
+    // Count path visits, not distinct objects or just leaves: even an empty shared subtree takes work to expand.
+    // Stop before allocating flattened keys, paths or values for an over-budget set.
+    private static bool FitsPropertyDisplayBudget(List<IfcProperty> properties)
+    {
+        if (!properties.Exists(p => p is IfcComplexProperty)) return true;
+        if (properties.Count > IfcPropertyDisplayLimits.MaxEntries) return false;
+        var active = new HashSet<IfcComplexProperty>();
+        int remaining = IfcPropertyDisplayLimits.MaxEntries;
+        return Visit(properties, 1);
+
+        bool Visit(List<IfcProperty> children, int depth)
+        {
+            foreach (var child in children)
+            {
+                if (remaining-- == 0) return false;
+                if (child is not IfcComplexProperty complex || !active.Add(complex)) continue;
+                if (depth > IfcPropertyDisplayLimits.MaxDepth || !Visit(complex.Properties, depth + 1)) return false;
+                active.Remove(complex);
+            }
+            return true;
+        }
+    }
+
+    private static IEnumerable<(string Name, SceneValue Value)> PropertyValues(List<IfcProperty> properties)
+    {
+        if (!properties.Exists(p => p is IfcComplexProperty))
+        {
+            foreach (var property in properties) yield return (property.Name, SceneValue.FromText(property.ToString()));
+            yield break;
+        }
+
+        var active = new HashSet<IfcComplexProperty>();
+        var flattened = properties.SelectMany(p => Flatten(p.Name, [p.Name], p, active)).ToList();
+        var used = flattened.Where(p => p.Path.Length == 1).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var reserved = flattened.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var lastSuffix = new Dictionary<string, int>(StringComparer.Ordinal);
+        var names = flattened.Select(p => p.Name).ToArray();
+        // Allocate colliding keys in ordinal segment order, but return properties in their original display order.
+        foreach (int i in Enumerable.Range(0, flattened.Count).Where(i => flattened[i].Path.Length > 1)
+            .OrderBy(i => flattened[i].Path, Comparer<string[]>.Create(ComparePaths)))
+        {
+            string name = names[i];
+            if (used.Add(name)) continue;
+            // Never rename a top-level property, or use a suffix that is already a natural name in this set.
+            for (int suffix = lastSuffix.GetValueOrDefault(name, 1) + 1; ; suffix++)
+            {
+                string candidate = string.Create(CultureInfo.InvariantCulture, $"{name} ({suffix})");
+                if (reserved.Contains(candidate) || !used.Add(candidate)) continue;
+                lastSuffix[name] = suffix;
+                names[i] = candidate;
+                break;
+            }
+        }
+        for (int i = 0; i < flattened.Count; i++) yield return (names[i], flattened[i].Value);
+    }
+
+    private static int ComparePaths(string[] first, string[] second)
+    {
+        for (int i = 0; i < Math.Min(first.Length, second.Length); i++)
+        {
+            int comparison = StringComparer.Ordinal.Compare(first[i], second[i]);
+            if (comparison != 0) return comparison;
+        }
+        return first.Length.CompareTo(second.Length);
+    }
+
+    // A complex property gives one scene property per leaf. Like IFC export, skip only edges back into the active path.
+    private static IEnumerable<(string Name, SceneValue Value, string[] Path)> Flatten(string name, string[] path,
+        IfcProperty property, HashSet<IfcComplexProperty> active)
+    {
+        if (property is not IfcComplexProperty complex)
+        {
+            yield return (name, SceneValue.FromText(property.ToString()), path);
+            yield break;
+        }
+        if (!active.Add(complex)) yield break;
+        foreach (var child in complex.Properties)
+            foreach (var leaf in Flatten($"{name}.{child.Name}", [.. path, child.Name], child, active)) yield return leaf;
+        active.Remove(complex);
     }
 
     private static SceneDiagnostic Issue(SceneSeverity severity, string code, string reason, IfcElement element) =>

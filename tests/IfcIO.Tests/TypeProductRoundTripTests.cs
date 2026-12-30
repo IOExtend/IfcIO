@@ -66,7 +66,7 @@ public class TypeProductRoundTripTests
         IfcPatch.MigrateSchema(model, to);
         string saved = model.ToStepString();
         var properties = Assert.Single(Assert.Single(IfcModel.Open(new StringReader(saved)).TypeProducts).PropertySets)
-            .Properties.ToDictionary(property => property.Name);
+            .Properties.OfType<IfcPropertySingleValue>().ToDictionary(property => property.Name);
         Assert.Equal(("IFCLABEL", "EI60"), (properties["Rating"].ImportedNominalType, properties["Rating"].Value));
         Assert.Equal(("IFCIDENTIFIER", "W-01"), (properties["Code"].ImportedNominalType, properties["Code"].Value));
         Assert.Equal(("IFCINTEGER", "2"), (properties["Count"].ImportedNominalType, properties["Count"].Value));
@@ -482,8 +482,8 @@ public class TypeProductRoundTripTests
         var model = IfcModel.Open(new StringReader(Fixture(
             "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#22,#31,#32),$,$,$,.SOLIDWALL.);",
             """
-            #30=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Matte')),$);
-            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Only enumeration',$,(#30));
+            #30=IFCPROPERTYREFERENCEVALUE('Finish',$,$,$);
+            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Only reference',$,(#30));
             #32=IFCPROPERTYSET('1O2Fr$t4X7Zf8NOew3FLOH',$,'Mixed',$,(#30,#21));
             """)));
         var step = StepReader.Read(new StringReader(model.ToStepString()));
@@ -494,7 +494,60 @@ public class TypeProductRoundTripTests
         foreach (var pset in psets)
             Assert.Equal("FireRating", step.Find(Assert.Single(pset.GetRefList(4)))?.GetString(0));
         Assert.Equal(2, model.TypeProductWriteWarnings.Count);
-        Assert.All(model.TypeProductWriteWarnings, warning => Assert.Contains("IFCPROPERTYENUMERATEDVALUE 'Finish'", warning, StringComparison.Ordinal));
+        Assert.All(model.TypeProductWriteWarnings, warning => Assert.Contains("IFCPROPERTYREFERENCEVALUE 'Finish'", warning, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReportsAnUnsupportedChildOfASharedComplexTypeProperty(bool pruneCycle)
+    {
+        string cycle = pruneCycle ? ",#35" : "";
+        using var source = new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#31,#32),$,$,$,.SOLIDWALL.);",
+            $"""
+            #30=IFCPROPERTYREFERENCEVALUE('Finish',$,$,#38);
+            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Mixed',$,(#33,#34));
+            #32=IFCPROPERTYSET('1O2Fr$t4X7Zf8NOew3FLOH',$,'Reuse',$,(#35));
+            #33=IFCCOMPLEXPROPERTY('First',$,'Group',(#35));
+            #34=IFCCOMPLEXPROPERTY('Second',$,'Group',(#35));
+            #35=IFCCOMPLEXPROPERTY('Shared',$,'Group',(#21,#30{cycle}));
+            #38=IFCMATERIAL('Paint',$,$);
+            """));
+        var model = IfcModel.Open(source);
+        using var output = new StringReader(model.ToStepString());
+        var step = StepReader.Read(output);
+        var shared = Assert.Single(step.OfType("IFCCOMPLEXPROPERTY"), e => e.GetString(0) == "Shared");
+        Assert.Equal("FireRating", step.Find(Assert.Single(shared.GetRefList(3)))?.GetString(0));
+        Assert.Equal(2, step.OfType("IFCCOMPLEXPROPERTY").Count(e => e.GetRefList(3).Contains(shared.Id)));
+        var reuse = Assert.Single(step.OfType("IFCPROPERTYSET"), e => e.GetString(2) == "Reuse");
+        Assert.Equal(shared.Id, Assert.Single(reuse.GetRefList(4)));
+        Assert.Equal(2, model.TypeProductWriteWarnings.Count);
+        foreach (string set in new[] { "Mixed", "Reuse" })
+        {
+            var warning = Assert.Single(model.TypeProductWriteWarnings, w => w.Contains($"'{set}'", StringComparison.Ordinal));
+            Assert.Contains("'Solid 200'", warning, StringComparison.Ordinal);
+            Assert.Contains("'Shared'", warning, StringComparison.Ordinal);
+            Assert.Contains("IFCPROPERTYREFERENCEVALUE 'Finish' (#30)", warning, StringComparison.Ordinal);
+        }
+    }
+
+    // A type's properties of every kind are written, as an element's are
+    [Fact]
+    public void Save_KeepsEnumeratedPropertiesOfTypes()
+    {
+        var model = IfcModel.Open(new StringReader(Fixture(
+            "#20=IFCWALLTYPE('2O2Fr$t4X7Zf8NOew3FLOH',$,'Solid 200',$,$,(#31),$,$,$,.SOLIDWALL.);",
+            """
+            #30=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Matte')),$);
+            #31=IFCPROPERTYSET('0O2Fr$t4X7Zf8NOew3FLOH',$,'Finishes',$,(#30,#21));
+            """)));
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        var pset = step.Find(Assert.Single(Assert.Single(step.OfType("IFCWALLTYPE")).GetRefList(5)))!;
+        var members = pset.GetRefList(4).Select(id => step.Find(id)!).ToList();
+        Assert.Equal(["FireRating", "Finish"], members.Select(m => m.GetString(0)).Order(StringComparer.Ordinal).Reverse());
+        Assert.Equal("(IFCLABEL('Matte'))", Assert.Single(members, m => m.Type == "IFCPROPERTYENUMERATEDVALUE").GetRaw(2));
+        Assert.Empty(model.TypeProductWriteWarnings);
     }
 
     [Theory]
@@ -593,6 +646,85 @@ public class TypeProductRoundTripTests
         var withReservation = IfcModel.Open(new StringReader(merged.ToStepString()));
         Assert.Equal(replacement, Assert.Single(withReservation.TypeProducts, t => t.Name == "Reserved identity").GlobalId);
         Assert.NotEqual(replacement, Assert.Single(withReservation.AllElements, e => e.Name == "Wall B").TypeProduct!.GlobalId);
+    }
+
+    [Fact]
+    public void Save_MergedTypesIgnoreNestedSetOrderButKeepListOrder()
+    {
+        IfcModel Model(string wallName, bool reverseChildren, bool reverseValues)
+        {
+            var model = IfcModel.Create("Nested type", IfcSchema.Ifc4);
+            var wall = model.AddExtrudedRectangle(wallName, 1000, 200, 3000, ifcType: "IFCWALL");
+            wall.GlobalId = IfcGuid.FromKey(wallName);
+            var type = model.GetOrCreateType("Shared wall type", "IFCWALLTYPE");
+            type.GlobalId = IfcGuid.FromKey("Shared nested type");
+            wall.TypeProduct = type;
+            var ordered = new IfcPropertyListValue { Name = "Ordered", Values = { IfcValue.FromInt(1), IfcValue.FromInt(2) } };
+            if (reverseValues) ordered.Values.Reverse();
+            var inner = new IfcComplexProperty { Name = "Inner", UsageName = "Inner",
+                Properties = { ordered, IfcPropertySingleValue.FromText("Quoted (,#)", "Don't change") } };
+            var outer = new IfcComplexProperty { Name = "Outer", UsageName = "Outer",
+                Properties = { inner, IfcPropertySingleValue.FromText("Control", "Same") } };
+            if (reverseChildren)
+            {
+                inner.Properties.Reverse();
+                outer.Properties.Reverse();
+            }
+            type.GetOrCreatePropertySet("Pset_Nested").Properties.Add(outer);
+            return IfcModel.Open(new StringReader(model.ToStepString()));
+        }
+
+        var merged = IfcPatch.Merge([Model("A", false, false), Model("B", true, false), Model("C", true, true)]);
+        var reopened = IfcModel.Open(new StringReader(merged.ToStepString()));
+        var types = reopened.AllElements.ToDictionary(e => e.Name, e => e.TypeProduct);
+        Assert.Equal(2, reopened.TypeProducts.Count);
+        Assert.NotNull(types["A"]);
+        Assert.Same(types["A"], types["B"]);
+        Assert.NotSame(types["A"], types["C"]);
+    }
+
+    [Fact]
+    public void Save_ComparingSharedTypePropertyGraphsDoesNotExpandTheirPaths()
+    {
+        const int depth = 14;
+        var merged = IfcPatch.Merge([Model("A", false), Model("B", true)]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string text = merged.ToStepString();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 8_000_000, $"Saving two equivalent shared graphs allocated {allocated:N0} bytes.");
+
+        using var reader = new StringReader(text);
+        var step = StepReader.Read(reader);
+        var type = Assert.Single(step.OfType("IFCWALLTYPE"));
+        var assignment = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Equal(type.Id, assignment.GetRef(5));
+        Assert.Equal(2, assignment.GetRefList(4).Count);
+        Assert.Equal(2 * depth, step.OfType("IFCCOMPLEXPROPERTY").Count());
+
+        static IfcModel Model(string wallName, bool reverse)
+        {
+            var model = IfcModel.Create("Nested type", IfcSchema.Ifc4);
+            var wall = model.AddExtrudedRectangle(wallName, 1000, 200, 3000, ifcType: "IFCWALL");
+            wall.GlobalId = IfcGuid.FromKey(wallName);
+            var type = model.GetOrCreateType("Shared type", "IFCWALLTYPE");
+            type.GlobalId = IfcGuid.FromKey("Shared graph test");
+            wall.TypeProduct = type;
+            IfcProperty first = IfcPropertySingleValue.FromText("A", "'(#)'");
+            IfcProperty second = IfcPropertySingleValue.FromInt("B", 9);
+            for (int i = 0; i < depth; i++)
+            {
+                var a = new IfcComplexProperty { Name = "A", UsageName = "Nested", Properties = { first, second } };
+                var b = new IfcComplexProperty { Name = "B", UsageName = "Nested", Properties = { first, second } };
+                if (reverse)
+                {
+                    a.Properties.Reverse();
+                    b.Properties.Reverse();
+                }
+                (first, second) = (a, b);
+            }
+            type.GetOrCreatePropertySet("Pset_Nested").Properties.AddRange(reverse ? [second, first] : [first, second]);
+            return model;
+        }
     }
 
     [Fact]

@@ -138,6 +138,20 @@ public sealed class StepEntity
         return arg.Length == RawArgs.Length ? RawArgs : arg.ToString();
     }
 
+    // The items of a list argument, each without the separators around it; null when the argument is omitted or not a list
+    internal List<string>? GetRawList(int index)
+    {
+        if (!TryGetArgument(index, out var arg)) return null;
+        arg = StepWriter.TrimSeparators(arg);
+        if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return null;
+
+        var inner = arg[1..^1];
+        var result = new List<string>();
+        var scanner = new ArgumentScanner(inner);
+        while (scanner.Next(out var range)) result.Add(StepWriter.TrimSeparators(inner[range]).ToString());
+        return result;
+    }
+
     private static bool Omitted(ReadOnlySpan<char> arg) => arg.Length == 1 && arg[0] is '$' or '*';
 
     internal bool IsNullParameter(int index) =>

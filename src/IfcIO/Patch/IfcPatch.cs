@@ -950,29 +950,7 @@ public static partial class IfcPatch
         }
     }
 
-    private static IfcPropertySet ClonePropertySet(IfcPropertySet pset)
-    {
-        var psetClone = new IfcPropertySet(pset.Name) { Description = pset.Description };
-        foreach (var p in pset.Properties)
-        {
-            psetClone.Properties.Add(new IfcPropertySingleValue
-            {
-                Name = p.Name,
-                Description = p.Description,
-                Value = p.Value,
-                Type = p.Type,
-                ImportedNominalType = p.ImportedNominalType,
-                ImportedStepValue = p.ImportedStepValue,
-                ImportedValue = p.ImportedValue,
-                ImportedSchema = p.ImportedSchema,
-                ImportedUnitFactor = p.ImportedUnitFactor,
-                ImportedUnit = p.ImportedUnit,
-            });
-        }
-        return psetClone;
-    }
-
-    private static IfcElement CloneElement(IfcElement source, int newId, IfcMesh? convertedBody = null)
+    private static IfcElement CloneElement(IfcElement source, int newId, PropertyCopies properties, IfcMesh? convertedBody = null)
     {
         var clone = source switch
         {
@@ -1030,7 +1008,7 @@ public static partial class IfcPatch
         clone.UnimportedPortWarnings = source.UnimportedPortWarnings is { } warnings ? new(warnings, StringComparer.Ordinal) : null;
         if (convertedBody is null) clone.CopyBooleanDisplayFrom(source);
 
-        clone.PropertySets.AddRange(source.PropertySets.Select(ClonePropertySet));
+        clone.PropertySets.AddRange(source.PropertySets.Select(properties.CopySet));
         clone.Classifications.AddRange(source.Classifications);
 
         foreach (var qto in source.QuantitySets)
@@ -1053,12 +1031,41 @@ public static partial class IfcPatch
         return clone;
     }
 
+    // One map for each input occurrence, even when the same model is supplied twice to Merge.
+    private sealed class PropertyCopies
+    {
+        private readonly Dictionary<IfcProperty, IfcProperty> _copies = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<IfcProperty> _active = new(ReferenceEqualityComparer.Instance);
+
+        internal IfcPropertySet CopySet(IfcPropertySet source)
+        {
+            var copy = new IfcPropertySet(source.Name) { Description = source.Description };
+            copy.Properties.AddRange(source.Properties.Select(Copy));
+            return copy;
+        }
+
+        private IfcProperty Copy(IfcProperty source)
+        {
+            if (_copies.TryGetValue(source, out var copy)) return copy;
+            copy = source.Clone();
+            if (source is IfcComplexProperty complex && copy is IfcComplexProperty target)
+            {
+                _active.Add(complex);
+                foreach (var child in complex.Properties)
+                    if (!_active.Contains(child)) target.Properties.Add(Copy(child));
+                _active.Remove(complex);
+            }
+            _copies.Add(source, copy);
+            return copy;
+        }
+    }
+
     // A clone with its lengths multiplied by the scale: the body, and length quantities; areas and volumes are in
     // square and cubic metres whatever the length unit
-    private static IfcElement ScaledClone(IfcElement source, int newId, double scale, IfcSchema schema)
+    private static IfcElement ScaledClone(IfcElement source, int newId, PropertyCopies properties, double scale, IfcSchema schema)
     {
         var (mesh, solid, revolution, boolean, warning) = ScaleBody(source, newId, scale, schema, source.TakesPartInCut);
-        var clone = CloneElement(source, newId, mesh);
+        var clone = CloneElement(source, newId, properties, mesh);
         clone.Solid = solid;
         clone.RevolvedSolid = revolution;
         clone.SetBooleanDisplay(boolean, mesh, current: true, warning);
@@ -1336,24 +1343,17 @@ public static partial class IfcPatch
         ArgumentNullException.ThrowIfNull(properties);
 
         var selector = IfcSelector.Parse(selectorQuery);
+        var sharedSets = FindSharedPropertySets(model);
         int updated = 0;
 
         foreach (var element in model.AllElements)
         {
             if (selector.Matches(element, model))
             {
-                var pset = element.GetOrCreatePropertySet(psetName);
+                var pset = PropertySetForEdit(element, psetName, sharedSets);
                 foreach (var (k, v) in properties)
                 {
-                    var prop = pset.Properties.Find(p => p.Name.Equals(k, StringComparison.OrdinalIgnoreCase));
-                    if (prop is not null)
-                    {
-                        prop.Value = v;
-                    }
-                    else
-                    {
-                        pset.Add(k, v);
-                    }
+                    pset.SetText(k, v);
                 }
                 updated++;
             }
@@ -1374,26 +1374,44 @@ public static partial class IfcPatch
         ArgumentNullException.ThrowIfNull(propName);
 
         var selector = IfcSelector.Parse(selectorQuery);
+        var sharedSets = FindSharedPropertySets(model);
         int updated = 0;
 
         foreach (var element in model.AllElements)
         {
             if (selector.Matches(element, model))
             {
-                var pset = element.GetOrCreatePropertySet(psetName);
-                var prop = pset.Properties.Find(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase));
-                if (prop is not null)
-                {
-                    prop.Value = value;
-                }
-                else
-                {
-                    pset.Add(propName, value);
-                }
+                PropertySetForEdit(element, psetName, sharedSets).SetText(propName, value);
                 updated++;
             }
         }
 
         return updated;
+    }
+
+    internal static HashSet<IfcPropertySet> FindSharedPropertySets(IfcModel model)
+    {
+        var elements = ElementsWithBodies(model);
+        var types = new HashSet<IfcTypeProduct>(model.TypeProducts, ReferenceEqualityComparer.Instance);
+        foreach (var element in elements)
+            if (element.TypeProduct is { } type) types.Add(type);
+        var seen = new HashSet<IfcPropertySet>(ReferenceEqualityComparer.Instance);
+        var shared = new HashSet<IfcPropertySet>(ReferenceEqualityComparer.Instance);
+        foreach (var set in elements.SelectMany(e => e.PropertySets).Concat(types.SelectMany(t => t.PropertySets))
+            .Concat(model.Groups.Concat(model.Systems).Concat(model.Zones).SelectMany(g => g.PropertySets)))
+            if (!seen.Add(set)) shared.Add(set);
+        return shared;
+    }
+
+    internal static IfcPropertySet PropertySetForEdit(IfcElement element, string name, HashSet<IfcPropertySet> sharedSets)
+    {
+        int index = element.PropertySets.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return element.GetOrCreatePropertySet(name);
+        var original = element.PropertySets[index];
+        if (!sharedSets.Contains(original)) return original;
+        // Only the membership changes here. The edit replaces its single property rather than mutating it.
+        var copy = new IfcPropertySet(original.Name) { Description = original.Description, OmittedProperties = original.OmittedProperties };
+        copy.Properties.AddRange(original.Properties);
+        return element.PropertySets[index] = copy;
     }
 }

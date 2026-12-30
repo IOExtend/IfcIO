@@ -8,6 +8,124 @@ namespace IfcIO.Tests;
 
 public class TypeMaterialTests
 {
+    [Theory]
+    [InlineData("material", false)]
+    [InlineData("layers", false)]
+    [InlineData("profiles", false)]
+    [InlineData("material", true)]
+    [InlineData("layers", true)]
+    [InlineData("profiles", true)]
+    public void Save_KeepsInheritedMaterialsWhenTheTypeLinkCannotBeWritten(string form, bool compatible)
+    {
+        var schema = form == "profiles" ? IfcSchema.Ifc4 : IfcSchema.Ifc2x3;
+        var model = IfcModel.Create("Typed wall", schema);
+        var type = model.GetOrCreateType("Wall type", "IFCWALLTYPE");
+        var brick = new IfcMaterial { Name = "Brick" };
+        if (form == "layers") type.MaterialLayerSet = new("Layers", [new(brick, 20)]);
+        else if (form == "profiles") type.MaterialProfileSet = new("Section", [new(new IfcRectangleProfileDef(20, 10), brick)]);
+        else type.Material = brick;
+        model.AddExtrudedRectangle("Wall", 100, 20, 300, ifcType: "IFCWALL").TypeProduct = type;
+        string source = model.ToStepString();
+        if (!compatible)
+        {
+            var wallType = Assert.Single(Read(source).OfType("IFCWALLTYPE"));
+            source = ReplaceRecord(source, wallType, "IFCTYPEPRODUCT", string.Join(',', wallType.Arguments.Take(8)));
+        }
+
+        var reopened = Open(source);
+        Assert.NotNull(Assert.Single(reopened.AllElements).TypeProduct);
+        reopened.Schema = IfcSchema.Ifc4;
+        for (int save = 0; save < 2; save++)
+        {
+            string output = reopened.ToStepString();
+            var step = Read(output);
+            int wall = Assert.Single(step.OfType("IFCWALL")).Id;
+            var assignment = step.OfType("IFCRELDEFINESBYTYPE").SingleOrDefault(r => r.GetRefList(4).Contains(wall));
+            Assert.Equal(compatible, assignment is not null);
+            if (compatible) Assert.Null(FindMaterial(step, wall));
+            else Assert.NotNull(FindMaterial(step, wall));
+            var definition = FindMaterial(step, assignment?.GetRef(5) ?? wall)!;
+            Assert.Equal(form switch { "layers" => "IFCMATERIALLAYERSET", "profiles" => "IFCMATERIALPROFILESET", _ => "IFCMATERIAL" }, definition.Type);
+            reopened = Open(output);
+            var element = Assert.Single(reopened.AllElements);
+            Assert.Equal("Brick", form switch
+            {
+                "layers" => Assert.Single(element.MaterialLayerSet!.ForLayerSet.Layers).Material.Name,
+                "profiles" => Assert.Single(element.MaterialProfileSet!.ForProfileSet.MaterialProfiles).Material!.Name,
+                _ => element.AssignedMaterial?.Name,
+            });
+        }
+    }
+
+    private static StepEntity? FindMaterial(StepFile step, int target) => step.Find(step.OfType("IFCRELASSOCIATESMATERIAL")
+        .SingleOrDefault(rel => rel.GetRefList(4).Contains(target))?.GetRef(5));
+
+    private static StepFile Read(string text)
+    {
+        using var reader = new StringReader(text);
+        return StepReader.Read(reader);
+    }
+
+    private static IfcModel Open(string text)
+    {
+        using var reader = new StringReader(text);
+        return IfcModel.Open(reader);
+    }
+
+    private static string ReplaceRecord(string text, StepEntity record, string entity, string arguments) =>
+        text.Replace($"#{record.Id}={record.Type}({record.RawArgs});", $"#{record.Id}={entity}({arguments});", StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3KeepsTheFullInventoryOfAnIncompleteProfileOverride(bool hasOrdinarySibling)
+    {
+        var source = IfcModel.Create("Profile override", IfcSchema.Ifc4);
+        var beam = source.AddExtrudedRectangle("Beam", 200, 190, 6000, ifcType: "IFCBEAM");
+        var type = source.GetOrCreateType("Beam type", "IFCBEAMTYPE");
+        type.Material = new IfcMaterial { Name = "Steel" };
+        beam.TypeProduct = type;
+        beam.MaterialProfileSet = new(MixedSection("Copper", hasOrdinarySibling), 8);
+
+        var model = Open(WithOffsetProfile(source.ToStepString()));
+        model.Schema = IfcSchema.Ifc2x3;
+        for (int save = 0; save < 2; save++)
+        {
+            string output = model.ToStepString();
+            var step = Read(output);
+            int id = Assert.Single(step.OfType("IFCBEAM")).Id;
+            var relation = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(id));
+            Assert.Equal("Steel", FindMaterial(step, relation.GetRef(5)!.Value)?.GetString(0));
+            Assert.Equal<string?>(hasOrdinarySibling ? ["Timber", "Copper"] : ["Copper"], InventoryNames(step, id));
+            model = Open(output);
+        }
+    }
+
+    private static IfcMaterialProfileSet MixedSection(string offsetMaterial, bool hasOrdinarySibling)
+    {
+        var set = new IfcMaterialProfileSet("Section");
+        if (hasOrdinarySibling) set.AddProfile(new IfcRectangleProfileDef(200, 190), new IfcMaterial { Name = "Timber" });
+        set.AddProfile(new IfcRectangleProfileDef(90, 85), new IfcMaterial { Name = offsetMaterial }, "Offset member");
+        return set;
+    }
+
+    private static string WithOffsetProfile(string source)
+    {
+        var member = Assert.Single(Read(source).OfType("IFCMATERIALPROFILE"), p => p.GetString(0) == "Offset member");
+        return ReplaceRecord(source, member, "IFCMATERIALPROFILEWITHOFFSETS", $"{member.RawArgs},(-10.,20.)");
+    }
+
+    private static IEnumerable<string?> InventoryNames(StepFile step, int target)
+    {
+        var material = Assert.IsType<StepEntity>(FindMaterial(step, target));
+        return material.Type switch
+        {
+            "IFCMATERIALLIST" => material.GetRefList(0).Select(id => step.Find(id)!.GetString(0)),
+            "IFCMATERIALCONSTITUENTSET" => material.GetRefList(2).Select(id => step.Find(step.Find(id)!.GetRef(2))!.GetString(0)),
+            _ => throw new InvalidOperationException($"Expected material inventory, found {material.Type}."),
+        };
+    }
+
     [Fact]
     public void Save_OmitsSpaceAndSpaceTypeMaterialsOnlyInIfc4()
     {

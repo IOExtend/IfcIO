@@ -8,6 +8,9 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
+    private static bool IsCompleteProfileSet(IfcMaterialProfileSet profiles) =>
+        profiles.UnsupportedMemberId is null && !profiles.OmittedCompositeProfile;
+
     private string MaterialArgs(IfcMaterial material) => StepWriter.Str(material.Name) +
         (Schema == IfcSchema.Ifc4 ? $",{StepWriter.Str(material.Description)},{StepWriter.Str(material.Category)}" : "");
 

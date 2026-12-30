@@ -1296,7 +1296,7 @@ public sealed partial class IfcModel
         var elementEntityMap = new Dictionary<IfcElement, int>();
         var elementPlacementMap = new Dictionary<IfcElement, int>();
         var writtenPortHosts = new Dictionary<IfcElement, (int Id, string Type)>();
-        Dictionary<int, int>? materialOverrideTypeIds = null;
+        Dictionary<int, int>? assignedMaterialTypeIds = null;
         HashSet<IfcElement>? slabsWithWrittenBody = null;
         var pendingFillings = new List<(int OpeningId, IfcElement Filling)>();
         void TrackPortHost(IfcElement element, int occurrenceId) =>
@@ -1316,8 +1316,8 @@ public sealed partial class IfcModel
             if (!typeToElementsMap.TryGetValue(typeId, out var related))
                 typeToElementsMap[typeId] = related = [];
             related.Add(occurrenceId);
-            if (Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null))
-                (materialOverrideTypeIds ??= [])[occurrenceId] = typeId;
+            if (element.MaterialIsInherited || Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null))
+                (assignedMaterialTypeIds ??= [])[occurrenceId] = typeId;
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
             element.TypeProduct is { } type ? typeIdMap[type] : null;
@@ -2511,8 +2511,7 @@ public sealed partial class IfcModel
         foreach (var material in Materials) WriteMaterial(material);
         // A profile set that cannot be written whole keeps its materials as a constituent set, or a list in IFC2X3.
         var reducedProfileSets = new Dictionary<IfcMaterialProfileSet, IfcMaterialConstituentSet>();
-        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 &&
-            profiles.UnsupportedMemberId is null && !profiles.OmittedCompositeProfile;
+        bool CanWriteProfiles(IfcMaterialProfileSet profiles) => Schema == IfcSchema.Ifc4 && IsCompleteProfileSet(profiles);
         IfcMaterialConstituentSet ReduceProfileSet(IfcMaterialProfileSet profiles)
         {
             if (reducedProfileSets.TryGetValue(profiles, out var reduced)) return reduced;
@@ -2531,24 +2530,38 @@ public sealed partial class IfcModel
             return reduced;
         }
 
-        bool CanAssociateMaterial(string targetClass, string targetName, string? materialName)
+        string? MaterialAssociationRestriction(string targetClass) => targetClass switch
         {
             // IFC2x3 WR21 and IFC4 NoVoidElement exclude subtraction features and virtual elements.
             // IFC4 AllowedElements is narrower than IFC2x3 WR22; it excludes spatial objects and their types.
-            string? reason = targetClass switch
-            {
-                "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE" => "IFC does not allow material associations with subtraction features",
-                "IFCVIRTUALELEMENT" => "IFC does not allow material associations with virtual elements",
-                "IFCSPACE" or "IFCSPACETYPE" or "IFCSPATIALZONETYPE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 =>
-                    $"IFC4 does not allow material associations with {targetClass}",
-                _ => null,
-            };
-            if (reason is null) return true;
+            "IFCOPENINGELEMENT" or "IFCVOIDINGFEATURE" => "IFC does not allow material associations with subtraction features",
+            "IFCVIRTUALELEMENT" => "IFC does not allow material associations with virtual elements",
+            "IFCSPACE" or "IFCSPACETYPE" or "IFCSPATIALZONETYPE" or "IFCPROXY" when Schema == IfcSchema.Ifc4 =>
+                $"IFC4 does not allow material associations with {targetClass}",
+            _ => null,
+        };
+        bool CanAssociateMaterial(string targetClass, string targetName, string? materialName)
+        {
+            if (MaterialAssociationRestriction(targetClass) is not { } reason) return true;
             string material = materialName is null ? "Material" : $"Material '{materialName}'";
             saveWarnings.Add($"{material} on {targetClass} '{targetName}' is not associated: {reason}.");
             return false;
         }
         string MaterialTargetClass(IfcElement element) => element is IfcSpace ? "IFCSPACE" : writtenPortHosts[element].Type;
+
+        bool KeepsInheritedMaterial(IfcElement element, int occurrenceId)
+        {
+            if (!element.MaterialIsInherited || assignedMaterialTypeIds?.TryGetValue(occurrenceId, out int typeId) != true ||
+                element.TypeProduct is not { } type || MaterialAssociationRestriction(typeIdMap[writtenTypes[typeId]].Entity) is not null)
+                return false;
+            // The link can survive even if the type or its material was edited after import.
+            if (type.MaterialLayerSet is { } layers) return ReferenceEquals(layers, element.MaterialLayerSet?.ForLayerSet);
+            if (type.MaterialProfileSet is { } profiles) return ReferenceEquals(profiles, element.ActiveMaterialProfileSet?.ForProfileSet);
+            if (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null) return false;
+            if (type.Material is { } material) return element.MaterialConstituentSet is null && ReferenceEquals(material, element.AssignedMaterial);
+            return element.MaterialConstituentSet is { } constituents &&
+                ReferenceEquals(constituents, type.RetainedMaterialList is not null ? type.ImportedMaterialList : type.MaterialConstituentSet);
+        }
 
         var constituentSetMap = new Dictionary<IfcMaterialConstituentSet, int>();
         var profileMaterialMap = new Dictionary<IfcMaterialProfileSet, int?>();
@@ -2559,20 +2572,21 @@ public sealed partial class IfcModel
         foreach (var (element, id) in elementEntityMap)
         {
             if (element.OmittedMaterialWarnings is { } materialWarnings) saveWarnings.AddRange(materialWarnings);
-            if (element.MaterialLayerSet is not null || element.MaterialIsInherited && WrittenType(element) is not null) continue;
+            if (element.MaterialLayerSet is not null || KeepsInheritedMaterial(element, id)) continue;
             var profileUsage = element.ActiveMaterialProfileSet;
             if (profileUsage is not null && CanWriteProfiles(profileUsage.ForProfileSet)) continue;
             if (profileUsage is null && element.MaterialConstituentSet is null && element.AssignedMaterial is null) continue;
             if (!CanAssociateMaterial(MaterialTargetClass(element), element.Name,
                 profileUsage?.ForProfileSet.Name ?? element.MaterialConstituentSet?.Name ?? element.AssignedMaterial?.Name)) continue;
+            var profileSet = CanonicalProfileSet(element, profileUsage?.ForProfileSet);
             IfcMaterialConstituentSet? set;
-            if (profileUsage is not null)
+            if (profileSet is not null)
             {
-                directProfileSets.Add(CanonicalProfileSet(element, profileUsage.ForProfileSet)!);
-                set = ReduceProfileSet(CanonicalProfileSet(element, profileUsage.ForProfileSet)!);
+                directProfileSets.Add(profileSet);
+                set = ReduceProfileSet(profileSet);
                 if (set.Constituents.Count == 0)
                 {
-                    if (Schema == IfcSchema.Ifc2x3) RequireNoInheritedMaterials(element, id, profileUsage.ForProfileSet.Name);
+                    if (Schema == IfcSchema.Ifc2x3) RequireNoInheritedMaterials(element, id, profileSet.Name);
                     continue;
                 }
             }
@@ -2584,8 +2598,8 @@ public sealed partial class IfcModel
                         (inventory.ProfileLabelsWithoutMaterial.Count == 0 ? "." : $", without {inventory.ProfileLabelsWithoutMaterial.Count} profiles that have no material."));
             }
             int matId;
-            if (Schema == IfcSchema.Ifc2x3 && profileUsage is not null && !element.MaterialIsInherited && WrittenType(element) is not null &&
-                ProfileSetMaterialId(CanonicalProfileSet(element, profileUsage.ForProfileSet)!) is int fallback)
+            if (Schema == IfcSchema.Ifc2x3 && profileSet is not null && IsCompleteProfileSet(profileSet) &&
+                !element.MaterialIsInherited && WrittenType(element) is not null && ProfileSetMaterialId(profileSet) is int fallback)
                 matId = fallback;
             else if (set is not null)
                 matId = WriteConstituentSet(set, profileUsage is null, Schema == IfcSchema.Ifc2x3);
@@ -2718,7 +2732,7 @@ public sealed partial class IfcModel
 
         void RequireNoInheritedMaterials(IfcElement elem, int occurrenceId, string overrideName)
         {
-            if (materialOverrideTypeIds is null || !materialOverrideTypeIds.TryGetValue(occurrenceId, out int typeId))
+            if (assignedMaterialTypeIds is null || !assignedMaterialTypeIds.TryGetValue(occurrenceId, out int typeId))
                 return;
             var inherited = writtenTypes[typeId];
             IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
@@ -2735,7 +2749,7 @@ public sealed partial class IfcModel
         string? lostLayerPlanesOf = null;
         foreach (var (elem, elemId) in elementEntityMap)
         {
-            if ((!elem.MaterialIsInherited || WrittenType(elem) is null) && elem.MaterialLayerSet is not null &&
+            if (elem.MaterialLayerSet is not null && !KeepsInheritedMaterial(elem, elemId) &&
                 CanAssociateMaterial(MaterialTargetClass(elem), elem.Name, elem.MaterialLayerSet.ForLayerSet.LayerSetName))
             {
                 var usage = elem.MaterialLayerSet;
@@ -2827,7 +2841,7 @@ public sealed partial class IfcModel
 
         foreach (var (elem, elemId) in elementEntityMap)
         {
-            if ((!elem.MaterialIsInherited || WrittenType(elem) is null) && elem.ActiveMaterialProfileSet is { } active && CanWriteProfiles(active.ForProfileSet) &&
+            if (elem.ActiveMaterialProfileSet is { } active && !KeepsInheritedMaterial(elem, elemId) && CanWriteProfiles(active.ForProfileSet) &&
                 CanAssociateMaterial(MaterialTargetClass(elem), elem.Name, active.ForProfileSet.Name))
             {
                 var usage = active;
@@ -2871,7 +2885,7 @@ public sealed partial class IfcModel
                 : type.MaterialProfileSet is { } typeProfiles
                     ? Schema == IfcSchema.Ifc4
                         ? CanWriteProfiles(typeProfiles) ? ProfileSetId(typeProfiles) : WriteProfileInventory(typeProfiles)
-                        : typeProfiles.UnsupportedMemberId is not null || typeProfiles.OmittedCompositeProfile || !directProfileSets.Contains(typeProfiles)
+                        : !IsCompleteProfileSet(typeProfiles) || !directProfileSets.Contains(typeProfiles)
                             ? WriteProfileInventory(typeProfiles) : ProfileSetMaterialId(typeProfiles)
                 : type.Material is { } typeMaterial ? WriteMaterial(typeMaterial)
                 : type.RetainedMaterialList is { } list ? type.ImportedMaterialList is { } sourceList && list.SequenceEqual(sourceList.Constituents.Select(member => member.Material)) ? WriteConstituentSet(sourceList, false, keepList: true) : WriteMaterialList(list)

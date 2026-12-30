@@ -171,12 +171,18 @@ public sealed class IfcMaterialProfile
         get => _profile;
         set
         {
-            if (!ReferenceEquals(_profile, value)) ProfileXAxis = null;
+            if (!ReferenceEquals(_profile, value))
+            {
+                ProfileXAxis = null;
+                IsCurveProfile = false;
+            }
             _profile = value;
         }
     }
     // Some profile classes store only the offset; their parsed X axis is separate.
     internal IfcVector3? ProfileXAxis { get; set; }
+    internal bool IsCurveProfile { get; set; }
+    internal int? OmittedPrioritySourceId { get; set; }
 
     public IfcMaterialProfile() { }
 
@@ -204,7 +210,7 @@ public sealed class IfcMaterialProfileSet
     internal CompositeSection? CompositeProfile { get; set; }
     internal bool OmittedCompositeProfile { get; set; }
 
-    internal sealed record CompositeSection(string? Name, string? Label, (object Scope, int Id)[] Profiles);
+    internal sealed record CompositeSection(string? Name, string? Label, (object Scope, int Id)[] Profiles, bool IsCurveProfile);
 
     public IfcMaterialProfileSet() { }
 

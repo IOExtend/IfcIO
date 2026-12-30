@@ -104,6 +104,8 @@ public static partial class IfcPatch
                     Category = member.Category,
                     Priority = member.Priority,
                     ProfileXAxis = member.ProfileXAxis,
+                    IsCurveProfile = member.IsCurveProfile,
+                    OmittedPrioritySourceId = member.OmittedPrioritySourceId,
                 }))
                 {
                     Description = source.Description,

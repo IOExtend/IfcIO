@@ -31,7 +31,7 @@ public sealed partial class IfcModel
     {
         private readonly Dictionary<(string Type, string Arguments), int> _classificationValues = [];
         private readonly Dictionary<IfcTypeProduct, string> _materialValues = [];
-        private readonly Dictionary<(IfcProfileDef Profile, IfcVector3? Reference), string> _profileValues = [];
+        private readonly Dictionary<(IfcProfileDef Profile, IfcVector3? Reference, bool IsCurve), string> _profileValues = [];
         private Func<IfcClassificationReference, int>? _classificationTarget;
 
         internal bool Agree(IfcTypeProduct first, IfcTypeProduct second)
@@ -70,10 +70,10 @@ public sealed partial class IfcModel
             {
                 if (model.Schema == IfcSchema.Ifc2x3) return Materials(ProfileSetMaterials(profiles));
                 string composite = profiles.CompositeProfile is { } section && CompositeProfileMembers(profiles) is not null
-                    ? $"({StepWriter.Str(section.Name)},{StepWriter.Str(section.Label)})"
+                    ? $"({section.IsCurveProfile},{StepWriter.Str(section.Name)},{StepWriter.Str(section.Label)})"
                     : profiles.CompositeProfile is not null || profiles.OmittedCompositeProfile ? "OMITTED" : "$";
                 return $"PROFILES({StepWriter.Str(profiles.Name)},{StepWriter.Str(profiles.Description)},{StepWriter.List(
-                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), ProfileValue(profile.Profile, profile.ProfileXAxis))})"))},{composite})";
+                    profiles.MaterialProfiles.Select(profile => $"({MaterialProfileArgs(profile, Material(profile.Material), ProfileValue(profile.Profile, profile.ProfileXAxis, profile.IsCurveProfile))})"))},{composite})";
             }
             return type.Material is not null ? Material(type.Material)
                 : type.RetainedMaterialList is { } list ? MaterialList(list)
@@ -100,15 +100,15 @@ public sealed partial class IfcModel
         }
 
         internal bool ProfileValuesAgree(IfcProfileDef sweep, IfcMaterialProfile member) =>
-            ProfileValue(sweep, null) == ProfileValue(member.Profile, member.ProfileXAxis);
+            ProfileValue(sweep, null) == ProfileValue(member.Profile, member.ProfileXAxis, member.IsCurveProfile);
 
-        private string ProfileValue(IfcProfileDef profile, IfcVector3? reference)
+        private string ProfileValue(IfcProfileDef profile, IfcVector3? reference, bool isCurve = false)
         {
-            var key = (profile, reference);
+            var key = (profile, reference, isCurve);
             if (_profileValues.TryGetValue(key, out string? value)) return value;
             // A material profile's shape is emitted as a self-contained subtree. Number it locally from 1.
             var step = new StepWriter(8);
-            model.WriteProfileDef(step, profile, preservePrecision: true, reference);
+            model.WriteProfileDef(step, profile, preservePrecision: true, reference, isCurve);
             var records = new StringBuilder();
             for (int i = 0; i < step.EntityCount; i++)
             {

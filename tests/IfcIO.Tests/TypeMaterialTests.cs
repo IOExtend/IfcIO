@@ -1,6 +1,7 @@
 using IfcIO.Core;
 using IfcIO.Geometry;
 using IfcIO.Model;
+using IfcIO.Patch;
 using IfcIO.Schema;
 using Xunit;
 
@@ -124,6 +125,63 @@ public class TypeMaterialTests
             "IFCMATERIALCONSTITUENTSET" => material.GetRefList(2).Select(id => step.Find(step.Find(id)!.GetRef(2))!.GetString(0)),
             _ => throw new InvalidOperationException($"Expected material inventory, found {material.Type}."),
         };
+    }
+
+    [Theory]
+    [InlineData(".CURVE.", "80", 80, false)]
+    [InlineData(".CURVE.", "$", null, true)]
+    [InlineData(".AREA.", "0.0", null, false)]
+    [InlineData(".AREA.", "101", null, false)]
+    [InlineData(".AREA.", "0", 0, false)]
+    public void Save_KeepsMaterialProfileTypeAndAlignment(string profileType, string priorityToken, int? priority, bool merge)
+    {
+        var seed = IfcModel.Create("Section", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Millimetre;
+        var beam = seed.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Section",
+            [new(new IfcRectangleProfileDef(210, 90), new IfcMaterial { Name = "Timber" })]), 8) { ReferenceExtent = 1500 };
+        string source = seed.ToStepString();
+        var records = Read(source);
+        var member = Assert.Single(records.OfType("IFCMATERIALPROFILE"));
+        var profile = records.Find(member.GetRef(3))!;
+        var arguments = member.Arguments.ToArray();
+        arguments[4] = priorityToken;
+        source = ReplaceRecord(source, member, member.Type, string.Join(',', arguments));
+        source = ReplaceRecord(source, profile, profile.Type, profileType + profile.RawArgs[6..]);
+        var model = Open(source);
+        if (merge)
+        {
+            var target = IfcModel.Create("Metres", IfcSchema.Ifc4);
+            target.LengthUnit = IfcLengthUnit.Metre;
+            model = IfcPatch.Merge([target, model]);
+        }
+        double factor = merge ? 0.001 : 1;
+
+        for (int save = 0; save < 2; save++)
+        {
+            string output = model.ToStepString();
+            var step = Read(output);
+            var occurrence = Assert.Single(step.OfType("IFCBEAM"));
+            var usage = Assert.IsType<StepEntity>(FindMaterial(step, occurrence.Id));
+            Assert.Equal("IFCMATERIALPROFILESETUSAGE", usage.Type);
+            Assert.Equal((8, 1500 * factor), (usage.GetInt(1), usage.GetReal(2)));
+            var section = step.Find(usage.GetRef(0))!;
+            var written = step.Find(Assert.Single(section.GetRefList(2)))!;
+            Assert.Equal("Timber", step.Find(written.GetRef(2))!.GetString(0));
+            Assert.Equal(priority?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "$", written.Arguments[4]);
+            var materialProfile = step.Find(written.GetRef(3))!;
+            Assert.Equal(profileType, materialProfile.GetRaw(0));
+            Assert.Equal(210 * factor, materialProfile.GetReal(3)!.Value, 9);
+            Assert.Equal(90 * factor, materialProfile.GetReal(4)!.Value, 9);
+            var sweptArea = step.Find(Assert.Single(step.OfType("IFCEXTRUDEDAREASOLID")).GetRef(0))!;
+            Assert.NotEqual(materialProfile.Id, sweptArea.Id);
+            Assert.Equal(".AREA.", sweptArea.GetRaw(0));
+            Assert.Equal(save == 0 && priority is null && priorityToken != "$", model.SaveWarnings.Any(w =>
+                w.Contains($"material profile #{member.Id}", StringComparison.Ordinal) && w.Contains("priority", StringComparison.OrdinalIgnoreCase)));
+            model = Open(output);
+            var mesh = Assert.Single(model.AllElements).GetEffectiveMesh()!;
+            Assert.Equal(200 * factor, mesh.Vertices.Max(v => v.X) - mesh.Vertices.Min(v => v.X), 9);
+        }
     }
 
     [Fact]

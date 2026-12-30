@@ -26,7 +26,7 @@ public sealed partial class IfcModel
     {
         if (!CanWriteMaterialProfile(member.Profile))
             throw new InvalidDataException($"Cannot write material profile '{member.Name ?? member.Profile.ProfileName}': its profile definition is invalid or unsupported.");
-        return WriteProfileDef(w, member.Profile, preservePrecision: true, member.ProfileXAxis);
+        return WriteProfileDef(w, member.Profile, preservePrecision: true, member.ProfileXAxis, member.IsCurveProfile);
     }
 
     private static void RequireMaterialProfiles(IfcMaterialProfileSet set)
@@ -36,11 +36,14 @@ public sealed partial class IfcModel
     }
 
     private static IfcProfileDef? ReadMaterialProfile(GeometryReadContext ctx, int? id, double scale,
-        out IfcVector3? reference)
+        out IfcVector3? reference, out bool isCurve)
     {
         reference = null;
-        if (ctx.Step.Find(id) is not { } source || !source.GetToken(0).Equals(".AREA.", StringComparison.OrdinalIgnoreCase))
+        isCurve = false;
+        if (ctx.Step.Find(id) is not { } source || ReadProfileType(source) is not bool curve ||
+            curve && source.Type == "IFCARBITRARYPROFILEDEFWITHVOIDS") // WR1 requires AREA.
             return null;
+        isCurve = curve;
 
         // The geometry reader can legitimately accept partial previews. Material assignments must instead
         // have a writable section, and must not turn legal print separators into omitted or default values.
@@ -56,7 +59,7 @@ public sealed partial class IfcModel
             if (ReadClosedProfileRing(ctx, record.GetRef(2), ref remaining) is { } ring)
                 profile = new IfcArbitraryClosedProfileDef(ring, record.GetString(1) ?? "Profile");
             else if (ctx.Step.Find(record.GetRef(2)) is { Type: "IFCCIRCLE" or "IFCELLIPSE" or "IFCCOMPOSITECURVE" })
-                profile = ParseProfile(ctx, record, out _);
+                profile = ParseProfile(ctx, record, out _, allowMaterialCurve: isCurve);
             else return null;
         }
         else
@@ -75,7 +78,7 @@ public sealed partial class IfcModel
                     (!Sharp(root + 1) || !Sharp(root + 2)))
                     return null;
             }
-            profile = ParseProfile(ctx, record, out var rotation);
+            profile = ParseProfile(ctx, record, out var rotation, allowMaterialCurve: isCurve);
             if (rotation.X != IfcVector3.UnitX) reference = rotation.X;
         }
 
@@ -94,27 +97,40 @@ public sealed partial class IfcModel
         bool Sharp(int index) => record.IsNullParameter(index) || record.GetReal(index) == 0;
     }
 
+    private static bool? ReadProfileType(StepEntity profile)
+    {
+        var token = profile.GetToken(0);
+        if (token.Equals(".AREA.", StringComparison.OrdinalIgnoreCase)) return false;
+        if (token.Equals(".CURVE.", StringComparison.OrdinalIgnoreCase)) return true;
+        return null;
+    }
+
     private static IfcMaterialProfileSet.CompositeSection? ReadMaterialCompositeProfile(GeometryReadContext ctx,
         StepEntity set, IReadOnlyList<IfcMaterialProfile> members)
     {
         if (ctx.Step.Find(set.GetTokenRef(3)) is not { Type: "IFCCOMPOSITEPROFILEDEF" } composite ||
-            !composite.GetToken(0).Equals(".AREA.", StringComparison.OrdinalIgnoreCase)) return null;
+            ReadProfileType(composite) is not bool isCurve) return null;
         var children = composite.GetTokenRefList(2, requireAll: true);
         if (children.Count < 2 || children.Distinct().Count() != children.Count ||
+            members.Select(member => member.IsCurveProfile).Distinct().Count() != 1 ||
             !children.ToHashSet().SetEquals(members.Select(member => member.Profile.SourceProfile!.Value.Id))) return null;
         return new(composite.GetTokenString(1), composite.GetTokenString(3),
-            children.Select(id => (ctx.ProfileSource, id)).ToArray());
+            children.Select(id => (ctx.ProfileSource, id)).ToArray(), isCurve);
     }
 
     private static Dictionary<(object Scope, int Id), IfcMaterialProfile>? CompositeProfileMembers(IfcMaterialProfileSet set)
     {
         if (set.CompositeProfile is not { } composite) return null;
         var members = new Dictionary<(object Scope, int Id), IfcMaterialProfile>();
+        bool? isCurve = null;
         foreach (var member in set.MaterialProfiles)
         {
+            isCurve ??= member.IsCurveProfile;
+            if (isCurve != member.IsCurveProfile) return null;
             if (member.Profile.SourceProfile is not { } identity) return null;
             if (!members.TryAdd(identity, member) &&
-                (!ReferenceEquals(member.Profile, members[identity].Profile) || member.ProfileXAxis != members[identity].ProfileXAxis))
+                (!ReferenceEquals(member.Profile, members[identity].Profile) || member.ProfileXAxis != members[identity].ProfileXAxis ||
+                    member.IsCurveProfile != members[identity].IsCurveProfile))
                 return null;
         }
         return members.Count == composite.Profiles.Length && composite.Profiles.All(members.ContainsKey) ? members : null;

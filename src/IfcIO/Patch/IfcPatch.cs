@@ -82,6 +82,7 @@ public static partial class IfcPatch
     /// <summary>
     /// Offsets the bodies of all elements, spaces, openings and their fillings by a specified translation vector:
     /// their meshes and the extrusions, revolutions and Boolean operands that saving writes.
+    /// The map conversion is unchanged, so georeferenced bodies also move on the map.
     /// </summary>
     /// <remarks>When a sweep cannot retain its geometry after translation, its body is moved as a mesh.</remarks>
     /// <exception cref="InvalidDataException">An extrusion, revolution or Boolean body cannot be moved without losing geometry. The model is left unchanged.</exception>
@@ -216,7 +217,9 @@ public static partial class IfcPatch
     /// Bounds include the bodies of spaces, openings and fillings as well as other elements.
     /// Moves placed ports and the retained site origin by the same horizontal offset, without changing the site's geographic reference values.
     /// Leaves the model unchanged if the translated site or a placed port would be non-finite, or if a body
-    /// vertex or port would materially change position relative to the retained site.
+    /// vertex or port would materially change position relative to the retained site in an unmapped model.
+    /// Shifts retained IFC4 spatial frames even if a map conversion is assigned only after recentering.
+    /// Adjusts an existing IFC4 map conversion to keep projected positions.
     /// </summary>
     /// <param name="model">The IFC model to check and recenter.</param>
     /// <param name="offset">Output parameter receiving the negative offset vector in model length units.</param>
@@ -233,7 +236,7 @@ public static partial class IfcPatch
 
         var siteOrigin = model.HasRetainedSiteDatum ? model.SiteOrigin : null;
         // Keep the meshes used for bounds until the shift is known, rather than evaluating retained bodies twice.
-        List<IfcMesh>? siteBodies = siteOrigin.HasValue ? [] : null;
+        List<IfcMesh>? siteBodies = siteOrigin.HasValue && !model.HasWritableMapConversion ? [] : null;
         foreach (var element in ElementsWithBodies(model))
         {
             var mesh = MeshForReset(element);
@@ -267,6 +270,7 @@ public static partial class IfcPatch
 
         // Shift X and Y towards local origin (preserve Z elevation)
         var shift = new IfcVector3(-center.X, -center.Y, 0.0);
+        var movedMap = model.MapConversionAfterRecentering(shift, out var spatialOffset);
         var movedSite = siteOrigin + shift;
         if (movedSite is { } moved && !IsFinite(moved)) return false;
         if (siteBodies is not null)
@@ -277,12 +281,13 @@ public static partial class IfcPatch
             siteBodies.Clear();
         }
         var placedPorts = model.AllPorts.Where(port => port.HasPlacement).Distinct().ToArray();
-        foreach (var port in placedPorts)
-        {
-            var position = port.Position;
-            var movedPort = position + shift;
-            if (!IsFinite(movedPort) || !KeepsSitePosition(position, movedPort)) return false;
-        }
+        if (movedMap is null)
+            foreach (var port in placedPorts)
+            {
+                var position = port.Position;
+                var movedPort = position + shift;
+                if (!IsFinite(movedPort) || !KeepsSitePosition(position, movedPort)) return false;
+            }
 
         if (MoveBodies(model, shift, remeshRetainedBodies: true))
         {
@@ -291,6 +296,8 @@ public static partial class IfcPatch
 
             // This is a change of local coordinates, not a change to the real-world location.
             if (movedSite.HasValue) model.SiteOrigin = movedSite;
+            model.MapSpatialOffset = spatialOffset;
+            if (movedMap is not null) model.MapConversion = movedMap;
         }
         offset = shift;
         return true;
@@ -367,10 +374,12 @@ public static partial class IfcPatch
             UnsupportedPlacementCount = source.UnsupportedPlacementCount,
             BooleanImportWarnings = source.BooleanImportWarnings,
             GeometryImportWarnings = source.GeometryImportWarnings,
+            OmittedMapOperations = source.OmittedMapOperations,
             RepresentationImportWarnings = source.RepresentationImportWarnings,
             SkippedRepresentationItems = source.SkippedRepresentationItems,
             RepresentationImportSummary = source.RepresentationImportSummary,
         };
+        target.CopyMapConversionFrom(source);
         target.Storeys.Clear();
         CopySiteAndBuilding(source, target);
 
@@ -388,6 +397,8 @@ public static partial class IfcPatch
                 Name = srcStorey.Name,
                 Elevation = srcStorey.Elevation,
                 ElevationOmitted = srcStorey.ElevationOmitted,
+                ImportedMapPlacement = srcStorey.ImportedMapPlacement,
+                IsSyntheticImportFallback = srcStorey.IsSyntheticImportFallback,
             };
 
             foreach (var entry in matchedElements)
@@ -421,6 +432,7 @@ public static partial class IfcPatch
     /// conversion that produces a non-finite elevation, port position or length quantity, is rejected.
     /// With multiple inputs, the first element with a given GlobalId keeps it. Later duplicates and elements with a
     /// missing or empty GlobalId get new IDs in the merged model before saving.
+    /// Mapped storeys with different effective placements are kept separate even if their names or elevations agree.
     /// With one input, returns the original model unchanged, without repairing GlobalIds.
     /// Site latitude, longitude, elevation and true north are omitted with a save warning when the retained
     /// geographic reference is incompatible with another input contributing elements or spaces.
@@ -429,6 +441,7 @@ public static partial class IfcPatch
     /// names of the inputs' buildings. Without a merged site, elements of another input's site are saved in their
     /// storeys with a save warning.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">Inputs mix different map frames, or mix inputs with and without a map frame.</exception>
     /// <exception cref="InvalidDataException">A layer or profile assignment cannot be converted to the target length unit.</exception>
     public static IfcModel Merge(IEnumerable<IfcModel> models, string mergedProjectName = "Merged Project")
     {
@@ -449,6 +462,9 @@ public static partial class IfcPatch
             throw new NotSupportedException("Merging IFC4X3 models is not supported because their import is limited to a subset.");
 
         var baseModel = modelList[0];
+        if (modelList.Skip(1).Any(model => !baseModel.HasSameMapFrame(model)))
+            throw new InvalidOperationException("Cannot merge models with different or missing map frames. Align the inputs first.");
+
         var merged = new IfcModel
         {
             ProjectName = mergedProjectName,
@@ -463,10 +479,12 @@ public static partial class IfcPatch
             UnimportedPortWarnings = modelList.SelectMany(m => m.UnimportedPortWarnings).ToArray(),
             BooleanImportWarnings = modelList.SelectMany(m => m.BooleanImportWarnings).ToArray(),
             GeometryImportWarnings = modelList.SelectMany(m => m.GeometryImportWarnings).ToArray(),
+            OmittedMapOperations = modelList.SelectMany(m => m.OmittedMapOperations).ToArray(),
             RepresentationImportWarnings = Array.AsReadOnly(modelList.SelectMany(m => m.RepresentationImportWarnings).ToArray()),
             SkippedRepresentationItems = Array.AsReadOnly(modelList.SelectMany(m => m.SkippedRepresentationItems).ToArray()),
             RepresentationImportSummary = IfcRepresentationImportSummary.Combine(modelList.Select(m => m.RepresentationImportSummary)),
         };
+        merged.CopyMapConversionFrom(baseModel);
         merged.Storeys.Clear();
         CopySiteAndBuilding(baseModel, merged);
         if (modelList.Skip(1).Any(model => model.Storeys.Any(s => s.Elements.Count != 0 || s.Spaces.Count != 0) &&
@@ -507,6 +525,12 @@ public static partial class IfcPatch
                     throw new InvalidDataException($"Converting storey '{storey.Name}' produces a non-finite elevation.");
                 return elevation;
             }).ToArray();
+            var mapPlacements = merged.MapConversion is null ? null
+                : model.Storeys.Select(storey => merged.MapStoreyPlacementFrom(model, storey)).ToArray();
+            // Compare frames in the merged context, with inherited placements and spatial offsets resolved.
+            bool SamePlacement(int index, IfcBuildingStorey target) => mapPlacements is null
+                || merged.IsSameMapPlacement(mapPlacements[index], target.ImportedMapPlacement);
+
             // The merged storey found for each storey of this input, and the input's storey name that has taken
             // each one: no other name of the same input joins it by elevation.
             var targets = new IfcBuildingStorey?[model.Storeys.Count];
@@ -515,18 +539,31 @@ public static partial class IfcPatch
             bool Free(IfcBuildingStorey target, string name) =>
                 !taken.TryGetValue(target, out var other) || other.Equals(name, StringComparison.OrdinalIgnoreCase);
 
+            void AdoptStoreyDatum(int index, IfcBuildingStorey target)
+            {
+                var source = model.Storeys[index];
+                if (target.IsSyntheticImportFallback && !source.IsSyntheticImportFallback)
+                {
+                    target.Elevation = elevations[index];
+                    target.ElevationOmitted = source.ElevationOmitted;
+                    target.IsSyntheticImportFallback = false;
+                }
+                target.ImportedMapPlacement ??= mapPlacements?[index];
+            }
+
             void Assign(int index, IfcBuildingStorey target)
             {
                 targets[index] = target;
                 taken[target] = model.Storeys[index].Name;
                 storeyNames[target].Add(model.Storeys[index].Name);
+                AdoptStoreyDatum(index, target);
             }
 
-            // A merged storey of the same name always matches, whatever its elevation.
+            // A merged storey of the same name and placement matches, whatever its elevation.
             for (int i = 0; i < targets.Length; i++)
             {
                 var name = model.Storeys[i].Name;
-                if (merged.Storeys.Find(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
+                if (merged.Storeys.Find(s => SamePlacement(i, s) && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } named)
                     Assign(i, named);
             }
 
@@ -535,7 +572,7 @@ public static partial class IfcPatch
             {
                 var name = model.Storeys[i].Name;
                 if (targets[i] is null &&
-                    merged.Storeys.Find(s => Free(s, name) && storeyNames[s].Contains(name)) is { } known)
+                    merged.Storeys.Find(s => SamePlacement(i, s) && Free(s, name) && storeyNames[s].Contains(name)) is { } known)
                     Assign(i, known);
             }
 
@@ -545,14 +582,14 @@ public static partial class IfcPatch
                 let storey = model.Storeys[i]
                 where targets[i] is null && !storey.ElevationOmitted
                 from target in merged.Storeys
-                where !target.ElevationOmitted
+                where !target.ElevationOmitted && SamePlacement(i, target)
                 let distance = Math.Abs(target.Elevation - elevations[i])
                 where distance < tolerance
                 orderby distance
                 select (Index: i, Target: target);
             foreach (var (i, target) in nearby)
             {
-                if (targets[i] is null && Free(target, model.Storeys[i].Name))
+                if (targets[i] is null && Free(target, model.Storeys[i].Name) && SamePlacement(i, target))
                     Assign(i, target);
             }
 
@@ -561,7 +598,7 @@ public static partial class IfcPatch
                 var storey = model.Storeys[i];
                 // A namesake earlier in this input may just have created the storey.
                 var targetStorey = targets[i] ??
-                    merged.Storeys.Find(s => s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
+                    merged.Storeys.Find(s => SamePlacement(i, s) && s.Name.Equals(storey.Name, StringComparison.OrdinalIgnoreCase));
 
                 if (targetStorey is null)
                 {
@@ -570,10 +607,12 @@ public static partial class IfcPatch
                         Name = storey.Name,
                         Elevation = elevations[i],
                         ElevationOmitted = storey.ElevationOmitted,
+                        IsSyntheticImportFallback = storey.IsSyntheticImportFallback,
                     };
                     merged.RegisterStorey(targetStorey);
                     storeyNames[targetStorey] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { storey.Name };
                 }
+                AdoptStoreyDatum(i, targetStorey);
 
                 foreach (var entry in IfcModel.ElementsForSave(storey, inherited))
                 {
@@ -1155,7 +1194,8 @@ public static partial class IfcPatch
     /// their operands, extrusions and revolutions stay parametric when their geometry can be preserved, and other bodies
     /// become triangulated meshes. A negative factor mirrors the bodies, turning sweeps outside Boolean results into meshes
     /// without reversing the orientation of their shells relative to the material. It also reverses placed ports' axes
-    /// and retained reference directions without changing their flow roles.
+    /// and retained reference directions without changing their flow roles. An IFC4 map conversion and its retained
+    /// spatial placement frames stay unchanged.
     /// Material profile dimensions and profile usage extents are not scaled. Saving warns when they
     /// were left unchanged, also from <see cref="Extract(IfcModel, Func{IfcElement, bool}, string)"/> and
     /// <see cref="Merge"/> results that keep them; for unit conversion with those materials use <see cref="Merge"/>

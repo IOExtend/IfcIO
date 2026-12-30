@@ -272,6 +272,8 @@ public sealed class IfcBuildingStorey
     private double _elevation;
     // The imported storey recorded no Elevation: the property reads 0, which is not a measured height.
     internal bool ElevationOmitted { get; set; }
+    internal IfcTransform? ImportedMapPlacement { get; set; }
+    internal bool IsSyntheticImportFallback { get; set; }
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcSpace> Spaces { get; } = [];

@@ -99,8 +99,8 @@ Patch Options:
   --scale <factor>      Uniformly scale model geometry (e.g. 0.001 to convert mm to m)
   --migrate <schema>    Migrate model schema version (ifc2x3 or ifc4)
   --purge               Remove empty/duplicate property sets, quantity sets, and empty storeys
-  --reset-coords        Shift large UTM coordinates to local origin (0,0,0) to prevent jitter
-  --offset <x,y,z>      Translate model geometry by given coordinate offset
+  --reset-coords        Recenter geometry to prevent jitter; preserve IFC4 mapped positions
+  --offset <x,y,z>      Translate geometry without changing the IFC4 map conversion
   --legacy-ifcio-radian-sweeps
                        Repair old IfcIO files that stored sweep angles in radians despite declaring degrees
   --legacy-ifcio-l-shape-corner

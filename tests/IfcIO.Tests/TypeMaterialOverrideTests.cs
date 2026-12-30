@@ -674,6 +674,97 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    [InlineData(IfcSchema.Ifc4, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, false)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    [InlineData(IfcSchema.Ifc2x3, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    public void Save_AnotherSetOnAnInheritedUsageOverridesOnlyThatOccurrence(IfcSchema schema, bool profiles, bool editType)
+    {
+        var source = IfcModel.Create("Replaced occurrence set", schema);
+        source.LengthUnit = IfcLengthUnit.Metre;
+        string occurrenceClass = profiles ? "IFCBEAM" : "IFCWALL";
+        var type = new IfcTypeProduct { IfcType = occurrenceClass + "TYPE", Name = "Shared type" };
+        SetTypeSet(type, "Steel");
+        foreach (string name in new[] { "Overridden", "Inherited" })
+            source.AddExtrudedRectangle(name, 0.2, 0.1, 1.5, ifcType: occurrenceClass).TypeProduct = type;
+        string imported = source.ToStepString();
+        string inheritedName = editType ? "Oak" : "Steel";
+        Func<IfcModel, IfcModel>[] copies =
+        [
+            model => model,
+            model => IfcPatch.Extract(model, _ => true),
+            model => IfcPatch.Merge([model]),
+            model =>
+            {
+                var target = IfcModel.Create("Millimetres", schema);
+                target.LengthUnit = IfcLengthUnit.Millimetre;
+                return IfcPatch.Merge([target, model]);
+            },
+            model =>
+            {
+                IfcPatch.ScaleModel(model, 1000);
+                model.LengthUnit = IfcLengthUnit.Millimetre;
+                return model;
+            },
+        ];
+
+        // The set is replaced either before or after the model is copied or converted to another unit
+        foreach (var copy in copies)
+        {
+            foreach (bool replaceFirst in new[] { true, false })
+            {
+                using var reader = new StringReader(imported);
+                var model = IfcModel.Open(reader);
+                if (replaceFirst) Replace(model);
+                var candidate = copy(model);
+                if (!replaceFirst) Replace(candidate);
+
+                string text = candidate.ToStepString();
+                for (int save = 0; save < 2; save++)
+                {
+                    using var writtenReader = new StringReader(text);
+                    var step = StepReader.Read(writtenReader);
+                    var walls = step.OfType(occurrenceClass).ToDictionary(wall => wall.GetString(2)!, wall => wall.Id);
+                    Assert.Equal("Wood set", DirectSetName(step, walls["Overridden"]));
+                    Assert.Null(DirectSetName(step, walls["Inherited"]));
+                    Assert.Equal(inheritedName + " set", DirectSetName(step, Assert.Single(step.OfType(occurrenceClass + "TYPE")).Id));
+
+                    using var reopenedReader = new StringReader(text);
+                    var reopened = IfcModel.Open(reopenedReader);
+                    var sets = reopened.AllElements.ToDictionary(element => element.Name, element => profiles
+                        ? element.MaterialProfileSet!.ForProfileSet.Name : element.MaterialLayerSet!.ForLayerSet.LayerSetName);
+                    Assert.Equal("Wood set", sets["Overridden"]);
+                    Assert.Equal(inheritedName + " set", sets["Inherited"]);
+                    if (save == 0) text = reopened.ToStepString();
+                }
+            }
+        }
+
+        void Replace(IfcModel model)
+        {
+            var overridden = model.AllElements.Single(element => element.Name == "Overridden");
+            var replacement = new IfcTypeProduct { Name = "Replacement" };
+            SetTypeSet(replacement, "Wood");
+            if (profiles) overridden.MaterialProfileSet!.ForProfileSet = replacement.MaterialProfileSet!;
+            else overridden.MaterialLayerSet!.ForLayerSet = replacement.MaterialLayerSet!;
+            if (editType) SetTypeSet(overridden.TypeProduct!, "Oak");
+        }
+
+        void SetTypeSet(IfcTypeProduct target, string material)
+        {
+            var value = new IfcMaterial { Name = material };
+            if (profiles) target.MaterialProfileSet = new(material + " set", [new(new IfcRectangleProfileDef(0.2, 0.1), value)]);
+            else target.MaterialLayerSet = new(material + " set", [new(value, 0.1)]);
+        }
+
+        string? DirectSetName(StepFile step, int id) =>
+            step.OfType("IFCRELASSOCIATESMATERIAL").SingleOrDefault(r => r.GetRefList(4).Contains(id)) is { } relation
+                ? step.Find(relation.GetRef(5))!.GetString(profiles ? 0 : 1) : null;
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_Ifc4KeepsAnImportedOrderedMaterialListOnBothTargets(bool editOccurrenceDetails)

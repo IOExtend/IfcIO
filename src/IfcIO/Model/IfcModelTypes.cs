@@ -581,13 +581,19 @@ public class IfcElement
     public IfcMaterial? SurfaceMaterial { get; set; }
     internal IfcMaterial? AssignedMaterial => _material;
     // Keep the effective material visible on imported occurrences without writing a second association.
-    // Editing a bare usage's alignment makes it an explicit occurrence override.
+    // Editing a bare usage's alignment or giving it another set makes it an explicit occurrence override.
     private object? _inheritedMaterial;
-    internal void MarkInheritedMaterial() => _inheritedMaterial =
-        (object?)MaterialLayerSet ?? (object?)MaterialProfileSet ?? (object?)MaterialConstituentSet ?? _material;
+    private object? _inheritedMaterialSet;
+    internal void MarkInheritedMaterial()
+    {
+        _inheritedMaterial = (object?)MaterialLayerSet ?? (object?)MaterialProfileSet ?? (object?)MaterialConstituentSet ?? _material;
+        _inheritedMaterialSet = (object?)MaterialLayerSet?.ForLayerSet ?? MaterialProfileSet?.ForProfileSet;
+    }
     internal bool MaterialIsInherited =>
-        MaterialLayerSet is { } layers ? layers.IsBareSet && ReferenceEquals(layers, _inheritedMaterial) :
-        MaterialProfileSet is { } profiles ? profiles.IsBareSet && profiles.ReferenceExtent is null && ReferenceEquals(profiles, _inheritedMaterial) :
+        MaterialLayerSet is { } layers ? layers.IsBareSet && ReferenceEquals(layers, _inheritedMaterial) &&
+            ReferenceEquals(layers.ForLayerSet, _inheritedMaterialSet) :
+        MaterialProfileSet is { } profiles ? profiles.IsBareSet && profiles.ReferenceExtent is null && ReferenceEquals(profiles, _inheritedMaterial) &&
+            ReferenceEquals(profiles.ForProfileSet, _inheritedMaterialSet) :
         MaterialConstituentSet is { } constituents ? ReferenceEquals(constituents, _inheritedMaterial) :
         _material is not null && ReferenceEquals(_material, _inheritedMaterial);
     internal IReadOnlyList<IfcMaterial>? RetainedMaterialList { get; set; }

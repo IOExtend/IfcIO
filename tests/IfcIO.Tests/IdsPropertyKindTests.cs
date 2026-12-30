@@ -155,6 +155,7 @@ public class IdsPropertyKindTests
 
     [Theory]
     [InlineData("2", "IFCINTEGER", true)]
+    [InlineData(" 2 ", "IFCINTEGER", true)]
     [InlineData("3", null, true)]
     [InlineData("5", "IFCINTEGER", false)]
     [InlineData(null, "IFCREAL", false)]
@@ -162,6 +163,21 @@ public class IdsPropertyKindTests
     {
         var model = Wall("#9101=IFCPROPERTYLISTVALUE('Counts',$,(IFCINTEGER(1),IFCINTEGER(2),IFCINTEGER(3)),$);\n", 9101);
         Assert.Equal(passes, Passes(model, "Counts", value, dataType));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LabelLiteral_PreservesOuterSpaces(bool inApplicability)
+    {
+        var model = Wall("#9101=IFCPROPERTYLISTVALUE('Value',$,(IFCLABEL(' Gloss'),IFCLABEL('Matte')),$);\n", 9101);
+        foreach (var candidate in new[] { model, Reopen(model) })
+        {
+            Assert.Empty(Validate(candidate, "Value", " Gloss", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Empty(Validate(candidate, "Value", "Matte", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Single(Validate(candidate, "Value", "Gloss", "IFCLABEL", inApplicability: inApplicability).Failures);
+            Assert.Single(Validate(candidate, "Value", "", "IFCLABEL", inApplicability: inApplicability).Failures);
+        }
     }
 
     [Fact]
@@ -311,7 +327,7 @@ public class IdsPropertyKindTests
     {
         var model = Wall($"#9101=IFCPROPERTYSINGLEVALUE('Value',$,{nominal},$);\n", 9101);
         Assert.Equal(populated, Passes(model, "Value", null));
-        Assert.Equal(!populated, Passes(model, "Value", null, cardinality: "prohibited"));
+        Assert.False(Passes(model, "Value", null, cardinality: "prohibited"));
         Assert.Equal(!populated, Passes(model, "Value", "Target", dataType, cardinality: "optional"));
     }
 

@@ -86,9 +86,12 @@ Warnings and errors go to standard error. Reports and normal progress go to stan
 `ifcio validate-ids` supports simple property set names, property names, and values in property facets.
 Property set and property names are case-sensitive. An occurrence property overrides a type property only
 when both names match exactly. XML Schema restrictions on these fields are reported as unsupported.
+Text property literals are compared exactly, including leading and trailing spaces.
+A prohibition with no value or data type checks for the property's presence, even when its value is empty
+or it is a table. Complex properties are not covered.
 Selections without an enumeration reference retain each value's IFC data type. For a table with repeated
 defining values, IDS checks the first row for each key, as on export. IDS converts measures with supported
-units to SI, including validated offset units; it reports values whose units cannot be converted.
+units to SI, including validated derived and offset units; it reports values whose units cannot be converted.
 `ifcio patch --scale` accepts finite, nonzero factors. Negative factors mirror the geometry.
 Grid XML options are available for `clash` and `view`, not `info`. Run `ifcio --help` for the full list of options.
 

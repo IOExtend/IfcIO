@@ -37,7 +37,7 @@ public static class IfcIdsValidator
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(idsXmlStream);
 
-        var doc = XDocument.Load(idsXmlStream);
+        var doc = XDocument.Load(idsXmlStream, LoadOptions.PreserveWhitespace);
         return Validate(model, doc);
     }
 
@@ -181,7 +181,7 @@ public static class IfcIdsValidator
             {
                 string? pset = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
                 string? baseName = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
-                string? expectedVal = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
+                string? expectedVal = GetPropertyLiteral(pe);
 
                 if (HasProperty(elem, pset, baseName, expectedVal, DataType(pe), out _, out bool unconvertible, out _)) continue;
                 if (unconvertible)
@@ -216,7 +216,7 @@ public static class IfcIdsValidator
         {
             string? pset = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("propertySet", StringComparison.OrdinalIgnoreCase)));
             string? baseName = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
-            string? expectedVal = GetFacetValue(pr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
+            string? expectedVal = GetPropertyLiteral(pr);
 
             if (string.IsNullOrEmpty(baseName)) continue;
 
@@ -235,7 +235,7 @@ public static class IfcIdsValidator
                 IdsCardinality.Optional when !populated => null,
                 IdsCardinality.Required or IdsCardinality.Optional when property is not null && !matches =>
                     $"Property '{label}' has value '{property}', expected '{expectedVal}'",
-                IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedVal)
+                IdsCardinality.Prohibited when matches => expectedVal is null
                     ? $"Prohibited property '{label}' is present"
                     : $"Property '{label}' has prohibited value '{property}'",
                 _ => null,
@@ -493,7 +493,7 @@ public static class IfcIdsValidator
                     && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
                 populated = true;
                 if (!typeMatches) continue;
-                if (string.IsNullOrEmpty(expectedVal)) return true;
+                if (expectedVal is null) return true;
                 bool compareAsReal = false;
                 if ((asText ? value.Value : IdsSiValues.Text(value, literal, out compareAsReal)) is not { } actual)
                 {
@@ -633,11 +633,14 @@ public static class IfcIdsValidator
         return actual > expected - delta && actual < expected + delta;
     }
 
-    private static string? GetFacetValue(XElement? parent)
+    private static string? GetPropertyLiteral(XElement facet) => GetFacetValue(
+        facet.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)), trim: false);
+
+    private static string? GetFacetValue(XElement? parent, bool trim = true)
     {
         if (parent is null) return null;
         var simpleVal = parent.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("simpleValue", StringComparison.OrdinalIgnoreCase));
-        if (simpleVal is not null) return simpleVal.Value.Trim();
-        return parent.Value.Trim();
+        string value = (simpleVal ?? parent).Value;
+        return trim ? value.Trim() : value;
     }
 }

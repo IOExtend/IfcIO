@@ -59,6 +59,53 @@ public class CsgImportTests
         Assert.Equal(mesh.BoundingBox, reopened.BoundingBox);
     }
 
+    [Theory]
+    [InlineData(false, "polyline")]
+    [InlineData(false, "composite")]
+    [InlineData(true, "composite")]
+    [InlineData(true, "reversed")]
+    [InlineData(true, "open")]
+    [InlineData(true, "gap")]
+    public void OpenAndSave_ClippedExtrusionKeepsItsClosedPolylineSection(bool ifc4, string boundary)
+    {
+        string extra = """
+            #31=IFCCARTESIANPOINT((-10.,-5.));
+            #32=IFCCARTESIANPOINT((10.,-5.));
+            #33=IFCCARTESIANPOINT((10.,5.));
+            #34=IFCCARTESIANPOINT((-10.,5.));
+            """ + (boundary == "polyline" ? """
+            #35=IFCPOLYLINE((#31,#32,#33,#34,#31));
+            """ : $$"""
+            #35=IFCCOMPOSITECURVE((#36,#37),.F.);
+            #36=IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#38);
+            #37=IFCCOMPOSITECURVESEGMENT({{(boundary == "open" ? ".DISCONTINUOUS." : ".CONTINUOUS.")}},{{(boundary == "reversed" ? ".F." : ".T.")}},#39);
+            #38=IFCPOLYLINE((#31,#32,#33));
+            #39=IFCPOLYLINE(({{(boundary switch { "reversed" => "#31,#34,#33", "gap" => "#34,#31", _ => "#33,#34,#31" })}}));
+            """);
+        string source = ClippedBeam(10, "IFCHALFSPACESOLID(#18,.F.)", extra, ifc4: ifc4)
+            .Replace("IFCRECTANGLEPROFILEDEF(.AREA.,$,#7,20.,10.)", "IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#35)", StringComparison.Ordinal);
+        var model = IfcModel.Open(new StringReader(source));
+        if (boundary is "open" or "gap")
+        {
+            BooleanOperandTests.AssertUnreadableFirstOperandCanBeSaved(model);
+            return;
+        }
+        string saved = model.ToStepString();
+        Assert.Single(StepReader.Read(new StringReader(saved)).OfType("IFCBOOLEANCLIPPINGRESULT"));
+        Check(model);
+        Check(IfcModel.Open(new StringReader(saved)));
+
+        static void Check(IfcModel result)
+        {
+            Assert.Empty(result.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(Assert.Single(result.AllElements).Mesh);
+            Assert.Equal(new IfcVector3(-10, -5, 0), mesh.BoundingBox.Min);
+            Assert.Equal(new IfcVector3(10, 5, 75), mesh.BoundingBox.Max);
+            Assert.Equal(20 * 10 * 75, BooleanOperandTests.Volume(mesh), 1e-7);
+            Assert.True(BooleanOperandTests.IsClosed(mesh));
+        }
+    }
+
     [Fact]
     public void Open_CyclicBooleanOperand_RejectsInvalidTree()
     {

@@ -335,6 +335,23 @@ public class IfcSceneReaderTests
     }
 
     [Fact]
+    public void Read_LargeFlatPropertySet_KeepsAllProperties()
+    {
+        var model = IfcModel.Create("Flat properties", IfcSchema.Ifc4);
+        var proxy = model.AddExtrudedRectangle("Proxy", 8, 4, 2, ifcType: "IFCBUILDINGELEMENTPROXY");
+        var set = proxy.GetOrCreatePropertySet("Pset_Flat");
+        for (int i = 0; i <= IfcPropertyDisplayLimits.MaxEntries; i++)
+            set.Properties.Add(IfcPropertySingleValue.FromText($"Value{i}", "retained"));
+        using var input = new StringReader(model.ToStepString());
+        var result = Read(IfcModel.Open(input));
+
+        var sceneSet = Assert.Single(result.Document.PropertySets, p => p.Name == "Pset_Flat");
+        Assert.Equal(IfcPropertyDisplayLimits.MaxEntries + 1, sceneSet.Properties.Count);
+        Assert.Equal($"ifc:Pset_Flat.Value{IfcPropertyDisplayLimits.MaxEntries}", sceneSet.Properties[^1].Key);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "property-set-omitted");
+    }
+
+    [Fact]
     public void Read_SharedComplexPropertyGraph_OmitsWholePropertySetWithWarning()
     {
         var model = IfcModel.Create("Budget", IfcSchema.Ifc4);

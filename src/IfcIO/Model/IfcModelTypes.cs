@@ -10,6 +10,8 @@ namespace IfcIO.Model;
 public sealed class IfcMaterial
 {
     public required string Name { get; set; }
+    /// <summary>The optional IFC4 material category.</summary>
+    public string? Category { get; set; }
     public double R { get; set; } = 0.8;
     public double G { get; set; } = 0.8;
     public double B { get; set; } = 0.8;
@@ -114,7 +116,13 @@ public sealed class IfcPropertySet
             edited.Value = value;
             Properties[index] = edited;
         }
-        else Properties[index] = IfcPropertySingleValue.FromText(propName, value);
+        else
+        {
+            var original = Properties[index];
+            var replacement = IfcPropertySingleValue.FromText(original.Name, value);
+            replacement.Description = original.Description;
+            Properties[index] = replacement;
+        }
     }
 
     /// <summary>The property of that name, of any kind, or null.</summary>
@@ -293,6 +301,8 @@ public sealed class IfcBuildingStorey
     private double _elevation;
     // The imported storey recorded no Elevation: the property reads 0, which is not a measured height.
     internal bool ElevationOmitted { get; set; }
+    internal IfcTransform? ImportedMapPlacement { get; set; }
+    internal bool IsSyntheticImportFallback { get; set; }
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcSpace> Spaces { get; } = [];
@@ -311,14 +321,33 @@ public sealed class IfcBuildingStorey
         if (ReferenceEquals(Model, model)) RecordSnapshot(model);
     }
 
+    // Whether this assignment replaces the imported site, building or inherited containment.
+    // Another model that also lists the element keeps its own containment.
+    internal bool ReplacesImportedContainer(IfcElement element) =>
+        element.ImportedContainerStorey?.Model is { } source
+        && (Model is null || ReferenceEquals(source, Model))
+        && source.Storeys.Contains(this);
+
     internal void AddExistingElement(IfcElement element)
     {
+        bool alreadyHere = false;
+        if (ReplacesImportedContainer(element))
+        {
+            // Reuse or remove the list entry that stood in for the imported containment.
+            if (element.ImportedContainerStorey is { } fallback && !ReferenceEquals(fallback, this))
+                fallback.Elements.Remove(element);
+            alreadyHere = Elements.Contains(element);
+            element.ImportedContainer = ImportedSpatialContainer.None;
+            element.ImportedContainerStorey = null;
+            element.ImportedContainerIsWritten = false;
+            element.HasCopiedFillingContainer = false;
+        }
         if (Model is { } model)
         {
             SynchronizeIds(model);
             model.ReserveElementIds(element);
         }
-        Elements.Add(element);
+        if (!alreadyHere) Elements.Add(element);
         if (Model is not null) RecordSnapshot(Model);
     }
 
@@ -408,6 +437,14 @@ public sealed class IfcTypeProduct
     }
 }
 
+internal enum ImportedSpatialContainer
+{
+    None,
+    Site,
+    Building,
+    Unsupported,
+}
+
 internal enum IfcBooleanMeshFallback { None, Complete, Incomplete, PreviewOnly }
 
 /// <summary>
@@ -426,6 +463,16 @@ public class IfcElement
     public string? GlobalId { get; set; }
     public string? Tag { get; set; }
     public string? GridLocation { get; set; }
+
+    // Source containment that cannot be represented by a storey alone, and the storey used in memory. While the
+    // element stays there, save restores its site or building if written, or warns about the storey fallback.
+    internal ImportedSpatialContainer ImportedContainer { get; set; }
+    internal bool ImportedContainerIsWritten { get; set; }
+    internal IfcBuildingStorey? ImportedContainerStorey { get; set; }
+    // The importer (or copy) listed the element in a storey without an explicit spatial assignment.
+    internal bool CanInheritFillingContainer { get; set; }
+    // The container is a snapshot that Extract or Merge retained from the host of a filling.
+    internal bool HasCopiedFillingContainer { get; set; }
 
     public IfcTypeProduct? TypeProduct { get; set; }
     private IfcMesh? _mesh;
@@ -483,6 +530,10 @@ public class IfcElement
         BooleanPreviewWarning = source.BooleanPreviewWarning;
     }
     internal IfcBooleanMeshFallback BooleanMeshFallback { get; set; }
+    // Keep port omissions with the occurrence so extracting it also preserves the diagnostics.
+    internal int? UnsupportedPortNestingId { get; set; }
+    internal HashSet<string>? UnimportedPortWarnings { get; set; }
+    internal void AddUnimportedPortWarning(string warning) => (UnimportedPortWarnings ??= new(StringComparer.Ordinal)).Add(warning);
     private IfcMaterial? _material;
     /// <summary>The assigned material, or the surface style when no material is assigned.</summary>
     public IfcMaterial? Material { get => _material ?? SurfaceMaterial; set => _material = value; }
@@ -491,12 +542,33 @@ public class IfcElement
     internal IfcMaterial? AssignedMaterial => _material;
     public IfcMaterialLayerSetUsage? MaterialLayerSet { get; set; }
     public IfcMaterialProfileSetUsage? MaterialProfileSet { get; set; }
+    internal IfcMaterialProfileSetUsage? ActiveMaterialProfileSet => MaterialLayerSet is null ? MaterialProfileSet : null;
+    /// <summary>The materials of an element made of several, as IFCMATERIALCONSTITUENTSET or IFCMATERIALLIST.</summary>
+    public IfcMaterialConstituentSet? MaterialConstituentSet { get; set; }
+
+    internal IfcMaterialConstituentSet? GetActiveMaterialConstituentSet(IfcSchema schema) =>
+        MaterialLayerSet is null && MaterialProfileSet is null &&
+        MaterialConstituentSet is { } set && (schema != IfcSchema.Ifc2x3 || set.Constituents.Count > 0)
+            ? set : null;
+
     public List<IfcDistributionPort> Ports { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
     public List<IfcQuantitySet> QuantitySets { get; } = [];
     public List<IfcOpeningElement> Openings { get; } = [];
     /// <summary>The classification items the element is associated with (IFCRELASSOCIATESCLASSIFICATION).</summary>
     public List<IfcClassificationReference> Classifications { get; } = [];
+
+    // The attributes after Tag, as read, so that an element saved again in its file's schema and entity keeps its
+    // predefined type and the other values IfcIO does not model
+    internal string? ImportedEntity { get; set; }
+    internal IfcSchema? ImportedSchema { get; set; }
+    internal string? ImportedTail { get; set; }
+    // A door's or window's operation would read along different axes after the writer flattens the placement.
+    internal bool ImportedLocalAxesChanged { get; set; }
+    // A negative scale mirrors the body, but not the world axes the writer places it on.
+    internal bool LocalAxesMirrored { get; set; }
+    // The imported usage whose offset is measured from a placement that the writer does not keep.
+    internal IfcMaterialLayerSetUsage? LayerUsageWithLostPlanes { get; set; }
 
     // Openings and their hosts keep the base sweep resolution: cuts are slow and leave slivers between finer facets.
     internal bool TakesPartInCut => this is IfcOpeningElement || Openings.Count > 0;
@@ -580,11 +652,25 @@ public class IfcElement
 /// </summary>
 public sealed class IfcOpeningElement : IfcElement
 {
+    private IfcElement? _filling;
+
     /// <summary>
     /// An optional filling element (e.g. Window or Door) installed inside this opening.
-    /// Maps to buildingSMART IFCRELFILLSELEMENT.
+    /// Maps to buildingSMART IFCRELFILLSELEMENT. Assigning a filling replaces any containment
+    /// retained when copying that filling from the element whose opening it filled.
     /// </summary>
-    public IfcElement? Filling { get; set; }
+    public IfcElement? Filling
+    {
+        get => _filling;
+        set
+        {
+            _filling = value;
+            if (value is not { HasCopiedFillingContainer: true }) return;
+            value.HasCopiedFillingContainer = false;
+            value.ImportedContainer = ImportedSpatialContainer.None;
+            value.ImportedContainerIsWritten = false;
+        }
+    }
 
     public IfcOpeningElement()
     {
@@ -621,10 +707,30 @@ public sealed class IfcSpaceBoundary
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public IfcPhysicalOrVirtual PhysicalOrVirtual { get; set; } = IfcPhysicalOrVirtual.Physical;
-    public IfcInternalOrExternal InternalOrExternal { get; set; } = IfcInternalOrExternal.Internal;
+    private IfcInternalOrExternal _internalOrExternal = IfcInternalOrExternal.Internal;
+
+    /// <summary>Whether this boundary is internal or external. Setting this value replaces any more specific imported IFC4 classification.</summary>
+    public IfcInternalOrExternal InternalOrExternal
+    {
+        get => _internalOrExternal;
+        set
+        {
+            _internalOrExternal = value;
+            ImportedExternalKind = null;
+        }
+    }
+    internal string? ImportedExternalKind { get; set; }
     public IfcElement? RelatedBuildingElement { get; set; }
     public IfcMesh? ConnectionGeometry { get; set; }
+
+    // Source reference for diagnosing a connection geometry that this model cannot round-trip.
+    internal int? ImportedConnectionGeometryId { get; set; }
+
+    // A delimiter that was not imported as a storey element. Several boundaries can share the same instance.
+    internal IfcVirtualBoundaryTarget? ImportedVirtualTarget { get; set; }
 }
+
+internal sealed record IfcVirtualBoundaryTarget(string GlobalId, string? Name, string? Description, string? ObjectType, string? Tag);
 
 /// <summary>
 /// Represents an enclosed space, room, or zone within a building,
@@ -661,6 +767,7 @@ public sealed class IfcSpace : IfcElement
     public double Height { get; set; } = 3.0;
     public double GrossVolume { get; set; }
     public List<IfcSpaceBoundary> Boundaries { get; } = [];
+    internal List<string>? OmittedBoundaryWarnings { get; set; }
 
     public IfcSpace()
     {
@@ -679,6 +786,7 @@ public class IfcGroup
     public string? GlobalId { get; set; }
     public List<IfcElement> Elements { get; } = [];
     public List<IfcPropertySet> PropertySets { get; } = [];
+    internal IReadOnlyList<string>? OmittedQuantitySetNames { get; set; }
 
     public IfcGroup() { }
 

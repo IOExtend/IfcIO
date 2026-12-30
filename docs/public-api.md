@@ -12,8 +12,47 @@ This page summarizes the public types and entry points of the `IfcIO` package.
 |---|---|
 | `IfcModel` | Model container with project and building names, storeys, materials, and type products. `AllElements` enumerates elements across storeys. `Open`, `Save`, and `SaveZip` handle `.ifc` and `.ifczip`. |
 | `IfcElement` | Base BIM product element representing walls, slabs, columns, beams, doors, windows, pipes, ducts, and generic components. |
-| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects. |
+| `IfcBuildingStorey`, `IfcSpace` | Storeys hold elements and spaces and carry elevations. The model does not expose separate `IfcSite`, `IfcBuilding`, or `IfcProject` objects: their GlobalIds and descriptive attributes are `IfcModel` properties (`ProjectDescription`, `ProjectLongName`, `ProjectPhase`, `SiteName`, `SiteRefLatitude`, `SiteRefLongitude`, `SiteRefElevation`, `SiteLandTitleNumber`, `BuildingDescription`, `BuildingElevationOfRefHeight` and others). |
+| `IfcMapConversion`, `IfcProjectedCrs` | `IfcModel.MapConversion` places the model in a projected coordinate reference system (IFC4 `IfcMapConversion` and `IfcProjectedCRS`). It is read from and written to IFC4 files only. |
 | `IfcGuid` | buildingSMART 22-character compressed GlobalId encoder/decoder with bidirectional conversion to 128-bit .NET `Guid`. |
+
+An opened site's geographic reference is kept at its original origin when its local placement chain is upright
+and the model context's north direction can be preserved. When the model's world coordinate system has standard
+axes, its translation is included in the written site origin without changing `TrueNorth`. A site turned about Z
+is written with world-aligned axes at the same origin. If the source frame or north direction cannot be preserved,
+saving omits the site's latitude, longitude and reference elevation and reports
+the omission in `SaveWarnings`. A retained IFC4 map conversion can preserve the spatial datum directly.
+If that model context's conversion cannot be written, saving warns and does not use its informational `TrueNorth`
+as a replacement.
+`ResetCoordinates` (also `ifcio patch --reset-coords`) shifts placed ports and the retained site origin with the
+geometry. Ports without a placement stay unplaced, and the site's latitude, longitude and reference elevation
+still describe the same point on the site. If the translated site or a placed port would be non-finite, or if
+rounding would materially change a body vertex or port's position relative to a retained site, the reset returns
+`false` with a zero offset and leaves the model unchanged.
+A default site synthesized on save for a new model without site metadata is not a retained datum.
+In a file with several sites, the kept site is the first one, or the outermost site above the first
+building when that building does not belong to the first site. A building that no site of the file holds is
+written directly under the project, beside the site if there is one. If the input has a building but no site,
+saving does not add a site unless site metadata has been supplied.
+The terrain read from the body of the kept `IfcSite` has the site's GlobalId in the model. Saving writes the terrain
+as a separate `IfcBuildingElementProxy` in that site. If the site or another output object keeps the original GlobalId,
+the terrain gets a derived GlobalId and saving reports this in `SaveWarnings`. Native terrain from a later merge
+input with the same site GlobalId gets a separate occurrence ID, even if the first input has no native terrain.
+In an `Extract` or `Merge` result, the retained site's terrain also gets a new GlobalId when another copied object has the site's.
+A merge uses the first input's site and building metadata.
+When merging, site latitude, longitude, reference elevation and `TrueNorth` are preserved only when contributing
+inputs use the same length unit and agree on the geographic reference and its frame. Omitted `TrueNorth` agrees with
+explicit positive Y. Otherwise incompatible references are omitted
+with a warning in `SaveWarnings`; the merge does not geographically align the inputs.
+Site angle properties keep the components in the schema active when the value was read or set. On schema conversion,
+saving normalizes legacy minute and second endpoints and reverses longitude's sign between IFC2x3 (positive west)
+and IFC4 (positive east). An angle that cannot be represented in the target schema is omitted with a warning.
+Without a retained map conversion, the writer places the building at world zero without shifting the geometry.
+If an imported building's placement is raised, lowered or tilted, it omits `ElevationOfRefHeight` and reports
+the omission in `SaveWarnings`. This also
+applies when the source heights cancel exactly but placement rounding moves the imported datum by more than 1 nm.
+If the project, site or building GlobalId is already assigned to another output root, the spatial root receives
+a new GlobalId and saving reports the collision in `SaveWarnings`.
 
 `IfcModel.SourceSchemaIdentifier` preserves the file's `FILE_SCHEMA` identifier, including any appended numeric
 object identifier. `IfcSchema.Ifc4x3` means subset import only: not every IFC4.3 entity is interpreted.
@@ -21,11 +60,82 @@ Representations and ports with unsupported placements are omitted and counted in
 IFC output and schema migration are not supported for these models, including after extraction.
 Unknown, missing or multiple schema identifiers fail model import.
 
+`MapConversion` is read only from the project's 3D geometry context. Its offsets and axis are expressed in
+model coordinates, matching the geometry API, unless the source frame is tilted or cannot be absorbed
+without losing the map datum. In that case `SourceFrame` exposes the origin and axes in model coordinates.
+`ToMapCoordinates` accepts model points in either case. It accounts separately for the placement-to-model
+transform used by geometry import and the WCS-relative map operation in IFC placement coordinates. A newly
+constructed conversion acts directly on model coordinates. IFC4 export writes the conversion relative to its
+written context; replacing a tilted conversion with a new one uses horizontal context axes. Assigning an
+imported conversion with an explicit `SourceFrame` to another model keeps that conversion's source context.
+
+When import normalizes project lengths, it adjusts only the scale of the written operation; target coordinates
+stay in the named CRS's units. An omitted `MapUnit` stays omitted even when the project has no length unit.
+Explicit map unit definitions are retained, even for units outside `IfcLengthUnit` (such as US survey feet);
+`MetresPerMapUnit` reports their conversion to metres. A recognizable SI map unit with an omitted derived
+dimensions slot is rewritten with `*`.
+IfcIO does not resolve CRS names against a projection database. An operation on another source (such as a 2D Plan
+context) is not promoted to the Model context; its omission is reported in `GeometryImportWarnings` and
+`SaveWarnings`. An unlisted context does not supply the geometry or site frame unless the project's context
+list is omitted or empty. Even then, a map operation on that context does not suppress the site's geographic
+reference. An unreadable bound conversion is reported on import. An invalid conversion on save, or one
+omitted because the output schema is IFC2x3, is reported in `SaveWarnings`.
+For georeferenced IFC4 saves, supported local placements keep the site, building and storey datums in the
+written context. Products with baked world geometry compensate for the spatial parent and context instead.
+Saving refuses a required placement if it cannot be represented with finite values, if reparenting
+would move a spatial datum, or if cancelling the spatial placement would move the baked geometry or ports.
+
+Extract and multi-input merge copy the map conversion and projected CRS rather than sharing them with
+the source. Merge does not align coordinates: it rejects mapped inputs with different frames or project
+length units, and rejects mixing mapped and unmapped inputs. Frame comparison allows roundoff in the origin
+and axes, including after a save and reopen. Map operations are compared by what they do:
+an omitted axis equals `1.,0.`, an axis equals its normalized form, and offsets may differ by a micrometre
+(or by `0.000001` in target coordinates when the map unit is omitted).
+Merge treats an omitted map unit as equivalent to an explicit metre for WGS 84 / UTM zones
+(`EPSG:32601`–`32660` and `EPSG:32701`–`32760`). For those same identifiers, omitted projection and zone
+labels are equivalent to `UTM` and the corresponding zone number, with or without its hemisphere suffix.
+Other CRS identifiers still require matching projection and zone labels. Merge does not substitute the project
+length unit for an unknown map unit. The output keeps the first input's CRS declarations, including omissions.
+Storeys with different effective mapped placements remain separate even if their names or elevations agree;
+origins within a micrometre count as equal. A storey with an omitted placement follows its building's frame,
+which falls back to the site only when the building belongs to that site, or to the project frame otherwise.
+The storey given to a file without storeys has no placement of its own, so it joins a storey of its name or
+elevation, adopting that storey's placement and recorded or omitted elevation.
+To merge using local coordinates only,
+explicitly clear the map conversion on every input first.
+`IfcPatch.ScaleModel` leaves the map conversion and the placement frames retained for mapped sites, buildings
+and storeys as they are. Bodies, placed port positions and elevation attributes are scaled.
+
 Import includes concrete `IfcProduct` occurrences with a `Body` shape in the declared schema, including
 `IfcSite` terrain. Other spatial objects and ports still use their dedicated import paths; type definitions
-are not occurrences. Aggregated parts inherit their container's storey unless directly assigned elsewhere.
-The original element classes and hosts of imported openings can still be read without a body. Additional
-classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+are not occurrences. On save, product aggregations and nests are flattened: parts without direct containment use
+their parent's current container, even after a storey reassignment, also in the results of `IfcPatch.Extract` and
+`IfcPatch.Merge`. A part whose parent `Extract` leaves out follows the nearest selected element above it. An element
+explicitly contained in a space is saved in that space's storey (or the first storey if the space has no known storey),
+not in its assembly's container. Explicit containment in an unsupported spatial entity, such as an
+`IfcExternalSpatialElement`, also blocks inheritance from the assembly; the element uses the first storey on import
+and `IfcModel.SaveWarnings` reports the remapping on export.
+The original element classes, hosts of imported openings and elements with ports can still be read without a
+body. Additional classes retain their IFC type in memory; IFC export can fall back to `IfcBuildingElementProxy`.
+An imported occurrence without direct containment uses the container of the element whose opening it fills,
+including when it is attached for the first time after import. Explicit containment takes precedence.
+An imported filling taken out of its opening is saved where the model lists it. A filling that `Extract` copies
+without the element whose opening it filled keeps that element's container until it is attached to a new opening.
+A filling that no storey lists is contained with the listed element above it, and a listed filling without its own
+containment in such a filling's opening follows that element too.
+An element that a file contains directly in its `IfcSite` or `IfcBuilding` is read into the first storey and saved
+in that site or building again while it stays there, with its placement relative to the same spatial element, or to
+its opening for a filling, also in the `IfcPatch.Extract` and `IfcPatch.Merge` results that keep its host. The terrain
+read from the body of the kept site is contained in that site, and the products that the site itself aggregates or
+nests follow it.
+`IfcModel.AddElement` and `IfcApi.Spatial.AssignContainer` put an element in the storey they are given, also when that
+is the first storey; adding it to another model leaves its own model unchanged. The model writes one site and one building;
+an element read from another site or building of the file is saved in its storey and reported in
+`IfcModel.SaveWarnings`. A model from `IfcPatch.Merge` has one building too, and one site if the first input's model
+writes one, and retains the direct or inherited containment of elements in an input's written site or building. Those
+elements are listed in the merged model's first storey, as they will be when the result is reopened. When the merged
+model has no site, elements of another input's site are saved in their storeys and reported in `SaveWarnings`.
+
 IDS attribute facets and occurrence selectors read `Description` and `ObjectType` from the occurrence,
 not from its assigned type. For `IfcSpace`, `Description` and `SpaceNumber` refer to the same IFC field.
 
@@ -81,6 +191,13 @@ displays when it moves them. It translates a Boolean mesh known to match the cur
 remeshing it, since a coarser evaluation could miss small cuts. After editing Boolean operands, assign the
 updated display to `IfcElement.Mesh` if you have one.
 It compares horizontal distance to the threshold in metres and returns the applied offset in model length units.
+`ResetCoordinates` (`ifcio patch --reset-coords`) replaces the IFC4 map conversion with an adjusted copy and translates placed ports
+and retained site, building and storey datums with the bodies, keeping their projected positions unchanged.
+It refuses a reset before changing the model if the map offsets would overflow or the written placements
+would move a projected spatial datum or placed port. If no map conversion is present, retained IFC4 spatial
+frames still shift in memory, so a conversion assigned after the reset uses those recentered datums.
+`OffsetCoordinates`
+(`ifcio patch --offset`) leaves the map conversion unchanged and moves the bodies on the map as well.
 When a patch cannot evaluate a retained Boolean, `IfcElement.BooleanPreviewWarning` describes the failure.
 Merge and scale use a preview of the converted operands rather than an out-of-date mesh; the converted
 Boolean operands are still saved.
@@ -310,33 +427,45 @@ and ordinary perpendicular extrusion surface quantities are independent of the p
 
 An unchanged imported value keeps its supported IFC type and unit when the model is saved in the schema it was read from.
 Lengths, areas, volumes and plane angles are converted to the written project unit. `IfcNumericMeasure`,
-`IfcContextDependentMeasure` and `IfcReal` can keep a validated explicit unit without implying a project default.
+`IfcCountMeasure`, `IfcContextDependentMeasure`, `IfcReal` and `IfcInteger` can keep a validated explicit unit without implying a project default.
 A schema change keeps a copied unit when its definition is valid and its meaning is unchanged in the target schema.
+Monetary units translate between IFC2X3 currency enum members and IFC4 labels where the target can represent the currency.
 Imported `IfcValue.Type` identifies the original
 wrapper (some names use uppercase STEP spelling). A text-only edit to an imported list, range, table or enumeration value
 keeps the type and unit when the edit is valid for that type. The legacy single-value edit behavior is unchanged.
 Authored types `IfcInteger`, `IfcReal` and `IfcBoolean` are written when the text is valid, otherwise as `IfcText`.
-Values sharing one slot are written as text when their types or units cannot be written together. Enumeration membership
-compares the IFC type and exact value, including units for imported measures. Saving refuses a unit-bearing selection
-that cannot be matched or, without an enumeration reference, preserved in the written project units. A referenced
-enumeration also refuses saving if its allowed measures would lose their type and unit. Saving also refuses
-a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
+Values sharing one slot are written as text when their types or units cannot be written together. An enumerated value
+without an enumeration reference can keep mixed types. Enumeration membership compares the IFC type and exact value,
+including units for imported measures. Saving refuses a unit-bearing selection
+that cannot be matched or, without an enumeration reference, preserved in the written project units. When a referenced
+enumeration's allowed measures cannot keep their type and unit, it is written as text, including its selections, and
+`SaveWarnings` names it. An enumeration's name is unique in a file: a different enumeration with a name already used is
+written with " (2)" or a higher number after it, the name shortened so that the result fits the 255 characters of an
+`IfcLabel`.
+Saving also refuses a table or enumeration whose distinct values would collapse to one written key, or a range whose distinct numeric
 bounds would become equal when converted to the written project unit. A table is written up to its shorter column
 and keeps the first pair for each genuinely equal defining value.
 IFC4 lists, ranges and tables keep their declared units even when their values are omitted.
 
 Complex property traversal skips edges back to an ancestor. IFC4 shared property references remain shared on read and
-write, and within each input model's copied occurrence properties in Extract and Merge. Saving as IFC2X3 writes separate
-copies to respect its one-parent limit. Setting `Value` on a shared property object changes it for every element that
+write, and within each input model's copied occurrence and group properties in Extract and Merge. Saving as IFC2X3 writes separate
+copies to respect its one-parent limit. IFC2X3 export refuses expansion beyond 16,384 repeated visits to shared children
+within each top-level complex property of a set. Flat sets and unique children do not consume this budget.
+Setting `Value` on a shared property object changes it for every element that
 holds it; `IfcPatch.SetProperties` and CSV import change only the elements they are applied to. Opening and saving support up to 32
-complex properties on a path and refuse deeper trees rather than truncating them. Saving refuses distinct children with
-the same name in one complex property, as required by IFC2X3 and IFC4. Type comparison ignores the order of each complex property's children, not the order
-of list or table values.
-Display text, including the HTML viewer and the text-based diff, visits at most 10,000 nested entries per complex
+complex properties on a path and refuse deeper trees rather than truncating them. Saving keeps distinct children with
+the same name for compatibility and reports the IFC rule violation in `SaveWarnings`. Type comparison and diff ignore
+the order of differently named complex children, not the order of list or table values. Diff compares children with
+the same name in their original order. It compares values in structured slots by IFC type and unit, using physical
+magnitude when it can compare units by scale; its displayed before and after values are still text.
+Display text, including the HTML viewer and the old/new values in the diff, visits at most 10,000 nested entries per complex
 property. Shared children count each time they are reached. A limit ends the text with `... (display limit reached)`;
-this does not remove properties from the model or its STEP export.
+this does not remove properties from the model or its STEP export. Diff compares property values separately, visiting
+each pair of shared nodes once. If a comparison exceeds 100,000 child edges across those pairs, the diff includes the
+element under `Modified` with an `Incomplete` property result rather than treating it as unchanged.
 In IFC2X3, an empty list, enumerated value or table and a range without a bound are not written; neither is an empty
 complex property in either schema, nor a property set that is left with no property.
+`SaveWarnings` reports IFC4 set points and curve interpolations omitted in IFC2X3, even if the property is not written.
 `IfcPropertyReferenceValue` is not read. Unsupported members of type property sets, including nested children, are
 reported in `TypeProductWriteWarnings` on save.
 
@@ -371,6 +500,66 @@ solids. IFC4.3 import is read-only. Validation reports authored revolutions with
 write the typed profile when it can be retained as a parametric extrusion. Model validation reports revolutions
 of circular hollow profiles as unsupported.
 
+### Materials
+
+`IfcElement.MaterialConstituentSet` holds the material inventory from an IFC4 `IfcMaterialConstituentSet`
+or a legacy `IfcMaterialList`. When an element has no material association of its own, import resolves
+the material assignment (single material, layer set, profile set, constituent set or list) on its type
+and saves the resulting assignment on the occurrence; an explicit occurrence assignment takes precedence.
+A bare layer or profile set stays bare until alignment is explicitly assigned.
+An imported profile usage with no cardinal point writes it as omitted until `CardinalPoint` is set,
+even though the getter returns the default `5`.
+IFC4 saves retain the reference extent of an imported profile usage, including omission. An extent that is
+not positive is omitted with a warning in `IfcModel.SaveWarnings`.
+The 2D placement of a supported material profile is preserved on save.
+When an imported extrusion and its material reference the same supported profile, an IFC4 parametric save
+uses that shared definition even when the extrusion is an operand in a Boolean tree. Extracting the element or
+merging it into a model with a different length unit preserves the link. In the model each extrusion has its own
+profile object: editing or replacing it changes that extrusion only, which is then saved with its own definition.
+Polyline boundaries are read as complete point lists, including STEP print separators. A missing point
+or coordinate makes the boundary unsupported; the reader does not drop vertices or substitute zero.
+A third coordinate in the points of an ordinary closed profile is ignored.
+IFC4 export retains descriptions and can write a named set with omitted members. A supplied fraction
+must be finite and between 0 and 1, inclusive, or save fails. IFC2x3 writes a nonempty inventory as an
+`IfcMaterialList`; it cannot represent constituent metadata or a list with omitted members. `SaveWarnings`
+reports lost details once per converted set. A list that only contains a material inventory stays quiet.
+IFC2x3 can associate materials with a space. IFC4 export omits material assignments on spaces and
+reports the omission in `SaveWarnings`, including when migrating an IFC2x3 material list.
+A material profile set that cannot be written whole is reduced to its materials, and `SaveWarnings` names
+the set. In IFC4 this applies to sets with missing members, unrepresentable dimensions or placements,
+unsupported profiles (such as an arbitrary closed profile with an unsupported boundary curve or an
+`IfcMaterialProfileWithOffsets`), or a composite profile reference. Their elements get a constituent set
+with the members' materials, names and categories. IFC2x3 has no material profile entities, so every
+profile set becomes an `IfcMaterialList`. Members without a material are left out of these fallbacks, and a set
+without any material leaves no association. `SaveWarnings` lists the omitted names and categories of those members.
+IDS matches those labels in the imported profile set but cannot match them through the reduced association after
+reopening: a required match may fail and a prohibited match may pass. When an IFC4 profile set can be written whole,
+its members without a material and their labels are retained.
+An authored profile set without profiles is still refused in IFC4.
+For an IFC4 tapered profile usage, IDS sees the material inventory of both end sets. Export keeps that
+inventory as constituents (or an IFC2x3 material list) and warns that the tapered profile placement was lost.
+IDS also sees the names and categories of end profiles without a material; export leaves them out and says so in the warning.
+
+IFC4 saves retain imported layer edge offsets and usage reference extents, except an extent that is not
+positive, which is omitted with a warning in `SaveWarnings`. IFC2x3 cannot represent
+these fields: it writes plain layers and usages without them and adds a warning to `SaveWarnings`.
+A material layer set with missing or unsupported members is written with the layers that were read, and a set without
+any layer is left out together with its associations. `SaveWarnings` names the set in both cases.
+`IfcPatch.Merge` converts material layer thicknesses, edge offsets, material profile dimensions, usage offsets
+and reference extents to the first model's length unit, together with the element's geometry, including
+fillings held only by their opening. Extract and Merge preserve warnings for mirrored layer reference planes.
+It rejects a conversion if a layer length, material profile length or placement coordinate, or a reference
+extent cannot be represented.
+An imported layer's unknown or omitted ventilation stays distinct from explicit false on export until
+`IsVentilated` is edited.
+Elements that share a layer or profile set still share it after conversion. In IFC4, layer and profile categories are
+retained. An omitted layer set name stays omitted on export, even though `LayerSetName` supplies a display label.
+
+Constituent sets preserve the **material inventory**, not the links to named parts of the geometry.
+When an input `IfcShapeAspect` shares a name with a constituent assigned to its owning product,
+`IfcModel.GeometryImportWarnings` and `Validate()` report that the named shape group is not retained.
+For aspects on a representation map, the name is matched against the active constituents of the occurrences using that map.
+
 ## Coordination & Validation
 
 | Type | Description |
@@ -384,6 +573,11 @@ of circular hollow profiles as unsupported.
 `Clearance` measures the gap between the mesh surfaces, not their bounding boxes. At zero tolerance,
 it reports touching or crossing triangles, not a positive gap between nearly coplanar faces.
 
+IDS material values match case-sensitive literals and XML Schema string enumerations against stored material
+names, layer set names, and member names and categories. All material applicability facets must match.
+A value-less facet checks for an actual material, not a generated placeholder or an unassigned layer.
+Other material restrictions are reported in `UnsupportedSpecifications` and receive no compliance verdict.
+
 BCF snapshots are read by viewpoint GUID using the markup references. A viewpoint file without a `Guid`, as in
 BCF 2.0, takes the GUID of the markup reference that names the file. An unclaimed legacy
 `snapshot.png` can be retained even when another viewpoint links to a different image. The exact name
@@ -395,8 +589,11 @@ has the image but it is damaged. An unreadable or truncated snapshot is skipped 
 the topic, cameras or other images. On save, the first nonempty image in each topic is named
 `snapshot.png`; saving does not change `BcfViewpoint.SnapshotFileName`.
 
-BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` from 45 to 60 degrees
-inclusive (60 when omitted). Component IDs written for selection and visibility exceptions must be
+BCF 2.1 export requires finite perspective camera coordinates and a `FieldOfView` greater than 0 and less than
+180 degrees (60 when omitted), as in BCF 3.0. The BCF 2.1 schema limits the angle to 45 to 60 degrees, but its
+documentation tells programs to expect other values, and other programs write them. IfcIO keeps such a value as it
+is, so a strict check against the 2.1 schema reports it. Component IDs written for selection and visibility
+exceptions must be
 22 characters from `0–9`, `A–Z`, `a–z`, `_`, or `$`. Invalid values throw `InvalidDataException`
 before the destination file is created or truncated or any bytes are written to the destination stream.
 Generated reports keep their topics when an element has no decodable IFC GlobalId (the first digit

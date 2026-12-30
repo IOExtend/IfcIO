@@ -289,4 +289,102 @@ public class CliExtendedTests
         }
         Assert.Contains("Warning: IFCCOSTITEM #21: its roll-up sums amounts in EUR, USD", error.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Cli_ValidateIds_ReportsUnsupportedMaterialRestrictionAndPassesSupportedSpecification()
+    {
+        var dir = Directory.CreateTempSubdirectory("ifcio-validate-ids-");
+        var originalOut = Console.Out;
+        var originalError = Console.Error;
+        try
+        {
+            var model = IfcModel.Create("IDS materials", IfcSchema.Ifc4);
+            var element = model.AddExtrudedRectangle("Window", 1200, 100, 1500, ifcType: "IFCBUILDINGELEMENTPROXY");
+            element.MaterialConstituentSet = new IfcMaterialConstituentSet
+            {
+                Name = "Window materials",
+                Constituents =
+                {
+                    new() { Name = "Frame", Material = new IfcMaterial { Name = "Aluminium" }, Fraction = 0.3 },
+                    new() { Name = "Glazing", Material = new IfcMaterial { Name = "Glass" }, Fraction = 0.7 },
+                },
+            };
+            string ifcPath = Path.Combine(dir.FullName, "window.ifc");
+            model.Save(ifcPath);
+
+            string supportedPath = Path.Combine(dir.FullName, "supported.ids");
+            File.WriteAllText(supportedPath, """
+                <?xml version="1.0" encoding="utf-8"?>
+                <ids xmlns="http://standards.buildingsmart.org/IDS">
+                  <info><title>Supported material</title><version>1.0</version></info>
+                  <specifications>
+                    <specification name="Glass required" ifcVersion="IFC4">
+                      <applicability minOccurs="1" maxOccurs="unbounded">
+                        <entity><name><simpleValue>IFCBUILDINGELEMENTPROXY</simpleValue></name></entity>
+                      </applicability>
+                      <requirements>
+                        <material><value><simpleValue>Glass</simpleValue></value></material>
+                      </requirements>
+                    </specification>
+                  </specifications>
+                </ids>
+                """);
+            string unsupportedPath = Path.Combine(dir.FullName, "unsupported.ids");
+            File.WriteAllText(unsupportedPath, """
+                <?xml version="1.0" encoding="utf-8"?>
+                <ids xmlns="http://standards.buildingsmart.org/IDS">
+                  <info><title>Unsupported material</title><version>1.0</version></info>
+                  <specifications>
+                    <specification name="Unsupported material restriction" ifcVersion="IFC4">
+                      <applicability minOccurs="1" maxOccurs="unbounded">
+                        <entity><name><simpleValue>IFCBUILDINGELEMENTPROXY</simpleValue></name></entity>
+                      </applicability>
+                      <requirements>
+                        <material><value xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                          <xs:restriction base="xs:string">
+                            <xs:enumeration value="Glass"/><xs:pattern value="Steel"/>
+                          </xs:restriction>
+                        </value></material>
+                      </requirements>
+                    </specification>
+                  </specifications>
+                </ids>
+                """);
+
+            using (var output = new StringWriter())
+            using (var error = new StringWriter())
+            {
+                Console.SetOut(output);
+                Console.SetError(error);
+                Assert.Equal(1, Program.Main(["validate-ids", ifcPath, unsupportedPath]));
+                string text = output.ToString();
+                Assert.Contains("IDS Specification: \"Unsupported material\" (v1.0)", text, StringComparison.Ordinal);
+                Assert.Contains("Passed: 0, Failed: 0", text, StringComparison.Ordinal);
+                Assert.Contains("Not evaluated: 1", text, StringComparison.Ordinal);
+                Assert.Contains("IDS Validation INCOMPLETE: unsupported specifications were not evaluated.", text, StringComparison.Ordinal);
+                Assert.Contains("  [UNSUPPORTED] Unsupported material restriction: unsupported material value in requirements",
+                    error.ToString(), StringComparison.Ordinal);
+            }
+
+            using (var output = new StringWriter())
+            using (var error = new StringWriter())
+            {
+                Console.SetOut(output);
+                Console.SetError(error);
+                Assert.Equal(0, Program.Main(["validate-ids", ifcPath, supportedPath]));
+                string text = output.ToString();
+                Assert.Contains("IDS Specification: \"Supported material\" (v1.0)", text, StringComparison.Ordinal);
+                Assert.Contains("Passed: 1, Failed: 0", text, StringComparison.Ordinal);
+                Assert.Contains("IDS Validation PASSED (100% compliant)", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("Not evaluated:", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("[UNSUPPORTED]", error.ToString(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalError);
+            dir.Delete(recursive: true);
+        }
+    }
 }

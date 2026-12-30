@@ -99,8 +99,8 @@ Patch Options:
   --scale <factor>      Uniformly scale model geometry (e.g. 0.001 to convert mm to m)
   --migrate <schema>    Migrate model schema version (ifc2x3 or ifc4)
   --purge               Remove empty/duplicate property sets, quantity sets, and empty storeys
-  --reset-coords        Shift large UTM coordinates to local origin (0,0,0) to prevent jitter
-  --offset <x,y,z>      Translate model geometry by given coordinate offset
+  --reset-coords        Recenter geometry to prevent jitter; preserve IFC4 mapped positions
+  --offset <x,y,z>      Translate geometry without changing the IFC4 map conversion
   --legacy-ifcio-radian-sweeps
                        Repair old IfcIO files that stored sweep angles in radians despite declaring degrees
   --legacy-ifcio-l-shape-corner
@@ -353,6 +353,7 @@ Examples:
         {
             var exportSw = Stopwatch.StartNew();
             model.Save(ifcPath);
+            WarnOnSave(model);
             exportSw.Stop();
             var info = new FileInfo(ifcPath);
             Console.ForegroundColor = ConsoleColor.Green;
@@ -364,6 +365,7 @@ Examples:
         {
             var exportSw = Stopwatch.StartNew();
             model.SaveZip(ifczipPath);
+            WarnOnSave(model);
             exportSw.Stop();
             var info = new FileInfo(ifczipPath);
             Console.ForegroundColor = ConsoleColor.Green;
@@ -399,6 +401,7 @@ Examples:
         var model = IfcModel.Open(inputPath);
         WarnOnPartialImport(model);
         model.SaveZip(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -434,6 +437,7 @@ Examples:
         var model = IfcModel.Open(inputPath);
         WarnOnPartialImport(model);
         model.Save(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -718,6 +722,13 @@ Examples:
             Console.Error.WriteLine($"Warning: omitted {model.UnsupportedPlacementCount} representations or ports with unsupported placements.");
     }
 
+    // What a save left out or changed; the save itself succeeded.
+    private static void WarnOnSave(IfcModel model)
+    {
+        foreach (string warning in model.SaveWarnings)
+            Console.Error.WriteLine($"Warning: {warning}");
+    }
+
     private static int ExecuteQuery(string[] args)
     {
         if (args.Length < 2)
@@ -837,7 +848,7 @@ Examples:
             }
             else
             {
-                Console.WriteLine("  * Coordinates already within local origin threshold.");
+                Console.WriteLine("  * Coordinates were not shifted.");
             }
         }
 
@@ -860,6 +871,7 @@ Examples:
         }
 
         model.Save(outputPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 
@@ -903,7 +915,12 @@ Examples:
         Console.WriteLine($"IDS Specification: \"{report.Title}\" (v{report.IdsVersion ?? "1.0"})");
         Console.WriteLine($"Total specifications: {report.TotalSpecifications}, Applicable elements: {report.TotalApplicableElements:N0}");
         Console.WriteLine($"Passed: {report.PassedSpecifications}, Failed: {report.FailedSpecifications}");
+        if (report.UnsupportedSpecifications.Count > 0)
+            Console.WriteLine($"Not evaluated: {report.UnsupportedSpecifications.Count}");
         Console.WriteLine();
+
+        foreach (string diagnostic in report.UnsupportedSpecifications)
+            Console.Error.WriteLine($"  [UNSUPPORTED] {diagnostic}");
 
         foreach (var failure in report.Failures.Take(50))
         {
@@ -932,6 +949,11 @@ Examples:
             Console.WriteLine($"IDS Validation PASSED (100% compliant) in {sw.ElapsedMilliseconds} ms.");
             Console.ResetColor();
             return 0;
+        }
+        else if (report.UnsupportedSpecifications.Count > 0 && report.FailedSpecifications == 0)
+        {
+            Console.WriteLine("IDS Validation INCOMPLETE: unsupported specifications were not evaluated.");
+            return 1;
         }
         else
         {
@@ -1031,6 +1053,7 @@ Examples:
         WarnOnPartialImport(model);
         var (elems, props) = model.ImportCsv(csvPath, delimiter);
         model.Save(outPath);
+        WarnOnSave(model);
         WarnOnPartialWrite(model);
         sw.Stop();
 

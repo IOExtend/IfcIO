@@ -38,18 +38,22 @@ public sealed class StepEntity
             return true;
         }
 
-        var ranges = _argumentRanges;
-        if (ranges is null)
-        {
-            // Numeric and reference accessors can use slices of RawArgs without retaining a string per field.
-            ranges = new List<Range>();
-            var scanner = new ArgumentScanner(RawArgs);
-            while (scanner.Next(out var range)) ranges.Add(range);
-            _argumentRanges = ranges;
-        }
+        var ranges = GetArgumentRanges();
         if (index >= ranges.Count) return false;
         arg = RawArgs.AsSpan(ranges[index]);
         return true;
+    }
+
+    internal int ArgumentCount => _arguments?.Count ?? GetArgumentRanges().Count;
+
+    private List<Range> GetArgumentRanges()
+    {
+        if (_argumentRanges is { } ranges) return ranges;
+        // Accessors can use slices of RawArgs without retaining a string per field.
+        ranges = new List<Range>();
+        var scanner = new ArgumentScanner(RawArgs);
+        while (scanner.Next(out var range)) ranges.Add(range);
+        return _argumentRanges = ranges;
     }
 
     public string? GetString(int index) => TryGetArgument(index, out var arg) ? DecodeString(arg, Revision) : null;
@@ -64,7 +68,9 @@ public sealed class StepEntity
         return arg.IndexOfAny('\'', '\\') < 0 ? arg.ToString() : StepWriter.Unescape(arg, requireValidEscapes: false, revision);
     }
 
-    public int? GetRef(int index) => TryGetArgument(index, out var arg) && ParseRef(arg) is int reference ? reference : null;
+    // A print separator next to a reference must not read as an omitted one, which callers replace with a default.
+    public int? GetRef(int index) => TryGetArgument(index, out var arg) ? ParseRef(arg) ?? ParseRef(StepWriter.TrimSeparators(arg)) : null;
+    internal int? GetTokenRef(int index) => ParseRef(GetToken(index));
 
     internal static int? ParseRef(ReadOnlySpan<char> arg) => !arg.IsEmpty && arg[0] == '#'
         && int.TryParse(arg[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ? id : null;
@@ -75,9 +81,24 @@ public sealed class StepEntity
 
     private List<int> ReadRefList(int index, bool trimSeparators)
     {
-        var result = new List<int>();
-        if (!TryGetArgument(index, out var arg)) return result;
+        if (!TryGetArgument(index, out var arg)) return [];
         if (trimSeparators) arg = StepWriter.TrimSeparators(arg);
+        return ParseRefList(arg, trimSeparators);
+    }
+
+    internal List<int> GetTypedRefList(int index, string type)
+    {
+        var token = GetToken(index);
+        if (!token.StartsWith(type, StringComparison.OrdinalIgnoreCase)) return [];
+        var parameter = StepWriter.TrimSeparators(token[type.Length..]);
+        return parameter.Length >= 2 && parameter[0] == '(' && parameter[^1] == ')'
+            ? ParseRefList(StepWriter.TrimSeparators(parameter[1..^1]), trimSeparators: true)
+            : [];
+    }
+
+    private static List<int> ParseRefList(ReadOnlySpan<char> arg, bool trimSeparators)
+    {
+        var result = new List<int>();
         if (arg.Length < 2 || arg[0] != '(' || arg[^1] != ')') return result;
 
         var inner = arg[1..^1];
@@ -90,6 +111,9 @@ public sealed class StepEntity
 
     public double? GetReal(int index) => TryGetArgument(index, out var arg)
         && double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
+
+    internal double? GetTokenReal(int index) =>
+        double.TryParse(GetToken(index), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
 
     public int? GetInt(int index) => TryGetArgument(index, out var arg)
         && int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : null;

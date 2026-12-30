@@ -18,9 +18,9 @@ internal static class IdsSiValues
     {
         compareAsReal = false;
         if (value.ImportedNominalType is null || (literal is null && value.Value != value.ImportedValue)) return value.Value;
-        // An amount of money has no SI value: IDS compares it in its own currency. A plain real is not a measure,
+        // An amount of money has no SI value: IDS compares it in its own currency. A plain number or a count is not a measure,
         // so IDS compares it as written even when the property names a unit.
-        if (value.ImportedNominalType is "IFCMONETARYMEASURE" or "IFCREAL") return value.Value;
+        if (value.ImportedNominalType is "IFCMONETARYMEASURE" or "IFCREAL" or "IFCINTEGER" or "IFCCOUNTMEASURE") return value.Value;
         if (value.ImportedUnitUnresolved) return null;
         if (value.ImportedUnitFactor is { } factor)
         {

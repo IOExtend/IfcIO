@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO.Model;
 
@@ -9,11 +10,41 @@ namespace IfcIO.Model;
 /// </summary>
 public sealed class IfcMaterialLayer
 {
-    public required IfcMaterial Material { get; set; }
+    private IfcMaterial _material = null!;
+    public required IfcMaterial Material
+    {
+        get => _material;
+        set
+        {
+            _material = value;
+            HasMaterialPlaceholder = false;
+        }
+    }
+    // The public layer API expects a material even for a gap imported without one. An edited one is a real material.
+    private bool _hasMaterialPlaceholder;
+    internal bool HasMaterialPlaceholder
+    {
+        get => _hasMaterialPlaceholder && _material is { Name: PlaceholderName, Category: null, R: 0.8, G: 0.8, B: 0.8, Alpha: 1.0 };
+        set => _hasMaterialPlaceholder = value;
+    }
+    internal const string PlaceholderName = "DefaultMaterial";
     public double LayerThickness { get; set; }
-    public bool IsVentilated { get; set; }
+    private bool _isVentilated;
+    public bool IsVentilated
+    {
+        get => _isVentilated;
+        set
+        {
+            _isVentilated = value;
+            RetainedVentilationToken = null;
+        }
+    }
+    // UNKNOWN and omission both project to false, but neither means FALSE in STEP.
+    internal string? RetainedVentilationToken { get; set; }
+    internal (string Direction, double Start, double End)? EdgeOffsets { get; set; }
     public string? Name { get; set; }
     public string? Description { get; set; }
+    public string? Category { get; set; }
 
     public IfcMaterialLayer() { }
 
@@ -33,11 +64,27 @@ public sealed class IfcMaterialLayer
 /// </summary>
 public sealed class IfcMaterialLayerSet
 {
-    public string LayerSetName { get; set; } = "Material Layer Set";
+    internal List<int>? UnsupportedMemberIds { get; set; }
+    private string _layerSetName = "Material Layer Set";
+    public string LayerSetName
+    {
+        get => _layerSetName;
+        set
+        {
+            _layerSetName = value;
+            LayerSetNameOmitted = false;
+        }
+    }
+    // Keep the public display name without writing it into an omitted IFC field.
+    internal bool LayerSetNameOmitted { get; set; } = true;
+    internal string? AssignedLayerSetName => LayerSetNameOmitted ? null : LayerSetName;
     public string? Description { get; set; }
     public List<IfcMaterialLayer> Layers { get; } = [];
 
     public double TotalThickness => Layers.Sum(l => l.LayerThickness);
+
+    internal bool RequiresMaterialList(IfcSchema schema) => schema == IfcSchema.Ifc2x3 &&
+        Layers.Any(layer => !double.IsFinite(layer.LayerThickness) || layer.LayerThickness <= 0);
 
     public IfcMaterialLayerSet() { }
 
@@ -65,9 +112,28 @@ public sealed class IfcMaterialLayerSet
 public sealed class IfcMaterialLayerSetUsage
 {
     public required IfcMaterialLayerSet ForLayerSet { get; set; }
-    public string LayerSetDirection { get; set; } = ".AXIS2.";
-    public string DirectionSense { get; set; } = ".POSITIVE.";
-    public double OffsetFromReferenceLine { get; set; }
+    internal double? ReferenceExtent { get; set; }
+    internal string? LengthNormalizationWarning { get; set; }
+    // A bare set has no alignment, even though the public API exposes it through this wrapper.
+    internal bool IsBareSet { get; set; }
+    private string _layerSetDirection = ".AXIS2.";
+    private string _directionSense = ".POSITIVE.";
+    private double _offsetFromReferenceLine;
+    public string LayerSetDirection
+    {
+        get => _layerSetDirection;
+        set { if (_layerSetDirection != value) IsBareSet = false; _layerSetDirection = value; }
+    }
+    public string DirectionSense
+    {
+        get => _directionSense;
+        set { if (_directionSense != value) IsBareSet = false; _directionSense = value; }
+    }
+    public double OffsetFromReferenceLine
+    {
+        get => _offsetFromReferenceLine;
+        set { if (_offsetFromReferenceLine != value) IsBareSet = false; _offsetFromReferenceLine = value; }
+    }
 
     public IfcMaterialLayerSetUsage() { }
 
@@ -92,8 +158,20 @@ public sealed class IfcMaterialLayerSetUsage
 public sealed class IfcMaterialProfile
 {
     public string? Name { get; set; }
+    public string? Category { get; set; }
     public IfcMaterial? Material { get; set; }
-    public required IfcProfileDef Profile { get; set; }
+    private IfcProfileDef _profile = null!;
+    public required IfcProfileDef Profile
+    {
+        get => _profile;
+        set
+        {
+            if (!ReferenceEquals(_profile, value)) ProfileXAxis = null;
+            _profile = value;
+        }
+    }
+    // Some profile classes store only the offset; their parsed X axis is separate.
+    internal IfcVector3? ProfileXAxis { get; set; }
 
     public IfcMaterialProfile() { }
 
@@ -112,6 +190,10 @@ public sealed class IfcMaterialProfile
 /// </summary>
 public sealed class IfcMaterialProfileSet
 {
+    internal int? UnsupportedMemberId { get; set; }
+    internal bool HasUnsupportedCompositeProfile { get; set; }
+    // IDS needs these labels even when there is no writable profile geometry.
+    internal List<(IfcMaterial? Material, string? Name, string? Category)> UnsupportedMemberMaterials { get; } = [];
     public string Name { get; set; } = "Material Profile Set";
     public string? Description { get; set; }
     public List<IfcMaterialProfile> MaterialProfiles { get; } = [];
@@ -142,11 +224,21 @@ public sealed class IfcMaterialProfileSet
 public sealed class IfcMaterialProfileSetUsage
 {
     public required IfcMaterialProfileSet ForProfileSet { get; set; }
+    internal bool IsBareSet { get; set; }
+    internal double? ReferenceExtent { get; set; }
+    internal string? LengthNormalizationWarning { get; set; }
+    // The public default is not an explicit alignment in an imported usage.
+    internal bool CardinalPointOmitted { get; set; }
+    private int _cardinalPoint = 5;
 
     /// <summary>
     /// Cardinal point alignment (1 = bottom-left, 5 = centroid/center, 8 = top-center, etc., 1..9).
     /// </summary>
-    public int CardinalPoint { get; set; } = 5;
+    public int CardinalPoint
+    {
+        get => _cardinalPoint;
+        set { _cardinalPoint = value; CardinalPointOmitted = false; IsBareSet = false; }
+    }
 
     public IfcMaterialProfileSetUsage() { }
 
@@ -156,4 +248,44 @@ public sealed class IfcMaterialProfileSetUsage
         ForProfileSet = profileSet ?? throw new ArgumentNullException(nameof(profileSet));
         CardinalPoint = cardinalPoint;
     }
+}
+
+/// <summary>
+/// One material of a constituent set, with the share of the element it makes up. Conforms to buildingSMART standard
+/// IFCMATERIALCONSTITUENT.
+/// </summary>
+public sealed class IfcMaterialConstituent
+{
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public required IfcMaterial Material { get; set; }
+    private double? _fraction;
+    // An imported fraction outside 0..1 is omitted, but the next save reports it.
+    internal bool InvalidFractionOmitted { get; set; }
+    /// <summary>The share of the element made of this material, from 0 to 1.</summary>
+    public double? Fraction
+    {
+        get => _fraction;
+        set
+        {
+            _fraction = value;
+            InvalidFractionOmitted = false;
+        }
+    }
+    /// <summary>The part of the element the material is used for, such as <c>Frame</c> or <c>Glazing</c>.</summary>
+    public string? Category { get; set; }
+}
+
+/// <summary>
+/// The materials of an element made of several, such as a window's frame and glazing. Conforms to buildingSMART
+/// standard IFCMATERIALCONSTITUENTSET. Nonempty sets are written as IFCMATERIALLIST in IFC2X3.
+/// </summary>
+public sealed class IfcMaterialConstituentSet
+{
+    internal bool FromTaperedProfileUsage { get; init; }
+    // Names and categories of the profiles without a material: IDS needs them, a constituent cannot be written without one.
+    internal List<(string? Name, string? Category)> ProfileLabelsWithoutMaterial { get; } = [];
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public List<IfcMaterialConstituent> Constituents { get; } = [];
 }

@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using IfcIO.Model;
+using IfcIO.Schema;
 
 namespace IfcIO.Validation.Ids;
 
@@ -14,6 +15,7 @@ public static class IfcIdsValidator
 {
     private static readonly XNamespace IdsNs = "http://standards.buildingsmart.org/IDS";
     private static readonly XNamespace XsiNs = "http://www.w3.org/2001/XMLSchema-instance";
+    private static readonly XNamespace XsNs = "http://www.w3.org/2001/XMLSchema";
 
     /// <summary>
     /// Validates an <see cref="IfcModel"/> against an IDS 1.0 specification file (.ids).
@@ -70,6 +72,17 @@ public static class IfcIdsValidator
             var applicabilityElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("applicability", StringComparison.OrdinalIgnoreCase));
             var requirementsElem = specElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("requirements", StringComparison.OrdinalIgnoreCase));
             var occurrence = ReadSpecificationCardinality(specElem, applicabilityElem);
+            var materialFilters = MaterialFacets(applicabilityElem).Select(ReadMaterialValue).ToArray();
+            var materialRequirements = occurrence == IdsCardinality.Prohibited ? [] : MaterialFacets(requirementsElem)
+                .Select(facet => (Cardinality: ReadCardinality(facet), Value: ReadMaterialValue(facet))).ToArray();
+            string? unsupportedSection = materialFilters.Any(v => v.Unsupported) ? "applicability"
+                : materialRequirements.Any(r => r.Value.Unsupported) ? "requirements" : null;
+            if (unsupportedSection is not null)
+            {
+                report.UnsupportedSpecifications.Add($"{specName}: unsupported material value in {unsupportedSection}; " +
+                    "only literal values and XML Schema string enumerations are supported.");
+                continue;
+            }
 
             // Reject unsupported constraints rather than silently dropping them before matching.
             if (HasPropertyRestriction(applicabilityElem))
@@ -81,7 +94,7 @@ public static class IfcIdsValidator
 
             // 1. Identify applicable elements
             int failureCountBefore = report.Failures.Count;
-            var applicableElements = FindApplicableElements(allElements, applicabilityElem, specName, report.Failures);
+            var applicableElements = FindApplicableElements(allElements, applicabilityElem, model.Schema, materialFilters, specName, report.Failures);
             report.TotalApplicableElements += applicableElements.Count;
 
             if (occurrence == IdsCardinality.Prohibited)
@@ -113,7 +126,7 @@ public static class IfcIdsValidator
                 if (HasPropertyRestriction(requirementsElem)) report.Failures.Add(CreateRestrictionFailure(specName));
                 foreach (var elem in applicableElements)
                 {
-                    EvaluateRequirements(elem, specName, requirementsElem, report.Failures);
+                    EvaluateRequirements(elem, specName, requirementsElem, report.Failures, model.Schema, materialRequirements);
                 }
             }
 
@@ -132,13 +145,12 @@ public static class IfcIdsValidator
     }
 
     private static List<IfcElement> FindApplicableElements(List<IfcElement> elements, XElement? applicabilityElem,
-        string specName, List<IfcIdsFailure> failures)
+        IfcSchema schema, MaterialValue[] materialFilters, string specName, List<IfcIdsFailure> failures)
     {
         if (applicabilityElem is null) return elements;
 
         var entityElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("entity", StringComparison.OrdinalIgnoreCase)).ToList();
         var propElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase)).ToList();
-        var matElems = applicabilityElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase)).ToList();
 
         var result = new List<IfcElement>();
 
@@ -182,21 +194,8 @@ public static class IfcIdsValidator
             }
             if (!matchesProps) continue;
 
-            // If material filter specified
-            if (matElems.Count > 0)
-            {
-                bool matchesMat = false;
-                foreach (var me in matElems)
-                {
-                    string? matVal = GetFacetValue(me.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
-                    if (elem.AssignedMaterial is { } material && (string.IsNullOrEmpty(matVal) || material.Name.Contains(matVal, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        matchesMat = true;
-                        break;
-                    }
-                }
-                if (!matchesMat) continue;
-            }
+            if (!materialFilters.All(filter => GetAssignedMaterialValues(elem, schema, includeLabels: !filter.IsOmitted)
+                .Any(filter.Matches))) continue;
 
             if (unknownProperty is not null)
                 failures.Add(CreateFailure(elem, specName, "Applicability",
@@ -208,7 +207,8 @@ public static class IfcIdsValidator
         return result;
     }
 
-    private static void EvaluateRequirements(IfcElement elem, string specName, XElement requirementsElem, List<IfcIdsFailure> failures)
+    private static void EvaluateRequirements(IfcElement elem, string specName, XElement requirementsElem,
+        List<IfcIdsFailure> failures, IfcSchema schema, (IdsCardinality Cardinality, MaterialValue Value)[] materialRequirements)
     {
         // 1. Property requirements
         var propReqs = requirementsElem.Elements().Where(e => IsProperty(e) && !IsRestricted(e));
@@ -243,23 +243,29 @@ public static class IfcIdsValidator
         }
 
         // 2. Material requirements
-        var matReqs = requirementsElem.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase));
-        foreach (var mr in matReqs)
+        foreach (var (cardinality, expected) in materialRequirements)
         {
-            string? expectedMat = GetFacetValue(mr.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase)));
-            var material = elem.AssignedMaterial;
-            bool matches = material is not null &&
-                (string.IsNullOrEmpty(expectedMat) || material.Name.Contains(expectedMat, StringComparison.OrdinalIgnoreCase));
-
-            string? msg = ReadCardinality(mr) switch
+            bool hasMaterials = false;
+            string? matchingMaterial = null;
+            foreach (string value in GetAssignedMaterialValues(elem, schema, includeLabels: !expected.IsOmitted))
             {
-                IdsCardinality.Required when material is null =>
-                    $"Element lacks required material assignment (expected '{expectedMat ?? "Any"}')",
-                IdsCardinality.Required or IdsCardinality.Optional when material is not null && !matches =>
-                    $"Material '{material.Name}' does not match required '{expectedMat}'",
-                IdsCardinality.Prohibited when matches => string.IsNullOrEmpty(expectedMat)
-                    ? $"Element has material '{material!.Name}' where materials are prohibited"
-                    : $"Material '{material!.Name}' matches prohibited '{expectedMat}'",
+                hasMaterials = true;
+                if (!expected.Matches(value)) continue;
+                matchingMaterial = value;
+                break;
+            }
+
+            string? msg = cardinality switch
+            {
+                IdsCardinality.Required when !hasMaterials =>
+                    $"Element lacks required material assignment (expected '{expected.Description}')",
+                IdsCardinality.Required when matchingMaterial is null =>
+                    $"No assigned material matches required '{expected.Description}'",
+                IdsCardinality.Optional when matchingMaterial is null && GetAssignedMaterialValues(elem, schema, includeLabels: false).Any() =>
+                    $"No assigned material matches required '{expected.Description}'",
+                IdsCardinality.Prohibited when matchingMaterial is not null => expected.IsOmitted
+                    ? $"Element has material '{matchingMaterial}' where materials are prohibited"
+                    : $"Material '{matchingMaterial}' matches prohibited '{expected.Description}'",
                 _ => null,
             };
 
@@ -320,6 +326,83 @@ public static class IfcIdsValidator
         FacetType = facetType,
         Message = message,
     };
+
+    private static IEnumerable<XElement> MaterialFacets(XElement? parent) =>
+        parent?.Elements().Where(e => e.Name.LocalName.Equals("material", StringComparison.OrdinalIgnoreCase)) ?? [];
+
+    private readonly record struct MaterialValue(string? Literal = null, HashSet<string>? Enumeration = null, bool Unsupported = false)
+    {
+        internal bool IsOmitted => Literal is null && Enumeration is null;
+        internal string Description => Enumeration is null ? Literal ?? "Any" : $"one of: {string.Join(", ", Enumeration)}";
+        internal bool Matches(string value) => Enumeration?.Contains(value) ?? (IsOmitted || value.Equals(Literal, StringComparison.Ordinal));
+    }
+
+    private static MaterialValue ReadMaterialValue(XElement facet)
+    {
+        var value = facet.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase));
+        if (value is null) return default;
+        var children = value.Elements().ToArray();
+        if (children.Length == 0) return new(Literal: value.Value); // Legacy inline literal.
+        if (children.Length != 1) return new(Unsupported: true);
+        var child = children[0];
+        if (child.Name.LocalName.Equals("simpleValue", StringComparison.OrdinalIgnoreCase) && !child.HasElements)
+            return new(Literal: child.Value);
+        if (child.Name != XsNs + "restriction") return new(Unsupported: true);
+
+        string? baseType = ((string?)child.Attribute("base"))?.Trim();
+        if (baseType is null) return new(Unsupported: true);
+        int colon = baseType.IndexOf(':');
+        if (colon == 0 || baseType[(colon + 1)..] != "string" ||
+            (colon < 0 ? child.GetDefaultNamespace() : child.GetNamespaceOfPrefix(baseType[..colon])) != XsNs)
+            return new(Unsupported: true);
+
+        var choices = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var option in child.Elements())
+        {
+            if (option.Name != XsNs + "enumeration" || (string?)option.Attribute("value") is not { } text)
+                return new(Unsupported: true);
+            choices.Add(text);
+        }
+        return choices.Count > 0 ? new(Enumeration: choices) : new(Unsupported: true);
+    }
+
+    private static IEnumerable<string> GetAssignedMaterialValues(IfcElement element, IfcSchema schema, bool includeLabels)
+    {
+        // Match the associations written for the element; a surface style is not a physical material.
+        IEnumerable<string> Values(IfcMaterial? material, string? name = null, string? category = null)
+        {
+            if (material is not null) yield return material.Name;
+            if (!includeLabels || schema == IfcSchema.Ifc2x3) yield break; // IFC2X3 stores none of these labels.
+            if (material?.Category is { } materialCategory) yield return materialCategory;
+            if (name is not null) yield return name;
+            if (category is not null) yield return category;
+        }
+
+        if (element.MaterialLayerSet is { } layers)
+        {
+            if (includeLabels && !layers.ForLayerSet.RequiresMaterialList(schema) &&
+                layers.ForLayerSet.AssignedLayerSetName is { } setName) yield return setName;
+            foreach (var layer in layers.ForLayerSet.Layers)
+                foreach (string value in Values(layer.HasMaterialPlaceholder ? null : layer.Material,
+                    layer.Name, layer.Category)) yield return value;
+        }
+        else if (element.ActiveMaterialProfileSet is { } profiles)
+        {
+            foreach (var profile in profiles.ForProfileSet.MaterialProfiles)
+                foreach (string value in Values(profile.Material, profile.Name, profile.Category)) yield return value;
+            foreach (var (material, name, category) in profiles.ForProfileSet.UnsupportedMemberMaterials)
+                foreach (string value in Values(material, name, category)) yield return value;
+        }
+        else if (element.GetActiveMaterialConstituentSet(schema) is { } set)
+        {
+            foreach (var member in set.Constituents)
+                foreach (string value in Values(member.Material, member.Name, member.Category)) yield return value;
+            foreach (var (name, category) in set.ProfileLabelsWithoutMaterial)
+                foreach (string value in Values(null, name, category)) yield return value;
+        }
+        else if (element.AssignedMaterial is { } material)
+            foreach (string value in Values(material)) yield return value;
+    }
 
     private enum IdsCardinality
     {
@@ -478,8 +561,7 @@ public static class IfcIdsValidator
             {
                 var value = slot[i];
                 var (type, literal, keep) = EffectiveValue(value);
-                // IDS can use a project unit even when the property has no slot for writing an explicit unit.
-                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null, hasUnitAttribute: true)) break;
+                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null)) break;
                 literals.Add(literal);
             }
             bool asText = literals.Count != count;

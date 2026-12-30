@@ -9,6 +9,8 @@ public abstract class IfcProfileDef
 {
     public string? ProfileName { get; set; }
     public string ProfileType { get; set; } = "AREA";
+    /// <summary>What this profile was read or scaled from. Copies of one source are written as one definition while they are equal.</summary>
+    internal object? Source { get; set; }
     internal virtual bool HasVoids => false;
 
     /// <summary>
@@ -47,17 +49,38 @@ public sealed class IfcRectangleProfileDef : IfcProfileDef
         ProfileName = name;
     }
 
+    // Retain a reference direction that would otherwise be treated as a translation-only placement.
+    internal IfcVector3? ProfileXAxis { get; set; }
+
+    internal override IfcTransform GetPlacementTransform()
+    {
+        if (ProfileXAxis is not { } x)
+            return IfcTransform.Translation(new IfcVector3(Position.X, Position.Y, 0));
+        var y = IfcVector3.Cross(IfcVector3.UnitZ, x).Normalized();
+        return new IfcTransform(x, y, IfcVector3.UnitZ, new IfcVector3(Position.X, Position.Y, 0));
+    }
+
     public override IReadOnlyList<IfcVector3> GetBoundaryPoints(int segments = 16)
+    {
+        var points = LocalBoundaryPoints();
+        var frame = GetPlacementTransform();
+        for (int i = 0; i < points.Length; i++) points[i] = frame.Apply(points[i]);
+        return points;
+    }
+
+    internal override IReadOnlyList<IfcVector3> GetLocalBoundaryPoints(int segments = 16) => LocalBoundaryPoints();
+
+    private IfcVector3[] LocalBoundaryPoints()
     {
         double hx = XDim * 0.5;
         double hy = YDim * 0.5;
 
         return
         [
-            new(Position.X - hx, Position.Y - hy, 0),
-            new(Position.X + hx, Position.Y - hy, 0),
-            new(Position.X + hx, Position.Y + hy, 0),
-            new(Position.X - hx, Position.Y + hy, 0),
+            new(-hx, -hy, 0),
+            new(hx, -hy, 0),
+            new(hx, hy, 0),
+            new(-hx, hy, 0),
         ];
     }
 }

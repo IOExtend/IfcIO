@@ -5,6 +5,25 @@ using IfcIO.Schema;
 
 namespace IfcIO;
 
+// The first unscanned suffix and the earliest occurrence of each definition before it.
+internal sealed class EnumerationSuffixSearch(long next)
+{
+    internal long Next = next;
+    internal Dictionary<string, (string Name, int Id)> Definitions { get; } = new(StringComparer.Ordinal);
+}
+
+// What a writer works out about an enumeration the first time a property refers to it, so that each further
+// reference only processes its own selections
+internal sealed class PreparedEnumeration
+{
+    // The first value with each type, value and unit, and the units described while making those keys
+    internal Dictionary<(string Type, string Value, string? Unit), int> Members { get; } = [];
+    internal Dictionary<ImportedPropertyUnit, string> Units { get; } = [];
+
+    // The enumeration's entity and the literal of each of its values, once written
+    internal (int Id, List<string> Literals)? Written { get; set; }
+}
+
 // Reading and writing the kinds of IFCPROPERTY other than a reference value. The values of one attribute (a list, the
 // bounds of a range, one table column, the values of an enumeration) share one Unit attribute and, by the schema's rules,
 // one value type, so they are written together. Compatible imported values keep their type and unit.
@@ -12,8 +31,13 @@ public sealed partial class IfcModel
 {
     // Count complex properties (not leaves) along a path, on both read and write.
     private const int MaxComplexPropertyDepth = 32;
+    private const int MaxRepeatedIfc2x3ComplexChildVisits = 16_384;
 
     private static readonly string[] CurveInterpolations = ["LINEAR", "LOG_LINEAR", "LOG_LOG", "NOTDEFINED"];
+
+    // The interpolation as it is written to an IFC4 table, or null when it has none
+    internal static string? EffectiveCurveInterpolation(string? interpolation) =>
+        interpolation?.ToUpperInvariant() is { } name && Array.IndexOf(CurveInterpolations, name) >= 0 ? name : null;
 
     private static string? ReadEnumerationName(ReadOnlySpan<char> token)
     {
@@ -40,7 +64,7 @@ public sealed partial class IfcModel
     // created, is not valid in the written schema or was read in a unit that cannot be kept. A value read
     // without a unit is not kept when the written project declares a default for its kind, such as a currency, which it
     // would otherwise take
-    private string? WriteImportedValue(StepWriter w, IfcValue value, HashSet<string> projectOtherUnitTypes, bool allowEdit)
+    private string? WriteImportedValue(StepWriter w, IfcValue value, Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, bool allowEdit)
     {
         if (value.ImportedNominalType is not { } nominalType
             || ImportedLiteral(value, nominalType, allowEdit) is not { } literal) return null;
@@ -64,7 +88,7 @@ public sealed partial class IfcModel
             else if (sourceKind is not null) return null; // No retained unit to establish the same meaning.
         }
         if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
-            && projectOtherUnitTypes.Contains(unitKind)) return null;
+            && writtenOtherUnits.ContainsKey(unitKind)) return null;
 
         if (value.ImportedUnit is not null || WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (value.ImportedUnitFactor is not { } sourceFactor) return null;
@@ -181,6 +205,16 @@ public sealed partial class IfcModel
         return DescribePropertyRecord(scratch, StepEntity.ParseRef(WriteImportedPropertyUnit(scratch, unit))!.Value);
     }
 
+    internal static bool SameStructuredValue(IfcValue? before, IfcValue? after, Dictionary<ImportedPropertyUnit, string> units)
+    {
+        if (ReferenceEquals(before, after)) return true;
+        if (before is null || after is null) return false;
+        var left = InputValueKey(before, units);
+        var right = InputValueKey(after, units);
+        return left == right && (left is not null ||
+            (before.Value == after.Value && before.Type.Equals(after.Type, StringComparison.OrdinalIgnoreCase)));
+    }
+
     // Values from different properties or files can carry separate declarations of one unit
     private static bool IsSameUnit(ImportedPropertyUnit? first, ImportedPropertyUnit? second) =>
         ReferenceEquals(first, second) || (first is not null && second is not null && DescribeUnit(first) == DescribeUnit(second));
@@ -191,12 +225,28 @@ public sealed partial class IfcModel
     private static bool HasImportedUnit(IfcValue value) => value.ImportedNominalType is not null
         && (value.ImportedUnit is not null || value.ImportedUnitFactor.HasValue);
 
-    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members)
+    private static PreparedEnumeration PrepareEnumeration(StepWriter w, IfcPropertyEnumeration enumeration)
     {
-        var units = new Dictionary<ImportedPropertyUnit, string>();
-        var indices = new Dictionary<(string Type, string Value, string? Unit), int>();
+        if (w.PreparedEnumerations.TryGetValue(enumeration, out var prepared)) return prepared;
+        w.PreparedEnumerations.Add(enumeration, prepared = IndexEnumeration(enumeration.Values));
+        return prepared;
+    }
+
+    private static PreparedEnumeration IndexEnumeration(List<IfcValue> members)
+    {
+        var prepared = new PreparedEnumeration();
         for (int i = 0; i < members.Count; i++)
-            if (InputValueKey(members[i], units) is { } key) indices.TryAdd(key, i);
+            if (InputValueKey(members[i], prepared.Units) is { } key) prepared.Members.TryAdd(key, i);
+        return prepared;
+    }
+
+    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members) =>
+        MatchEnumerationValues(selections, IndexEnumeration(members));
+
+    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
+    {
+        var units = enumeration.Units;
+        var indices = enumeration.Members;
         var matches = new List<int>(selections.Count);
         foreach (var selection in selections)
         {
@@ -258,9 +308,8 @@ public sealed partial class IfcModel
         internal string? Type { get; private set; }
         internal ImportedPropertyUnit? Unit { get; private set; }
 
-        internal bool TryAdd(string type, ImportedPropertyUnit? unit, bool hasUnitAttribute)
+        internal bool TryAdd(string type, ImportedPropertyUnit? unit)
         {
-            if (!hasUnitAttribute && unit is not null) return false;
             if (Type is not null) return type == Type && IsSameUnit(unit, Unit);
             Type = type;
             Unit = unit;
@@ -268,20 +317,22 @@ public sealed partial class IfcModel
         }
     }
 
-    private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values, bool hasUnitAttribute,
-        HashSet<string> projectOtherUnitTypes, bool allowEdit = true, ImportedPropertyUnit? emptyUnit = null)
+    // Imported values keep their type when all of them have compatible literals and share one unit.
+    // Otherwise use authored types, falling back to text for mixed slots.
+    private (List<string> Literals, string Unit) WriteValueSlot(StepWriter w, List<IfcValue> values,
+        Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, bool allowEdit = true, ImportedPropertyUnit? emptyUnit = null)
     {
         var literals = new List<string>(values.Count);
         var slot = new PropertyValueSlot();
         foreach (var value in values)
         {
-            string? kept = WriteImportedValue(w, value, projectOtherUnitTypes, allowEdit);
+            string? kept = WriteImportedValue(w, value, writtenOtherUnits, allowEdit);
             string literal = kept ?? WriteValueByType(value);
-            if (!slot.TryAdd(LiteralType(literal), kept is null ? null : value.ImportedUnit, hasUnitAttribute)) break;
+            if (!slot.TryAdd(LiteralType(literal), kept is null ? null : value.ImportedUnit)) break;
             literals.Add(literal);
         }
         var unit = values.Count == 0 ? emptyUnit : slot.Unit;
-        return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit))
+        return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit, Schema))
             : (values.Select(TextPropertyLiteral).ToList(), "$");
     }
 
@@ -290,16 +341,11 @@ public sealed partial class IfcModel
     // The enumeration's entity and the literal written for each of its values, or null when it has no values. A value
     // that repeats an earlier one is written once; an enumeration whose name another one with other values already took
     // in this file is written under that name with " (2)", " (3)" and so on after it, as its name is unique in a file
-    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration, HashSet<string> projectOtherUnitTypes)
+    private (int Id, List<string> Literals)? WriteEnumeration(StepWriter w, IfcPropertyEnumeration enumeration,
+        PreparedEnumeration prepared, Dictionary<string, (string Type, string Arguments)> writtenOtherUnits)
     {
-        if (enumeration.Values.Count == 0) return null;
-        var (literals, unit) = WriteValueSlot(w, enumeration.Values, hasUnitAttribute: true, projectOtherUnitTypes);
-        for (int i = 0; i < literals.Count; i++)
-        {
-            var member = enumeration.Values[i];
-            if (HasImportedUnit(member) && LiteralType(literals[i]) != member.ImportedNominalType)
-                throw new InvalidOperationException($"Cannot write enumeration '{enumeration.Name}': its allowed values' units and types cannot be preserved in the written schema and units.");
-        }
+        if (prepared.Written is not null || enumeration.Values.Count == 0) return prepared.Written;
+        var (literals, unit) = WriteValueSlot(w, enumeration.Values, writtenOtherUnits);
         var firstIndices = UniqueWrittenValues(enumeration.Values, literals, $"enumeration '{enumeration.Name}'");
         var uniqueLiterals = new List<string>(literals.Count);
         for (int i = 0; i < literals.Count; i++)
@@ -307,34 +353,104 @@ public sealed partial class IfcModel
             if (firstIndices[i] == i) uniqueLiterals.Add(literals[i]);
             else literals[i] = literals[firstIndices[i]];
         }
-        if (w.WrittenObjects.TryGetValue(enumeration, out int written)) return (written, literals);
 
         string attributes = $"{StepWriter.List(uniqueLiterals)},{unit}";
-        for (int n = 1; ; n++)
+        string baseName = Schema == IfcSchema.Ifc4 ? LabelPrefix(enumeration.Name, EnumerationLabelLimit) : enumeration.Name;
+        var (name, id) = AssignEnumerationName(w, baseName, attributes);
+        if (baseName != enumeration.Name)
+            w.SaveWarnings?.Add($"Property enumeration '{enumeration.Name}': renamed to '{name}' to fit the IFC4 label limit.");
+        WarnOfEnumerationTextFallback(w, id, name, enumeration.Values, literals);
+        prepared.Written = (id, literals);
+        return prepared.Written;
+    }
+
+    private const int EnumerationLabelLimit = 255;
+
+    private static (string Name, int Id) AssignEnumerationName(StepWriter w, string baseName, string attributes)
+    {
+        if (!w.WrittenEnumerations.TryGetValue(baseName, out var existing)) return (baseName, Add(baseName));
+        if (existing.Attributes == attributes) return (baseName, existing.Id);
+
+        // Crossing a power of ten shortens the stem. Within a digit band, equal stems have identical
+        // candidate names, so they share a cursor and the first matching definition in the scanned prefix.
+        long start = 2, end = 10;
+        for (int digits = 1; ; digits++, start = end, end *= 10)
         {
-            string name = n == 1 ? enumeration.Name : $"{enumeration.Name} ({n})";
-            if (!w.WrittenEnumerations.TryGetValue(name, out var sameName))
-                w.WrittenEnumerations[name] = sameName = [];
-            int id = sameName.Find(e => e.Attributes == attributes).Id;
-            if (id == 0 && sameName.Count == 0)
+            string stem = LabelPrefix(baseName, EnumerationLabelLimit - digits - 3);
+            var key = (stem, digits);
+            if (!w.EnumerationSuffixes.TryGetValue(key, out var search))
+                w.EnumerationSuffixes.Add(key, search = new EnumerationSuffixSearch(start));
+            if (search.Definitions.TryGetValue(attributes, out var match)) return match;
+
+            while (search.Next < end)
             {
-                id = w.Add("IFCPROPERTYENUMERATION", $"{StepWriter.Str(name)},{attributes}");
-                sameName.Add((attributes, id));
+                long suffix = search.Next++;
+                string name = FormattableString.Invariant($"{stem} ({suffix})");
+                if (!w.WrittenEnumerations.TryGetValue(name, out existing))
+                {
+                    var added = (name, Add(name));
+                    search.Definitions.Add(attributes, added);
+                    return added;
+                }
+                search.Definitions.TryAdd(existing.Attributes, (name, existing.Id));
+                if (existing.Attributes == attributes) return (name, existing.Id);
             }
-            if (id == 0) continue;
-            w.WrittenObjects[enumeration] = id;
-            return (id, literals);
         }
+
+        int Add(string name)
+        {
+            int id = w.Add("IFCPROPERTYENUMERATION", $"{StepWriter.Str(name)},{attributes}");
+            w.WrittenEnumerations.Add(name, (attributes, id));
+            return id;
+        }
+    }
+
+    private static string LabelPrefix(string name, int room)
+    {
+        if (name.Length <= room) return name;
+        int length = 0;
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (room-- == 0) break;
+            length += rune.Utf16SequenceLength;
+        }
+        return name[..length];
+    }
+
+    // One warning per written enumeration whose imported measures or unit-bearing values fall back to text.
+    private static void WarnOfEnumerationTextFallback(StepWriter w, int id, string name, List<IfcValue> values, List<string> literals)
+    {
+        if (w.SaveWarnings is not { } warnings) return;
+        var types = new SortedSet<string>(StringComparer.Ordinal);
+        bool hadUnit = false;
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i].ImportedNominalType is not { } type || LiteralType(literals[i]) != "IFCTEXT") continue;
+            bool hasUnit = HasImportedUnit(values[i]);
+            if (!hasUnit && !type.EndsWith("MEASURE", StringComparison.Ordinal)) continue;
+            types.Add(type);
+            hadUnit |= hasUnit;
+        }
+        if (types.Count > 0 && w.WarnedEnumerations.Add(id))
+            warnings.Add($"Property enumeration '{name}': wrote its values as IFCTEXT instead of {string.Join(", ", types)}{(hadUnit ? ", without their unit" : "")}.");
     }
 
     // Writes a property and returns its entity, or null when this schema cannot hold it: IFC2X3 has no empty list,
     // enumerated value or table and no range without a bound, and a complex property needs at least one property
     private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
-        HashSet<string> projectOtherUnitTypes)
-        => WriteProperty(w, property, openComplexProperties, projectOtherUnitTypes, 0, out _);
+        Dictionary<string, (string Type, string Arguments)> writtenOtherUnits)
+    {
+        // Bound expansion within one complex root, not reuse across independent writes.
+        if (Schema == IfcSchema.Ifc2x3 && property is IfcComplexProperty)
+        {
+            w.VisitedIfc2x3ComplexChildren?.Clear();
+            w.RepeatedIfc2x3ComplexChildVisits = 0;
+        }
+        return WriteProperty(w, property, openComplexProperties, writtenOtherUnits, 0, out _);
+    }
 
     private int? WriteProperty(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
-        HashSet<string> projectOtherUnitTypes, int depth, out int height)
+        Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, int depth, out int height)
     {
         height = 0;
         if (property is IfcComplexProperty complex && openComplexProperties.Contains(complex)) return null;
@@ -346,8 +462,14 @@ public sealed partial class IfcModel
             CheckDepth(depth + height);
             return saved.Id;
         }
+        // Charge before writing a repeated child, even if it turns out to have no writable record.
+        // Unique children and flat sets do not consume this expansion budget.
+        if (!reuse && depth > 0
+            && !(w.VisitedIfc2x3ComplexChildren ??= new(ReferenceEqualityComparer.Instance)).Add(property)
+            && ++w.RepeatedIfc2x3ComplexChildVisits > MaxRepeatedIfc2x3ComplexChildVisits)
+            throw new InvalidOperationException($"Cannot write property '{property.Name}': IFC2X3 complex property expansion exceeds {MaxRepeatedIfc2x3ComplexChildVisits} repeated child visits.");
         if (property is IfcComplexProperty) CheckDepth(depth + 1);
-        int? id = WritePropertyRecord(w, property, openComplexProperties, projectOtherUnitTypes, depth, out height);
+        int? id = WritePropertyRecord(w, property, openComplexProperties, writtenOtherUnits, depth, out height);
         if (reuse && id is int written) w.WrittenProperties.Add(property, (written, height));
         return id;
 
@@ -359,7 +481,7 @@ public sealed partial class IfcModel
     }
 
     private int? WritePropertyRecord(StepWriter w, IfcProperty property, HashSet<IfcComplexProperty> openComplexProperties,
-        HashSet<string> projectOtherUnitTypes, int depth, out int height)
+        Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, int depth, out int height)
     {
         height = 0;
         string head = $"{StepWriter.Str(property.Name)},{StepWriter.Str(property.Description)}";
@@ -368,7 +490,7 @@ public sealed partial class IfcModel
         {
             case IfcPropertySingleValue single:
             {
-                var (literals, unit) = WriteValueSlot(w, [single.Nominal], hasUnitAttribute: true, projectOtherUnitTypes, allowEdit: false);
+                var (literals, unit) = WriteValueSlot(w, [single.Nominal], writtenOtherUnits, allowEdit: false);
                 return w.Add("IFCPROPERTYSINGLEVALUE", $"{head},{literals[0]},{unit}");
             }
             case IfcPropertyEnumeratedValue enumerated:
@@ -378,26 +500,29 @@ public sealed partial class IfcModel
                 // in the enumeration drops the reference
                 List<string>? literals = null;
                 string reference = "$";
-                if (enumerated.Enumeration is { } enumeration
-                    && MatchEnumerationValues(enumerated.Values, enumeration.Values) is { } indexes
-                    && WriteEnumeration(w, enumeration, projectOtherUnitTypes) is var (enumerationId, enumerationLiterals))
+                if (enumerated.Enumeration is { } enumeration)
                 {
-                    literals = indexes.ConvertAll(i => enumerationLiterals[i]);
-                    reference = StepWriter.Ref(enumerationId);
+                    var prepared = PrepareEnumeration(w, enumeration);
+                    if (MatchEnumerationValues(enumerated.Values, prepared) is { } indexes
+                        && WriteEnumeration(w, enumeration, prepared, writtenOtherUnits) is var (enumerationId, enumerationLiterals))
+                    {
+                        literals = indexes.ConvertAll(i => enumerationLiterals[i]);
+                        reference = StepWriter.Ref(enumerationId);
+                    }
                 }
                 if (literals is null && enumerated.Enumeration is not null && enumerated.Values.Exists(HasImportedUnit))
                     throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': its selection does not match the enumeration in type, unit and magnitude.");
                 if (literals is null)
                 {
-                    // Unlike the enumeration's member list, an unreferenced selection can mix types.
+                    // Only a referenced IfcPropertyEnumeration requires a common literal type.
                     literals = new List<string>(enumerated.Values.Count);
                     foreach (var selection in enumerated.Values)
                     {
-                        string? kept = selection.ImportedUnit is null
-                            ? WriteImportedValue(w, selection, projectOtherUnitTypes, allowEdit: true) : null;
-                        if (HasImportedUnit(selection) && kept is null)
+                        string? literal = WriteImportedValue(w, selection, writtenOtherUnits, allowEdit: true);
+                        if (HasImportedUnit(selection) && (literal is null ||
+                            (selection.ImportedUnit is { } unit && !IsWrittenProjectUnit(selection, unit, writtenOtherUnits))))
                             throw new InvalidOperationException($"Cannot write enumerated property '{property.Name}': without an enumeration reference, its selection's unit and type cannot be preserved in the written project units.");
-                        literals.Add(kept ?? WriteValueByType(selection));
+                        literals.Add(literal ?? WriteValueByType(selection));
                     }
                 }
                 string values = literals.Count == 0 ? "$" : StepWriter.List(literals);
@@ -406,15 +531,17 @@ public sealed partial class IfcModel
             case IfcPropertyListValue list:
             {
                 if (list.Values.Count == 0 && ifc2x3) return null;
-                var (literals, unit) = WriteValueSlot(w, list.Values, hasUnitAttribute: true, projectOtherUnitTypes, emptyUnit: list.DeclaredUnit);
+                var (literals, unit) = WriteValueSlot(w, list.Values, writtenOtherUnits, emptyUnit: list.DeclaredUnit);
                 return w.Add("IFCPROPERTYLISTVALUE", $"{head},{(literals.Count == 0 ? "$" : StepWriter.List(literals))},{unit}");
             }
             case IfcPropertyBoundedValue bounded:
             {
+                if (ifc2x3 && bounded.SetPoint is not null)
+                    w.SaveWarnings?.Add($"Bounded property '{property.Name}': omitted SetPointValue, which IFC2X3 cannot represent.");
                 if (ifc2x3 && bounded.UpperBound is null && bounded.LowerBound is null) return null;
                 IfcValue?[] slots = ifc2x3 ? [bounded.UpperBound, bounded.LowerBound] : [bounded.UpperBound, bounded.LowerBound, bounded.SetPoint];
                 var present = slots.OfType<IfcValue>().ToList();
-                var (literals, unit) = WriteValueSlot(w, present, hasUnitAttribute: true, projectOtherUnitTypes,
+                var (literals, unit) = WriteValueSlot(w, present, writtenOtherUnits,
                     emptyUnit: bounded.DeclaredUnit);
                 if (bounded.UpperBound is { } upper && bounded.LowerBound is { } lower
                     && WrittenPropertyUnitFactor(PropertyUnitType(LiteralType(literals[0]))) is { } targetFactor
@@ -432,21 +559,23 @@ public sealed partial class IfcModel
             }
             case IfcPropertyTableValue table:
             {
+                if (ifc2x3 && table.CurveInterpolation is not null)
+                    w.SaveWarnings?.Add($"Table property '{property.Name}': omitted CurveInterpolation, which IFC2X3 cannot represent.");
                 // Pairs up to the shorter list; a pair whose defining value repeats an earlier one is left out, as the
                 // defining values are unique
                 int count = Math.Min(table.DefiningValues.Count, table.DefinedValues.Count);
                 if (count == 0 && ifc2x3) return null;
                 var definingValues = table.DefiningValues.Take(count).ToList();
-                var (defining, definingUnit) = WriteValueSlot(w, definingValues, hasUnitAttribute: true, projectOtherUnitTypes,
+                var (defining, definingUnit) = WriteValueSlot(w, definingValues, writtenOtherUnits,
                     emptyUnit: table.DeclaredDefiningUnit);
-                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), hasUnitAttribute: true, projectOtherUnitTypes,
+                var (defined, definedUnit) = WriteValueSlot(w, table.DefinedValues.Take(count).ToList(), writtenOtherUnits,
                     emptyUnit: table.DeclaredDefinedUnit);
                 var firstIndices = UniqueWrittenValues(definingValues, defining, $"defining column of table property '{property.Name}'");
                 var pairs = Enumerable.Range(0, count).Where(i => firstIndices[i] == i).ToList();
                 string definingList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defining[i]));
                 string definedList = pairs.Count == 0 ? "$" : StepWriter.List(pairs.Select(i => defined[i]));
                 string interpolation = ifc2x3 ? ""
-                    : table.CurveInterpolation?.ToUpperInvariant() is { } name && Array.IndexOf(CurveInterpolations, name) >= 0 ? $",.{name}." : ",$";
+                    : EffectiveCurveInterpolation(table.CurveInterpolation) is { } name ? $",.{name}." : ",$";
                 return w.Add("IFCPROPERTYTABLEVALUE",
                     $"{head},{definingList},{definedList},{StepWriter.Str(table.Expression)},{definingUnit},{definedUnit}{interpolation}");
             }
@@ -455,16 +584,15 @@ public sealed partial class IfcModel
                 openComplexProperties.Add(complex);
                 height = 1;
                 var ids = new List<int>();
-                var members = new Dictionary<string, IfcProperty>(StringComparer.Ordinal);
+                var members = new HashSet<IfcProperty>(ReferenceEqualityComparer.Instance);
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var nested in complex.Properties)
                 {
-                    members.TryGetValue(nested.Name, out var prior);
-                    if (ReferenceEquals(prior, nested)) continue;
-                    if (WriteProperty(w, nested, openComplexProperties, projectOtherUnitTypes, depth + 1, out int nestedHeight) is not int id)
+                    if (!members.Add(nested)) continue;
+                    if (WriteProperty(w, nested, openComplexProperties, writtenOtherUnits, depth + 1, out int nestedHeight) is not int id)
                         continue;
-                    if (prior is not null)
-                        throw new InvalidOperationException($"Cannot write complex property '{complex.Name}': its children contain the duplicate name '{nested.Name}' (IfcComplexProperty.WR22).");
-                    members.Add(nested.Name, nested);
+                    if (!names.Add(nested.Name))
+                        _saveWarnings.Add($"Complex property '{complex.Name}' keeps distinct children named '{nested.Name}' (IfcComplexProperty.WR22).");
                     ids.Add(id);
                     height = Math.Max(height, 1 + nestedHeight);
                 }
@@ -475,5 +603,44 @@ public sealed partial class IfcModel
             default:
                 return null;
         }
+    }
+
+    private bool IsWrittenProjectUnit(IfcValue value, ImportedPropertyUnit unit,
+        Dictionary<string, (string Type, string Arguments)> writtenOtherUnits) =>
+        OtherMeasureUnitType(value.ImportedNominalType, Schema) is { } kind
+        && writtenOtherUnits.TryGetValue(kind, out var written)
+        && IsEquivalentWrittenUnit(unit, written.Type, written.Arguments);
+
+    // A copied unit has the meaning of the written unit when it is the same record, or when a chain of
+    // conversion-based units scales to exactly one of the written SI unit.
+    private bool IsEquivalentWrittenUnit(ImportedPropertyUnit unit, string writtenType, string writtenArguments)
+    {
+        var records = unit.Records;
+        if (writtenType != "IFCSIUNIT")
+            return records.Count == 1 && records[0].Type == writtenType
+                && PropertyUnitArguments(records[0], [], Schema) == writtenArguments;
+
+        var scale = new PropertyDecimal(1, 0);
+        int index = records.Count - 1;
+        for (int steps = 0; index >= 0 && index < records.Count && steps < records.Count; steps++)
+        {
+            var record = records[index];
+            if (record.Type == "IFCSIUNIT")
+                return scale == new PropertyDecimal(1, 0)
+                    && PropertyUnitArguments(record, [], Schema) == writtenArguments;
+            if (record.Type != "IFCCONVERSIONBASEDUNIT"
+                || record.Arguments is not [_, ImportedUnitToken _, _, ImportedUnitReference factorRef]
+                || factorRef.Index < 0 || factorRef.Index >= records.Count
+                || records[factorRef.Index] is not { Type: "IFCMEASUREWITHUNIT", Arguments: [ImportedUnitToken factorToken, ImportedUnitReference unitRef] }
+                || unitRef.Index < 0 || unitRef.Index >= records.Count) return false;
+            string token = factorToken.Token;
+            int open = token.IndexOf('(');
+            if (open <= 0 || token[^1] != ')') return false;
+            var literal = StepWriter.TrimSeparators(token.AsSpan(open + 1, token.Length - open - 2));
+            if (literal.IsEmpty || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return false;
+            scale = scale.Multiply(factor);
+            index = unitRef.Index;
+        }
+        return false;
     }
 }

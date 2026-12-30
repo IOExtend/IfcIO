@@ -300,7 +300,12 @@ public static class IfcCsvBridge
             };
             // A CSV cell holds one value: a property of another kind with this name is replaced in place
             if (index < 0) pset.Properties.Add(created);
-            else pset.Properties[index] = created;
+            else
+            {
+                created.Name = pset.Properties[index].Name;
+                created.Description = pset.Properties[index].Description;
+                pset.Properties[index] = created;
+            }
         }
         else
         {

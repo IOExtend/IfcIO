@@ -4,11 +4,12 @@ using IfcIO.Model;
 using IfcIO.Schema;
 using IfcIO.Validation.Ids;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace IfcIO.Tests;
 
 // IDS property facets check every kind of property as IfcTester does, with the data type and with values in SI units
-public class IdsPropertyKindTests
+public class IdsPropertyKindTests(ITestOutputHelper output)
 {
     private const string Units =
         "#9001=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n" +
@@ -126,6 +127,54 @@ public class IdsPropertyKindTests
     {
         var model = Wall("#9101=IFCPROPERTYENUMERATEDVALUE('Finish',$,(IFCLABEL('Gloss')),#9020);\n", 9101);
         Assert.Equal(passes, Passes(model, "Finish", value, dataType));
+    }
+
+    [Fact]
+    public void SharedEnumeration_IsPreparedOncePerAudit()
+    {
+        const int occurrences = 256;
+        var small = Build(32);
+        var large = Build(1024);
+        Measure(small);
+        Measure(large);
+        long smallBytes = Measure(small);
+        long largeBytes = Measure(large);
+        output.WriteLine($"Audit bytes: 32 members = {smallBytes}; 1024 members = {largeBytes}");
+        Assert.True(largeBytes - smallBytes < 1_000_000,
+            $"Increasing the shared enumeration from 32 to 1024 members grew an audit from {smallBytes} to {largeBytes} bytes.");
+
+        var first = Assert.IsType<IfcPropertyEnumeratedValue>(large.AllElements.First().PropertySets.Single().Find("Value"));
+        first.Enumeration!.Values[^1] = IfcValue.FromInt(42);
+        Assert.Equal(occurrences, Validate(large, "Value", "Option 0", "IFCLABEL").Failures.Count);
+        var applicability = Validate(large, "Value", "Option 0", "IFCTEXT", inApplicability: true);
+        Assert.Empty(applicability.Failures);
+        Assert.Equal(occurrences, applicability.TotalApplicableElements);
+
+        static IfcModel Build(int memberCount)
+        {
+            var source = IfcModel.Create("Ids", IfcSchema.Ifc4);
+            var storey = source.AddStorey("Ground", 0);
+            var enumeration = new IfcPropertyEnumeration { Name = "Options" };
+            for (int i = 0; i < memberCount; i++) enumeration.Values.Add(IfcValue.FromText($"Option {i}"));
+            for (int i = 0; i < occurrences; i++)
+            {
+                var property = new IfcPropertyEnumeratedValue { Name = "Value", Enumeration = enumeration };
+                property.Values.Add(IfcValue.FromText("Option 0"));
+                storey.AddWall($"Wall {i}").GetOrCreatePropertySet("Pset_Test").Properties.Add(property);
+            }
+            using var reader = new StringReader(source.ToStepString().Replace("IFCTEXT('Option", "IFCLABEL('Option", StringComparison.Ordinal));
+            return IfcModel.Open(reader);
+        }
+
+        static long Measure(IfcModel model)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var audit = Validate(model, "Value", "Option 0", "IFCLABEL");
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.Empty(audit.Failures);
+            Assert.Equal(occurrences, audit.TotalApplicableElements);
+            return bytes;
+        }
     }
 
     [Theory]

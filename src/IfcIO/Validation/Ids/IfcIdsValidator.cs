@@ -65,6 +65,7 @@ public static class IfcIdsValidator
         report.TotalSpecifications = specElements.Count;
 
         var allElements = model.AllElements.ToList();
+        var enumerationSlots = new EnumerationSlots();
 
         foreach (var specElem in specElements)
         {
@@ -94,7 +95,8 @@ public static class IfcIdsValidator
 
             // 1. Identify applicable elements
             int failureCountBefore = report.Failures.Count;
-            var applicableElements = FindApplicableElements(allElements, applicabilityElem, model.Schema, materialFilters, specName, report.Failures);
+            var applicableElements = FindApplicableElements(allElements, applicabilityElem, model.Schema, materialFilters, specName,
+                report.Failures, enumerationSlots);
             report.TotalApplicableElements += applicableElements.Count;
 
             if (occurrence == IdsCardinality.Prohibited)
@@ -126,7 +128,7 @@ public static class IfcIdsValidator
                 if (HasPropertyRestriction(requirementsElem)) report.Failures.Add(CreateRestrictionFailure(specName));
                 foreach (var elem in applicableElements)
                 {
-                    EvaluateRequirements(elem, specName, requirementsElem, report.Failures, model.Schema, materialRequirements);
+                    EvaluateRequirements(elem, specName, requirementsElem, report.Failures, model.Schema, materialRequirements, enumerationSlots);
                 }
             }
 
@@ -145,7 +147,7 @@ public static class IfcIdsValidator
     }
 
     private static List<IfcElement> FindApplicableElements(List<IfcElement> elements, XElement? applicabilityElem,
-        IfcSchema schema, MaterialValue[] materialFilters, string specName, List<IfcIdsFailure> failures)
+        IfcSchema schema, MaterialValue[] materialFilters, string specName, List<IfcIdsFailure> failures, EnumerationSlots enumerationSlots)
     {
         if (applicabilityElem is null) return elements;
 
@@ -183,7 +185,7 @@ public static class IfcIdsValidator
                 string? baseName = GetFacetValue(pe.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("baseName", StringComparison.OrdinalIgnoreCase)));
                 string? expectedVal = GetPropertyLiteral(pe);
 
-                if (HasProperty(elem, pset, baseName, expectedVal, DataType(pe), out _, out bool unconvertible, out _)) continue;
+                if (HasProperty(elem, pset, baseName, expectedVal, DataType(pe), enumerationSlots, out _, out bool unconvertible, out _)) continue;
                 if (unconvertible)
                 {
                     unknownProperty ??= PropertyLabel(pset, baseName);
@@ -208,7 +210,8 @@ public static class IfcIdsValidator
     }
 
     private static void EvaluateRequirements(IfcElement elem, string specName, XElement requirementsElem,
-        List<IfcIdsFailure> failures, IfcSchema schema, (IdsCardinality Cardinality, MaterialValue Value)[] materialRequirements)
+        List<IfcIdsFailure> failures, IfcSchema schema, (IdsCardinality Cardinality, MaterialValue Value)[] materialRequirements,
+        EnumerationSlots enumerationSlots)
     {
         // 1. Property requirements
         var propReqs = requirementsElem.Elements().Where(e => IsProperty(e) && !IsRestricted(e));
@@ -224,7 +227,7 @@ public static class IfcIdsValidator
             string? dataType = DataType(pr);
             var cardinality = ReadCardinality(pr);
             bool presenceOnly = cardinality == IdsCardinality.Prohibited && expectedVal is null && dataType is null;
-            bool matches = HasProperty(elem, pset, baseName, expectedVal, dataType,
+            bool matches = HasProperty(elem, pset, baseName, expectedVal, dataType, enumerationSlots,
                 out var property, out bool unconvertible, out bool populated, presenceOnly);
             string? msg = cardinality switch
             {
@@ -465,7 +468,7 @@ public static class IfcIdsValidator
     private static string PropertyLabel(string? pset, string? baseName) =>
         string.IsNullOrEmpty(pset) ? baseName ?? string.Empty : $"{pset}.{baseName}";
 
-    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType,
+    private static bool HasProperty(IfcElement elem, string? pset, string? baseName, string? expectedVal, string? dataType, EnumerationSlots enumerationSlots,
         out IfcProperty? property, out bool unconvertible, out bool populated, bool presenceOnly = false)
     {
         property = null;
@@ -487,7 +490,7 @@ public static class IfcIdsValidator
 
             // A property matches when it has values of the facet's data type and, when the facet gives a value, one of
             // them equals it in SI units
-            foreach (var (value, type, literal, typeMatches, asText) in FacetValues(found, dataType))
+            foreach (var (value, type, literal, typeMatches, asText) in FacetValues(found, dataType, enumerationSlots))
             {
                 if (string.IsNullOrWhiteSpace(value.Value) || (type.Equals("IFCLOGICAL", StringComparison.OrdinalIgnoreCase)
                     && value.Value.Trim().Equals(".U.", StringComparison.OrdinalIgnoreCase))) continue;
@@ -511,7 +514,7 @@ public static class IfcIdsValidator
     // Each structured slot has one effective type. A table needs a data type to select its columns, but both
     // columns still count when checking whether the property has any populated value.
     private static IEnumerable<(IfcValue Value, string Type, string? Literal, bool TypeMatches, bool AsText)> FacetValues(
-        IfcProperty property, string? dataType)
+        IfcProperty property, string? dataType, EnumerationSlots enumerationSlots)
     {
         bool MatchesType(string type) => dataType is null ? property is not IfcPropertyTableValue
             : type.Equals(dataType, StringComparison.OrdinalIgnoreCase);
@@ -527,17 +530,35 @@ public static class IfcIdsValidator
             yield break;
         }
 
+        if (property is IfcPropertyEnumeratedValue enumerated)
+        {
+            if (enumerated.Values.Count == 0) yield break;
+            if (enumerated.Enumeration is { Values.Count: > 0 } enumeration)
+            {
+                // The writer uses the matching members and types the whole definition, not just the selections.
+                var (index, slot) = enumerationSlots.Get(enumeration);
+                if (IfcModel.MatchEnumerationValues(enumerated.Values, index) is { } selected)
+                {
+                    bool typeMatches = MatchesType(slot.Type);
+                    foreach (int i in selected)
+                        yield return (enumeration.Values[i], slot.Type, slot.Literals?[i], typeMatches, slot.AsText);
+                    yield break;
+                }
+            }
+
+            // Without a usable referenced enumeration, each selection has its own type.
+            foreach (var value in enumerated.Values)
+            {
+                var (type, literal, _) = EffectiveValue(value);
+                yield return (value, type, literal, MatchesType(type), false);
+            }
+            yield break;
+        }
+
         int rows = property is IfcPropertyTableValue t ? Math.Min(t.DefiningValues.Count, t.DefinedValues.Count) : 0;
-        List<int>? selected = null;
         int[]? firstRows = null;
         IEnumerable<List<IfcValue>> slots = property switch
         {
-            // The writer replaces the selections by the enumeration's own values they match and types all of its
-            // values together, so the unselected ones count towards the type but are not compared
-            IfcPropertyEnumeratedValue { Enumeration: { } enumeration } enumerated
-                when (selected = IfcModel.MatchEnumerationValues(enumerated.Values, enumeration.Values)) is not null
-                => [enumeration.Values],
-            IfcPropertyEnumeratedValue enumerated => [enumerated.Values],
             IfcPropertyListValue list => [list.Values],
             IfcPropertyBoundedValue bounded => [new[] { bounded.UpperBound, bounded.LowerBound, bounded.SetPoint }.OfType<IfcValue>().ToList()],
             IfcPropertyTableValue table => [table.DefiningValues, table.DefinedValues],
@@ -547,49 +568,61 @@ public static class IfcIdsValidator
         {
             int count = property is IfcPropertyTableValue ? rows : slot.Count;
             if (count == 0) continue;
-            // Without a referenced enumeration, each selection has its own type.
-            if (property is IfcPropertyEnumeratedValue && selected is null)
-            {
-                foreach (var value in slot)
-                {
-                    var (type, literal, _) = EffectiveValue(value);
-                    yield return (value, type, literal, MatchesType(type), false);
-                }
-                continue;
-            }
-
-            var shape = new IfcModel.PropertyValueSlot();
-            var literals = new List<string?>(count);
-            for (int i = 0; i < count; i++)
-            {
-                var value = slot[i];
-                var (type, literal, keep) = EffectiveValue(value);
-                if (!shape.TryAdd(type, keep ? value.ImportedUnit : null)) break;
-                literals.Add(literal);
-            }
-            bool asText = literals.Count != count;
-            string slotType = asText ? "IFCTEXT" : shape.Type!;
-            bool typeMatches = MatchesType(slotType);
+            var prepared = PrepareSlot(slot, count);
+            bool typeMatches = MatchesType(prepared.Type);
             // The defining slot comes first. Use its surviving row indices for both columns, but determine
             // their effective types from the whole paired slot just as the writer does.
             if (property is IfcPropertyTableValue && firstRows is null)
                 firstRows = IfcModel.FirstPropertyValueIndices(slot, count,
-                    asText ? slot.Take(count).Select(IfcModel.TextPropertyLiteral).ToList() : null);
-            foreach (int i in selected ?? Enumerable.Range(0, count))
+                    prepared.AsText ? slot.Take(count).Select(IfcModel.TextPropertyLiteral).ToList() : null);
+            for (int i = 0; i < count; i++)
             {
                 if (firstRows is not null && firstRows[i] != i) continue;
-                yield return (slot[i], slotType, asText ? null : literals[i], typeMatches, asText);
+                yield return (slot[i], prepared.Type, prepared.Literals?[i], typeMatches, prepared.AsText);
             }
         }
+    }
 
-        static (string Type, string? Literal, bool Keep) EffectiveValue(IfcValue value)
+    // Enumeration definitions are mutable between audits, so the prepared members and slot live only for one run.
+    private sealed class EnumerationSlots
+    {
+        private readonly Dictionary<IfcPropertyEnumeration, (PreparedEnumeration Index, PreparedSlot Slot)> _slots = [];
+
+        internal (PreparedEnumeration Index, PreparedSlot Slot) Get(IfcPropertyEnumeration enumeration)
         {
-            string? imported = value.ImportedNominalType;
-            string? literal = imported is null ? null : IfcModel.ImportedLiteral(value, imported, allowEdit: true);
-            // Keep the declared type of an unedited value with an unavailable unit so IDS can diagnose it.
-            bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
-            return (keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value)), literal, keep);
+            if (!_slots.TryGetValue(enumeration, out var result))
+                _slots.Add(enumeration, result = (IfcModel.IndexEnumeration(enumeration.Values),
+                    PrepareSlot(enumeration.Values, enumeration.Values.Count)));
+            return result;
         }
+    }
+
+    private readonly record struct PreparedSlot(string Type, List<string?>? Literals)
+    {
+        internal bool AsText => Literals is null;
+    }
+
+    private static PreparedSlot PrepareSlot(List<IfcValue> values, int count)
+    {
+        var shape = new IfcModel.PropertyValueSlot();
+        var literals = new List<string?>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var value = values[i];
+            var (type, literal, keep) = EffectiveValue(value);
+            if (!shape.TryAdd(type, keep ? value.ImportedUnit : null)) return new("IFCTEXT", null);
+            literals.Add(literal);
+        }
+        return new(shape.Type!, literals);
+    }
+
+    private static (string Type, string? Literal, bool Keep) EffectiveValue(IfcValue value)
+    {
+        string? imported = value.ImportedNominalType;
+        string? literal = imported is null ? null : IfcModel.ImportedLiteral(value, imported, allowEdit: true);
+        // Keep the declared type of an unedited value with an unavailable unit so IDS can diagnose it.
+        bool keep = imported is not null && (literal is not null || value.Value == value.ImportedValue);
+        return (keep ? imported! : IfcModel.LiteralType(IfcModel.WriteValueByType(value)), literal, keep);
     }
 
     private static bool PropertyValuesEqual(string? type, string expected, string actual, bool compareAsReal)

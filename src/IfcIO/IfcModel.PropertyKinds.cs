@@ -232,7 +232,7 @@ public sealed partial class IfcModel
         return prepared;
     }
 
-    private static PreparedEnumeration IndexEnumeration(List<IfcValue> members)
+    internal static PreparedEnumeration IndexEnumeration(List<IfcValue> members)
     {
         var prepared = new PreparedEnumeration();
         for (int i = 0; i < members.Count; i++)
@@ -240,10 +240,7 @@ public sealed partial class IfcModel
         return prepared;
     }
 
-    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, List<IfcValue> members) =>
-        MatchEnumerationValues(selections, IndexEnumeration(members));
-
-    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
+    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
     {
         var units = enumeration.Units;
         var indices = enumeration.Members;

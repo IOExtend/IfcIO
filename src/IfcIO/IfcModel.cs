@@ -2723,13 +2723,8 @@ public sealed partial class IfcModel
                         throw new InvalidDataException($"Cannot write material layer set '{ls.LayerSetName}': IFC4 layer priority must be between 0 and 100 when specified.");
                 }
                 int? matId = (layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : WriteMaterial(layer.Material);
-                string args = MaterialLayerArgs(matId, layer);
-                if (layer.EdgeOffsets is { } offsets && Schema == IfcSchema.Ifc4)
-                {
-                    string values = StepWriter.List(StepWriter.RealRoundTrip(offsets.Start), StepWriter.RealRoundTrip(offsets.End));
-                    layerIds.Add(w.Add("IFCMATERIALLAYERWITHOFFSETS", $"{args},{offsets.Direction},{values}"));
-                }
-                else layerIds.Add(w.Add("IFCMATERIALLAYER", args));
+                var (entity, args) = MaterialLayerRecord(matId, layer);
+                layerIds.Add(w.Add(entity, args));
             }
             if (Schema != IfcSchema.Ifc4 && layers.Any(layer => layer.EdgeOffsets is not null))
                 saveWarnings.Add($"The edge offsets of material layer set '{ls.LayerSetName}' are omitted because IFC2X3 has none.");
@@ -8625,11 +8620,15 @@ public sealed partial class IfcModel
 
     // IFC2X3 has neither a layer's name and description nor a layer set's description; IFC4 adds both, and a layer's
     // category and priority.
-    private string MaterialLayerArgs(int? materialId, IfcMaterialLayer layer)
+    private (string Entity, string Arguments) MaterialLayerRecord(int? materialId, IfcMaterialLayer layer)
     {
         string ventilation = layer.RetainedVentilationToken ?? (layer.IsVentilated ? ".T." : ".F.");
         string common = $"{(materialId is int id ? StepWriter.Ref(id) : "$")},{StepWriter.RealRoundTrip(layer.LayerThickness)},{ventilation}";
-        return Schema == IfcSchema.Ifc4 ? $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},{StepWriter.Str(layer.Category)},{layer.Priority?.ToString(CultureInfo.InvariantCulture) ?? "$"}" : common;
+        if (Schema != IfcSchema.Ifc4) return ("IFCMATERIALLAYER", common);
+        string args = $"{common},{StepWriter.Str(layer.Name)},{StepWriter.Str(layer.Description)},{StepWriter.Str(layer.Category)},{layer.Priority?.ToString(CultureInfo.InvariantCulture) ?? "$"}";
+        if (layer.EdgeOffsets is not { } offsets) return ("IFCMATERIALLAYER", args);
+        string values = StepWriter.List(StepWriter.RealRoundTrip(offsets.Start), StepWriter.RealRoundTrip(offsets.End));
+        return ("IFCMATERIALLAYERWITHOFFSETS", $"{args},{offsets.Direction},{values}");
     }
 
     private string MaterialLayerSetArgs(List<int> layerIds, IfcMaterialLayerSet layerSet)

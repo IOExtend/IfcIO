@@ -64,8 +64,7 @@ public sealed partial class IfcModel
         {
             if (type.MaterialLayerSet is { } layers)
                 return model.WrittenLayers(layers) is { Count: 0 } && layers.Layers.Count > 0 ? Materials(LayerMaterials(layers.Layers))
-                    : $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(model.WrittenLayers(layers).Select(layer =>
-                    $"({model.MaterialLayerArgs((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : 0, layer)},{Material((layer.MaterialOmitted || layer.HasMaterialPlaceholder) ? null : layer.Material)})"))})";
+                    : $"LAYERS({model.MaterialLayerSetArgs([], layers)},{StepWriter.List(model.WrittenLayers(layers).Select(LayerValue))})";
             if (type.MaterialProfileSet is { } profiles)
             {
                 if (model.Schema == IfcSchema.Ifc2x3 || !IsCompleteProfileSet(profiles))
@@ -82,6 +81,13 @@ public sealed partial class IfcModel
             return type.Material is not null ? Material(type.Material)
                 : type.RetainedMaterialList is { } list ? MaterialList(list)
                 : type.MaterialConstituentSet is { } constituents ? ConstituentValue(constituents) : "$";
+        }
+
+        private string LayerValue(IfcMaterialLayer layer)
+        {
+            var material = layer.MaterialOmitted || layer.HasMaterialPlaceholder ? null : layer.Material;
+            var (entity, arguments) = model.MaterialLayerRecord(material is null ? null : 0, layer);
+            return $"{entity}({arguments},{Material(material)})";
         }
 
         private string ConstituentValue(IfcMaterialConstituentSet set) => model.Schema == IfcSchema.Ifc2x3

@@ -67,6 +67,55 @@ public class TypeLayerSetRoundTripTests
         Assert.Empty(reopened.TypeProductWriteWarnings);
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void Merge_SharesLayerSetsOnlyWhenTheirWrittenEdgeOffsetsAgree(bool mixedUnits, bool reverse, bool equal)
+    {
+        var a = CreateSource("A", IfcLengthUnit.Metre, 0.01);
+        var b = CreateSource("B", mixedUnits ? IfcLengthUnit.Millimetre : IfcLengthUnit.Metre, equal ? 0.01 : 0.03);
+        var merged = IfcPatch.Merge(reverse ? [b, a] : [a, b]);
+        double factor = merged.LengthUnit == IfcLengthUnit.Millimetre ? 1000 : 1;
+        string text = merged.ToStepString();
+        for (int save = 0; save < 2; save++)
+        {
+            var step = StepReader.Read(new StringReader(text));
+            StepEntity Material(int id) => step.Find(Assert.Single(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(id)).GetRef(5))!;
+            var setIds = new HashSet<int>();
+            foreach (var wall in step.OfType("IFCWALL"))
+            {
+                var usage = Material(wall.Id);
+                Assert.Equal("IFCMATERIALLAYERSETUSAGE", usage.Type);
+                int typeId = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(wall.Id)).GetRef(5)!.Value;
+                var set = Material(typeId);
+                Assert.Equal(set.Id, usage.GetRef(0));
+                setIds.Add(set.Id);
+                var layer = step.Find(Assert.Single(set.GetRefList(0)))!;
+                Assert.Equal("IFCMATERIALLAYERWITHOFFSETS", layer.Type);
+                Assert.Equal(".AXIS1.", layer.GetRaw(7));
+                double end = wall.GetString(2) == "A" || equal ? 0.01 : 0.03;
+                Assert.Equal(StepWriter.List("0.", StepWriter.RealRoundTrip(end * factor)), layer.GetRaw(8));
+            }
+            Assert.Equal(2, step.OfType("IFCWALL").Count());
+            Assert.Equal(equal ? 1 : 2, setIds.Count);
+            if (save == 0) text = IfcModel.Open(new StringReader(text)).ToStepString();
+        }
+
+        static IfcModel CreateSource(string name, IfcLengthUnit unit, double offsetMetres)
+        {
+            double factor = unit == IfcLengthUnit.Millimetre ? 1000 : 1;
+            var model = CreateWall(IfcSchema.Ifc4, 0.2 * factor);
+            model.LengthUnit = unit;
+            var type = Assert.Single(model.TypeProducts);
+            type.GlobalId = IfcGuid.FromKey("Wall type with edge offsets");
+            Assert.Single(model.AllElements).Name = name;
+            Assert.Single(type.MaterialLayerSet!.Layers).EdgeOffsets = (".AXIS1.", 0, offsetMetres * factor);
+            return IfcModel.Open(new StringReader(model.ToStepString()));
+        }
+    }
+
     private static IfcModel CreateWall(IfcSchema schema, double thickness)
     {
         var model = IfcModel.Create("Wall layers", schema);

@@ -254,6 +254,37 @@ public class TypeProfilePreservationTests
         Assert.Contains(imported.SaveWarnings, w => w.Contains("Cross section") && w.Contains("unsupported"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3RefusesToReplaceAMaterialFreeOverrideWithAnUnsupportedTypeMembersMaterial(bool layerOverride)
+    {
+        var model = IfcModel.Create("Type overrides", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Unassigned beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = new IfcTypeProduct
+        {
+            IfcType = "IFCBEAMTYPE", Name = "Copper beam type",
+            MaterialProfileSet = new("Copper section", [new(new IfcRectangleProfileDef(200, 100), new IfcMaterial { Name = "Copper" })]),
+        };
+        if (layerOverride)
+            beam.MaterialLayerSet = new(new IfcMaterialLayerSet("Material-free build-up",
+                [new(new IfcMaterial { Name = "Unassigned" }, 0) { MaterialOmitted = true }])) { IsBareSet = true };
+        else
+            beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Material-free section", [new(beam.Solid!.Profile)]));
+        string input = model.ToStepString();
+        var member = Assert.Single(Parse(input).OfType("IFCMATERIALPROFILE"), m => m.GetRef(2) is not null);
+        var imported = Open(Replace(input, member, "IFCMATERIALPROFILEWITHOFFSETS", member.RawArgs + ",(0.,0.)"));
+        imported.Schema = IfcSchema.Ifc2x3;
+        using var destination = new MemoryStream();
+        destination.WriteByte(42);
+
+        var failure = Assert.Throws<InvalidDataException>(() => imported.Save(destination));
+
+        Assert.Contains("Unassigned beam", failure.Message);
+        Assert.Contains("inherit 'Copper' from type 'Copper beam type'", failure.Message);
+        Assert.Equal(new byte[] { 42 }, destination.ToArray());
+    }
+
     [Fact]
     public void Save_RetainsDecoratedRectangleDimensionsAndPlacement()
     {

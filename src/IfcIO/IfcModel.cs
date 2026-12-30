@@ -2735,7 +2735,8 @@ public sealed partial class IfcModel
                 return;
             var inherited = writtenTypes[typeId];
             IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
-                : inherited.MaterialProfileSet is { } profiles ? ProfileSetMaterials(profiles)
+                // Includes unsupported members, which a reduced set writes too.
+                : inherited.MaterialProfileSet is { } profiles ? ReadProfileInventory(profiles).Select(member => member.Material).Distinct().ToArray()
                 : inherited.Material is { } material ? [material] : inherited.RetainedMaterialList ?? inherited.MaterialConstituentSet?.Constituents.Select(member => member.Material).ToArray() ?? [];
             if (materials.Count > 0)
                 throw new InvalidDataException($"Element '{elem.Name}': IFC2x3 cannot keep the material-free override '{overrideName}'. " +

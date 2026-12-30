@@ -5508,9 +5508,9 @@ public sealed partial class IfcModel
                 if (typeMap.TryGetValue(eId, out var materialType))
                 {
                     // A type takes a set; a usage associated with a type gives the set it uses
-                    if (layerSetUsageMap.TryGetValue(matRelId.Value, out var typeUsage) && typeUsage.ForLayerSet.UnsupportedMemberIds is null)
+                    if (layerSetUsageMap.TryGetValue(matRelId.Value, out var typeUsage) && typeUsage.ForLayerSet.Layers.Count > 0)
                         materialType.MaterialLayerSet = typeUsage.ForLayerSet;
-                    else if (layerSetMap.TryGetValue(matRelId.Value, out var typeLayers) && typeLayers.UnsupportedMemberIds is null)
+                    else if (layerSetMap.TryGetValue(matRelId.Value, out var typeLayers) && typeLayers.Layers.Count > 0)
                         materialType.MaterialLayerSet = typeLayers;
                     else if (profileSetUsageMap.TryGetValue(matRelId.Value, out var typeProfileUsage))
                         materialType.MaterialProfileSet = typeProfileUsage.ForProfileSet;
@@ -5552,10 +5552,14 @@ public sealed partial class IfcModel
                 if (StepEntity.ParseRef(relation.GetToken(5)) is not int typeId || !typeMaterialIds.TryGetValue(typeId, out int materialId))
                     continue;
 
+                var inheritedLayers = typeMap.GetValueOrDefault(typeId)?.MaterialLayerSet;
                 foreach (int id in relation.GetTokenRefList(4))
                     if (!occurrenceMaterialIds.Contains(id) && allElementsMap.TryGetValue(id, out var element))
                     {
-                        if (ApplyMaterialAssociation(element, id, materialId)) element.MarkInheritedMaterial();
+                        if (inheritedLayers is not null)
+                            element.MaterialLayerSet = new(inheritedLayers) { IsBareSet = true };
+                        else if (!ApplyMaterialAssociation(element, id, materialId)) continue;
+                        element.MarkInheritedMaterial();
                     }
             }
         }

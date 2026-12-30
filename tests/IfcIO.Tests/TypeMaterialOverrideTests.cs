@@ -938,6 +938,69 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(IfcSchema.Ifc4, false, false)]
+    [InlineData(IfcSchema.Ifc4, false, true)]
+    [InlineData(IfcSchema.Ifc4, true, true)]
+    [InlineData(IfcSchema.Ifc2x3, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, false, true)]
+    [InlineData(IfcSchema.Ifc2x3, true, true)]
+    public void Save_PreservesReadableTypeLayersWhenOneCannotBeNormalized(IfcSchema schema, bool sourceUsesUsage, bool overflow)
+    {
+        var seed = IfcModel.Create("Type layer normalization", IfcSchema.Ifc4);
+        seed.LengthUnit = IfcLengthUnit.Metre;
+        var wall = seed.AddExtrudedRectangle("Wall", 0.2, 0.1, 1.5, ifcType: "IFCWALL");
+        wall.TypeProduct = new()
+        {
+            IfcType = "IFCWALLTYPE", Name = "Wall type",
+            MaterialLayerSet = new("Type layers", [new(new() { Name = "Wood" }, 0.125), new(new() { Name = "Brick" }, 0.25)]),
+        };
+        string source = seed.ToStepString().Replace(".LENGTHUNIT.,$,.METRE.", ".LENGTHUNIT.,.KILO.,.METRE.", StringComparison.Ordinal);
+        var input = StepReader.Read(new StringReader(source));
+        var inputSet = Assert.Single(input.OfType("IFCMATERIALLAYERSET"));
+        var inputLayer = input.Find(inputSet.GetRefList(0)[0])!;
+        if (overflow)
+            source = source.Replace($"#{inputLayer.Id}={inputLayer.Type}({inputLayer.RawArgs});",
+                $"#{inputLayer.Id}={inputLayer.Type}({inputLayer.GetRaw(0)},1.E+308,{string.Join(',', inputLayer.Arguments.Skip(2))});", StringComparison.Ordinal);
+        // Also accept a legacy association to a usage, but never write the usage against the type.
+        if (sourceUsesUsage)
+        {
+            int usageId = inputSet.Id + 1000;
+            var association = Assert.Single(input.OfType("IFCRELASSOCIATESMATERIAL"));
+            source = source.Replace($"#{association.Id}={association.Type}({association.RawArgs});",
+                $"#{usageId}=IFCMATERIALLAYERSETUSAGE(#{inputSet.Id},.AXIS2.,.POSITIVE.,0.,$);\n" +
+                $"#{association.Id}={association.Type}({string.Join(',', association.Arguments.Take(5))},#{usageId});", StringComparison.Ordinal);
+        }
+        var model = IfcModel.Open(new StringReader(source));
+        Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+        string[] expected = overflow ? ["Brick"] : ["Wood", "Brick"];
+        Assert.Equal(expected, Assert.Single(model.AllElements).MaterialLayerSet?.ForLayerSet.Layers.Select(l => l.Material.Name));
+        if (schema == IfcSchema.Ifc2x3)
+        {
+            var target = IfcModel.Create("IFC2x3 metres", schema);
+            target.LengthUnit = IfcLengthUnit.Metre;
+            model = IfcPatch.Merge([target, model]);
+        }
+        string saved = model.ToStepString();
+        if (overflow) Assert.Contains(model.SaveWarnings, warning => warning.Contains($"#{inputLayer.Id}", StringComparison.Ordinal));
+        for (int save = 0; save < 2; save++)
+        {
+            var step = StepReader.Read(new StringReader(saved));
+            var occurrence = Assert.Single(step.OfType("IFCWALL"));
+            int typeId = Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"), r => r.GetRefList(4).Contains(occurrence.Id)).GetRef(5)!.Value;
+            Assert.Equal("IFCWALLTYPE", step.Find(typeId)!.Type);
+            Assert.DoesNotContain(step.OfType("IFCRELASSOCIATESMATERIAL"), r => r.GetRefList(4).Contains(occurrence.Id));
+            var set = MaterialTarget(step, typeId);
+            Assert.Equal("IFCMATERIALLAYERSET", set.Type);
+            var layers = set.GetRefList(0).Select(id => step.Find(id)!).ToArray();
+            Assert.Equal(expected, layers.Select(l => step.Find(l.GetRef(0))!.GetString(0)));
+            Assert.Equal(250, layers[^1].GetReal(1));
+            var reopened = IfcModel.Open(new StringReader(saved));
+            Assert.Equal(expected, Assert.Single(reopened.AllElements).MaterialLayerSet?.ForLayerSet.Layers.Select(l => l.Material.Name));
+            if (save == 0) saved = reopened.ToStepString();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Save_PreservesTypeCenterlineProfileWithPrintSeparators(bool decorate)

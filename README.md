@@ -326,8 +326,8 @@ explicit spatial containment saves in the opening host's storey, site, or buildi
 A new filling added only through `AddOpening` also saves in the host's written spatial container.
 IFC export rejects a filling occurrence assigned to more than one opening before overwriting the destination.
 If normalizing the project's length unit would make a material layer's thickness or edge offsets non-finite,
-or round a nonzero value to zero, the layer is omitted. If no layer in an occurrence assignment survives,
-export keeps the readable materials without the set.
+or round a nonzero value to zero, the layer is omitted. Any readable layers stay associated with their occurrence
+or type. If no layer in an occurrence assignment survives, export keeps the readable materials without the set.
 IFC4 keeps an empty constituent override if the occurrence would otherwise inherit materials from its type.
 If normalization cannot preserve a layer usage's offset, export
 keeps the bare layer set without alignment; if it happens only to the optional reference extent, export

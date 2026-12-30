@@ -66,6 +66,8 @@ public sealed class IfcValue
     // its unit, written as the Unit of the property or table column that holds it
     internal PropertyDecimal? ImportedUnitFactor { get; set; }
     internal ImportedPropertyUnit? ImportedUnit { get; set; }
+    // Distinguishes a missing or invalid unit reference/assignment from a measure with no declared unit.
+    internal bool ImportedUnitUnresolved { get; set; }
 
     public static IfcValue FromText(string value) => new("IfcText", value);
     public static IfcValue FromInt(int value) => new("IfcInteger", value.ToString(CultureInfo.InvariantCulture));
@@ -84,6 +86,7 @@ public sealed class IfcValue
         ImportedSchema = ImportedSchema,
         ImportedUnitFactor = ImportedUnitFactor,
         ImportedUnit = ImportedUnit,
+        ImportedUnitUnresolved = ImportedUnitUnresolved,
     };
 }
 

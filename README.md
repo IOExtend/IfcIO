@@ -83,6 +83,16 @@ ifcio view Building.ifc -o viewer.html --grids grids.xml
 ```
 
 Warnings and errors go to standard error. Reports and normal progress go to standard output.
+`ifcio validate-ids` supports simple property set names, property names, and values in property facets.
+Property set and property names are case-sensitive. An occurrence property overrides a type property only
+when both names match exactly. XML Schema restrictions on these fields are reported as unsupported.
+Property set names, property names and text literals are compared exactly, including leading and trailing spaces.
+Whitespace-only text can match an explicit literal, but a requirement with no value specified still requires nonblank text.
+A prohibition with no value or data type checks for the property's presence, even when its value is empty
+or it is a table. Complex properties are not covered.
+Selections without an enumeration reference retain each value's IFC data type. For a table with repeated
+defining values, IDS checks the first row for each key, as on export. IDS converts measures with supported
+units to SI, including validated derived and offset units; it reports values whose units cannot be converted.
 `ifcio patch --scale` accepts finite, nonzero factors. Negative factors mirror the geometry.
 Grid XML options are available for `clash` and `view`, not `info`. Run `ifcio --help` for the full list of options.
 

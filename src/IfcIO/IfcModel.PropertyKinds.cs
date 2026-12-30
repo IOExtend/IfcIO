@@ -2,6 +2,7 @@ using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Model;
 using IfcIO.Schema;
+using IfcIO.Validation.Ids;
 
 namespace IfcIO;
 
@@ -90,7 +91,7 @@ public sealed partial class IfcModel
         if (value.ImportedUnit is null && OtherMeasureUnitType(nominalType, Schema) is { } unitKind
             && writtenOtherUnits.ContainsKey(unitKind)) return null;
 
-        if (WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
+        if (value.ImportedUnit is not null || WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor) return literal;
         if (value.ImportedUnitFactor is not { } sourceFactor) return null;
         var token = literal.AsSpan(literalStart..^1);
         if (sourceFactor == targetFactor) return TryReadPropertyReal(token, out _) ? literal : null;
@@ -98,12 +99,30 @@ public sealed partial class IfcModel
         // The property is written without a unit override. Convert its magnitude to the written project unit.
         if (PropertyDecimal.Parse(token) is not { } nominal || nominal.Multiply(sourceFactor).DivideAndRound(targetFactor) is not double converted)
             return null;
-        // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
-        string text = double.IsSubnormal(converted) ? StepReal(converted.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(converted);
-        return $"{nominalType}({text})";
+        return $"{nominalType}({ConvertedReal(converted)})";
     }
 
-    private static string? ImportedLiteral(IfcValue value, string nominalType, bool allowEdit)
+    // A shortest round-trip spelling (e.g. 5.E-324) can be materially different as a STEP decimal.
+    private static string ConvertedReal(double value) =>
+        double.IsSubnormal(value) ? StepReal(value.ToString("G17", CultureInfo.InvariantCulture)) : StepWriter.RealRoundTrip(value);
+
+    // A length, area, volume or plane angle in a derived or offset unit keeps that unit as an override, which a
+    // selection without an enumeration reference has no place for. It is written in the project unit instead,
+    // converted as IDS compares it. False when the value holds no such unit; the literal is null when the unit has no
+    // conversion or the converted number does not fit the type.
+    private bool TryWriteInProjectUnit(IfcValue value, out string? literal)
+    {
+        literal = null;
+        if (value.ImportedUnit is not { } unit || value.ImportedNominalType is not { } nominalType
+            || WrittenPropertyUnitFactor(PropertyUnitType(nominalType)) is not { } targetFactor
+            || ImportedLiteral(value, nominalType, allowEdit: true) is not { } source) return false;
+        if (IdsSiValues.ConvertToUnit(unit, value.ImportedSchema, source, targetFactor) is double converted)
+            literal = ReadImportedPropertyLiteral(ConvertedReal(converted) + ")", nominalType, value.Value, Schema,
+                Iso8859Revision.Current);
+        return true;
+    }
+
+    internal static string? ImportedLiteral(IfcValue value, string nominalType, bool allowEdit)
     {
         if (value.Value == value.ImportedValue || value.ImportedStepValue is null) return value.ImportedStepValue;
         if (!allowEdit) return null;
@@ -116,7 +135,7 @@ public sealed partial class IfcModel
             : ReadImportedPropertyLiteral(real + ")", nominalType, value.Value, value.ImportedSchema, Iso8859Revision.Current);
     }
 
-    private static string WriteValueByType(IfcValue value)
+    internal static string WriteValueByType(IfcValue value)
     {
         // Do not reinterpret a rejected imported value without the validation and unit checks above.
         if (value.ImportedNominalType is null)
@@ -133,7 +152,7 @@ public sealed partial class IfcModel
         return $"IFCTEXT({StepWriter.Str(value.Value)})";
     }
 
-    private static string LiteralType(string literal) => literal[..literal.IndexOf('(')];
+    internal static string LiteralType(string literal) => literal[..literal.IndexOf('(')];
 
     // Compare the value of the written literal rather than its STEP spelling. The wrapper is part of the key;
     // quoted strings (already escaped canonically), logical values and binaries are not decimal numbers.
@@ -228,14 +247,19 @@ public sealed partial class IfcModel
     private static PreparedEnumeration PrepareEnumeration(StepWriter w, IfcPropertyEnumeration enumeration)
     {
         if (w.PreparedEnumerations.TryGetValue(enumeration, out var prepared)) return prepared;
-        prepared = new PreparedEnumeration();
-        for (int i = 0; i < enumeration.Values.Count; i++)
-            if (InputValueKey(enumeration.Values[i], prepared.Units) is { } key) prepared.Members.TryAdd(key, i);
-        w.PreparedEnumerations.Add(enumeration, prepared);
+        w.PreparedEnumerations.Add(enumeration, prepared = IndexEnumeration(enumeration.Values));
         return prepared;
     }
 
-    private static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
+    internal static PreparedEnumeration IndexEnumeration(List<IfcValue> members)
+    {
+        var prepared = new PreparedEnumeration();
+        for (int i = 0; i < members.Count; i++)
+            if (InputValueKey(members[i], prepared.Units) is { } key) prepared.Members.TryAdd(key, i);
+        return prepared;
+    }
+
+    internal static List<int>? MatchEnumerationValues(List<IfcValue> selections, PreparedEnumeration enumeration)
     {
         var units = enumeration.Units;
         var indices = enumeration.Members;
@@ -253,26 +277,60 @@ public sealed partial class IfcModel
         return matches;
     }
 
-    // Keep the first of genuinely equal values, not of distinct source values that round to the same output.
     private static int[] UniqueWrittenValues(List<IfcValue> values, List<string> literals, string description)
+        => FirstPropertyValueIndices(values, literals.Count, literals, description);
+
+    // Keep the first of genuinely equal values. IDS uses exact input keys; export also checks that distinct
+    // input values will not collide after rounding into the written project units.
+    internal static int[] FirstPropertyValueIndices(List<IfcValue> values, int count, List<string>? written = null,
+        string? description = null)
     {
         var units = new Dictionary<ImportedPropertyUnit, string>();
-        var seen = new Dictionary<(string Type, string Value), int>();
-        var firstIndices = new int[literals.Count];
-        for (int i = 0; i < literals.Count; i++)
+        var seen = new Dictionary<(string Type, string Value, string? Unit), int>();
+        var firstIndices = new int[count];
+        for (int i = 0; i < count; i++)
         {
-            var written = TypedValueKey(literals[i]);
-            if (seen.TryAdd(written, i)) firstIndices[i] = i;
+            var key = written is null ? InputValueKey(values[i], units) : WrittenKey(written[i]);
+            if (key is null || seen.TryAdd(key.Value, i)) firstIndices[i] = i;
             else
             {
-                int first = seen[written];
-                var firstValue = InputValueKey(values[first], units);
-                if (!ReferenceEquals(values[first], values[i]) && (firstValue is null || firstValue != InputValueKey(values[i], units)))
-                    throw new InvalidOperationException($"Cannot write {description}: distinct input values would have the same written value.");
+                int first = seen[key.Value];
+                if (written is not null && !ReferenceEquals(values[first], values[i]))
+                {
+                    var firstValue = InputValueKey(values[first], units);
+                    if (firstValue is null || firstValue != InputValueKey(values[i], units))
+                    {
+                        if (description is not null)
+                            throw new InvalidOperationException($"Cannot write {description}: distinct input values would have the same written value.");
+                        first = i;
+                    }
+                }
                 firstIndices[i] = first;
             }
         }
         return firstIndices;
+
+        static (string Type, string Value, string? Unit) WrittenKey(string literal)
+        {
+            var (type, key) = TypedValueKey(literal);
+            return (type, key, null);
+        }
+    }
+
+    // A mixed slot is written entirely as text. IDS uses the same compatibility check with source-unit literals,
+    // because auditing should not depend on rounding into the output project's units.
+    internal struct PropertyValueSlot
+    {
+        internal string? Type { get; private set; }
+        internal ImportedPropertyUnit? Unit { get; private set; }
+
+        internal bool TryAdd(string type, ImportedPropertyUnit? unit)
+        {
+            if (Type is not null) return type == Type && IsSameUnit(unit, Unit);
+            Type = type;
+            Unit = unit;
+            return true;
+        }
     }
 
     // Imported values keep their type when all of them have compatible literals and share one unit.
@@ -281,20 +339,20 @@ public sealed partial class IfcModel
         Dictionary<string, (string Type, string Arguments)> writtenOtherUnits, bool allowEdit = true, ImportedPropertyUnit? emptyUnit = null)
     {
         var literals = new List<string>(values.Count);
-        ImportedPropertyUnit? unit = values.Count == 0 ? emptyUnit : null;
+        var slot = new PropertyValueSlot();
         foreach (var value in values)
         {
             string? kept = WriteImportedValue(w, value, writtenOtherUnits, allowEdit);
-            var valueUnit = kept is not null ? value.ImportedUnit : null;
-            if (literals.Count == 0) unit = valueUnit;
-            if (!IsSameUnit(valueUnit, unit)) break;
             string literal = kept ?? WriteValueByType(value);
-            if (literals.Count != 0 && LiteralType(literal) != LiteralType(literals[0])) break;
+            if (!slot.TryAdd(LiteralType(literal), kept is null ? null : value.ImportedUnit)) break;
             literals.Add(literal);
         }
+        var unit = values.Count == 0 ? emptyUnit : slot.Unit;
         return literals.Count == values.Count ? (literals, unit is null ? "$" : WriteImportedPropertyUnit(w, unit, Schema))
-            : (values.Select(v => $"IFCTEXT({StepWriter.Str(v.Value)})").ToList(), "$");
+            : (values.Select(TextPropertyLiteral).ToList(), "$");
     }
+
+    internal static string TextPropertyLiteral(IfcValue value) => $"IFCTEXT({StepWriter.Str(value.Value)})";
 
     // The enumeration's entity and the literal written for each of its values, or null when it has no values. A value
     // that repeats an earlier one is written once; an enumeration whose name another one with other values already took
@@ -476,6 +534,13 @@ public sealed partial class IfcModel
                     literals = new List<string>(enumerated.Values.Count);
                     foreach (var selection in enumerated.Values)
                     {
+                        if (TryWriteInProjectUnit(selection, out string? converted))
+                        {
+                            if (converted is null)
+                                w.SaveWarnings?.Add($"Enumerated property '{enumerated.Name}': wrote a selection as IFCTEXT, without its unit, which cannot be converted to the project unit.");
+                            literals.Add(converted ?? TextPropertyLiteral(selection));
+                            continue;
+                        }
                         string? literal = WriteImportedValue(w, selection, writtenOtherUnits, allowEdit: true);
                         if (HasImportedUnit(selection) && (literal is null ||
                             (selection.ImportedUnit is { } unit && !IsWrittenProjectUnit(selection, unit, writtenOtherUnits))))

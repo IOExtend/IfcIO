@@ -33,19 +33,23 @@ public sealed partial class IfcModel
         };
     }
 
-    private static (PropertyDecimal? Factor, bool IsAbsent) ReadProjectPropertyUnitFactor(
+    private static (PropertyDecimal? ScaleFactor, PropertyDecimal? PropertyFactor, bool IsAbsent) ReadProjectUnitFactors(
         StepFile step, StepEntity? assignment, string unitType, IfcSchema schema)
     {
         // IfcUnitAssignment has one attribute, its Units list
         if (assignment is not { Type: "IFCUNITASSIGNMENT" } || ReadUnitRecord(assignment) is not { Arguments: [var list] })
-            return (null, false);
+            return (null, null, false);
         // Every member is read: a broken reference does not establish that a default was absent.
-        if (!TryReadUnitReferences(list, out var ids)) return (null, false);
+        if (!TryReadUnitReferences(list, out var ids)) return (null, null, false);
         var members = ids.Select(id => step.Find(id)).ToList();
-        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, false);
+        if (members.Count == 0 || members.Any(member => !IsIfcUnitMember(member, schema))) return (null, null, false);
         // IfcUnitAssignment.WR01: the unordered set cannot declare two defaults of the same type.
         var matches = members.Where(unit => unit!.GetToken(1).Equals(unitType, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-        return (matches.Count == 1 ? ReadPropertyUnitFactor(step, matches[0], unitType, schema) : null, matches.Count == 0);
+        if (matches.Count != 1) return (null, null, matches.Count == 0);
+        // Properties retain offset units for affine comparison. Quantities and product attributes can still
+        // use a scale when every offset in the chain is zero.
+        var propertyFactor = ReadPropertyUnitFactor(step, matches[0], unitType, schema, allowZeroOffset: false);
+        return (propertyFactor ?? ReadPropertyUnitFactor(step, matches[0], unitType, schema), propertyFactor, false);
     }
 
     // The Units list of an IfcUnitAssignment: a parenthesised list of references
@@ -89,7 +93,8 @@ public sealed partial class IfcModel
         _ => false,
     };
 
-    private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema, int depth = 0)
+    private static PropertyDecimal? ReadPropertyUnitFactor(StepFile step, StepEntity? unit, string unitType, IfcSchema schema,
+        int depth = 0, bool allowZeroOffset = true)
     {
         unit = ReadUnitRecord(unit);
         if (unit is null || depth > 8 || !string.Equals(unit.GetRaw(1), unitType, StringComparison.OrdinalIgnoreCase)) return null;
@@ -106,7 +111,7 @@ public sealed partial class IfcModel
 
         bool withOffset = unit.Type == "IFCCONVERSIONBASEDUNITWITHOFFSET";
         if (unit.Type != "IFCCONVERSIONBASEDUNIT"
-            && !(schema != IfcSchema.Ifc2x3 && withOffset
+            && !(allowZeroOffset && schema != IfcSchema.Ifc2x3 && withOffset
                 && unit.GetRaw(4) is { } offset && IsPropertyReal(offset, out bool zero) && zero)) return null;
         // A conversion unit declares its dimensions, type, required name and factor, and an offset unit its offset too
         if (unit.Arguments.Count != (withOffset ? 5 : 4) || unit.GetRaw(2) is not { } name || !IsPropertyString(name, unit.Revision))
@@ -130,7 +135,7 @@ public sealed partial class IfcModel
             _ => PropertyUnitType(type) == unitType && IsPropertyMeasure(literal, type, schema),
         };
         if (!valid || PropertyDecimal.Parse(literal) is not { } factor || factor.Significand.Sign <= 0) return null;
-        return ReadPropertyUnitFactor(step, step.Find(measure.GetRef(1)), unitType, schema, depth + 1) is { } inner
+        return ReadPropertyUnitFactor(step, step.Find(measure.GetRef(1)), unitType, schema, depth + 1, allowZeroOffset) is { } inner
             ? factor.Multiply(inner) : null;
     }
 

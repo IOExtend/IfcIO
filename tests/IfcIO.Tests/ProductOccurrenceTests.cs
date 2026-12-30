@@ -1284,6 +1284,48 @@ public class ProductOccurrenceTests
         }
     }
 
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("WITHOFFSET", ",0.")]
+    public void RoundTrip_ProjectConversionUnitsPreserveQuantitiesAndDoorDimensions(string suffix, string offset)
+    {
+        string ifc = BuildIfc("IFC4", $"""
+            #20=IFCDOOR('1YvctVUKr0kugbFTf53O9L',$,'Door',$,$,#6,#14,$,2.1,1.2,.DOOR.,.SINGLE_SWING_LEFT.,$);
+            #21=IFCELEMENTQUANTITY('2YvctVUKr0kugbFTf53O9L',$,'Measured',$,$,(#22,#23));
+            #22=IFCQUANTITYAREA('Area',$,$,12.,$);
+            #23=IFCQUANTITYVOLUME('Volume',$,$,8.,$);
+            #24=IFCRELDEFINESBYPROPERTIES('3YvctVUKr0kugbFTf53O9L',$,$,$,(#20),#21);
+            #30=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);
+            #31=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(2.),#3);
+            #32=IFCCONVERSIONBASEDUNIT{suffix}(#30,.LENGTHUNIT.,'double metre',#31{offset});
+            #33=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);
+            #34=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+            #35=IFCMEASUREWITHUNIT(IFCAREAMEASURE(2.),#34);
+            #36=IFCCONVERSIONBASEDUNIT{suffix}(#33,.AREAUNIT.,'double square metre',#35{offset});
+            #37=IFCDIMENSIONALEXPONENTS(3,0,0,0,0,0,0);
+            #38=IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);
+            #39=IFCMEASUREWITHUNIT(IFCVOLUMEMEASURE(2.),#38);
+            #40=IFCCONVERSIONBASEDUNIT{suffix}(#37,.VOLUMEUNIT.,'double cubic metre',#39{offset});
+            """).Replace("IFCUNITASSIGNMENT((#3))", "IFCUNITASSIGNMENT((#32,#36,#40))", StringComparison.Ordinal)
+            .Replace(".LENGTHUNIT.,.MILLI.", ".LENGTHUNIT.,$", StringComparison.Ordinal);
+
+        var model = IfcModel.Open(new StringReader(ifc));
+        for (int save = 0; save < 2; save++)
+        {
+            Assert.Equal(IfcLengthUnit.Metre, model.LengthUnit);
+            Assert.Empty(model.QuantityImportWarnings);
+            var quantities = Assert.Single(Assert.Single(model.AllElements).QuantitySets);
+            Assert.Equal(24, quantities.GetArea("Area"));
+            Assert.Equal(16, quantities.GetVolume("Volume"));
+            string saved = model.ToStepString();
+            var step = StepReader.Read(new StringReader(saved));
+            var door = Assert.Single(step.OfType("IFCDOOR"));
+            Assert.Equal(4.2, door.GetReal(8));
+            Assert.Equal(2.4, door.GetReal(9));
+            model = IfcModel.Open(new StringReader(saved));
+        }
+    }
+
     [Fact]
     public void Save_LengthUnitEditKeepsExtremeNativeRetainedLengths()
     {

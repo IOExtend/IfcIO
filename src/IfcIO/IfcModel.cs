@@ -3799,8 +3799,8 @@ public sealed partial class IfcModel
 
         // 5. Parse Property Sets and Quantity Sets
         var propertyAssignment = projectAssignment;
-        var projectPropertyUnits = PropertyUnitTypes
-            .ToDictionary(type => type, type => ReadProjectPropertyUnitFactor(step, propertyAssignment, type, schema));
+        var projectUnitFactors = PropertyUnitTypes
+            .ToDictionary(type => type, type => ReadProjectUnitFactors(step, propertyAssignment, type, schema));
         // A degree factor that is π/180 rounded to its own precision is read as the degree IfcIO writes, so it does not
         // change an unedited angle's number. Any other declared factor converts as written
         var writtenDegree = PropertyDecimal.Parse(StepWriter.RealRoundTrip(DegreeInRadians))!.Value;
@@ -3818,6 +3818,13 @@ public sealed partial class IfcModel
                 explicitOtherUnits[(id, unitType)] = copied = ReadImportedPropertyUnit(step, id, unitType, schema);
             return copied;
         }
+        (bool Found, ImportedPropertyUnit? Unit) ProjectOtherUnit(string unitType)
+        {
+            if (!projectOtherUnits.TryGetValue(unitType, out var projectUnit))
+                projectOtherUnits[unitType] = projectUnit = noProjectUnits
+                    ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, unitType, schema, id => CopyOtherUnit(id, unitType));
+            return projectUnit;
+        }
         // A value as read with the unit attribute that applies to it: a property's or a table column's own Unit, the
         // Unit of the enumeration that an enumerated value refers to, or "$" for the project unit
         IfcValue ReadPropertyValue(ReadOnlySpan<char> token, ReadOnlySpan<char> unitToken, Iso8859Revision revision, bool exposeType = true)
@@ -3832,6 +3839,7 @@ public sealed partial class IfcModel
             bool hasExplicitUnit = !unitToken.SequenceEqual("$");
             int? unitId = StepEntity.ParseRef(unitToken);
             bool canKeepUnit = !hasExplicitUnit;
+            bool unitUnresolved = false;
             ImportedPropertyUnit? ownUnit = null;
             if (OtherMeasureUnitType(nominalType, schema) is { } otherUnitType)
             {
@@ -3842,27 +3850,41 @@ public sealed partial class IfcModel
                 }
                 else
                 {
-                    if (!projectOtherUnits.TryGetValue(otherUnitType, out var projectUnit))
-                        projectOtherUnits[otherUnitType] = projectUnit = noProjectUnits
-                            ? (true, null) : ReadProjectOtherUnit(step, copiedUnitAssignment, otherUnitType, schema, id => CopyOtherUnit(id, otherUnitType));
+                    var projectUnit = ProjectOtherUnit(otherUnitType);
                     ownUnit = projectUnit.Unit;
                     canKeepUnit = projectUnit.Found;
                 }
+                unitUnresolved = !canKeepUnit;
             }
             else if (PropertyUnitType(nominalType) is { } unitType)
             {
                 unitFactor = hasExplicitUnit
-                    ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema)
-                    : projectPropertyUnits[unitType].Factor;
+                    ? ReadPropertyUnitFactor(step, step.Find(unitId), unitType, schema, allowZeroOffset: false)
+                    : projectUnitFactors[unitType].PropertyFactor;
                 if (unitType == ".PLANEANGLEUNIT." && (!hasExplicitUnit || (angleUnit is not null && unitId == angleUnit.Id)))
                     unitFactor = ReadAsDegree(unitFactor);
                 canKeepUnit = unitFactor.HasValue;
+                unitUnresolved = !canKeepUnit && (hasExplicitUnit || (!noProjectUnits && !projectUnitFactors[unitType].IsAbsent));
+                if (unitUnresolved)
+                {
+                    // The scale reader handles standard units. Preserve a dimension-checked derived or affine
+                    // unit as an override so IDS can evaluate its graph, and save with the original nominal.
+                    var copied = hasExplicitUnit ? CopyOtherUnit(ParseCopiedUnitRef(unitToken), unitType) : ProjectOtherUnit(unitType).Unit;
+                    if (copied is not null && copied.Records.Any(record => record.Type is "IFCDERIVEDUNIT"
+                        or "IFCCONVERSIONBASEDUNITWITHOFFSET"))
+                    {
+                        ownUnit = copied;
+                        canKeepUnit = true;
+                        unitUnresolved = false;
+                    }
+                }
             }
             else if (hasExplicitUnit && nominalType is "IFCNUMERICMEASURE" or "IFCCOUNTMEASURE" or "IFCCONTEXTDEPENDENTMEASURE" or "IFCREAL" or "IFCINTEGER")
             {
                 // The explicit IfcUnit supplies the meaning of this number; its wrapper says nothing about dimensions.
                 ownUnit = CopyOtherUnit(ParseCopiedUnitRef(unitToken), null);
                 canKeepUnit = ownUnit is not null;
+                unitUnresolved = !canKeepUnit;
             }
             return new IfcValue
             {
@@ -3875,6 +3897,7 @@ public sealed partial class IfcModel
                 ImportedSchema = schema,
                 ImportedUnitFactor = unitFactor,
                 ImportedUnit = ownUnit,
+                ImportedUnitUnresolved = unitUnresolved,
             };
         }
 
@@ -4031,7 +4054,7 @@ public sealed partial class IfcModel
         bool noProjectAssignment = projectEntity is null || projectUnitToken.SequenceEqual("$");
         var projectAreaFactor = QuantityDefaultFactor(".AREAUNIT.");
         var projectVolumeFactor = QuantityDefaultFactor(".VOLUMEUNIT.");
-        var (declaredLengthFactor, noDeclaredLength) = projectPropertyUnits[".LENGTHUNIT."];
+        var (declaredLengthFactor, _, noDeclaredLength) = projectUnitFactors[".LENGTHUNIT."];
         // When geometry is converted to metres, use the original STEP unit factor for occurrence lengths too.
         bool convertOccurrenceLengths = geometryScale != 1;
         PropertyDecimal? occurrenceLengthFactor = convertOccurrenceLengths ? declaredLengthFactor
@@ -4100,7 +4123,7 @@ public sealed partial class IfcModel
 
         PropertyDecimal? QuantityDefaultFactor(string unitType)
         {
-            var (factor, isAbsent) = projectPropertyUnits[unitType];
+            var (factor, _, isAbsent) = projectUnitFactors[unitType];
             return noProjectAssignment || isAbsent ? siUnit : factor;
         }
 
@@ -4379,7 +4402,7 @@ public sealed partial class IfcModel
         // The schema table describes concrete descendants of IfcTypeProduct, not process or resource types.
         // For read-only IFC4X3, inspect the common IFC4 type classes as a subset.
         var productTypeSchema = schema == IfcSchema.Ifc4x3 ? IfcSchema.Ifc4 : schema;
-        var typeUnitFactors = projectPropertyUnits.ToDictionary(pair => pair.Key, pair => pair.Value.Factor);
+        var typeUnitFactors = projectUnitFactors.ToDictionary(pair => pair.Key, pair => pair.Value.ScaleFactor);
         var typeMap = new Dictionary<int, IfcTypeProduct>();
         foreach (string entityType in step.IndexedTypeNames)
         {
@@ -7370,7 +7393,7 @@ public sealed partial class IfcModel
         return SiPrefix(prefix.Trim('.').ToString().ToUpperInvariant());
     }
 
-    private static (double Factor, int Exponent)? SiPrefix(string? prefix) => prefix switch
+    internal static (double Factor, int Exponent)? SiPrefix(string? prefix) => prefix switch
     {
         null => (1.0, 0),
         "EXA" => (1e18, 18),

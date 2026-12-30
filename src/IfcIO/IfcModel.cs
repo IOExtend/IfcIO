@@ -3973,7 +3973,7 @@ public sealed partial class IfcModel
     {
         ArgumentNullException.ThrowIfNull(reader);
 
-        var step = StepReader.Read(reader, indexTypes: true);
+        var step = StepReader.ReadForImport(reader);
         var schema = ReadSchema(step);
 
         var model = new IfcModel
@@ -4484,9 +4484,9 @@ public sealed partial class IfcModel
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTS"))
             if (StepEntity.ParseRef(relation.GetToken(6)) is int realizingId) hostsWithoutBody.Add(realizingId);
 
-        foreach (var entity in step.EntityValues)
+        foreach (var entity in step.InFileOrder(productTypes.ContainsKey))
         {
-            if (!productTypes.TryGetValue(entity.Type, out var occurrence)) continue;
+            var occurrence = productTypes[entity.Type];
             int? shapeDefId = entity.GetRef(6);
             if (occurrence.NeedsBody && !hostsWithoutBody.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
 
@@ -5191,7 +5191,7 @@ public sealed partial class IfcModel
         }
 
         foreach (var (itemId, pending) in pendingCosts)
-            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), pending.LegacyRates, projectCurrency, costWarnings, model.Schema,
+            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.DistinctBy(value => value.Id).ToList(), pending.Quantities.DistinctBy(quantity => quantity.Id).ToList(), pending.LegacyRates, projectCurrency, costWarnings, model.Schema,
                 noProjectCurrency ? legacyAmounts : null);
 
         MarkCatalogueRates(model.CostSchedules);

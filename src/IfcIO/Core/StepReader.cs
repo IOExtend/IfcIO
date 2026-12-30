@@ -245,27 +245,19 @@ public sealed class StepFile
     internal bool HasSchemaDeclaration { get; set; }
 
     private readonly Dictionary<int, StepEntity> _entities = new(4096);
-    private Dictionary<string, List<StepEntity>>? _typeIndex;
+    // The importer's entities, which are not in the dictionary
+    private readonly StepRecordTable? _records;
+
+    public StepFile() { }
+
+    internal StepFile(StepRecordTable records) => _records = records;
 
     /// <summary>The editable entity dictionary.</summary>
     public Dictionary<int, StepEntity> Entities => _entities;
 
-    internal Dictionary<int, StepEntity>.ValueCollection EntityValues => _entities.Values;
-    internal int EntityCount => _entities.Count;
+    internal int EntityCount => _records?.Count ?? _entities.Count;
 
     internal void SetEntity(StepEntity entity) => _entities[entity.Id] = entity;
-
-    internal void IndexTypes()
-    {
-        var index = new Dictionary<string, List<StepEntity>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entity in _entities.Values)
-        {
-            if (!index.TryGetValue(entity.Type, out var bucket))
-                index.Add(entity.Type, bucket = []);
-            bucket.Add(entity);
-        }
-        _typeIndex = index;
-    }
 
     /// <summary>Returns all entities matching a given IFC entity type name.</summary>
     public IEnumerable<StepEntity> OfType(string entityType)
@@ -279,13 +271,15 @@ public sealed class StepFile
         }
     }
 
-    // Only used by the model importer, which neither exposes nor edits the parsed dictionary.
-    internal IEnumerable<StepEntity> IndexedOfType(string entityType) =>
-        _typeIndex is not null && _typeIndex.TryGetValue(entityType, out var bucket) ? bucket : [];
-    internal IEnumerable<string> IndexedTypeNames => _typeIndex is { } index ? index.Keys : [];
+    // The next three are only used by the model importer, which reads the file into a record table.
+    internal IEnumerable<StepEntity> IndexedOfType(string entityType) => _records?.OfType(entityType) ?? [];
+    internal IEnumerable<string> IndexedTypeNames => _records?.TypeNames ?? [];
+    internal IEnumerable<StepEntity> InFileOrder(Func<string, bool> acceptsType) => _records?.Where(acceptsType) ?? [];
 
     /// <summary>Finds an entity by its #ID, or null if not found.</summary>
-    public StepEntity? Find(int? id) => id.HasValue && _entities.TryGetValue(id.Value, out var e) ? e : null;
+    public StepEntity? Find(int? id) => id is not { } value ? null
+        : _records is { } records ? records.Find(value)
+        : _entities.TryGetValue(value, out var e) ? e : null;
 }
 
 /// <summary>
@@ -300,11 +294,20 @@ public static class StepReader
         return Read(reader);
     }
 
-    public static StepFile Read(TextReader reader) => Read(reader, indexTypes: false);
+    public static StepFile Read(TextReader reader) => Read(reader, records: null);
 
-    internal static StepFile Read(TextReader reader, bool indexTypes)
+    /// <summary>Reads a file whose entities are only looked up, never edited.</summary>
+    internal static StepFile ReadForImport(TextReader reader)
     {
-        var file = new StepFile();
+        var records = new StepRecordTable();
+        var file = Read(reader, records);
+        records.IndexTypes();
+        return file;
+    }
+
+    private static StepFile Read(TextReader reader, StepRecordTable? records)
+    {
+        var file = records is null ? new StepFile() : new StepFile(records);
         bool inHeader = false;
         bool inData = false;
         var stringState = new StepStringState();
@@ -363,7 +366,7 @@ public static class StepReader
                         else if (inHeader)
                             ParseHeaderStatement(text, file);
                         else if (inData)
-                            ParseDataStatement(text, file, names);
+                            ParseDataStatement(text, file, records, names);
                         continue;
                     }
                     if (statement.Length == 0 && char.IsWhiteSpace(c)) continue;
@@ -379,7 +382,6 @@ public static class StepReader
         if (statement.Length != 0 || possibleComment || inHeader || inData)
             throw new InvalidDataException("Incomplete STEP statement or section.");
 
-        if (indexTypes) file.IndexTypes();
         return file;
     }
 
@@ -447,7 +449,7 @@ public static class StepReader
         }
     }
 
-    private static void ParseDataStatement(string statement, StepFile file, Dictionary<string, string> names)
+    private static void ParseDataStatement(string statement, StepFile file, StepRecordTable? records, Dictionary<string, string> names)
     {
         if (!statement.StartsWith('#')) return;
 
@@ -466,13 +468,18 @@ public static class StepReader
         if (closeParen <= openParen) return;
 
         string type = InternTypeName(statement.AsSpan(eqIdx + 1, openParen - eqIdx - 1).Trim(), names);
-        string rawArgs = statement[(openParen + 1)..closeParen];
+        var rawArgs = statement.AsSpan((openParen + 1)..closeParen);
+        if (records is not null)
+        {
+            records.Add(id, type, rawArgs, file.Revision);
+            return;
+        }
 
         file.SetEntity(new StepEntity
         {
             Id = id,
             Type = type,
-            RawArgs = rawArgs,
+            RawArgs = rawArgs.ToString(),
             Revision = file.Revision,
         });
     }

@@ -298,4 +298,37 @@ public class StepReaderTests
         Assert.Equal("Approved", file.Authorization);
         Assert.Equal("IFC2X3", file.Schema);
     }
+
+    [Fact]
+    public void ReadForImport_GivesTheEntitiesOfTheEditableFile()
+    {
+        // A long text, a character outside Latin-1, repeated IDs in both directions and more than one storage chunk
+        string longText = new('x', 5_000);
+        var lines = Enumerable.Range(10, 200).Select(i => $"#{i}=IFCPOINT('{new string('p', 1_000)}',{i});");
+        string text = "DATA;#1=IFCWALL('caf\u00E9');#2=IfcWall('\u0416');#3=IFCSLAB('" + longText + "');#4=IFCSLAB(1);"
+            + string.Concat(lines) + "#1=IFCSLAB('" + longText + "');#3=IFCWALL(2);ENDSEC;";
+        var editable = StepReader.Read(new StringReader(text));
+        var imported = StepReader.ReadForImport(new StringReader(text));
+
+        static (int, string, string) Describe(StepEntity e) => (e.Id, e.Type, e.RawArgs);
+        Assert.Equal(editable.Entities.Count, imported.EntityCount);
+        Assert.Equal(editable.Entities.Values.Select(Describe), imported.InFileOrder(_ => true).Select(Describe));
+        foreach (string type in new[] { "ifcwall", "IFCSLAB", "IFCPOINT", "IFCDOOR" })
+            Assert.Equal(editable.OfType(type).Select(Describe), imported.IndexedOfType(type).Select(Describe));
+        Assert.All(editable.Entities.Values, e => Assert.Equal(Describe(e), Describe(imported.Find(e.Id)!)));
+        Assert.Null(imported.Find(9));
+        Assert.Null(imported.Find(null));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(64)] // 64 texts of 1,024 characters have the size of a storage chunk
+    public void ReadForImport_ReadsARecordWithoutArgumentsAtTheStartOfAChunk(int recordsBefore)
+    {
+        string filled = string.Concat(Enumerable.Range(10, recordsBefore).Select(i => $"#{i}=IFCPOINT('{new string('p', 1_022)}');"));
+        var step = StepReader.ReadForImport(new StringReader($"DATA;{filled}#1=IFCWALL();ENDSEC;"));
+
+        Assert.Equal("", step.Find(1)!.RawArgs);
+        Assert.Equal(recordsBefore + 1, step.InFileOrder(_ => true).Count());
+    }
 }

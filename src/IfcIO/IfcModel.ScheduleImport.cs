@@ -322,8 +322,8 @@ public sealed partial class IfcModel
         if (!a.Any()) return b;
         if (!b.Any()) return a;
         // Entities are kept in the order they were read, so one pass gives the order between the types
-        return step.EntityValues.Where(e => e.Type.Equals(first, StringComparison.OrdinalIgnoreCase) ||
-            e.Type.Equals(second, StringComparison.OrdinalIgnoreCase)).ToList();
+        return step.InFileOrder(type => type.Equals(first, StringComparison.OrdinalIgnoreCase) ||
+            type.Equals(second, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     private static DateTime? ReadIfc2x3Date(StepFile step, StepEntity? entity)

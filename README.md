@@ -235,9 +235,10 @@ An invalid optional priority on an imported material profile is omitted and repo
 IFC4 keeps a bare material profile set association without adding a usage unless alignment is explicitly set.
 IFC4 keeps the material set's composite profile when its child profiles can be written; composite
 sweep bodies are still written as meshes, and `SaveWarnings` reports the lost link to the body. An unchanged
-ordinary extrusion can share its original profile record with the material assignment. Saving as IFC2x3 refuses
-to drop a material-free profile or layer override if doing so would make the occurrence inherit materials from its
-written type. Zero-thickness layers are omitted in IFC2x3; only when all layers are omitted does the writer fall back
+ordinary extrusion can share its original profile record with the material assignment. IFC4 keeps an explicit
+empty constituent set when reducing an occurrence profile override with no material. Saving as IFC2x3 refuses
+to drop a material-free profile, layer or constituent override if doing so would make the occurrence inherit
+materials from its written type. Zero-thickness layers are omitted in IFC2x3; only when all layers are omitted does the writer fall back
 to associating their materials without the set. `SaveWarnings` reports whether there was material to associate.
 Changing `LengthUnit` changes only the declared unit; retained occurrence
 lengths stay in the coordinate convention written with the geometry. User-defined predefined types need a valid

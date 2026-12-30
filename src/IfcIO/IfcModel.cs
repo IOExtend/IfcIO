@@ -1324,7 +1324,8 @@ public sealed partial class IfcModel
             if (!typeToElementsMap.TryGetValue(typeId, out var related))
                 typeToElementsMap[typeId] = related = [];
             related.Add(occurrenceId);
-            if (element.MaterialIsInherited || Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null || element.MaterialProfileSet is not null))
+            if (element.MaterialIsInherited || Schema == IfcSchema.Ifc2x3 && (element.MaterialLayerSet is not null ||
+                element.MaterialProfileSet is not null || element.MaterialConstituentSet is { Constituents.Count: 0 }))
                 (assignedMaterialTypeIds ??= [])[occurrenceId] = typeId;
         }
         (int Id, string Entity, string Tail)? WrittenType(IfcElement element) =>
@@ -2591,11 +2592,12 @@ public sealed partial class IfcModel
             {
                 directProfileSets.Add(profileSet);
                 set = ReduceProfileSet(profileSet);
-                if (set.Constituents.Count == 0)
+                if (Schema == IfcSchema.Ifc2x3 && set.Constituents.Count == 0)
                 {
-                    if (Schema == IfcSchema.Ifc2x3) RequireNoInheritedMaterials(element, id, profileSet.Name);
+                    RequireNoInheritedMaterials(element, id, profileSet.Name);
                     continue;
                 }
+                // IFC4 permits an omitted constituent list. Keep the direct association even without materials.
             }
             else
             {
@@ -2603,6 +2605,11 @@ public sealed partial class IfcModel
                 if (element.MaterialConstituentSet is { FromTaperedProfileUsage: true } inventory)
                     saveWarnings.Add($"The tapered material profile usage of '{element.Name}' cannot be written; only its material inventory is retained" +
                         (inventory.ProfileLabelsWithoutMaterial.Count == 0 ? "." : $", without {inventory.ProfileLabelsWithoutMaterial.Count} profiles that have no material."));
+                if (set is null && element.AssignedMaterial is null && element.MaterialConstituentSet is { } omittedSet)
+                {
+                    RequireNoInheritedMaterials(element, id, omittedSet.Name ?? "constituent set");
+                    continue;
+                }
             }
             int matId;
             if (Schema == IfcSchema.Ifc2x3 && profileSet is not null && IsCompleteProfileSet(profileSet) &&
@@ -2737,6 +2744,7 @@ public sealed partial class IfcModel
             if (assignedMaterialTypeIds is null || !assignedMaterialTypeIds.TryGetValue(occurrenceId, out int typeId))
                 return;
             var inherited = writtenTypes[typeId];
+            if (MaterialAssociationRestriction(typeIdMap[inherited].Entity) is not null) return;
             IReadOnlyList<IfcMaterial> materials = inherited.MaterialLayerSet is { } layers ? DowngradedLayerMaterials(layers)
                 // Includes unsupported members, which a reduced set writes too.
                 : inherited.MaterialProfileSet is { } profiles ? ReadProfileInventory(profiles).Select(member => member.Material).Distinct().ToArray()

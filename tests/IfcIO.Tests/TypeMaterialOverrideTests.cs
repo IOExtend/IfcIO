@@ -448,6 +448,72 @@ public class TypeMaterialOverrideTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc2x3ChecksTypeMaterialBeforeDroppingAnEmptyConstituentOverride(bool typeHasMaterial)
+    {
+        var model = IfcModel.Create("Empty constituent override", IfcSchema.Ifc4);
+        var wall = model.AddExtrudedRectangle("Wall", 200, 100, 1500, ifcType: "IFCWALL");
+        wall.TypeProduct = new IfcTypeProduct { IfcType = "IFCWALLTYPE", Name = "Wall type",
+            Material = typeHasMaterial ? new() { Name = "Steel" } : null };
+        wall.MaterialConstituentSet = new() { Name = "No constituents" };
+        model = IfcModel.Open(new StringReader(model.ToStepString()));
+        var sameSchema = StepReader.Read(new StringReader(model.ToStepString()));
+        var empty = MaterialTarget(sameSchema, Assert.Single(sameSchema.OfType("IFCWALL")).Id);
+        Assert.Equal("IFCMATERIALCONSTITUENTSET", empty.Type);
+        Assert.True(empty.IsNullParameter(2));
+
+        model.Schema = IfcSchema.Ifc2x3;
+        if (typeHasMaterial)
+        {
+            using var destination = new MemoryStream();
+            destination.WriteByte(42);
+            var failure = Assert.Throws<InvalidDataException>(() => model.Save(destination));
+            Assert.Contains("No constituents", failure.Message);
+            Assert.Contains("inherit 'Steel'", failure.Message);
+            Assert.Equal(new byte[] { 42 }, destination.ToArray());
+            Assert.Single(model.TypeProducts).Material = null;
+        }
+        var step = StepReader.Read(new StringReader(model.ToStepString()));
+        Assert.Single(step.OfType("IFCRELDEFINESBYTYPE"));
+        Assert.Empty(step.OfType("IFCRELASSOCIATESMATERIAL"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_Ifc4KeepsAMaterialFreeProfileOverrideWhenItsProfileCannotBeWritten(bool withOffsets)
+    {
+        var model = IfcModel.Create("Material-free profile", IfcSchema.Ifc4);
+        var beam = model.AddExtrudedRectangle("Beam", 200, 100, 1500, ifcType: "IFCBEAM");
+        beam.TypeProduct = new IfcTypeProduct { IfcType = "IFCBEAMTYPE", Name = "Beam type", Material = new() { Name = "Steel" } };
+        beam.MaterialProfileSet = new(new IfcMaterialProfileSet("Unassigned section", [new(beam.Solid!.Profile)])) { IsBareSet = true };
+        string source = model.ToStepString();
+        if (withOffsets)
+        {
+            var member = Assert.Single(StepReader.Read(new StringReader(source)).OfType("IFCMATERIALPROFILE"));
+            source = source.Replace($"#{member.Id}=IFCMATERIALPROFILE({member.RawArgs});",
+                $"#{member.Id}=IFCMATERIALPROFILEWITHOFFSETS({member.RawArgs},(0.,10.));", StringComparison.Ordinal);
+        }
+
+        for (int save = 0; save < 2; save++)
+        {
+            var reopened = IfcModel.Open(new StringReader(source));
+            Assert.Null(Assert.Single(reopened.AllElements).AssignedMaterial);
+            source = reopened.ToStepString();
+            var step = StepReader.Read(new StringReader(source));
+            var material = MaterialTarget(step, Assert.Single(step.OfType("IFCBEAM")).Id);
+            Assert.Equal(withOffsets ? "IFCMATERIALCONSTITUENTSET" : "IFCMATERIALPROFILESET", material.Type);
+            Assert.Equal("Unassigned section", material.GetString(0));
+            if (withOffsets) Assert.True(material.IsNullParameter(2));
+            else Assert.True(step.Find(Assert.Single(material.GetRefList(2)))!.IsNullParameter(2));
+            Assert.Equal("Steel", MaterialTarget(step, Assert.Single(step.OfType("IFCBEAMTYPE")).Id).GetString(0));
+            if (withOffsets && save == 0)
+                Assert.Contains(reopened.SaveWarnings, w => w.Contains("Unassigned section") && w.Contains("missing or unsupported"));
+        }
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, true)]

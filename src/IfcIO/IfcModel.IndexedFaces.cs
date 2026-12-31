@@ -1,6 +1,7 @@
 using System.Globalization;
 using IfcIO.Core;
 using IfcIO.Geometry;
+using IfcIO.Schema;
 
 namespace IfcIO;
 
@@ -8,29 +9,80 @@ public sealed partial class IfcModel
 {
     private static IfcMesh? ParseTriangulatedFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
     {
+        bool terrain = item.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase);
+        var faces = ParseTokenList(item.GetRaw(3));
+        int[]? flags = null;
+        if (terrain)
+        {
+            if (ctx.Schema != IfcSchema.Ifc4x3) return RejectGeometryItem(ctx, item, "TIN requires IFC4.3");
+            if (!item.GetToken(2).Equals(".F.", StringComparison.OrdinalIgnoreCase))
+                return RejectGeometryItem(ctx, item, "a TIN must be an open shell");
+            var rawFlags = ParseTokenList(item.GetRaw(5));
+            if (faces.Count == 0 || rawFlags.Count != faces.Count)
+                return RejectGeometryItem(ctx, item, "TIN needs one flag per triangle");
+            flags = new int[rawFlags.Count];
+            for (int i = 0; i < flags.Length; i++)
+                if (!int.TryParse(rawFlags[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out flags[i]))
+                    return RejectGeometryItem(ctx, item, "TIN has an invalid triangle flag");
+        }
+
         var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
 
+        // An omitted PnIndex may still carry print control directives around its '$'.
         string? pointNumberList = item.GetRaw(4);
-        var pointNumbers = ParseStepList(pointNumberList);
+        if (pointNumberList is not null && StepWriter.TrimSeparators(pointNumberList).Equals("$", StringComparison.Ordinal))
+            pointNumberList = null;
+        var pointNumbers = ParseTokenList(pointNumberList);
         if (pointNumberList is not null && pointNumbers.Count == 0) return null;
         // Before IFC4 Addendum 2 this slot held NormalIndex, a list of triplets.
-        if (pointNumbers.Count > 0 && pointNumbers[0].StartsWith('(')) pointNumbers.Clear();
+        if (pointNumbers.Count > 0 && pointNumbers[0].StartsWith('('))
+        {
+            if (terrain) return RejectGeometryItem(ctx, item, "TIN has an invalid point-number index");
+            pointNumbers.Clear();
+        }
 
         var indices = new List<int>();
-        var faces = ParseStepList(item.GetRaw(3));
-        foreach (var tuple in faces)
+        var voids = new List<int>();
+        int visibleFaces = faces.Count, readFaces = 0;
+        bool anyHidden = false;
+        for (int i = 0; i < faces.Count; i++)
         {
-            var parts = ParseStepList(tuple);
+            // Negative flags denote hidden holes/voids (including future negative values).
+            // Breakline flags do not change the triangle's positions or winding.
+            bool hidden = flags is not null && flags[i] < 0;
+            if (hidden) visibleFaces--;
+            var parts = TrimTokens(ParseStepList(faces[i]));
+            // Hidden triangles are validated too, but their vertices are not emitted.
             if (parts.Count != 3 || !TryResolveVertex(parts[0], pointNumbers, vertices, out int a)
                 || !TryResolveVertex(parts[1], pointNumbers, vertices, out int b)
                 || !TryResolveVertex(parts[2], pointNumbers, vertices, out int c)) continue;
+            // A hidden triangle without a horizontal area is degenerate: neither a hole nor a void.
+            if (hidden && !HasHorizontalArea(vertices[a].GetValueOrDefault(), vertices[b].GetValueOrDefault(),
+                vertices[c].GetValueOrDefault())) continue;
+            readFaces++;
+            if (hidden)
+            {
+                anyHidden = true;
+                // Only a hole (-1) may be filled by other geometry.
+                if (flags![i] != -1) voids.AddRange([a, b, c]);
+                continue;
+            }
             indices.Add(a);
             indices.Add(b);
             indices.Add(c);
         }
 
-        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, faces.Count, indices.Count / 3, ref incomplete);
+        // Each validated hidden triangle counts, even when other faces make the network unreadable.
+        if (anyHidden)
+            ctx.HiddenTerrainAreas[item.Id] = CreateIndexedMesh(item.Id, meshName, vertices, voids)
+                ?? IfcMesh.Create(item.Id, meshName, [], []);
+
+        // Preserve a deliberately empty TIN as a successful representation until selection,
+        // so its hidden surface is not replaced with a fallback representation. Every
+        // triangle must be readable first; otherwise the network is reported as unreadable.
+        if (terrain && visibleFaces == 0 && readFaces == faces.Count) return IfcMesh.Create(item.Id, meshName, [], []);
+        return FinishIndexedFaces(ctx, item, meshName, vertices, indices, faces.Count, readFaces, ref incomplete);
     }
 
     private static IfcMesh? ParsePolygonalFaceSet(GeometryReadContext ctx, StepEntity item, string meshName, ref bool incomplete)
@@ -109,6 +161,26 @@ public sealed partial class IfcModel
             ctx.GeometryWarnings.Add(string.Create(CultureInfo.InvariantCulture, $"{item.Type} #{item.Id}: {reason}."));
         }
         return CreateIndexedMesh(item.Id, meshName, vertices, indices);
+    }
+
+    // A list whose items are read with their print control directives and separators removed, e.g. (\N\(1,2,3), \F\4).
+    private static List<string> ParseTokenList(string? raw)
+    {
+        if (raw is null) return [];
+        var trimmed = StepWriter.TrimSeparators(raw);
+        return TrimTokens(ParseStepList(trimmed.Length == raw.Length ? raw : trimmed.ToString()));
+    }
+
+    // Only an item that holds a directive, a separator or surrounding whitespace is rebuilt.
+    private static List<string> TrimTokens(List<string> items)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            string item = items[i];
+            if (item.Contains('\\') || item.AsSpan().Trim().Length != item.Length)
+                items[i] = StepWriter.TrimSeparators(item).ToString();
+        }
+        return items;
     }
 
     private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false, bool charge = true)

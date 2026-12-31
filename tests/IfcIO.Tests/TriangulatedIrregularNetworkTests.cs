@@ -242,24 +242,236 @@ public class TriangulatedIrregularNetworkTests
         return GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg);
     }
 
-    [Fact]
-    public void Open_PartlyHiddenTinKeepsReadableBodyWhenSiblingIsUnsupported()
+    [Theory]
+    [InlineData("(0,-2)", 1)]
+    [InlineData("(0,-9)", 1)]
+    [InlineData("(0,-1)", 2)]
+    public void Open_FallbackFillsAHoleButNotAVoid(string flags, int triangles)
     {
-        var model = OpenVoidWithUnsupportedSibling("(0,-2)");
+        var model = OpenVoidWithUnsupportedSibling(flags);
         var mesh = GeometryItemFile.Mesh(model);
         Assert.NotNull(mesh);
-        // The Body-FallBack would bring back the hidden triangle; the readable body is kept instead.
-        Assert.Equal(1, mesh.TriangleCount);
-        Assert.DoesNotContain(mesh.Vertices, vertex => vertex.X == 2 && vertex.Y == 2);
+        Assert.Equal(triangles, mesh.TriangleCount);
+        Assert.Equal(2.0 * triangles, HorizontalArea(mesh), 9);
         Assert.NotEmpty(model.SkippedRepresentationItems);
     }
 
-    [Fact]
-    public void Open_WhollyHiddenTinWithUnsupportedSiblingDoesNotSelectFallback()
+    [Theory]
+    [InlineData("(-2,-2)", 0)]
+    [InlineData("(-1,-2)", 1)]
+    [InlineData("(-1,-1)", 2)]
+    public void Open_WhollyHiddenTinWithUnsupportedSiblingLetsFallbackFillOnlyHoles(string flags, int triangles)
     {
-        var model = OpenVoidWithUnsupportedSibling("(-1,-2)");
-        var mesh = GeometryItemFile.Mesh(model);
-        Assert.True(mesh is null || mesh.TriangleCount == 0);
+        var model = OpenVoidWithUnsupportedSibling(flags);
+        Assert.Equal(triangles, GeometryItemFile.Mesh(model)?.TriangleCount ?? 0);
         Assert.NotEmpty(model.SkippedRepresentationItems);
     }
+
+    [Theory]
+    [InlineData("(0,-2)")]
+    [InlineData("(0,-1)")]
+    public void Open_FallbackKeepsGeometryAwayFromTheVoid(string flags)
+    {
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D({SquarePoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,{flags})");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int visible = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((1,2,3)),$)");
+        int block = Box(body, 100, 10);
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{visible},#{block}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg);
+        Assert.Equal(13, GeometryItemFile.Mesh(model)!.TriangleCount);
+    }
+
+    // One fallback triangle covers the whole square and more; only the part over the void is removed.
+    [Fact]
+    public void Open_FallbackTriangleAcrossAVoidIsCutToItsOutline()
+    {
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D({SquarePoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,(0,-2))");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int large = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,1.),(4.,0.,1.),(0.,4.,1.)),$)");
+        int cover = body.Add($"IFCTRIANGULATEDFACESET(#{large},$,.F.,((1,2,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{cover}))");
+        var mesh = GeometryItemFile.Mesh(GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg));
+        Assert.NotNull(mesh);
+        // The void (2,0), (2,2), (0,2) lies inside the cover of area 8.
+        Assert.Equal(6, HorizontalArea(mesh), 9);
+        Assert.False(Covers(mesh, 1.5, 1.5));
+        Assert.True(Covers(mesh, 0.5, 0.5));
+        Assert.True(Covers(mesh, 2.5, 1.0));
+        Assert.True(Covers(mesh, 1.0, 2.5));
+        Assert.All(mesh.Vertices, vertex => Assert.Equal(1, vertex.Z, 9));
+        Assert.All(mesh.Indices.Chunk(3), t => Assert.True(
+            IfcVector3.Cross(mesh.Vertices[t[1]] - mesh.Vertices[t[0]], mesh.Vertices[t[2]] - mesh.Vertices[t[0]]).Z > 0));
+    }
+
+    [Theory]
+    [InlineData("(0,-2,0)", "(99,4,2)")]
+    [InlineData("(0,-2,0)", "(2,4)")]
+    [InlineData("(-1,-2,0)", "(99,4,2)")]
+    public void Open_UnreadableFaceDoesNotDropAVoid(string flags, string badFace)
+    {
+        var body = new StepBody();
+        int points = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(2.,0.,0.),(0.,2.,0.),(2.,2.,0.),(4.,0.,0.)),$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3),{badFace}),$,{flags})");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((1,2,3),(2,4,3),(2,5,4)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden);
+        var mesh = GeometryItemFile.Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(2, mesh.TriangleCount);
+        Assert.False(Covers(mesh, 1.5, 1.5));
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("IFCTRIANGULATEDIRREGULARNETWORK"));
+    }
+
+    // A cut fallback is a mesh: a kept extrusion would be written again over the void.
+    [Fact]
+    public void Open_CutExtrudedFallbackIsNotKeptAsASolid()
+    {
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D({SquarePoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,(0,-2))");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int box = Box(body, 0, 10);
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','SweptSolid',(#{box}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg);
+        var element = Assert.Single(model.AllElements);
+        Assert.Null(element.Solid);
+        Assert.NotNull(element.Mesh);
+        // Points off the diagonals of the box caps.
+        Assert.False(Covers(element.Mesh, 1.75, 1.5));
+        Assert.True(Covers(element.Mesh, 0.5, 0.25));
+    }
+
+    // A fallback over the void alone contributes nothing, so the readable body stays.
+    [Fact]
+    public void Open_FallbackThatOnlyFillsAVoidLeavesTheReadableBody()
+    {
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D({SquarePoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,(0,-2))");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((2,4,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        var mesh = GeometryItemFile.Mesh(GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg));
+        Assert.NotNull(mesh);
+        Assert.Equal(1, mesh.TriangleCount);
+        Assert.True(Covers(mesh, 0.5, 0.25));
+    }
+
+    // At site coordinates a rotated network and its world-coordinate fallback differ by rounding.
+    // Triangles that only share an edge with a void must not be split into slivers.
+    [Fact]
+    public void Open_RoundingAtSiteCoordinatesDoesNotSplitTrianglesBesideAVoid()
+    {
+        const int cells = 8;
+        double cos = Math.Cos(0.7), sin = Math.Sin(0.7);
+        var local = (from y in Enumerable.Range(0, cells + 1)
+                     from x in Enumerable.Range(0, cells + 1)
+                     select new IfcVector3(x * 0.1 + y * 0.013, y * 0.1 + x * 0.007, 0)).ToArray();
+        var world = local.Select(p => new IfcVector3(
+            Math.Round(cos * p.X - sin * p.Y + 500000.25, 8), Math.Round(sin * p.X + cos * p.Y + 6000000.75, 8), 0));
+        var faces = (from y in Enumerable.Range(0, cells)
+                     from x in Enumerable.Range(0, cells)
+                     let a = y * (cells + 1) + x + 1
+                     from face in new[] { $"({a},{a + 1},{a + cells + 2})", $"({a},{a + cells + 2},{a + cells + 1})" }
+                     select face).ToArray();
+        string tuples = string.Join(",", faces);
+        string flags = string.Join(",", faces.Select((_, i) => i % 3 == 0 ? "-2" : "0"));
+        static string List(IEnumerable<IfcVector3> points) => string.Join(",",
+            points.Select(p => $"({StepBody.Real(p.X)},{StepBody.Real(p.Y)},{StepBody.Real(p.Z)})"));
+
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D(({List(local)}),$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,({tuples}),$,({flags}))");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','Tessellation',(#{hidden}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+        int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D(#{body.Direction(cos, sin, 0)},#{body.Direction(-sin, cos, 0)},#{body.Point(500000.25, 6000000.75, 0)},$,$)");
+        int mapped = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int moved = body.Add($"IFCCARTESIANPOINTLIST3D(({List(world)}),$)");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{moved},$,.F.,({tuples}),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        var mesh = GeometryItemFile.Mesh(GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, mapped, csg));
+        Assert.NotNull(mesh);
+        Assert.Equal(faces.Length - (faces.Length + 2) / 3, mesh.TriangleCount);
+    }
+
+    // A swept disk makes the map placement-dependent, so the network's mesh and void come from the item cache.
+    [Fact]
+    public void Open_VoidFollowsEveryMappedOccurrence()
+    {
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D({SquarePoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,(0,-2))");
+        var (map, _) = MapWithDisk(body, hidden);
+        int first = Occurrence(body, map, 0);
+        int second = Occurrence(body, map, 10);
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int shifted = body.Add("IFCCARTESIANPOINTLIST3D(((10.,0.,0.),(12.,0.,0.),(10.,2.,0.),(12.,2.,0.)),$)");
+        int here = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((1,2,3),(2,4,3)),$)");
+        int there = body.Add($"IFCTRIANGULATEDFACESET(#{shifted},$,.F.,((1,2,3),(2,4,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{here},#{there}))");
+        var mesh = GeometryItemFile.Mesh(
+            GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, first, second, csg));
+        Assert.NotNull(mesh);
+        Assert.Equal(2, mesh.TriangleCount);
+        Assert.Equal(4, HorizontalArea(mesh), 9);
+        Assert.False(Covers(mesh, 1.5, 1.5));
+        Assert.False(Covers(mesh, 11.5, 1.5));
+    }
+
+    [Theory]
+    [InlineData("-2")]
+    [InlineData("-1")]
+    public void Open_ReusedPartlyHiddenTinIsChargedOnce(string flag)
+    {
+        const int triangles = 2133, occurrences = 110;
+        var coordinates = string.Join(",", Enumerable.Range(0, triangles).Select(i => FormattableString.Invariant(
+            $"({3 * i}.,0.,0.),({3 * i + 2}.,0.,0.),({3 * i}.,2.,0.)")));
+        var faces = string.Join(",", Enumerable.Range(0, triangles).Select(i => FormattableString.Invariant(
+            $"({3 * i + 1},{3 * i + 2},{3 * i + 3})")));
+        var flags = string.Join(",", Enumerable.Range(0, triangles).Select(i => i == 0 ? flag : "0"));
+        var body = new StepBody();
+        int points = body.Add($"IFCCARTESIANPOINTLIST3D(({coordinates}),$)");
+        int network = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,({faces}),$,({flags}))");
+        var (map, disk) = MapWithDisk(body, network);
+        var items = Enumerable.Range(0, occurrences).Select(i => Occurrence(body, map, 0)).ToArray();
+        var model = GeometryItemFile.Open("IFC4X3_ADD2", body, "Tessellation", items);
+        var alone = GeometryItemFile.Mesh(GeometryItemFile.Open("IFC4X3_ADD2", body, "SweptSolid", disk))!;
+        Assert.Equal(occurrences * (triangles - 1 + alone.TriangleCount), GeometryItemFile.Mesh(model)!.TriangleCount);
+    }
+
+    private const string SquarePoints = "((0.,0.,0.),(2.,0.,0.),(0.,2.,0.),(2.,2.,0.))";
+
+    private static (int Map, int Disk) MapWithDisk(StepBody body, int network)
+    {
+        int line = body.Add($"IFCPOLYLINE((#{body.Point(0, 0, 50)},#{body.Point(1, 0, 50)}))");
+        int disk = body.Add($"IFCSWEPTDISKSOLID(#{line},0.1,$,$,$)");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','Tessellation',(#{network},#{disk}))");
+        return (body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})"), disk);
+    }
+
+    private static int Occurrence(StepBody body, int map, double x)
+    {
+        int target = body.Add($"IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#{body.Point(x, 0, 0)},$,$)");
+        return body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+    }
+
+    private static double HorizontalArea(IfcMesh mesh) => mesh.Indices.Chunk(3).Sum(t =>
+        Math.Abs(IfcVector3.Cross(mesh.Vertices[t[1]] - mesh.Vertices[t[0]], mesh.Vertices[t[2]] - mesh.Vertices[t[0]]).Z) / 2);
+
+    private static bool Covers(IfcMesh mesh, double x, double y) => mesh.Indices.Chunk(3).Any(t =>
+    {
+        var p = new IfcVector3(x, y, 0);
+        var sides = Enumerable.Range(0, 3).Select(k =>
+        {
+            var from = mesh.Vertices[t[k]];
+            var to = mesh.Vertices[t[(k + 1) % 3]];
+            return (to.X - from.X) * (p.Y - from.Y) - (to.Y - from.Y) * (p.X - from.X);
+        }).ToArray();
+        return sides.All(side => side > 0) || sides.All(side => side < 0);
+    });
 }

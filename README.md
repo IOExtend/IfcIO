@@ -272,8 +272,10 @@ input. See the [unit conversion example](docs/public-api.md#converting-model-len
 **IFC4.3** (`IFC4X3`, `IFC4X3_ADD1`, `IFC4X3_ADD2`) can be read for inspection and supported geometry, but cannot be
 rewritten as IFC. Unknown, missing, or multiple IFC schema identifiers are reported rather than guessed.
 Terrain meshes in `IfcTriangulatedIrregularNetwork` honor per-triangle flags: negative flags hide faces,
-and breakline flags retain the corresponding triangles. Entirely hidden networks do not select fallback
-geometry. Breakline metadata and combination of separate terrain surfaces are not imported.
+and breakline flags retain the corresponding triangles. A completely read `Body` does not select fallback
+geometry, even when its network is entirely hidden. A `Body-FallBack` that replaces an incomplete `Body` may
+fill holes (`-1`), but the horizontal area of voids (`-2` and any lower value) is cut out of it. Breakline
+metadata and combination of separate terrain surfaces are not imported.
 
 Bodiless elements with ports keep their class when that class can be written in the target schema.
 IFC4 retains separate imported port nests, their names and descriptions, and the order within each nest,

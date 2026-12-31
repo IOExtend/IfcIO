@@ -43,7 +43,9 @@ public sealed partial class IfcModel
         }
 
         var indices = new List<int>();
+        var voids = new List<int>();
         int visibleFaces = faces.Count, readFaces = 0;
+        bool anyHidden = false;
         for (int i = 0; i < faces.Count; i++)
         {
             // Negative flags denote hidden holes/voids (including future negative values).
@@ -58,11 +60,22 @@ public sealed partial class IfcModel
             // A hidden triangle that repeats a vertex is degenerate, so it cannot establish a deliberate void.
             if (hidden && (a == b || b == c || a == c)) continue;
             readFaces++;
-            if (hidden) continue;
+            if (hidden)
+            {
+                anyHidden = true;
+                // Only a hole (-1) may be filled by other geometry.
+                if (flags![i] != -1) voids.AddRange([a, b, c]);
+                continue;
+            }
             indices.Add(a);
             indices.Add(b);
             indices.Add(c);
         }
+
+        // Each validated hidden triangle counts, even when other faces make the network unreadable.
+        if (anyHidden)
+            ctx.HiddenTerrainAreas[item.Id] = CreateIndexedMesh(item.Id, meshName, vertices, voids)
+                ?? IfcMesh.Create(item.Id, meshName, [], []);
 
         // Preserve a deliberately empty TIN as a successful representation until selection,
         // so its hidden surface is not replaced with a fallback representation. Every
@@ -168,11 +181,6 @@ public sealed partial class IfcModel
         }
         return items;
     }
-
-    // A TIN flags its hidden triangles with negative values.
-    private static bool HasHiddenTriangles(StepEntity tin) =>
-        ParseTokenList(tin.GetRaw(5)).Any(flag =>
-            int.TryParse(flag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value < 0);
 
     private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false, bool charge = true)
     {

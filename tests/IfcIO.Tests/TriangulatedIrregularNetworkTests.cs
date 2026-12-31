@@ -110,6 +110,58 @@ public class TriangulatedIrregularNetworkTests
         Assert.Equal(12, mesh.Vertices.Count);
     }
 
+    private const string NetworkPoints = "((30.,0.,6.),(32.,0.,6.),(30.,2.,6.),(20.,0.,5.),(22.,0.,5.),(20.,2.,5.),(4.,0.,2.),(6.,0.,2.),(4.,2.,2.),(0.,0.,1.),(2.,0.,1.),(0.,2.,1.))";
+
+    private static IfcModel OpenNetwork(string faces, string pointNumbers, string flags)
+    {
+        var body = new StepBody();
+        int list = body.Add($"IFCCARTESIANPOINTLIST3D({NetworkPoints},$)");
+        int network = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{list},$,.F.,{faces},{pointNumbers},{flags})");
+        int axis = body.Axis(new IfcVector3(100, 200, 300), IfcVector3.UnitZ);
+        return GeometryItemFile.OpenPlaced("IFC4X3_ADD2", body, "Tessellation", axis, network);
+    }
+
+    [Fact]
+    public void Open_Tin_PrintControlsDoNotChangeVisibleTriangles()
+    {
+        var plain = GeometryItemFile.Mesh(OpenNetwork(
+            "((1,2,3),(4,5,6),(7,8,9),(10,11,12))", "(10,11,12,4,5,6,7,8,9,1,2,3)", "(0,-1,7,-2)"));
+        var decorated = GeometryItemFile.Mesh(OpenNetwork(
+            "(\\N\\(1,2,3),\\F\\(4,5,6),( 7 , 8 ,9),\\N\\(10,11,12))", "\\N\\(10,11,12,\\F\\4,5,6,7,8,9,1,2,3)",
+            "\\N\\(0,\\F\\-1,7,-2)"));
+        Assert.NotNull(plain);
+        Assert.NotNull(decorated);
+        Assert.Equal(2, plain.TriangleCount);
+        Assert.Equal(plain.Vertices, decorated.Vertices);
+        Assert.Equal(plain.Indices, decorated.Indices);
+    }
+
+    [Fact]
+    public void Open_Tin_DecoratedFlagListIsReadNotRejected()
+    {
+        var model = OpenNetwork("((1,2,3),(4,5,6),(7,8,9),(10,11,12))", "(10,11,12,4,5,6,7,8,9,1,2,3)", "\\N\\(0,-2,7,-2)");
+        Assert.Equal(2, GeometryItemFile.Mesh(model)!.TriangleCount);
+        Assert.Empty(model.GeometryImportWarnings);
+    }
+
+    [Theory]
+    [InlineData("((1,2),(4,5,6),(7,8,9),(10,11,12))")]
+    [InlineData("((1,2,3),(4,5,6),(7,8,99),(10,11,12))")]
+    public void Open_AllHiddenNetworkValidatesHiddenTriangles(string faces)
+    {
+        // Every triangle is hidden, but a malformed hidden triangle must not produce an accepted empty body.
+        var body = new StepBody();
+        int list = body.Add($"IFCCARTESIANPOINTLIST3D({NetworkPoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{list},$,.F.,{faces},$,(-1,-2,-3,-2))");
+        int visible = body.Add($"IFCTRIANGULATEDFACESET(#{list},$,.F.,((1,2,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{visible}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden);
+        var mesh = GeometryItemFile.Mesh(model);
+        Assert.NotNull(mesh);
+        Assert.Equal(1, mesh.TriangleCount);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("IFCTRIANGULATEDIRREGULARNETWORK"));
+    }
+
     [Fact]
     public void Open_Ifc4DoesNotSupportTin()
     {

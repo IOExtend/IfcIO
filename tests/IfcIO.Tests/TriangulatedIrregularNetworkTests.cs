@@ -283,6 +283,26 @@ public class TriangulatedIrregularNetworkTests
         Assert.Equal(13, GeometryItemFile.Mesh(model)!.TriangleCount);
     }
 
+    [Fact]
+    public void Open_FallbackCutsAVoidThatStartsBeforeInterveningDisjointVoids()
+    {
+        var body = new StepBody();
+        // The first void spans all the fallback's X coordinates. The other voids start
+        // closer to the fallback but are above it, and both input face lists are unsorted.
+        int points = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(20.,0.,0.),(0.,20.,0.),(4.,30.,0.),(6.,30.,0.),(4.,32.,0.),(8.,30.,0.),(10.,30.,0.),(8.,32.,0.)),$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((7,8,9),(1,2,3),(4,5,6)),$,(-2,-2,-2))");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int visible = body.Add("IFCCARTESIANPOINTLIST3D(((10.,18.,0.),(12.,18.,0.),(10.,20.,0.),(9.,1.,0.),(11.,1.,0.),(9.,3.,0.)),$)");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{visible},$,.F.,((1,2,3),(4,5,6)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        var mesh = GeometryItemFile.Mesh(GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg));
+
+        Assert.NotNull(mesh);
+        Assert.Equal(1, mesh.TriangleCount);
+        GeometryItemFile.AssertBox(mesh, new(10, 18, 0), new(12, 20, 0));
+        Assert.Equal(2, HorizontalArea(mesh), 9);
+    }
+
     // One fallback triangle covers the whole square and more; only the part over the void is removed.
     [Fact]
     public void Open_FallbackTriangleAcrossAVoidIsCutToItsOutline()

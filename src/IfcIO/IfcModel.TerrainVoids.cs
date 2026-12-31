@@ -33,6 +33,11 @@ public sealed partial class IfcModel
             .Where(area => HasHorizontalArea(area.Corners[0], area.Corners[1], area.Corners[2]))
             .OrderBy(area => area.Box.Min.X)
             .ToArray();
+        if (areas.Length == 0) return mesh;
+        // A balanced tree of XY bounds over contiguous ranges preserves cut order while
+        // pruning both expired voids and voids that start beyond the fallback face.
+        var ranges = new IfcBoundingBox[areas.Length];
+        BuildBounds(0, areas.Length);
 
         var vertices = new List<IfcVector3>(mesh.Vertices.Count);
         var indices = new List<int>(mesh.Indices.Count);
@@ -44,23 +49,7 @@ public sealed partial class IfcModel
                 [mesh.Vertices[mesh.Indices[i]], mesh.Vertices[mesh.Indices[i + 1]], mesh.Vertices[mesh.Indices[i + 2]]];
             var box = IfcBoundingBox.FromPoints(triangle);
             var pieces = new List<(List<IfcVector3> Points, IfcBoundingBox Box)> { (triangle, box) };
-            bool changed = false;
-            foreach (var area in areas)
-            {
-                if (area.Box.Min.X >= box.Max.X || pieces.Count == 0) break;
-                if (!Overlap(area.Box, box)) continue;
-                for (int p = pieces.Count - 1; p >= 0; p--)
-                {
-                    var piece = pieces[p];
-                    if (!Overlap(area.Box, piece.Box) || Outside(piece.Points, area.Corners) is not { } outside) continue;
-                    // What is left lies outside this void, so it need not be visited again for it.
-                    pieces.RemoveAt(p);
-                    foreach (var points in outside) pieces.Add((points, IfcBoundingBox.FromPoints(points)));
-                    changed = true;
-                }
-            }
-
-            if (!changed)
+            if (!CutOverlaps(0, areas.Length, box, pieces))
             {
                 for (int corner = i; corner < i + 3; corner++)
                 {
@@ -93,6 +82,45 @@ public sealed partial class IfcModel
         }
 
         return cut ? IfcMesh.Create(mesh.Id, mesh.Name, vertices, indices) : mesh;
+
+        IfcBoundingBox BuildBounds(int start, int end)
+        {
+            if (end - start == 1) return areas[start].Box;
+            int middle = start + (end - start) / 2;
+            var left = BuildBounds(start, middle);
+            var right = BuildBounds(middle, end);
+            // Each split index is unique; leaf bounds are already in areas.
+            return ranges[middle] = new(
+                new(left.Min.X, Math.Min(left.Min.Y, right.Min.Y), 0),
+                new(Math.Max(left.Max.X, right.Max.X), Math.Max(left.Max.Y, right.Max.Y), 0));
+        }
+
+        bool CutOverlaps(int start, int end, IfcBoundingBox box, List<(List<IfcVector3> Points, IfcBoundingBox Box)> pieces)
+        {
+            if (pieces.Count == 0) return false;
+            if (end - start > 1)
+            {
+                int middle = start + (end - start) / 2;
+                if (!Overlap(ranges[middle], box)) return false;
+                bool cutLeft = CutOverlaps(start, middle, box, pieces);
+                bool cutRight = CutOverlaps(middle, end, box, pieces);
+                return cutLeft || cutRight;
+            }
+
+            var area = areas[start];
+            if (!Overlap(area.Box, box)) return false;
+            bool changed = false;
+            for (int p = pieces.Count - 1; p >= 0; p--)
+            {
+                var piece = pieces[p];
+                if (!Overlap(area.Box, piece.Box) || Outside(piece.Points, area.Corners) is not { } outside) continue;
+                // What is left lies outside this void, so it need not be visited again for it.
+                pieces.RemoveAt(p);
+                foreach (var points in outside) pieces.Add((points, IfcBoundingBox.FromPoints(points)));
+                changed = true;
+            }
+            return changed;
+        }
 
         static bool Overlap(IfcBoundingBox a, IfcBoundingBox b) =>
             a.Min.X < b.Max.X && a.Max.X > b.Min.X && a.Min.Y < b.Max.Y && a.Max.Y > b.Min.Y;

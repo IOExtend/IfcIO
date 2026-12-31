@@ -6582,13 +6582,14 @@ public sealed partial class IfcModel
             IfcMaterial? repMaterial = null;
             var repLog = ctx.ItemLog = new ItemImportLog();
             var mesh = ParseRepresentationItems(ctx, rep, meshName, placementPath, ref repMaterial,
-                out var parametric, out bool hasBoolean, out bool incomplete, out _, out _);
+                out var parametric, out bool hasBoolean, out bool incomplete, out _, out bool voided);
             ctx.ItemLog = elementLog;
             // Every representation that was read lists its skipped items; only the one that supplies the mesh counts as imported.
             elementLog?.AddSkipped(repLog);
             if (mesh is null) continue;
 
-            if (incomplete && hasFallback && (IsBody(rep) || IsFallback(rep)))
+            // A validated void must not be filled by a fallback, so an incomplete body that holds one is kept.
+            if (incomplete && hasFallback && !voided && (IsBody(rep) || IsFallback(rep)))
             {
                 if (incompleteBody is null) incompleteBodyLog = repLog;
                 incompleteBody ??= (mesh, repMaterial, parametric, hasBoolean, incomplete);
@@ -6686,7 +6687,7 @@ public sealed partial class IfcModel
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
                 mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out placed, out itemHidden);
-                if (staticItems is not null && !placed && mesh is { TriangleCount: > 0 } &&
+                if (staticItems is not null && !placed && mesh is { TriangleCount: > 0 } && !itemHidden &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
                     !IsTaperedRevolution(itemEnt) &&
@@ -6703,6 +6704,8 @@ public sealed partial class IfcModel
                 ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, itemEnt, skipped));
                 continue;
             }
+            // A validated void counts even when the representation is otherwise incomplete or has visible triangles.
+            hiddenTin |= itemHidden;
             if (mesh.TriangleCount == 0 && !itemIncomplete && itemHidden)
             {
                 invisibleTin ??= mesh;
@@ -6738,7 +6741,8 @@ public sealed partial class IfcModel
 
         if (parts.Count == 0)
         {
-            hiddenTin = invisibleTin is not null && !incomplete;
+            // An incomplete body with a validated void keeps an empty mesh, so no fallback fills the void.
+            if (incomplete && hiddenTin) return invisibleTin ?? IfcMesh.Create(repEnt.Id, meshName, [], []);
             return incomplete ? null : invisibleTin;
         }
         if (parts.Count == 1)
@@ -6819,10 +6823,9 @@ public sealed partial class IfcModel
         var mesh = ParseMeshEntity(ctx, itemEnt, meshName, placementPath, ref incomplete);
         if (mesh is not null)
         {
-            // Only a TIN reader's complete empty result is a deliberately hidden surface; the reader
-            // yields no triangles for it only after every triangle was validated.
+            // A TIN with every triangle read and a hidden triangle carries a validated void, whatever its visible part.
             hiddenTin = itemEnt.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase)
-                && mesh is { TriangleCount: 0 } && !incomplete;
+                && !incomplete && HasHiddenTriangles(itemEnt);
             return mesh;
         }
 

@@ -148,6 +148,11 @@ public sealed partial class IfcModel
     private static List<string> ParseTokenList(string? raw) =>
         ParseStepList(StepWriter.TrimSeparators(raw).ToString()).Select(item => StepWriter.TrimSeparators(item).ToString()).ToList();
 
+    // A TIN flags its hidden triangles with negative values.
+    private static bool HasHiddenTriangles(StepEntity tin) =>
+        ParseTokenList(tin.GetRaw(5)).Any(flag =>
+            int.TryParse(flag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) && value < 0);
+
     private static IfcVector3?[]? ReadCartesianPointList(GeometryReadContext ctx, int? id, bool is2D = false, bool charge = true)
     {
         if (id is not int pointListId) return null;

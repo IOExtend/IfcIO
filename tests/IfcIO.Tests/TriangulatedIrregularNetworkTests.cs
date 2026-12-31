@@ -198,4 +198,38 @@ public class TriangulatedIrregularNetworkTests
         var model = Open("(0,-1,7,-2)", schema: "IFC4");
         Assert.Null(GeometryItemFile.Mesh(model));
     }
+
+    // A TIN with two triangles, the second of which is hidden, next to an unsupported CSG sibling
+    // and a Body-FallBack that holds both triangles.
+    private static IfcModel OpenVoidWithUnsupportedSibling(string flags, string faces = "((1,2,3),(2,4,3))")
+    {
+        var body = new StepBody();
+        int points = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(2.,0.,0.),(0.,2.,0.),(2.,2.,0.)),$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,{faces},$,{flags})");
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((1,2,3),(2,4,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        return GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg);
+    }
+
+    [Fact]
+    public void Open_PartlyHiddenTinKeepsReadableBodyWhenSiblingIsUnsupported()
+    {
+        var model = OpenVoidWithUnsupportedSibling("(0,-2)");
+        var mesh = GeometryItemFile.Mesh(model);
+        Assert.NotNull(mesh);
+        // The Body-FallBack would bring back the hidden triangle; the readable body is kept instead.
+        Assert.Equal(1, mesh.TriangleCount);
+        Assert.DoesNotContain(mesh.Vertices, vertex => vertex.X == 2 && vertex.Y == 2);
+        Assert.NotEmpty(model.SkippedRepresentationItems);
+    }
+
+    [Fact]
+    public void Open_WhollyHiddenTinWithUnsupportedSiblingDoesNotSelectFallback()
+    {
+        var model = OpenVoidWithUnsupportedSibling("(-1,-2)");
+        var mesh = GeometryItemFile.Mesh(model);
+        Assert.True(mesh is null || mesh.TriangleCount == 0);
+        Assert.NotEmpty(model.SkippedRepresentationItems);
+    }
 }

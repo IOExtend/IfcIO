@@ -57,8 +57,9 @@ public sealed partial class IfcModel
             if (parts.Count != 3 || !TryResolveVertex(parts[0], pointNumbers, vertices, out int a)
                 || !TryResolveVertex(parts[1], pointNumbers, vertices, out int b)
                 || !TryResolveVertex(parts[2], pointNumbers, vertices, out int c)) continue;
-            // A hidden triangle that repeats a vertex is degenerate, so it cannot establish a deliberate void.
-            if (hidden && (a == b || b == c || a == c)) continue;
+            // A hidden triangle without a horizontal area is degenerate: neither a hole nor a void.
+            if (hidden && !HasHorizontalArea(vertices[a].GetValueOrDefault(), vertices[b].GetValueOrDefault(),
+                vertices[c].GetValueOrDefault())) continue;
             readFaces++;
             if (hidden)
             {

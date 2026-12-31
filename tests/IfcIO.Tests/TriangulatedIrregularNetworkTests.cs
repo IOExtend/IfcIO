@@ -326,6 +326,24 @@ public class TriangulatedIrregularNetworkTests
         Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("IFCTRIANGULATEDIRREGULARNETWORK"));
     }
 
+    [Theory]
+    [InlineData("((0.,0.,0.),(1.,0.,0.),(2.,0.,0.))", "-2")]
+    [InlineData("((0.,0.,0.),(0.,0.,1.),(2.,0.,0.))", "-2")]
+    [InlineData("((0.,0.,0.),(0.1,0.3,0.),(0.7,2.1,0.))", "-2")]
+    [InlineData("((0.,0.,0.),(1.,0.,0.),(2.,0.,0.))", "-1")]
+    public void Open_HiddenTriangleWithoutHorizontalAreaIsDiagnosed(string points, string flag)
+    {
+        var body = new StepBody();
+        int list = body.Add($"IFCCARTESIANPOINTLIST3D({points},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{list},$,.F.,((1,2,3)),$,({flag}))");
+        int flat = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(2.,0.,0.),(0.,2.,0.)),$)");
+        int visible = body.Add($"IFCTRIANGULATEDFACESET(#{flat},$,.F.,((1,2,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{visible}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden);
+        Assert.Equal(1, GeometryItemFile.Mesh(model)!.TriangleCount);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("IFCTRIANGULATEDIRREGULARNETWORK"));
+    }
+
     // A cut fallback is a mesh: a kept extrusion would be written again over the void.
     [Fact]
     public void Open_CutExtrudedFallbackIsNotKeptAsASolid()

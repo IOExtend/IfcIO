@@ -3973,7 +3973,7 @@ public sealed partial class IfcModel
     {
         ArgumentNullException.ThrowIfNull(reader);
 
-        var step = StepReader.Read(reader, indexTypes: true);
+        var step = StepReader.ReadForImport(reader);
         var schema = ReadSchema(step);
 
         var model = new IfcModel
@@ -4054,13 +4054,13 @@ public sealed partial class IfcModel
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
             int? containerId = StepEntity.ParseRef(relSpatial.GetToken(5));
-            if (step.Find(containerId) is not { } container) continue;
-            bool isStorey = storeyMap.ContainsKey(container.Id);
+            if (containerId is not { } container || step.FindType(container) is null) continue;
+            bool isStorey = storeyMap.ContainsKey(container);
             // A storey takes precedence if a malformed file lists an element in more than one container.
             // An unsupported container still blocks inheritance from the product's assembly host.
             foreach (int id in relSpatial.GetTokenRefList(4))
-                if (isStorey) elementToContainer[id] = container.Id;
-                else elementToContainer.TryAdd(id, container.Id);
+                if (isStorey) elementToContainer[id] = container;
+                else elementToContainer.TryAdd(id, container);
         }
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
         // remember their container so that saving can contain them there again. The model writes only one site and one
@@ -4484,9 +4484,9 @@ public sealed partial class IfcModel
         foreach (var relation in step.IndexedOfType("IFCRELCONNECTSPORTS"))
             if (StepEntity.ParseRef(relation.GetToken(6)) is int realizingId) hostsWithoutBody.Add(realizingId);
 
-        foreach (var entity in step.EntityValues)
+        foreach (var entity in step.InFileOrder(productTypes.ContainsKey))
         {
-            if (!productTypes.TryGetValue(entity.Type, out var occurrence)) continue;
+            var occurrence = productTypes[entity.Type];
             int? shapeDefId = entity.GetRef(6);
             if (occurrence.NeedsBody && !hostsWithoutBody.Contains(entity.Id) && !HasBodyRepresentation(step, shapeDefId)) continue;
 
@@ -4496,7 +4496,7 @@ public sealed partial class IfcModel
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
             int? containerId = elementToContainer.TryGetValue(entity.Id, out int id) ? id : null;
-            string? containerType = step.Find(containerId)?.Type;
+            string? containerType = step.FindType(containerId);
             var targetStorey = ImportStorey(containerId, containerType);
 
             bool isSpace = entity.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase);
@@ -4787,7 +4787,7 @@ public sealed partial class IfcModel
                 bool fills = step.Find(parentId) is { } above && productTypes.TryGetValue(above.Type, out var aboveType)
                     && aboveType.IsOpening;
                 int? containerId = elementToContainer.TryGetValue(childId, out int id) ? id : null;
-                child.ImportedContainerStorey ??= ImportStorey(containerId, step.Find(containerId)?.Type);
+                child.ImportedContainerStorey ??= ImportStorey(containerId, step.FindType(containerId));
                 if (fills)
                 {
                     // InheritContainers gave it the host's container. The opening it is in gives that again at save
@@ -5191,7 +5191,7 @@ public sealed partial class IfcModel
         }
 
         foreach (var (itemId, pending) in pendingCosts)
-            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.Distinct().ToList(), pending.Quantities.Distinct().ToList(), pending.LegacyRates, projectCurrency, costWarnings, model.Schema,
+            ReadCostItemValues(step, assignment, costItemMap[itemId], itemId, pending.Values.DistinctBy(value => value.Id).ToList(), pending.Quantities.DistinctBy(quantity => quantity.Id).ToList(), pending.LegacyRates, projectCurrency, costWarnings, model.Schema,
                 noProjectCurrency ? legacyAmounts : null);
 
         MarkCatalogueRates(model.CostSchedules);

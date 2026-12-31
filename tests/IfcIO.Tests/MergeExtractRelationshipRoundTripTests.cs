@@ -336,7 +336,7 @@ public class MergeExtractRelationshipRoundTripTests
                     Assert.Equal(2, fills.Select(r => r.GetRef(5)).Distinct().Count());
                     Assert.All(fills, r => Assert.Equal("IFCDOOR", step.Find(r.GetRef(5))!.Type));
                 }
-                var globalIds = step.EntityValues.Select(e => e.GetString(0)).Where(id => id?.Length == 22).ToArray();
+                var globalIds = step.Entities.Values.Select(e => e.GetString(0)).Where(id => id?.Length == 22).ToArray();
                 Assert.Equal(globalIds.Length, globalIds.Distinct().Count());
                 var reopened = Open(text);
                 Assert.Equal(2, reopened.AllOpenings.Count());

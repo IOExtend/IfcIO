@@ -275,6 +275,23 @@ public class Ifc2x3ScheduleAndCostWriterTests
         Assert.Equal(("C1", 100.0, 5.0, "m3"), (concrete.CostCode, concrete.UnitRate!.Value, concrete.Quantity!.Value, concrete.UnitBasis));
     }
 
+    [Fact]
+    public void Open_CountsACostRateAndAQuantityAssignedTwiceOnce()
+    {
+        var model = Open(File("""
+            #20=IFCCOSTSCHEDULE('0000000000000000000020',$,'CS',$,'USD',$,$,$,$,$,'2050-04-02T00:00:00Z',$,.ESTIMATE.);
+            #21=IFCCOSTITEM('0000000000000000000021',$,'Concrete',$,$,'C1');
+            #22=IFCRELASSIGNSTOCONTROL('0000000000000000000022',$,$,$,(#21),$,#20);
+            #30=IFCAPPLIEDVALUE('UnitRate','m',IFCMONETARYMEASURE(50.),$,$,$,'UnitRate',$,$,$);
+            #31=IFCQUANTITYLENGTH('Quantity','m',$,5.);
+            #32=IFCRELASSIGNSTOCONTROL('0000000000000000000032',$,$,$,(#30,#31),$,#21);
+            #33=IFCRELASSIGNSTOCONTROL('0000000000000000000033',$,$,$,(#30,#31),$,#21);
+            """));
+
+        var schedule = Assert.Single(model.CostSchedules);
+        Assert.Equal((5d, 250d), (Assert.Single(schedule.RootCostItems).Quantity, schedule.GetTotalCost()));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

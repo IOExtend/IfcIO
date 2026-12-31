@@ -379,6 +379,30 @@ public class TriangulatedIrregularNetworkTests
         Assert.True(Covers(mesh, 0.5, 0.25));
     }
 
+    [Theory]
+    [InlineData(0, 0, -2, 1)]
+    [InlineData(500000, 6000000, -2, 1)]
+    [InlineData(500000, 6000000, -1, 2)]
+    public void Open_ThinCoincidentVoidIsNotRestoredByFallback(int x, int y, int flag, int triangles)
+    {
+        var body = new StepBody();
+        double top = y + 0.000004;
+        int points = body.Add(FormattableString.Invariant(
+            $"IFCCARTESIANPOINTLIST3D((({x}.,{y}.,0.),({x + 10}.,{y}.,0.),({x}.,{StepBody.Real(top)},0.),({x + 10}.,{y + 1}.,0.)),$)"));
+        int hidden = body.Add(FormattableString.Invariant(
+            $"IFCTRIANGULATEDIRREGULARNETWORK(#{points},$,.F.,((1,2,3),(2,4,3)),$,({flag},0))"));
+        int csg = body.Add($"IFCCSGSOLID(#{points})");
+        int set = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,.F.,((1,2,3),(2,4,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{set}))");
+        var mesh = GeometryItemFile.Mesh(GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden, csg));
+
+        Assert.NotNull(mesh);
+        Assert.Equal(triangles, mesh.TriangleCount);
+        Assert.Equal(5 + (flag == -1 ? 5 * (top - y) : 0), HorizontalArea(mesh), 10);
+        Assert.Equal(flag == -1, Covers(mesh, x + 2, y + 0.000001));
+        Assert.True(Covers(mesh, x + 9, y + 0.25));
+    }
+
     // At site coordinates a rotated network and its world-coordinate fallback differ by rounding.
     // Triangles that only share an edge with a void must not be split into slivers.
     [Fact]

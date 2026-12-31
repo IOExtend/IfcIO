@@ -106,36 +106,59 @@ public sealed partial class IfcModel
         for (int edge = 0; edge < 3; edge++)
         {
             IfcVector3 from = area[edge], to = area[(edge + 1) % 3];
-            var outside = ClipLeft(inside, to, from);
-            inside = ClipLeft(inside, from, to);
+            (inside, var outside) = Split(inside, from, to);
             if (!CoversArea(inside)) return null;
-            if (CoversArea(outside)) result.Add(outside);
+            if (CoversArea(outside) && ExtendsLeft(outside, to, from, area[(edge + 2) % 3])) result.Add(outside);
         }
+        // An overlap no deeper than coordinate roundoff is a shared edge, not a cut.
+        for (int edge = 0; edge < 3; edge++)
+            if (!ExtendsLeft(inside, area[edge], area[(edge + 1) % 3], area[(edge + 2) % 3])) return null;
         return result;
     }
 
-    // The part of a convex polygon on the left of the vertical plane through a line.
-    private static List<IfcVector3> ClipLeft(List<IfcVector3> polygon, IfcVector3 from, IfcVector3 to)
+    // Split at the actual line, sharing only boundary points and the computed intersections.
+    private static (List<IfcVector3> Left, List<IfcVector3> Right) Split(
+        List<IfcVector3> polygon, IfcVector3 from, IfcVector3 to)
     {
         var line = to - from;
-        double length = Math.Sqrt(HorizontalSquare(line));
-        // Points this close are on the line, so a triangle that only shares an edge with a void stays whole.
-        double tolerance = length * ((1e-9 * length) + (1e-12 * (Math.Abs(from.X) + Math.Abs(from.Y))));
-        var result = new List<IfcVector3>(polygon.Count + 1);
-        for (int i = 0; i < polygon.Count; i++)
+        var left = new List<IfcVector3>(polygon.Count + 1);
+        var right = new List<IfcVector3>(polygon.Count + 1);
+        var current = polygon[^1];
+        double here = HorizontalCross(line, current - from);
+        foreach (var next in polygon)
         {
-            IfcVector3 current = polygon[i], next = polygon[(i + 1) % polygon.Count];
-            double here = Side(current), there = Side(next);
-            if (here >= 0) result.Add(current);
+            double there = HorizontalCross(line, next - from);
             if ((here > 0 && there < 0) || (here < 0 && there > 0))
-                result.Add(current + ((next - current) * (here / (here - there))));
+            {
+                var intersection = current + ((next - current) * (here / (here - there)));
+                left.Add(intersection);
+                right.Add(intersection);
+            }
+            if (there >= 0) left.Add(next);
+            if (there <= 0) right.Add(next);
+            current = next;
+            here = there;
         }
-        return result;
+        return (left, right);
+    }
 
-        double Side(IfcVector3 point)
+    // Allow for placement and intersection rounding, but never use that allowance to put a point
+    // on both sides. Project a few ULPs of the edge coordinates onto the line's normal,
+    // without making a genuinely narrow void indistinguishable from its own edge.
+    private static bool ExtendsLeft(List<IfcVector3> polygon, IfcVector3 from, IfcVector3 to, IfcVector3 opposite)
+    {
+        var line = to - from;
+        double spacing = Math.Max(Spacing(from.X, to.X), Spacing(from.Y, to.Y));
+        double tolerance = Math.Min(8 * spacing * (Math.Abs(line.X) + Math.Abs(line.Y)),
+            0.125 * Math.Abs(HorizontalCross(line, opposite - from)));
+        foreach (var point in polygon)
+            if (HorizontalCross(line, point - from) > tolerance) return true;
+        return false;
+
+        static double Spacing(double a, double b)
         {
-            double side = HorizontalCross(line, point - from);
-            return Math.Abs(side) <= tolerance ? 0 : side;
+            double magnitude = Math.Max(Math.Abs(a), Math.Abs(b));
+            return magnitude - Math.BitDecrement(magnitude);
         }
     }
 

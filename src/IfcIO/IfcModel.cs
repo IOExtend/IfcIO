@@ -6450,7 +6450,7 @@ public sealed partial class IfcModel
         public Dictionary<int, (IfcTransform World, bool Complete)> Placements { get; } = [];
         /// <summary>Whether the chain from a placement holds only local placements.</summary>
         public Dictionary<int, bool> LocalPlacementChains { get; } = [];
-        public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log)> MappedRepresentations { get; } = [];
+        public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log, bool HiddenTin)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>> PlacementDependentMapStaticItems { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
@@ -6582,7 +6582,7 @@ public sealed partial class IfcModel
             IfcMaterial? repMaterial = null;
             var repLog = ctx.ItemLog = new ItemImportLog();
             var mesh = ParseRepresentationItems(ctx, rep, meshName, placementPath, ref repMaterial,
-                out var parametric, out bool hasBoolean, out bool incomplete, out _);
+                out var parametric, out bool hasBoolean, out bool incomplete, out _, out _);
             ctx.ItemLog = elementLog;
             // Every representation that was read lists its skipped items; only the one that supplies the mesh counts as imported.
             elementLog?.AddSkipped(repLog);
@@ -6647,11 +6647,13 @@ public sealed partial class IfcModel
         out bool hasBoolean,
         out bool incomplete,
         out bool inWorldFrame,
+        out bool hiddenTin,
         Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete)>? staticItems = null)
     {
         parametric = null;
         hasBoolean = false;
         incomplete = false;
+        hiddenTin = false;
         inWorldFrame = placementPath.ProductPlacement is not null;
         if (repEnt is null) return null;
 
@@ -6674,7 +6676,7 @@ public sealed partial class IfcModel
             IfcMaterial? itemMaterial;
             IfcMesh? mesh;
             ParametricBody? itemParametric = null;
-            bool itemIncomplete, reusedStaticItem = false, placed = false;
+            bool itemIncomplete, itemHidden = false, reusedStaticItem = false, placed = false;
             if (staticItems is not null && staticItems.TryGetValue(i, out var cached))
             {
                 (mesh, itemMaterial, itemIncomplete) = cached;
@@ -6683,7 +6685,7 @@ public sealed partial class IfcModel
             else
             {
                 itemMaterial = ctx.GeomToMaterialMap.GetValueOrDefault(itemId);
-                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out placed);
+                mesh = ParseRepresentationItem(ctx, itemEnt, meshName, placementPath, ref itemMaterial, out itemParametric, out itemIncomplete, out placed, out itemHidden);
                 if (staticItems is not null && !placed && mesh is { TriangleCount: > 0 } &&
                     !itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase) &&
                     !itemEnt.Type.Equals("IFCEXTRUDEDAREASOLIDTAPERED", StringComparison.OrdinalIgnoreCase) &&
@@ -6701,9 +6703,7 @@ public sealed partial class IfcModel
                 ctx.ItemLog?.AddSkipped(SkipRecord(ctx, repEnt, itemId, itemEnt, skipped));
                 continue;
             }
-            if (mesh.TriangleCount == 0 && !itemIncomplete &&
-                (itemEnt.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase) ||
-                 itemEnt.Type.Equals("IFCMAPPEDITEM", StringComparison.OrdinalIgnoreCase)))
+            if (mesh.TriangleCount == 0 && !itemIncomplete && itemHidden)
             {
                 invisibleTin ??= mesh;
                 continue;
@@ -6736,7 +6736,11 @@ public sealed partial class IfcModel
             inWorldFrame |= placed;
         }
 
-        if (parts.Count == 0) return incomplete ? null : invisibleTin;
+        if (parts.Count == 0)
+        {
+            hiddenTin = invisibleTin is not null && !incomplete;
+            return incomplete ? null : invisibleTin;
+        }
         if (parts.Count == 1)
             return inWorldFrame && !parts[0].Placed ? placementPath.PlaceInWorld(parts[0].Mesh) : parts[0].Mesh;
 
@@ -6795,11 +6799,13 @@ public sealed partial class IfcModel
         ref IfcMaterial? material,
         out ParametricBody? parametric,
         out bool incomplete,
-        out bool inWorldFrame)
+        out bool inWorldFrame,
+        out bool hiddenTin)
     {
         parametric = null;
         incomplete = false;
         inWorldFrame = false;
+        hiddenTin = false;
         var step = ctx.Step;
 
         // Tapered revolutions keep local vertices until all ordinary placements are composed.
@@ -6811,7 +6817,14 @@ public sealed partial class IfcModel
 
         // A/B. Meshes (Brep / TriangulatedFaceSet / surface models)
         var mesh = ParseMeshEntity(ctx, itemEnt, meshName, placementPath, ref incomplete);
-        if (mesh is not null) return mesh;
+        if (mesh is not null)
+        {
+            // Only a TIN reader's complete empty result is a deliberately hidden surface; the reader
+            // yields no triangles for it only after every triangle was validated.
+            hiddenTin = itemEnt.Type.Equals("IFCTRIANGULATEDIRREGULARNETWORK", StringComparison.OrdinalIgnoreCase)
+                && mesh is { TriangleCount: 0 } && !incomplete;
+            return mesh;
+        }
 
         // Import composite extrusions as disconnected mesh components, not a single parametric loop.
         if (itemEnt.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
@@ -6969,7 +6982,7 @@ public sealed partial class IfcModel
             }
 
             var target = ParseCartesianTransformationOperator(step, itemEnt.GetRef(1));
-            var (mapMesh, mapMaterial, mapIncomplete, mapInWorldFrame) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, placementPath);
+            var (mapMesh, mapMaterial, mapIncomplete, mapInWorldFrame, mapHiddenTin) = ParseMappedRepresentation(ctx, mapId.Value, meshName, target, placementPath);
             incomplete = mapIncomplete;
             material ??= mapMaterial;
             if (mapMesh is null)
@@ -6979,6 +6992,7 @@ public sealed partial class IfcModel
                 return null;
             }
             inWorldFrame = mapInWorldFrame;
+            hiddenTin = mapHiddenTin;
             return mapInWorldFrame ? mapMesh : target.ApplyTo(mapMesh);
         }
 
@@ -7225,19 +7239,19 @@ public sealed partial class IfcModel
     /// validated per placement, since a rejection depends on the actual instance coordinates.
     /// A swept disk's unplaced source mesh is cached separately.
     /// </remarks>
-    private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, bool InWorldFrame) ParseMappedRepresentation(
+    private static (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, bool InWorldFrame, bool HiddenTin) ParseMappedRepresentation(
         GeometryReadContext ctx, int mapId, string meshName, IfcTransform target, GeometryPlacementPath enclosing)
     {
         if (ctx.MappedRepresentations.TryGetValue(mapId, out var cached))
         {
             ctx.ItemLog?.Add(cached.Log);
-            return (cached.Mesh, cached.Material, cached.Incomplete, false);
+            return (cached.Mesh, cached.Material, cached.Incomplete, false, cached.HiddenTin);
         }
 
         var mapEnt = ctx.Step.Find(mapId);
         if (mapEnt is null || !mapEnt.Type.Equals("IFCREPRESENTATIONMAP", StringComparison.OrdinalIgnoreCase))
         {
-            return (null, null, true, false);
+            return (null, null, true, false, false);
         }
 
         if (ctx.MapsInProgress.Count >= MaxMappingDepth)
@@ -7257,17 +7271,17 @@ public sealed partial class IfcModel
         var placementPath = new GeometryPlacementPath(origin, target, enclosing);
         var staticItems = ctx.PlacementDependentMapStaticItems.GetValueOrDefault(mapId) ?? [];
         var mesh = ParseRepresentationItems(ctx, ctx.Step.Find(mapEnt.GetRef(1)), meshName, placementPath,
-            ref material, out _, out _, out bool incomplete, out bool inWorldFrame, staticItems);
+            ref material, out _, out _, out bool incomplete, out bool inWorldFrame, out bool hiddenTin, staticItems);
         ctx.ItemLog = outerLog;
         outerLog?.Add(mapLog);
         var placed = mesh is null || inWorldFrame ? mesh : origin.ApplyTo(mesh);
 
         ctx.MapsInProgress.Remove(mapId);
         if (!placementPath.RequiresInstanceValidation)
-            ctx.MappedRepresentations[mapId] = (placed, material, incomplete, mapLog);
+            ctx.MappedRepresentations[mapId] = (placed, material, incomplete, mapLog, hiddenTin);
         else if (staticItems.Count > 0)
             ctx.PlacementDependentMapStaticItems[mapId] = staticItems;
-        return (placed, material, incomplete, inWorldFrame);
+        return (placed, material, incomplete, inWorldFrame, hiddenTin);
     }
 
     // The writer puts every product at the world origin. An offset stays meaningful only if its layers lie on the same planes there.

@@ -163,6 +163,36 @@ public class TriangulatedIrregularNetworkTests
     }
 
     [Fact]
+    public void Open_MappedDisjointIntersectionIsSkippedNotHidden()
+    {
+        // The intersection of two disjoint boxes is an empty solid. It is not a deliberately hidden TIN,
+        // so the mapped item is skipped and the readable fallback is used instead.
+        var body = new StepBody();
+        int boxA = Box(body, 0, 10);
+        int boxB = Box(body, 100, 10);
+        int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{boxA},#{boxB})");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{intersection}))");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#6,#{rep})");
+        int target = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,$,$)");
+        int mapped = body.Add($"IFCMAPPEDITEM(#{map},#{target})");
+        int list = body.Add("IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(2.,0.,0.),(0.,2.,0.)),$)");
+        int visible = body.Add($"IFCTRIANGULATEDFACESET(#{list},$,.F.,((1,2,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{visible}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4", body, "SweptSolid", fallback, mapped);
+        Assert.Equal(1, GeometryItemFile.Mesh(model)!.TriangleCount);
+        Assert.NotEmpty(model.SkippedRepresentationItems);
+    }
+
+    // A 10 mm rectangular prism at (x, 0, 0) of the given size, as an IfcExtrudedAreaSolid.
+    private static int Box(StepBody body, double x, double size)
+    {
+        int profile = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{StepBody.Real(size)},{StepBody.Real(size)})");
+        int placement = body.Axis(new IfcVector3(x, 0, 0), IfcVector3.UnitZ);
+        int direction = body.Direction(0, 0, 1);
+        return body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{placement},#{direction},10.)");
+    }
+
+    [Fact]
     public void Open_Ifc4DoesNotSupportTin()
     {
         var model = Open("(0,-1,7,-2)", schema: "IFC4");

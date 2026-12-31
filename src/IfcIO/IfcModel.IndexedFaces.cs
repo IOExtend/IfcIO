@@ -29,7 +29,10 @@ public sealed partial class IfcModel
         var vertices = ReadCartesianPointList(ctx, item.GetRef(0));
         if (vertices is null) return null;
 
+        // An omitted PnIndex may still carry print control directives around its '$'.
         string? pointNumberList = item.GetRaw(4);
+        if (pointNumberList is not null && StepWriter.TrimSeparators(pointNumberList).Equals("$", StringComparison.Ordinal))
+            pointNumberList = null;
         var pointNumbers = ParseTokenList(pointNumberList);
         if (pointNumberList is not null && pointNumbers.Count == 0) return null;
         // Before IFC4 Addendum 2 this slot held NormalIndex, a list of triplets.
@@ -47,11 +50,13 @@ public sealed partial class IfcModel
             // Breakline flags do not change the triangle's positions or winding.
             bool hidden = flags is not null && flags[i] < 0;
             if (hidden) visibleFaces--;
-            var parts = ParseTokenList(faces[i]);
+            var parts = TrimTokens(ParseStepList(faces[i]));
             // Hidden triangles are validated too, but their vertices are not emitted.
             if (parts.Count != 3 || !TryResolveVertex(parts[0], pointNumbers, vertices, out int a)
                 || !TryResolveVertex(parts[1], pointNumbers, vertices, out int b)
                 || !TryResolveVertex(parts[2], pointNumbers, vertices, out int c)) continue;
+            // A hidden triangle that repeats a vertex is degenerate, so it cannot establish a deliberate void.
+            if (hidden && (a == b || b == c || a == c)) continue;
             readFaces++;
             if (hidden) continue;
             indices.Add(a);
@@ -145,8 +150,24 @@ public sealed partial class IfcModel
     }
 
     // A list whose items are read with their print control directives and separators removed, e.g. (\N\(1,2,3), \F\4).
-    private static List<string> ParseTokenList(string? raw) =>
-        ParseStepList(StepWriter.TrimSeparators(raw).ToString()).Select(item => StepWriter.TrimSeparators(item).ToString()).ToList();
+    private static List<string> ParseTokenList(string? raw)
+    {
+        if (raw is null) return [];
+        var trimmed = StepWriter.TrimSeparators(raw);
+        return TrimTokens(ParseStepList(trimmed.Length == raw.Length ? raw : trimmed.ToString()));
+    }
+
+    // Only an item that holds a directive, a separator or surrounding whitespace is rebuilt.
+    private static List<string> TrimTokens(List<string> items)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            string item = items[i];
+            if (item.Contains('\\') || item.AsSpan().Trim().Length != item.Length)
+                items[i] = StepWriter.TrimSeparators(item).ToString();
+        }
+        return items;
+    }
 
     // A TIN flags its hidden triangles with negative values.
     private static bool HasHiddenTriangles(StepEntity tin) =>

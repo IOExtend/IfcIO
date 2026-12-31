@@ -199,6 +199,36 @@ public class TriangulatedIrregularNetworkTests
         Assert.Null(GeometryItemFile.Mesh(model));
     }
 
+    [Fact]
+    public void Open_Tin_DecoratedOmittedPointNumbersAreOmitted()
+    {
+        const string faces = "((1,2,3),(4,5,6),(7,8,9),(10,11,12))";
+        var plain = GeometryItemFile.Mesh(OpenNetwork(faces, "$", "(0,-1,7,-2)"));
+        var decorated = GeometryItemFile.Mesh(OpenNetwork(faces, "\\N\\$\\F\\", "(0,-1,7,-2)"));
+        Assert.NotNull(plain);
+        Assert.NotNull(decorated);
+        Assert.Equal(2, plain.TriangleCount);
+        Assert.Equal(plain.Vertices, decorated.Vertices);
+        Assert.Equal(plain.Indices, decorated.Indices);
+    }
+
+    [Theory]
+    [InlineData("((1,1,3))", "$")]
+    [InlineData("((1,2,3))", "(1,1,3)")]
+    public void Open_DegenerateHiddenTriangleDoesNotEstablishVoid(string faces, string pointNumbers)
+    {
+        // The hidden triangle repeats a vertex, directly or through PnIndex, so the void is not validated
+        // and the readable fallback is used, with a diagnostic.
+        var body = new StepBody();
+        int list = body.Add($"IFCCARTESIANPOINTLIST3D({NetworkPoints},$)");
+        int hidden = body.Add($"IFCTRIANGULATEDIRREGULARNETWORK(#{list},$,.F.,{faces},{pointNumbers},(-2))");
+        int visible = body.Add($"IFCTRIANGULATEDFACESET(#{list},$,.F.,((1,2,3)),$)");
+        int fallback = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body-FallBack','Tessellation',(#{visible}))");
+        var model = GeometryItemFile.OpenWithFallback("IFC4X3_ADD2", body, "Tessellation", fallback, hidden);
+        Assert.Equal(1, GeometryItemFile.Mesh(model)!.TriangleCount);
+        Assert.Contains(model.GeometryImportWarnings, warning => warning.Contains("IFCTRIANGULATEDIRREGULARNETWORK"));
+    }
+
     // A TIN with two triangles, the second of which is hidden, next to an unsupported CSG sibling
     // and a Body-FallBack that holds both triangles.
     private static IfcModel OpenVoidWithUnsupportedSibling(string flags, string faces = "((1,2,3),(2,4,3))")

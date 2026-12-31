@@ -280,6 +280,11 @@ public sealed class StepFile
     public StepEntity? Find(int? id) => id is not { } value ? null
         : _records is { } records ? records.Find(value)
         : _entities.TryGetValue(value, out var e) ? e : null;
+
+    /// <summary>The type name of the entity with the given #ID, or null, without reading its arguments.</summary>
+    internal string? FindType(int? id) => id is not { } value ? null
+        : _records is { } records ? records.FindType(value)
+        : _entities.TryGetValue(value, out var e) ? e.Type : null;
 }
 
 /// <summary>

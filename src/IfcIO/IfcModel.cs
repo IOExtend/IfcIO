@@ -4054,13 +4054,13 @@ public sealed partial class IfcModel
         foreach (var relSpatial in step.IndexedOfType("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
         {
             int? containerId = StepEntity.ParseRef(relSpatial.GetToken(5));
-            if (step.Find(containerId) is not { } container) continue;
-            bool isStorey = storeyMap.ContainsKey(container.Id);
+            if (containerId is not { } container || step.FindType(container) is null) continue;
+            bool isStorey = storeyMap.ContainsKey(container);
             // A storey takes precedence if a malformed file lists an element in more than one container.
             // An unsupported container still blocks inheritance from the product's assembly host.
             foreach (int id in relSpatial.GetTokenRefList(4))
-                if (isStorey) elementToContainer[id] = container.Id;
-                else elementToContainer.TryAdd(id, container.Id);
+                if (isStorey) elementToContainer[id] = container;
+                else elementToContainer.TryAdd(id, container);
         }
         // Elements contained directly in a site or a building have no storey. They are put in the first storey, and
         // remember their container so that saving can contain them there again. The model writes only one site and one
@@ -4496,7 +4496,7 @@ public sealed partial class IfcModel
             string? tag = occurrence.TagIndex >= 0 ? entity.GetString(occurrence.TagIndex) : null;
 
             int? containerId = elementToContainer.TryGetValue(entity.Id, out int id) ? id : null;
-            string? containerType = step.Find(containerId)?.Type;
+            string? containerType = step.FindType(containerId);
             var targetStorey = ImportStorey(containerId, containerType);
 
             bool isSpace = entity.Type.Equals("IFCSPACE", StringComparison.OrdinalIgnoreCase);
@@ -4787,7 +4787,7 @@ public sealed partial class IfcModel
                 bool fills = step.Find(parentId) is { } above && productTypes.TryGetValue(above.Type, out var aboveType)
                     && aboveType.IsOpening;
                 int? containerId = elementToContainer.TryGetValue(childId, out int id) ? id : null;
-                child.ImportedContainerStorey ??= ImportStorey(containerId, step.Find(containerId)?.Type);
+                child.ImportedContainerStorey ??= ImportStorey(containerId, step.FindType(containerId));
                 if (fills)
                 {
                     // InheritContainers gave it the host's container. The opening it is in gives that again at save

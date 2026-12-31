@@ -39,12 +39,16 @@ internal sealed class StepRecordTable
         }
 
         _revision ??= revision;
+        ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(_indexById, id, out bool repeated);
         long position = -1;
         // A long text is not worth decoding at each access
         if (text.Length <= MaxTextLength && revision == _revision && !text.ContainsAnyExceptInRange('\0', '\u00FF'))
-            position = Append(text);
+        {
+            // A repeated ID whose new text fits in its old bytes overwrites them, so superseded text is not kept
+            long old = repeated ? _records[index].Position : -1;
+            position = old >= 0 && (int)(old & MaxTextLength) >= text.Length ? Overwrite(old, text) : Append(text);
+        }
 
-        ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(_indexById, id, out bool repeated);
         if (repeated)
             _records[index] = new Record(id, typeId, position);
         else
@@ -72,6 +76,9 @@ internal sealed class StepRecordTable
 
     internal StepEntity? Find(int id) => _indexById.TryGetValue(id, out int index) ? Read(index) : null;
 
+    /// <summary>The type of the entity with the given ID, without decoding its record's arguments.</summary>
+    internal string? FindType(int id) => _indexById.TryGetValue(id, out int index) ? _types[_records[index].Type] : null;
+
     internal IEnumerable<StepEntity> OfType(string type) =>
         _indicesByType.TryGetValue(type, out var indices) ? indices.Select(Read) : [];
 
@@ -91,10 +98,17 @@ internal sealed class StepRecordTable
             _chunkUsed = 0;
         }
 
-        Encoding.Latin1.GetBytes(text, _chunks[^1].AsSpan(_chunkUsed));
         long offset = ((long)(_chunks.Count - 1) << ChunkBits) + _chunkUsed;
         _chunkUsed += text.Length;
-        return (offset << LengthBits) | (long)text.Length;
+        return Overwrite(offset << LengthBits, text);
+    }
+
+    // Writes the text at the offset of a position that has room for it, and returns the position with the text's length
+    private long Overwrite(long position, ReadOnlySpan<char> text)
+    {
+        long offset = position >> LengthBits;
+        Encoding.Latin1.GetBytes(text, _chunks[(int)(offset >> ChunkBits)].AsSpan((int)(offset & ((1 << ChunkBits) - 1))));
+        return (position & ~(long)MaxTextLength) | (long)text.Length;
     }
 
     private StepEntity Read(int index)

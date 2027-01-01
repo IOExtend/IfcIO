@@ -7106,7 +7106,7 @@ public sealed partial class IfcModel
         }
         if (isExtruded)
         {
-            double depth = ent.GetReal(3) ?? 0.0;
+            double depth = ent.GetTokenReal(3) ?? 0.0;
             var direction = ParseOptionalDirection(step, ent.GetRef(2)) ?? IfcVector3.UnitZ;
             if (direction == IfcVector3.UnitZ && profileRotation.IsIdentity)
             {

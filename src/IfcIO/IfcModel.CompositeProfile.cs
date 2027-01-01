@@ -27,7 +27,7 @@ public sealed partial class IfcModel
         if (!IsArea(composite) ||
             ReadCompleteRefs(composite, 2) is not { Count: >= 2 and <= maxProfiles } refs ||
             refs.Distinct().Count() != refs.Count ||
-            extrusion.GetReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0 ||
+            extrusion.GetTokenReal(3) is not double depth || !double.IsFinite(depth) || depth <= 0 ||
             !HasValidCompositePlacement(ctx.Step, extrusion, 1, dimensions: 3, allowOmitted: optionalPosition) ||
             ReadCompositeDirection(ctx.Step, extrusion.GetRef(2), dimensions: 3) is not { } direction || direction.Z == 0)
             return null;
@@ -511,8 +511,7 @@ public sealed partial class IfcModel
             return max - min < minOrigin - maxOrigin;
         }
 
-        static bool IsArea(StepEntity entity) =>
-            string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);
+        static bool IsArea(StepEntity entity) => HasToken(entity, 0, ".AREA.");
     }
 
     private static IReadOnlyList<IfcVector3> CompositeCenterlineBoundary(IfcCenterLineProfileDef strip, IfcVector3 origin)
@@ -624,7 +623,7 @@ public sealed partial class IfcModel
             : null;
 
     private static bool HasValidMirroredExtrusion(StepFile step, StepEntity item) =>
-        item.Arguments.Count == 4 && item.GetReal(3) is double depth && double.IsFinite(depth) && depth > 0 &&
+        item.Arguments.Count == 4 && item.GetTokenReal(3) is double depth && double.IsFinite(depth) && depth > 0 &&
         HasValidCompositePlacement(step, item, 1, dimensions: 3, allowOmitted: true) &&
         ReadCompositeDirection(step, item.GetRef(2), dimensions: 3) is { } direction && direction.Z != 0;
 

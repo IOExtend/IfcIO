@@ -38,6 +38,11 @@ public sealed partial class IfcModel
         step.Find(profile.GetRef(2)) is { } parent &&
         parent.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsMirroredRectangleDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredProfileDefinition(profile) &&
+        step.Find(profile.GetRef(2)) is { } parent &&
+        parent.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsMirroredTrapeziumDefinition(StepFile step, StepEntity profile) =>
         IsMirroredProfileDefinition(profile) &&
         step.Find(profile.GetRef(2)) is { } parent &&
@@ -46,10 +51,12 @@ public sealed partial class IfcModel
     private static bool IsMirroredLocalSectionDefinition(StepFile step, StepEntity profile) =>
         IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
         IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile) ||
-        IsMirroredISectionDefinition(step, profile) || IsMirroredTrapeziumDefinition(step, profile);
+        IsMirroredRectangleDefinition(step, profile) || IsMirroredISectionDefinition(step, profile) ||
+        IsMirroredTrapeziumDefinition(step, profile);
 
     private static bool UsesComposedMirroredSectionFrame(StepFile step, StepEntity profile) =>
-        IsMirroredISectionDefinition(step, profile) || IsMirroredTrapeziumDefinition(step, profile) ||
+        IsMirroredRectangleDefinition(step, profile) || IsMirroredISectionDefinition(step, profile) ||
+        IsMirroredTrapeziumDefinition(step, profile) ||
         (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(7) is > 0) ||
         (IsMirroredAngleDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(6) is > 0);
 
@@ -66,24 +73,33 @@ public sealed partial class IfcModel
             step.Find(mirrored.GetRef(2)) is not { } parent ||
             !HasToken(parent, 0, ".AREA.") ||
             !HasValidCompositePlacement(step, parent, 2, dimensions: 2, allowOmitted: true) ||
-            parent.GetTokenReal(3) is not double firstDimension || !double.IsFinite(firstDimension) || firstDimension <= 0 ||
-            parent.GetTokenReal(5) is not double thirdDimension || !double.IsFinite(thirdDimension) || thirdDimension <= 0)
+            parent.GetTokenReal(3) is not double firstDimension || !double.IsFinite(firstDimension) || firstDimension <= 0)
             return null;
 
-        // Trapezia store bottom width, top width and height. The other sections
-        // use their third dimension for thickness.
-        double thickness = thirdDimension;
+        // Rectangles have only XDim and YDim. Trapezia store height after both
+        // widths; the remaining sections store thickness in that same slot.
+        bool rectangle = parent.Type.Equals("IFCRECTANGLEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+        if (parent.GetTokenReal(rectangle ? 4 : 5) is not double heightOrThickness ||
+            !double.IsFinite(heightOrThickness) || heightOrThickness <= 0)
+            return null;
+
+        double thickness = heightOrThickness;
         double depth = firstDimension;
         IfcVector3[] outer;
         double? roundedWidth = null;
         double roundedRadius = 0;
-        if (parent.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        if (rectangle)
+        {
+            if (parent.Arguments.Count != 5) return null;
+            outer = new IfcRectangleProfileDef(firstDimension, heightOrThickness).GetLocalBoundaryPoints().ToArray();
+        }
+        else if (parent.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             if (parent.Arguments.Count != 7 || parent.GetTokenReal(4) is not double topWidth ||
                 parent.GetTokenReal(6) is not double offset)
                 return null;
 
-            var section = new IfcTrapeziumProfileDef(firstDimension, topWidth, thirdDimension, offset);
+            var section = new IfcTrapeziumProfileDef(firstDimension, topWidth, heightOrThickness, offset);
             if (!section.HasValidDimensions || !section.HasValidPlacement) return null;
             outer = section.GetBoundaryPoints().ToArray();
         }

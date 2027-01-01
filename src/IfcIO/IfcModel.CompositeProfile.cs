@@ -635,6 +635,8 @@ public sealed partial class IfcModel
         if (step.Find(id) is not { } placement || placement.GetToken(2).SequenceEqual("$"))
             return ParseAxis2Placement(step, id);
 
+        var axisId = StepEntity.ParseRef(placement.GetToken(1));
+        var referenceId = StepEntity.ParseRef(placement.GetToken(2));
         var axis = ReadPlacementVector(1, "IFCDIRECTION") ?? IfcVector3.UnitZ;
         if (ReadPlacementVector(2, "IFCDIRECTION") is not { } reference ||
             ReadPlacementVector(0, "IFCCARTESIANPOINT") is not { } location)
@@ -643,6 +645,10 @@ public sealed partial class IfcModel
         var b = ScaleRatios(reference);
         var cross = new IfcVector3(DifferenceOfProducts(a.Y, b.Z, a.Z, b.Y),
             DifferenceOfProducts(a.Z, b.X, a.X, b.Z), DifferenceOfProducts(a.X, b.Y, a.Y, b.X));
+        // Rounding the stored ratios can hide a small projection, or invent one for parallel ratios.
+        // Near parallelism, use the exact decimal cross product of the STEP ratios instead.
+        if (cross.Length < 1e-5 && ReadPlacementCross(step.Find(axisId), step.Find(referenceId)!) is { } precise)
+            cross = precise;
         if (NormalizeDirection(cross) is not { } y) return null; // Explicitly parallel: invalid IFC placement.
         var z = a.Normalized();
         var x = IfcVector3.Cross(y, z).Normalized();

@@ -66,7 +66,36 @@ public class MirroredTrapeziumProfileTests
         Assert.Equal(GeometryItemFile.SignedVolume(expected), GeometryItemFile.SignedVolume(mesh), 8);
     }
 
-    private static IfcModel Read(string schema, bool composite, string dimensions = "6.,2.,4.,1.5", string operation = "*")
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_NearParallelSweepUsesStoredRatioProjection(bool composite)
+    {
+        // As stored, (1.00000000000000001, 1, 0) has a tiny nonzero projection off (1, 1, 0),
+        // so the section orientation is the same as with the reference (1, -1, 0).
+        var expected = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(Read("IFC4", composite,
+            sweepAxis: "IFCDIRECTION((1.,1.,0.))", sweepReference: "IFCDIRECTION((1.,-1.,0.))")));
+        var model = Read("IFC4", composite,
+            sweepAxis: "IFCDIRECTION((1.,1.,0.))", sweepReference: "IFCDIRECTION((1.00000000000000001,1.,0.))");
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Empty(model.RepresentationImportWarnings);
+        Assert.Equal(expected.Vertices.Count, mesh.Vertices.Count);
+        foreach (var point in expected.Vertices)
+            Assert.Contains(mesh.Vertices, other => (other - point).Length < 1e-9);
+    }
+
+    [Fact]
+    public void Import_ExactlyParallelStoredRatiosRejectSweep()
+    {
+        // (0.1, 0.3, 0) and (1, 3, 0) are parallel as written, although their binary64 cross product is nonzero.
+        var model = Read("IFC4", false,
+            sweepAxis: "IFCDIRECTION((0.1,0.3,0.))", sweepReference: "IFCDIRECTION((1.,3.,0.))");
+        Assert.Null(GeometryItemFile.Mesh(model));
+        Assert.NotEmpty(model.RepresentationImportWarnings);
+    }
+
+    private static IfcModel Read(string schema, bool composite, string dimensions = "6.,2.,4.,1.5", string operation = "*",
+        string sweepAxis = "IFCDIRECTION((0.,0.,1.))", string sweepReference = "IFCDIRECTION((0.,1.,0.))")
     {
         var body = new StepBody();
         int axis = body.Add("IFCDIRECTION((0.8,0.6))");
@@ -80,7 +109,7 @@ public class MirroredTrapeziumProfileTests
             profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{other},#{profile}),$)");
         }
         int z = body.Direction(0, 0, 1);
-        int frame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(10, 20, 4)},#{z},#{body.Direction(0, 1, 0)})");
+        int frame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(10, 20, 4)},#{body.Add(sweepAxis)},#{body.Add(sweepReference)})");
         int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{z},3.)");
         return GeometryItemFile.Open(schema, body, "SweptSolid", sweep);
     }

@@ -401,13 +401,15 @@ public sealed class IfcExtrudedAreaSolid
     public IfcMesh ToMesh(int segments = 16, string meshName = "ExtrudedSolid") =>
         ToMesh(segments, meshName, IfcTransform.Identity);
 
-    internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform, Action? reportPrecisionLoss = null)
+    internal IfcMesh ToMesh(int segments, string meshName, IfcTransform transform, Action? reportPrecisionLoss = null,
+        IfcVector3 originError = default)
     {
         var profileFrame = GetProfileFrame();
         var sweepFrame = transform.Multiply(profileFrame);
         var profilePlacement = Profile.GetPlacementTransform();
         var frame = sweepFrame.Multiply(profilePlacement);
-        var mesh = ExtrudeWithFrame(segments, meshName, frame, reportPrecisionLoss);
+        // The residual is a world-space translation, so it is added to each corner before the final sum.
+        var mesh = ExtrudeWithFrame(segments, meshName, frame, originError, reportPrecisionLoss);
         if (reportPrecisionLoss is not null)
         {
             // A whole profile can move by rounding the frame origins even when every
@@ -427,17 +429,20 @@ public sealed class IfcExtrudedAreaSolid
         return IfcMesh.Create(mesh.Id, mesh.Name, mesh.Vertices, flipped);
     }
 
-    private IfcMesh ExtrudeWithFrame(int segments, string meshName, IfcTransform frame, Action? reportPrecisionLoss)
+    private IfcMesh ExtrudeWithFrame(int segments, string meshName, IfcTransform frame, IfcVector3 originError,
+        Action? reportPrecisionLoss)
     {
         if (Profile is IfcCircleHollowProfileDef tube)
             return tube.IsValid
-                ? ExtrudeCap(tube.CreateCap(segments), frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss)
+                ? ExtrudeCap(tube.CreateCap(segments), frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss,
+                    originError: originError)
                 : IfcMesh.Create(0, meshName, [], []);
         if (Profile is IfcArbitraryProfileDefWithVoids voided)
-            return ExtrudeVoidedProfile(voided, frame, meshName, reportPrecisionLoss);
+            return ExtrudeVoidedProfile(voided, frame, meshName, reportPrecisionLoss, originError);
         if (Profile is IfcRectangleHollowProfileDef hollow)
             return hollow.TriangulateCap(Math.Max(segments, 128)) is { } cap
-                ? ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss)
+                ? ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss,
+                    originError: originError)
                 : IfcMesh.Create(0, meshName, [], []);
 
         var boundary2D = GetCounterClockwiseBoundary(Profile.GetLocalBoundaryPoints(segments));
@@ -480,18 +485,22 @@ public sealed class IfcExtrudedAreaSolid
 
         static bool Cancels(double a, double b, double sum) => Math.Abs(sum) < Math.Min(Math.Abs(a), Math.Abs(b));
 
+        // The origin and its residual may each be large while their sum is small, so they are
+        // renormalised first. The low part then joins each small corner offset before the high part is added.
+        var (originHigh, originLow) = ErrorFreeSum(origin, originError);
+
         var localPoints = new IfcVector3[n];
         for (int i = 0; i < n; i++)
         {
             var p2 = boundary2D[i] - anchor;
             localPoints[i] = (p2.X * frame.X) + (p2.Y * frame.Y);
-            vertices.Add(localPoints[i] + origin);
+            vertices.Add(localPoints[i] + originLow + originHigh);
         }
 
         var extrudeOffset = frame.Z * Depth;
         for (int i = 0; i < n; i++)
         {
-            vertices.Add(localPoints[i] + extrudeOffset + origin);
+            vertices.Add(localPoints[i] + extrudeOffset + originLow + originHigh);
         }
 
         // Side walls (connecting bottom loop [0..n-1] to top loop [n..2n-1])
@@ -535,43 +544,46 @@ public sealed class IfcExtrudedAreaSolid
 
         var mesh = IfcMesh.Create(0, meshName, vertices, indices);
         if (reportPrecisionLoss is not null &&
-            (!TranslationPreservesEdges(vertices, indices, i => i < n ? localPoints[i] : localPoints[i - n] + extrudeOffset, origin: origin)
+            (!TranslationPreservesEdges(vertices, indices, i => i < n ? localPoints[i] + originLow : localPoints[i - n] + extrudeOffset + originLow, origin: originHigh)
              || !PreservesTranslationOffset(mesh, anchorRoundoff)))
             reportPrecisionLoss();
         return mesh;
     }
 
     private IfcMesh ExtrudeVoidedProfile(IfcArbitraryProfileDefWithVoids profile, IfcTransform frame, string meshName,
-        Action? reportPrecisionLoss)
+        Action? reportPrecisionLoss, IfcVector3 originError = default)
     {
         if (profile.TriangulatedCap is not { } cap)
             return IfcMesh.Create(0, meshName, [], []);
 
-        return ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss);
+        return ExtrudeCap(cap, frame, Depth, meshName, reportPrecisionLoss: reportPrecisionLoss, originError: originError);
     }
 
+    /// <param name="originError">World-space residual of <paramref name="frame"/>'s origin, added to each corner before the origin.</param>
     internal static IfcMesh ExtrudeCap(IfcArbitraryProfileDefWithVoids.Cap cap, IfcTransform frame, double depth,
-        string meshName, double endScale = 1, int meshId = 0, Action? reportPrecisionLoss = null)
+        string meshName, double endScale = 1, int meshId = 0, Action? reportPrecisionLoss = null,
+        IfcVector3 originError = default)
     {
         int n = cap.Vertices.Count;
         var vertices = new List<IfcVector3>(2 * n);
         var localPoints = new IfcVector3[n];
+        var (originHigh, originLow) = ErrorFreeSum(frame.Origin, originError);
         for (int i = 0; i < n; i++)
         {
             var p = cap.Vertices[i];
             localPoints[i] = (p.X * frame.X) + (p.Y * frame.Y);
-            vertices.Add(localPoints[i] + frame.Origin);
+            vertices.Add(localPoints[i] + originLow + originHigh);
         }
 
         var offset = frame.Z * depth;
         if (endScale == 1)
         {
-            for (int i = 0; i < n; i++) vertices.Add(localPoints[i] + offset + frame.Origin);
+            for (int i = 0; i < n; i++) vertices.Add(localPoints[i] + offset + originLow + originHigh);
         }
         else
         {
             foreach (var p in cap.Vertices)
-                vertices.Add((p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset + frame.Origin);
+                vertices.Add((p.X * endScale) * frame.X + (p.Y * endScale) * frame.Y + offset + originLow + originHigh);
         }
 
         var faces = new List<int>(2 * cap.Indices.Count + 6 * cap.BoundaryEdges.Count);
@@ -584,7 +596,7 @@ public sealed class IfcExtrudedAreaSolid
             faces.AddRange([from, to, to + n, from, to + n, from + n]);
 
         if (reportPrecisionLoss is not null && !TranslationPreservesEdges(vertices, faces,
-                i => i < n ? localPoints[i] : localPoints[i - n] * endScale + offset, origin: frame.Origin))
+                i => i < n ? localPoints[i] + originLow : localPoints[i - n] * endScale + offset + originLow, origin: originHigh))
             reportPrecisionLoss();
         return IfcMesh.Create(meshId, meshName, vertices, faces);
     }
@@ -623,6 +635,23 @@ public sealed class IfcExtrudedAreaSolid
 
     private static double Residual(double a, double b, double sum) =>
         Math.Abs(a) >= Math.Abs(b) ? (a - sum) + b : (b - sum) + a;
+
+    // Per component, a + b equals the returned Sum + Residual exactly (Knuth's TwoSum).
+    internal static (IfcVector3 Sum, IfcVector3 Residual) ErrorFreeSum(IfcVector3 a, IfcVector3 b)
+    {
+        var (sx, ex) = TwoSum(a.X, b.X);
+        var (sy, ey) = TwoSum(a.Y, b.Y);
+        var (sz, ez) = TwoSum(a.Z, b.Z);
+        return (new(sx, sy, sz), new(ex, ey, ez));
+    }
+
+    private static (double Sum, double Error) TwoSum(double a, double b)
+    {
+        double sum = a + b;
+        double bVirtual = sum - a;
+        double aVirtual = sum - bVirtual;
+        return (sum, (a - aVirtual) + (b - bVirtual));
+    }
 
     private static bool IsWithin(IfcVector3 error, double tolerance) =>
         Math.Abs(error.X) <= tolerance && Math.Abs(error.Y) <= tolerance && Math.Abs(error.Z) <= tolerance;

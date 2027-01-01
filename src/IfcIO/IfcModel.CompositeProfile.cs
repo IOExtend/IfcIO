@@ -472,8 +472,9 @@ public sealed partial class IfcModel
 
             int first = vertices.Count;
             ctx.CheckVertexBudget(first + 2L * cap.Vertices.Count);
-            var frame = componentTransform.Transform;
-            var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, frame, depth, meshName);
+            var frame = componentTransform.Frame;
+            var component = IfcExtrudedAreaSolid.ExtrudeCap(cap, frame, depth, meshName,
+                originError: componentTransform.OriginError);
             if (centerline || checkAllChildren)
             {
                 // Thin sections may collapse at a distant placement, including in a mapped

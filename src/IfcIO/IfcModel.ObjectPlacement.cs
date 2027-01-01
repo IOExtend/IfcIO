@@ -19,13 +19,9 @@ public sealed partial class IfcModel
             : FirstProjAxis(z, null);
     }
 
-    // The rounding residual of the product origin, accumulated along the local placement chain that
-    // ResolveObjectPlacement composes. Zero for any chain that is not purely IfcLocalPlacement.
-    private static IfcVector3 LocalPlacementOriginError(GeometryReadContext ctx, int? placementId) =>
-        LocalPlacementFrame(ctx, placementId)?.OriginError ?? IfcVector3.Zero;
-
-    // Each local placement is composed once and memoised with its ancestors, so products that share a
-    // chain do not reparse it. Null when the chain holds a non-local placement or a cycle.
+    // The product placement with its rounding residuals, for composed frames. Each local placement is composed
+    // once and memoised with its ancestors, so products that share a chain do not reparse it.
+    // Null when the chain holds a non-local placement or a cycle.
     private static GeometryFrame? LocalPlacementFrame(GeometryReadContext ctx, int? placementId)
     {
         if (placementId is not int leaf) return new GeometryFrame(ctx.Root);

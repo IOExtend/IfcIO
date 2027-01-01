@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Numerics;
 using System.Text;
 using IfcIO.Core;
 using IfcIO.Geometry;
@@ -4601,7 +4602,7 @@ public sealed partial class IfcModel
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
                     out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody,
-                    LocalPlacementOriginError(geometry, entity.GetTokenRef(5)));
+                    LocalPlacementFrame(geometry, entity.GetTokenRef(5)));
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
                 element.BooleanMeshFallback = booleanMeshFallback;
@@ -6373,10 +6374,14 @@ public sealed partial class IfcModel
         public bool UnsafeTaperExportOperand { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
-            ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin, OriginError);
+            ? outer.ComposedFrame.Append(Target).Append(Origin) : CompensatedOrigin ?? new(Origin);
 
-        /// <summary>Rounding residual of <see cref="Origin"/> in a product placement, carried into composed frames.</summary>
-        public IfcVector3 OriginError { get; init; }
+        /// <summary><see cref="Origin"/> of a product placement with retained rounding residuals, used by composed frames.</summary>
+        public GeometryFrame? CompensatedOrigin { get; init; }
+
+        /// <summary>Approximately what rounding removed from the product origin; only its size is meaningful.</summary>
+        public IfcVector3 OriginError => CompensatedOrigin is { } exact
+            ? exact.Frame.Origin - Origin.Origin + exact.OriginError : IfcVector3.Zero;
 
         /// <summary>Whether a product Body with several items composes its ordinary sweeps with the residual too.</summary>
         public bool ComposeProductSweeps { get; init; }
@@ -6415,7 +6420,8 @@ public sealed partial class IfcModel
 
     private readonly record struct GeometryFrame(IfcTransform Frame, IfcVector3 OriginError = default)
     {
-        public IfcTransform Transform => Frame with { Origin = Frame.Origin + OriginError };
+        private ExactFrameOrigin? ExactOrigin { get; init; }
+        public IfcTransform Transform => ExactOrigin is not null ? Frame : Frame with { Origin = Frame.Origin + OriginError };
 
         public GeometryFrame Append(IfcTransform inner)
         {
@@ -6423,11 +6429,96 @@ public sealed partial class IfcModel
             var sum = Frame.Origin + offset;
             // Retain a small translation between large opposing offsets until the complete
             // frame is ready. The section vertices themselves never carry the large origin.
-            var error = new IfcVector3(
-                Residual(Frame.Origin.X, offset.X, sum.X), Residual(Frame.Origin.Y, offset.Y, sum.Y),
-                Residual(Frame.Origin.Z, offset.Z, sum.Z));
+            // The outer linear part also multiplies the inner origin, so that product is kept too.
+            var productError = OffsetRoundoff(inner.Origin, offset);
             var linear = Frame.Multiply(inner with { Origin = IfcVector3.Zero });
-            return new(linear with { Origin = sum }, OriginError + error);
+            if (ExactOrigin is { } exact && IsFiniteOffset(offset) && IsFiniteOffset(productError))
+                return offset == IfcVector3.Zero && productError == IfcVector3.Zero
+                    ? this with { Frame = linear with { Origin = Frame.Origin } }
+                    : exact.Add(offset, productError).ToFrame(linear);
+
+            var error = new IfcVector3(
+                Residual(Frame.Origin.X, offset.X, sum.X) + productError.X,
+                Residual(Frame.Origin.Y, offset.Y, sum.Y) + productError.Y,
+                Residual(Frame.Origin.Z, offset.Z, sum.Z) + productError.Z);
+            var (high, low) = IfcExtrudedAreaSolid.ErrorFreeSum(sum, OriginError);
+            var (tail, spill) = IfcExtrudedAreaSolid.ErrorFreeSum(low, error);
+            // Keep the allocation-free two-part representation until two residuals cannot be
+            // combined. A later placement can cancel both larger terms and expose the spill.
+            if (spill != IfcVector3.Zero && IsFiniteOffset(high) && IsFiniteOffset(low) && IsFiniteOffset(error))
+                return new ExactFrameOrigin(high).Add(low, error).ToFrame(linear);
+            return new(linear with { Origin = high }, tail);
+        }
+
+        private static bool IsFiniteOffset(IfcVector3 v) =>
+            double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
+
+        // Finite binary64 offsets are integer multiples of 2^-1074. Keep their exact sum
+        // only on the spill path, projecting it back to the two mesh-origin parts as needed.
+        private sealed class ExactFrameOrigin(BigInteger x, BigInteger y, BigInteger z)
+        {
+            private const int MinExponent = -1074;
+
+            public ExactFrameOrigin(IfcVector3 high) : this(Units(high.X), Units(high.Y), Units(high.Z)) { }
+
+            public ExactFrameOrigin Add(IfcVector3 a, IfcVector3 b) =>
+                new(x + Units(a.X) + Units(b.X), y + Units(a.Y) + Units(b.Y), z + Units(a.Z) + Units(b.Z));
+
+            public GeometryFrame ToFrame(IfcTransform linear)
+            {
+                var high = new IfcVector3(Round(x), Round(y), Round(z));
+                var low = new IfcVector3(Tail(x, high.X), Tail(y, high.Y), Tail(z, high.Z));
+                return new(linear with { Origin = high }, low)
+                {
+                    ExactOrigin = low == IfcVector3.Zero && IsFiniteOffset(high) ? null : this,
+                };
+            }
+
+            private static BigInteger Units(double value)
+            {
+                if (value == 0) return default;
+                int exponent = Math.Max(MinExponent, Math.ILogB(value) - 52);
+                return new BigInteger((long)Math.ScaleB(value, -exponent)) << (exponent - MinExponent);
+            }
+
+            private static double Tail(BigInteger units, double high) =>
+                double.IsFinite(high) ? Round(units - Units(high)) : 0;
+
+            private static double Round(BigInteger units)
+            {
+                var magnitude = BigInteger.Abs(units);
+                int shift = Math.Max(0, (int)magnitude.GetBitLength() - 53);
+                var mantissa = magnitude >> shift;
+                if (shift > 0)
+                {
+                    var remainder = magnitude - (mantissa << shift);
+                    var half = BigInteger.One << (shift - 1);
+                    if (remainder > half || (remainder == half && !mantissa.IsEven)) mantissa++;
+                }
+                return Math.CopySign(Math.ScaleB((double)mantissa, shift + MinExponent), units.Sign);
+            }
+        }
+
+        // Exact difference between Frame.ApplyVector(v) and its rounded value, per component.
+        private IfcVector3 OffsetRoundoff(IfcVector3 v, IfcVector3 rounded) => new(
+            DotRoundoff(Frame.X.X, v.X, Frame.Y.X, v.Y, Frame.Z.X, v.Z, rounded.X),
+            DotRoundoff(Frame.X.Y, v.X, Frame.Y.Y, v.Y, Frame.Z.Y, v.Z, rounded.Y),
+            DotRoundoff(Frame.X.Z, v.X, Frame.Y.Z, v.Y, Frame.Z.Z, v.Z, rounded.Z));
+
+        // Each product is split into its rounded value and exact error (FMA), then summed with compensation.
+        private static double DotRoundoff(double a0, double b0, double a1, double b1, double a2, double b2, double rounded)
+        {
+            double p0 = a0 * b0, p1 = a1 * b1, p2 = a2 * b2;
+            Span<double> terms = [p0, Math.FusedMultiplyAdd(a0, b0, -p0), p1, Math.FusedMultiplyAdd(a1, b1, -p1),
+                p2, Math.FusedMultiplyAdd(a2, b2, -p2)];
+            double total = 0, compensation = 0;
+            foreach (double term in terms)
+            {
+                double next = total + term;
+                compensation += Math.Abs(total) >= Math.Abs(term) ? (total - next) + term : (term - next) + total;
+                total = next;
+            }
+            return (total - rounded) + compensation;
         }
 
         private static double Residual(double a, double b, double sum) =>
@@ -6550,7 +6641,7 @@ public sealed partial class IfcModel
         out IfcBooleanMeshFallback booleanMeshFallback,
         out StepEntity? refinableSweep,
         bool bodyOnly,
-        IfcVector3 placementOriginError = default)
+        GeometryFrame? compensatedPlacement = null)
     {
         material = null;
         solid = null;
@@ -6589,7 +6680,7 @@ public sealed partial class IfcModel
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null)
         {
-            OriginError = placementOriginError,
+            CompensatedOrigin = compensatedPlacement,
             // Items of one Body must meet at the same coordinates, so they share the residual only when there are several.
             ComposeProductSweeps = reps.Where(IsBody).Sum(rep => rep.GetRefList(3).Count) > 1,
         };
@@ -7143,11 +7234,12 @@ public sealed partial class IfcModel
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
             var precisionFrame = composedFrame ?? (reportPrecisionLoss is not null ? new GeometryFrame(productFrame) : null);
             var composedPlacement = precisionFrame?.Append(position).Append(shear).Append(profileRotation);
-            var meshFrame = composedPlacement?.Transform ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
-            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(segments, meshName, meshFrame, reportPrecisionLoss);
+            var meshFrame = composedPlacement?.Frame ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
+            var meshError = composedPlacement?.OriginError ?? IfcVector3.Zero;
+            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(segments, meshName, meshFrame, reportPrecisionLoss, meshError);
             if (reportPrecisionLoss is not null && composedPlacement is { } exact &&
                 !IfcExtrudedAreaSolid.PreservesTranslationOffset(extrusion,
-                    IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, meshFrame.Origin)))
+                    IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, exact.Transform.Origin)))
                 reportPrecisionLoss();
             return CheckWrappedExtrusion(extrusion);
         }
@@ -7187,6 +7279,7 @@ public sealed partial class IfcModel
                     : IsMirroredZedDefinition(step, profileEntity!) ? "mirrored Z-section extrusion"
                     : IsMirroredLippedChannelDefinition(step, profileEntity!) ? "mirrored C-section extrusion"
                     : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion"
+                    : IsMirroredRectangleDefinition(step, profileEntity!) ? "mirrored rectangle extrusion"
                     : IsMirroredTrapeziumDefinition(step, profileEntity!) ? "mirrored trapezium extrusion"
                     : IsMirroredISectionDefinition(step, profileEntity!) ? "mirrored I-section extrusion" : "mirrored channel extrusion"
                 : "asymmetric I-section extrusion";

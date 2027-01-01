@@ -49,6 +49,23 @@ public class MirroredTrapeziumProfileTests
         Assert.NotEmpty(model.RepresentationImportWarnings);
     }
 
+    [Theory]
+    [InlineData("IFC4", false, "6.,2.,4.,\\N\\1.5\\F\\", "*")]
+    [InlineData("IFC4", true, "6.,2.,4.,\\N\\1.5\\F\\", "*")]
+    [InlineData("IFC4X3_ADD2", false, "\\N\\6.\\F\\,2.,\\N\\4.\\F\\,1.5", "*")]
+    [InlineData("IFC4", false, "6.,2.,4.,1.5", "\\N\\*\\F\\")]
+    [InlineData("IFC4", true, "6.,2.,4.,1.5", "\\N\\*\\F\\")]
+    public void Import_IgnoresPrintSeparatorsAroundStepTokens(string schema, bool composite, string dimensions, string operation)
+    {
+        var expected = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(Read(schema, composite)));
+        var model = Read(schema, composite, dimensions, operation);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        Assert.Empty(model.RepresentationImportWarnings);
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(expected.Vertices.Count, mesh.Vertices.Count);
+        Assert.Equal(GeometryItemFile.SignedVolume(expected), GeometryItemFile.SignedVolume(mesh), 8);
+    }
+
     private static IfcModel Read(string schema, bool composite, string dimensions = "6.,2.,4.,1.5", string operation = "*")
     {
         var body = new StepBody();

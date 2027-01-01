@@ -6423,11 +6423,36 @@ public sealed partial class IfcModel
             var sum = Frame.Origin + offset;
             // Retain a small translation between large opposing offsets until the complete
             // frame is ready. The section vertices themselves never carry the large origin.
+            // The outer linear part also multiplies the inner origin, so that product is kept too.
+            var productError = OffsetRoundoff(inner.Origin, offset);
             var error = new IfcVector3(
-                Residual(Frame.Origin.X, offset.X, sum.X), Residual(Frame.Origin.Y, offset.Y, sum.Y),
-                Residual(Frame.Origin.Z, offset.Z, sum.Z));
+                Residual(Frame.Origin.X, offset.X, sum.X) + productError.X,
+                Residual(Frame.Origin.Y, offset.Y, sum.Y) + productError.Y,
+                Residual(Frame.Origin.Z, offset.Z, sum.Z) + productError.Z);
             var linear = Frame.Multiply(inner with { Origin = IfcVector3.Zero });
             return new(linear with { Origin = sum }, OriginError + error);
+        }
+
+        // Exact difference between Frame.ApplyVector(v) and its rounded value, per component.
+        private IfcVector3 OffsetRoundoff(IfcVector3 v, IfcVector3 rounded) => new(
+            DotRoundoff(Frame.X.X, v.X, Frame.Y.X, v.Y, Frame.Z.X, v.Z, rounded.X),
+            DotRoundoff(Frame.X.Y, v.X, Frame.Y.Y, v.Y, Frame.Z.Y, v.Z, rounded.Y),
+            DotRoundoff(Frame.X.Z, v.X, Frame.Y.Z, v.Y, Frame.Z.Z, v.Z, rounded.Z));
+
+        // Each product is split into its rounded value and exact error (FMA), then summed with compensation.
+        private static double DotRoundoff(double a0, double b0, double a1, double b1, double a2, double b2, double rounded)
+        {
+            double p0 = a0 * b0, p1 = a1 * b1, p2 = a2 * b2;
+            Span<double> terms = [p0, Math.FusedMultiplyAdd(a0, b0, -p0), p1, Math.FusedMultiplyAdd(a1, b1, -p1),
+                p2, Math.FusedMultiplyAdd(a2, b2, -p2)];
+            double total = 0, compensation = 0;
+            foreach (double term in terms)
+            {
+                double next = total + term;
+                compensation += Math.Abs(total) >= Math.Abs(term) ? (total - next) + term : (term - next) + total;
+                total = next;
+            }
+            return (total - rounded) + compensation;
         }
 
         private static double Residual(double a, double b, double sum) =>

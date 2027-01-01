@@ -86,6 +86,30 @@ public class MirroredRectangleProfileTests
         }
     }
 
+    [Fact]
+    public void Import_MapsMirroredRectangleWithCancellingLargeOffsets()
+    {
+        // Parent at 2^53 - 1 m and sweep at 2^53 m leave a 1 m source offset after reflection; the map
+        // scales it by 1.5, so the 4 m wide rectangle spans X = -1.5 m to 4.5 m.
+        var body = new StepBody();
+        int axis = body.Add("IFCDIRECTION((1.,0.))");
+        int frame = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(9007199254740991.0, 0)},#{axis})");
+        int parent = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{frame},4.,2.)");
+        int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int z = body.Direction(0, 0, 1);
+        int sweepFrame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(9007199254740992.0, 0, 0)},#{z},#{body.Direction(1, 0, 0)})");
+        int solid = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{sweepFrame},#{z},4.)");
+        int rep = body.Add($"IFCSHAPEREPRESENTATION(#7,'Body','SweptSolid',(#{solid}))");
+        int mapOrigin = body.Add("IFCAXIS2PLACEMENT3D(#5,$,$)");
+        int map = body.Add($"IFCREPRESENTATIONMAP(#{mapOrigin},#{rep})");
+        int op = body.Add("IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#5,1.5,$)");
+        int mapped = body.Add($"IFCMAPPEDITEM(#{map},#{op})");
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "MappedRepresentation", 6, mapped);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        GeometryItemFile.AssertClosed(mesh);
+        GeometryItemFile.AssertBox(mesh, new IfcVector3(-1.5, -1.5, 0), new IfcVector3(4.5, 1.5, 6));
+    }
+
     private static double VolumeAbout(IfcMesh mesh, IfcVector3 origin)
     {
         double sum = 0;

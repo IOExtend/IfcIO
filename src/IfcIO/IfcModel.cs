@@ -4600,7 +4600,8 @@ public sealed partial class IfcModel
             {
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
-                    out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody);
+                    out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody,
+                    LocalPlacementOriginError(geometry, entity.GetTokenRef(5)));
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
                 element.BooleanMeshFallback = booleanMeshFallback;
@@ -6372,7 +6373,10 @@ public sealed partial class IfcModel
         public bool UnsafeTaperExportOperand { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
-            ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin);
+            ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin, OriginError);
+
+        /// <summary>Rounding residual of <see cref="Origin"/> in a product placement, carried into composed frames.</summary>
+        public IfcVector3 OriginError { get; init; }
 
         public IfcMesh PlaceInWorld(IfcMesh mesh)
         {
@@ -6540,7 +6544,8 @@ public sealed partial class IfcModel
         out IfcBooleanResult? booleanResult,
         out IfcBooleanMeshFallback booleanMeshFallback,
         out StepEntity? refinableSweep,
-        bool bodyOnly)
+        bool bodyOnly,
+        IfcVector3 placementOriginError = default)
     {
         material = null;
         solid = null;
@@ -6577,7 +6582,7 @@ public sealed partial class IfcModel
         (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean, bool Incomplete)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
-        var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null);
+        var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null) { OriginError = placementOriginError };
         var voids = new List<IfcMesh>();
         foreach (var rep in candidates)
         {

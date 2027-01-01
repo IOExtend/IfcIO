@@ -19,6 +19,24 @@ public sealed partial class IfcModel
             : FirstProjAxis(z, null);
     }
 
+    // The rounding residual of the product origin, accumulated along the local placement chain that
+    // ResolveObjectPlacement composes. Zero for any chain that is not purely IfcLocalPlacement.
+    private static IfcVector3 LocalPlacementOriginError(GeometryReadContext ctx, int? placementId)
+    {
+        var axes = new List<int?>();
+        var visited = new HashSet<int>();
+        for (int? id = placementId; id is int current && visited.Add(current);)
+        {
+            if (ctx.Step.Find(current) is not { Type: "IFCLOCALPLACEMENT" } placement) return IfcVector3.Zero;
+            axes.Add(placement.GetTokenRef(1));
+            id = placement.GetTokenRef(0);
+        }
+        var frame = new GeometryFrame(ctx.Root);
+        for (int i = axes.Count - 1; i >= 0; i--)
+            frame = frame.Append(ParseAxis2Placement(ctx.Step, axes[i], preserveExplicitReference: true));
+        return frame.OriginError;
+    }
+
     private static IfcVector3? ReadPlacementCross(StepEntity? axisEntity, StepEntity referenceEntity)
     {
         if (ReadPlacementRatios(axisEntity) is not { } a || ReadPlacementRatios(referenceEntity) is not { } b ||

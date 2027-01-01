@@ -94,6 +94,21 @@ public class MirroredTrapeziumProfileTests
         Assert.NotEmpty(model.RepresentationImportWarnings);
     }
 
+    [Theory]
+    [InlineData("IFC4", false)]
+    [InlineData("IFC4", true)]
+    [InlineData("IFC4X3_ADD2", false)]
+    public void Import_CarriesPlacementResidualIntoComposedSection(string schema, bool composite)
+    {
+        var model = ReadLargeOffset(schema, composite);
+        Assert.Empty(model.RepresentationImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        // A composite's rectangle lies near the large product origin, so only the trapezium's vertices are tested.
+        var xs = mesh.Vertices.Select(v => v.X).Where(x => Math.Abs(x) < 100).ToList();
+        Assert.Equal(-2.75, xs.Min(), 9);
+        Assert.Equal(3.25, xs.Max(), 9);
+    }
+
     private static IfcModel Read(string schema, bool composite, string dimensions = "6.,2.,4.,1.5", string operation = "*",
         string sweepAxis = "IFCDIRECTION((0.,0.,1.))", string sweepReference = "IFCDIRECTION((0.,1.,0.))")
     {
@@ -112,5 +127,30 @@ public class MirroredTrapeziumProfileTests
         int frame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(10, 20, 4)},#{body.Add(sweepAxis)},#{body.Add(sweepReference)})");
         int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{frame},#{z},3.)");
         return GeometryItemFile.Open(schema, body, "SweptSolid", sweep);
+    }
+
+    // A 2^53 ancestor translation with a 0.25 child offset. The 0.25 survives only if the
+    // placement residual is carried into the composed frame.
+    private static IfcModel ReadLargeOffset(string schema, bool composite)
+    {
+        const double ancestorOffset = 9007199254740992; // 2^53
+        var body = new StepBody();
+        int position = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(ancestorOffset, 0)},$)");
+        int parent = body.Add($"IFCTRAPEZIUMPROFILEDEF(.AREA.,$,#{position},6.,2.,4.,1.5)");
+        int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        if (composite)
+        {
+            int origin = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-10, 0)},$)");
+            int other = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{origin},2.,2.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{other},#{profile}),$)");
+        }
+        int sweepFrame = body.Axis(IfcVector3.Zero, IfcVector3.UnitZ);
+        int extrudeDirection = body.Direction(0, 0, 1);
+        int sweep = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{sweepFrame},#{extrudeDirection},3.)");
+        int ancestorAxis = body.Axis(new IfcVector3(ancestorOffset, 0, 0), IfcVector3.UnitZ);
+        int ancestor = body.Add($"IFCLOCALPLACEMENT($,#{ancestorAxis})");
+        int childAxis = body.Axis(new IfcVector3(0.25, 0, 0), IfcVector3.UnitZ);
+        int placement = body.Add($"IFCLOCALPLACEMENT(#{ancestor},#{childAxis})");
+        return GeometryItemFile.OpenWithPlacementChain(schema, body, "SweptSolid", placement, sweep);
     }
 }

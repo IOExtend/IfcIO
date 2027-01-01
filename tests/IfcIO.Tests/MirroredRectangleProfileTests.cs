@@ -110,6 +110,44 @@ public class MirroredRectangleProfileTests
         GeometryItemFile.AssertBox(mesh, new IfcVector3(-1.5, -1.5, 0), new IfcVector3(4.5, 1.5, 6));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_KeepsCentredCornersThroughCancellingPlacementChain(bool composite)
+    {
+        // The chain sums to 2^108 - 2^54 - 2^108 = -2^54 and the sweep adds +2^54, so the centred
+        // section lands on the world origin. The sweep origin is +2^54 and its residual -2^54.
+        double big = Math.Pow(2, 108), half = Math.Pow(2, 54);
+        var body = new StepBody();
+        int parent = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.)");
+        int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        if (composite)
+        {
+            // The other child sits well away from the mirrored rectangle in the section plane.
+            int otherFrame = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-5, 0)},$)");
+            int other = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{otherFrame},1.,1.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{profile},#{other}),$)");
+        }
+        int z = body.Direction(0, 0, 1);
+        int sweepAxis = body.Axis(new IfcVector3(half, 0, 0), IfcVector3.UnitZ);
+        int solid = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{sweepAxis},#{z},4.)");
+        int first = body.Add($"IFCLOCALPLACEMENT($,#{body.Axis(new IfcVector3(big, 0, 0), IfcVector3.UnitZ)})");
+        int second = body.Add($"IFCLOCALPLACEMENT(#{first},#{body.Axis(new IfcVector3(-half, 0, 0), IfcVector3.UnitZ)})");
+        int placement = body.Add($"IFCLOCALPLACEMENT(#{second},#{body.Axis(new IfcVector3(-big, 0, 0), IfcVector3.UnitZ)})");
+        var model = GeometryItemFile.OpenWithPlacementChain("IFC4", body, "SweptSolid", placement, solid);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertClosed(mesh);
+            GeometryItemFile.AssertBox(mesh, new IfcVector3(composite ? -5.5 : -1, -1, 0), new IfcVector3(1, 1, 4));
+            Assert.Equal(composite ? 20 : 16, GeometryItemFile.SignedVolume(mesh), 8);
+        }
+    }
+
     private static double VolumeAbout(IfcMesh mesh, IfcVector3 origin)
     {
         double sum = 0;

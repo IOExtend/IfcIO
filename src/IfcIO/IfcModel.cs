@@ -4601,7 +4601,7 @@ public sealed partial class IfcModel
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
                     out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody,
-                    LocalPlacementOriginError(geometry, entity.GetTokenRef(5)));
+                    LocalPlacementOriginError(geometry, entity.GetTokenRef(5), placement));
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
                 element.BooleanMeshFallback = booleanMeshFallback;
@@ -6430,7 +6430,10 @@ public sealed partial class IfcModel
                 Residual(Frame.Origin.Y, offset.Y, sum.Y) + productError.Y,
                 Residual(Frame.Origin.Z, offset.Z, sum.Z) + productError.Z);
             var linear = Frame.Multiply(inner with { Origin = IfcVector3.Zero });
-            return new(linear with { Origin = sum }, OriginError + error);
+            // Fold the old residual into the new origin exactly. A large old residual must not round
+            // away a small new one, so the remainder of that sum is kept with the new error.
+            var (high, low) = IfcExtrudedAreaSolid.ErrorFreeSum(sum, OriginError);
+            return new(linear with { Origin = high }, low + error);
         }
 
         // Exact difference between Frame.ApplyVector(v) and its rounded value, per component.

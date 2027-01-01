@@ -111,13 +111,19 @@ public class MirroredRectangleProfileTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Import_KeepsCentredCornersThroughCancellingPlacementChain(bool composite)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Import_KeepsCentredCornersThroughCancellingPlacementChain(bool composite, bool splitOrigin)
     {
-        // The chain sums to 2^108 - 2^54 - 2^108 = -2^54 and the sweep adds +2^54, so the centred
-        // section lands on the world origin. The sweep origin is +2^54 and its residual -2^54.
-        double big = Math.Pow(2, 108), half = Math.Pow(2, 54);
+        double P(int power) => Math.Pow(2, power);
+        // First chain: 2^108 - 2^54 - 2^108 = -2^54 and the sweep adds +2^54, so the centred section lands
+        // on the world origin.
+        // Split origin: the chain sums to 2^54 - 1 while plain addition gives 2^53 - 1, and the sweep adds
+        // -2^54, so the section is centred at X = -1. No single double holds 2^54 - 1.
+        double[] chain = splitOrigin ? [P(53), P(106), -P(106), P(53), -1] : [P(108), -P(54), -P(108)];
+        double sweepX = splitOrigin ? -P(54) : P(54), centreX = splitOrigin ? -1 : 0;
         var body = new StepBody();
         int parent = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.)");
         int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
@@ -129,11 +135,15 @@ public class MirroredRectangleProfileTests
             profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{profile},#{other}),$)");
         }
         int z = body.Direction(0, 0, 1);
-        int sweepAxis = body.Axis(new IfcVector3(half, 0, 0), IfcVector3.UnitZ);
+        int sweepAxis = body.Axis(new IfcVector3(sweepX, 0, 0), IfcVector3.UnitZ);
         int solid = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{sweepAxis},#{z},4.)");
-        int first = body.Add($"IFCLOCALPLACEMENT($,#{body.Axis(new IfcVector3(big, 0, 0), IfcVector3.UnitZ)})");
-        int second = body.Add($"IFCLOCALPLACEMENT(#{first},#{body.Axis(new IfcVector3(-half, 0, 0), IfcVector3.UnitZ)})");
-        int placement = body.Add($"IFCLOCALPLACEMENT(#{second},#{body.Axis(new IfcVector3(-big, 0, 0), IfcVector3.UnitZ)})");
+        string parentPlacement = "$";
+        int placement = 0;
+        foreach (double x in chain)
+        {
+            placement = body.Add($"IFCLOCALPLACEMENT({parentPlacement},#{body.Axis(new IfcVector3(x, 0, 0), IfcVector3.UnitZ)})");
+            parentPlacement = $"#{placement}";
+        }
         var model = GeometryItemFile.OpenWithPlacementChain("IFC4", body, "SweptSolid", placement, solid);
         Check(model);
         Check(IfcModel.Open(new StringReader(model.ToStepString())));
@@ -143,7 +153,8 @@ public class MirroredRectangleProfileTests
             Assert.Empty(imported.RepresentationImportWarnings);
             var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
             GeometryItemFile.AssertClosed(mesh);
-            GeometryItemFile.AssertBox(mesh, new IfcVector3(composite ? -5.5 : -1, -1, 0), new IfcVector3(1, 1, 4));
+            GeometryItemFile.AssertBox(mesh, new IfcVector3(centreX + (composite ? -5.5 : -1), -1, 0),
+                new IfcVector3(centreX + 1, 1, 4));
             Assert.Equal(composite ? 20 : 16, GeometryItemFile.SignedVolume(mesh), 8);
         }
     }

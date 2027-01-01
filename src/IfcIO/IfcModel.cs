@@ -4601,7 +4601,7 @@ public sealed partial class IfcModel
                 BeginElementImport(geometry);
                 var mesh = ParseGeometry(geometry, shapeDefId.Value, name, placement, out var mat, out var solid, out var revSolid,
                     out var boolResult, out var booleanMeshFallback, out var refinableSweep, bodyOnly: occurrence.NeedsBody,
-                    LocalPlacementOriginError(geometry, entity.GetTokenRef(5), placement));
+                    LocalPlacementFrame(geometry, entity.GetTokenRef(5)));
                 EndElementImport(geometry, entity, globalId, name, hasGeometry: mesh is not null);
                 if (refinableSweep is not null) geometry.SweepRefinements.Add((element, refinableSweep, placement));
                 element.BooleanMeshFallback = booleanMeshFallback;
@@ -6373,10 +6373,14 @@ public sealed partial class IfcModel
         public bool UnsafeTaperExportOperand { get; set; }
         private GeometryFrame? _composedFrame;
         public GeometryFrame ComposedFrame => _composedFrame ??= Enclosing is { } outer
-            ? outer.ComposedFrame.Append(Target).Append(Origin) : new(Origin, OriginError);
+            ? outer.ComposedFrame.Append(Target).Append(Origin) : CompensatedOrigin ?? new(Origin);
 
-        /// <summary>Rounding residual of <see cref="Origin"/> in a product placement, carried into composed frames.</summary>
-        public IfcVector3 OriginError { get; init; }
+        /// <summary><see cref="Origin"/> of a product placement with its origin in two parts, used by composed frames.</summary>
+        public GeometryFrame? CompensatedOrigin { get; init; }
+
+        /// <summary>Approximately what rounding removed from the product origin; only its size is meaningful.</summary>
+        public IfcVector3 OriginError => CompensatedOrigin is { } exact
+            ? exact.Frame.Origin - Origin.Origin + exact.OriginError : IfcVector3.Zero;
 
         /// <summary>Whether a product Body with several items composes its ordinary sweeps with the residual too.</summary>
         public bool ComposeProductSweeps { get; init; }
@@ -6578,7 +6582,7 @@ public sealed partial class IfcModel
         out IfcBooleanMeshFallback booleanMeshFallback,
         out StepEntity? refinableSweep,
         bool bodyOnly,
-        IfcVector3 placementOriginError = default)
+        GeometryFrame? compensatedPlacement = null)
     {
         material = null;
         solid = null;
@@ -6617,7 +6621,7 @@ public sealed partial class IfcModel
         var elementLog = ctx.ItemLog;
         var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null)
         {
-            OriginError = placementOriginError,
+            CompensatedOrigin = compensatedPlacement,
             // Items of one Body must meet at the same coordinates, so they share the residual only when there are several.
             ComposeProductSweeps = reps.Where(IsBody).Sum(rep => rep.GetRefList(3).Count) > 1,
         };

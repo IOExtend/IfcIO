@@ -6378,6 +6378,9 @@ public sealed partial class IfcModel
         /// <summary>Rounding residual of <see cref="Origin"/> in a product placement, carried into composed frames.</summary>
         public IfcVector3 OriginError { get; init; }
 
+        /// <summary>Whether a product Body with several items composes its ordinary sweeps with the residual too.</summary>
+        public bool ComposeProductSweeps { get; init; }
+
         public IfcMesh PlaceInWorld(IfcMesh mesh)
         {
             for (GeometryPlacementPath? path = this; path is not null; path = path.Enclosing)
@@ -6454,11 +6457,11 @@ public sealed partial class IfcModel
         public Dictionary<int, (IfcTransform World, bool Complete)> Placements { get; } = [];
         /// <summary>Whether the chain from a placement holds only local placements.</summary>
         public Dictionary<int, bool> LocalPlacementChains { get; } = [];
+        /// <summary>Composed frame of each local placement, including its rounding residual; null for a chain that is not purely local.</summary>
+        public Dictionary<int, GeometryFrame?> LocalPlacementFrames { get; } = [];
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log, IfcMesh? HiddenArea)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete, IfcMesh? HiddenArea)>> PlacementDependentMapStaticItems { get; } = [];
         /// <summary>The void triangles of each terrain network that hides any triangle; empty when it only has holes.</summary>
-        /// <summary>Composed frame of each local placement, including its rounding residual; null for a chain that is not purely local.</summary>
-        public Dictionary<int, GeometryFrame?> LocalPlacementFrames { get; } = [];
         public Dictionary<int, IfcMesh> HiddenTerrainAreas { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
@@ -6584,7 +6587,12 @@ public sealed partial class IfcModel
         (IfcMesh Mesh, IfcMaterial? Material, ParametricBody? Parametric, bool HasBoolean, bool Incomplete)? selected = null, incompleteBody = null;
         ItemImportLog? selectedLog = null, incompleteBodyLog = null;
         var elementLog = ctx.ItemLog;
-        var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null) { OriginError = placementOriginError };
+        var placementPath = new GeometryPlacementPath(placement, IfcTransform.Identity, null)
+        {
+            OriginError = placementOriginError,
+            // Items of one Body must meet at the same coordinates, so they share the residual only when there are several.
+            ComposeProductSweeps = reps.Where(IsBody).Sum(rep => rep.GetRefList(3).Count) > 1,
+        };
         var voids = new List<IfcMesh>();
         foreach (var rep in candidates)
         {
@@ -6852,9 +6860,13 @@ public sealed partial class IfcModel
         // C/D. IFCEXTRUDEDAREASOLID / IFCREVOLVEDAREASOLID: meshed in the product's frame when the product is being read.
         bool composed = UsesComposedMirroredSectionExtrusion(step, itemEnt);
         if (composed) placementPath.MarkInstanceDependent();
+        // A product Body with several items composes every sweep with the rounding residual of its origin,
+        // so that the items meet at the same coordinates. Rounding noise below 1e-9 is ignored.
+        bool residualProduct = placementPath.ProductPlacement is not null && placementPath.ComposeProductSweeps &&
+            placementPath.OriginError.Length > 1e-9;
         var swept = ParseSweptSolid(ctx, itemEnt, meshName, out var extruded, out var revolved,
             placementPath.ProductPlacement, !composed && placementPath.Enclosing is not null ? placementPath : null,
-            composed ? placementPath.ComposedFrame : null);
+            composed || residualProduct ? placementPath.ComposedFrame : null);
         if (swept is not null)
         {
             inWorldFrame = composed || placementPath.ProductPlacement is not null;
@@ -7110,7 +7122,8 @@ public sealed partial class IfcModel
         {
             double depth = ent.GetTokenReal(3) ?? 0.0;
             var direction = ParseOptionalDirection(step, ent.GetRef(2)) ?? IfcVector3.UnitZ;
-            if (direction == IfcVector3.UnitZ && profileRotation.IsIdentity)
+            // A residual-compensated product frame must also reach the untransformed fast path.
+            if (direction == IfcVector3.UnitZ && profileRotation.IsIdentity && composedFrame is null)
             {
                 var solid = new IfcExtrudedAreaSolid(profile, depth, position.Origin, position.Z);
                 var frame = solid.GetProfileFrame();

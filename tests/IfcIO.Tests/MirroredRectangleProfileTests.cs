@@ -59,6 +59,68 @@ public class MirroredRectangleProfileTests
         Assert.NotEmpty(model.RepresentationImportWarnings);
     }
 
+    [Theory]
+    [InlineData(false, 9007199254740992.0)]
+    [InlineData(false, 9007199254740996.0)]
+    [InlineData(true, 9007199254740992.0)]
+    [InlineData(true, 9007199254740996.0)]
+    public void Import_KeepsPlacedCornersAtLargeProductOffset(bool composite, double productX)
+    {
+        // The reflected centre is at X = 1 m, so the corner planes are productX and productX + 2.
+        var model = ReadAtProduct(composite, productX);
+        Check(model);
+        if (!composite) Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel imported)
+        {
+            Assert.Empty(imported.RepresentationImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(imported));
+            GeometryItemFile.AssertClosed(mesh);
+            Assert.Equal(composite ? 16 : 8, mesh.Vertices.Count);
+            foreach (double x in new[] { productX, productX + 2 })
+            foreach (double y in new[] { -1.0, 1.0 })
+            foreach (double z in new[] { 0.0, 4.0 })
+                Assert.Contains(mesh.Vertices, p => p.X == x && p.Y == y && p.Z == z);
+            if (!composite)
+                Assert.Equal(16, VolumeAbout(mesh, new IfcVector3(productX, 0, 0)), 8);
+        }
+    }
+
+    private static double VolumeAbout(IfcMesh mesh, IfcVector3 origin)
+    {
+        double sum = 0;
+        for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            // Subtracting the large origin first keeps the volume terms small and exact.
+            var a = mesh.Vertices[mesh.Indices[i]] - origin;
+            var b = mesh.Vertices[mesh.Indices[i + 1]] - origin;
+            var c = mesh.Vertices[mesh.Indices[i + 2]] - origin;
+            sum += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6.0;
+        }
+        return sum;
+    }
+
+    private static IfcModel ReadAtProduct(bool composite, double productX)
+    {
+        var body = new StepBody();
+        int axis = body.Add("IFCDIRECTION((1.,0.))");
+        int frame = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-1, 0)},#{axis})");
+        int parent = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{frame},2.,2.)");
+        int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        if (composite)
+        {
+            // The other child sits well away from the mirrored rectangle in the section plane.
+            int otherFrame = body.Add($"IFCAXIS2PLACEMENT2D(#{body.Point(-5, 0)},$)");
+            int other = body.Add($"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{otherFrame},1.,1.)");
+            profile = body.Add($"IFCCOMPOSITEPROFILEDEF(.AREA.,$,(#{profile},#{other}),$)");
+        }
+        int z = body.Direction(0, 0, 1);
+        int sweepFrame = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(0, 0, 0)},#{z},#{body.Direction(1, 0, 0)})");
+        int solid = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{sweepFrame},#{z},4.)");
+        int placement = body.Add($"IFCAXIS2PLACEMENT3D(#{body.Point(productX, 0, 0)},$,$)");
+        return GeometryItemFile.OpenPlaced("IFC4", body, "SweptSolid", placement, solid);
+    }
+
     private static IfcModel Read(string schema, bool composite, string dimensions = "5.,2.", string? position = null)
     {
         var body = new StepBody();

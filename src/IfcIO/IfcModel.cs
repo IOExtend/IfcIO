@@ -7143,11 +7143,12 @@ public sealed partial class IfcModel
             var shear = new IfcTransform(IfcVector3.UnitX, IfcVector3.UnitY, direction, IfcVector3.Zero);
             var precisionFrame = composedFrame ?? (reportPrecisionLoss is not null ? new GeometryFrame(productFrame) : null);
             var composedPlacement = precisionFrame?.Append(position).Append(shear).Append(profileRotation);
-            var meshFrame = composedPlacement?.Transform ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
-            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(segments, meshName, meshFrame, reportPrecisionLoss);
+            var meshFrame = composedPlacement?.Frame ?? productFrame.Multiply(position).Multiply(shear).Multiply(profileRotation);
+            var meshError = composedPlacement?.OriginError ?? IfcVector3.Zero;
+            var extrusion = new IfcExtrudedAreaSolid(profile, depth).ToMesh(segments, meshName, meshFrame, reportPrecisionLoss, meshError);
             if (reportPrecisionLoss is not null && composedPlacement is { } exact &&
                 !IfcExtrudedAreaSolid.PreservesTranslationOffset(extrusion,
-                    IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, meshFrame.Origin)))
+                    IfcExtrudedAreaSolid.TranslationRoundoff(exact.Frame.Origin, exact.OriginError, exact.Transform.Origin)))
                 reportPrecisionLoss();
             return CheckWrappedExtrusion(extrusion);
         }

@@ -38,44 +38,65 @@ public sealed partial class IfcModel
         step.Find(profile.GetRef(2)) is { } parent &&
         parent.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsMirroredTrapeziumDefinition(StepFile step, StepEntity profile) =>
+        IsMirroredProfileDefinition(profile) &&
+        step.Find(profile.GetRef(2)) is { } parent &&
+        parent.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsMirroredLocalSectionDefinition(StepFile step, StepEntity profile) =>
         IsMirroredAngleDefinition(step, profile) || IsMirroredZedDefinition(step, profile) ||
         IsMirroredLippedChannelDefinition(step, profile) || IsMirroredTeeDefinition(step, profile) ||
-        IsMirroredISectionDefinition(step, profile);
+        IsMirroredISectionDefinition(step, profile) || IsMirroredTrapeziumDefinition(step, profile);
 
     private static bool UsesComposedMirroredSectionFrame(StepFile step, StepEntity profile) =>
-        IsMirroredISectionDefinition(step, profile) ||
-        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(7) is > 0) ||
-        (IsMirroredAngleDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetReal(6) is > 0);
+        IsMirroredISectionDefinition(step, profile) || IsMirroredTrapeziumDefinition(step, profile) ||
+        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(7) is > 0) ||
+        (IsMirroredAngleDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(6) is > 0);
+
+    // Compares a whole argument token, so print separators around it do not change the meaning.
+    private static bool HasToken(StepEntity entity, int index, string value) =>
+        entity.GetToken(index).Equals(value, StringComparison.OrdinalIgnoreCase);
 
     private static (IfcVector3[] Outer, IfcTransform Frame, IfcBoundingBox? RoundedBounds)? ReadMirroredLocalSection(
         GeometryReadContext ctx, StepEntity mirrored)
     {
         var step = ctx.Step;
-        if (ctx.Schema == IfcSchema.Ifc2x3 || mirrored.Arguments.Count != 5 || mirrored.Arguments[3] != "*" ||
-            !string.Equals(mirrored.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+        if (ctx.Schema == IfcSchema.Ifc2x3 || mirrored.Arguments.Count != 5 || !HasToken(mirrored, 3, "*") ||
+            !HasToken(mirrored, 0, ".AREA.") ||
             step.Find(mirrored.GetRef(2)) is not { } parent ||
-            !string.Equals(parent.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase) ||
+            !HasToken(parent, 0, ".AREA.") ||
             !HasValidCompositePlacement(step, parent, 2, dimensions: 2, allowOmitted: true) ||
-            parent.GetReal(3) is not double firstDimension || !double.IsFinite(firstDimension) || firstDimension <= 0 ||
-            parent.GetReal(5) is not double thickness || !double.IsFinite(thickness) || thickness <= 0)
+            parent.GetTokenReal(3) is not double firstDimension || !double.IsFinite(firstDimension) || firstDimension <= 0 ||
+            parent.GetTokenReal(5) is not double thirdDimension || !double.IsFinite(thirdDimension) || thirdDimension <= 0)
             return null;
 
-        // The I-section stores width first, unlike the other local section types.
+        // Trapezia store bottom width, top width and height. The other sections
+        // use their third dimension for thickness.
+        double thickness = thirdDimension;
         double depth = firstDimension;
         IfcVector3[] outer;
         double? roundedWidth = null;
         double roundedRadius = 0;
-        if (parent.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        if (parent.Type.Equals("IFCTRAPEZIUMPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
-            double width = parent.IsNullParameter(4) ? depth : parent.GetReal(4) ?? double.NaN;
+            if (parent.Arguments.Count != 7 || parent.GetTokenReal(4) is not double topWidth ||
+                parent.GetTokenReal(6) is not double offset)
+                return null;
+
+            var section = new IfcTrapeziumProfileDef(firstDimension, topWidth, thirdDimension, offset);
+            if (!section.HasValidDimensions || !section.HasValidPlacement) return null;
+            outer = section.GetBoundaryPoints().ToArray();
+        }
+        else if (parent.Type.Equals("IFCLSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
+        {
+            double width = parent.IsNullParameter(4) ? depth : parent.GetTokenReal(4) ?? double.NaN;
             if (parent.Arguments.Count != 9 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
                 !double.IsFinite(width) || width <= thickness || depth <= thickness)
                 return null;
 
             // The L-section outline starts at its lower left corner. IFC normally puts
             // Position at the bounding-box centre; retain the explicit legacy opt-in.
-            double? radius = parent.IsNullParameter(6) ? null : parent.GetReal(6) ?? double.NaN;
+            double? radius = parent.IsNullParameter(6) ? null : parent.GetTokenReal(6) ?? double.NaN;
             double shortLeg = Math.Min(width, depth);
             double maxRadius = shortLeg - thickness;
             // The clearance inherits rounding from both input dimensions, even when it is small.
@@ -99,8 +120,8 @@ public sealed partial class IfcModel
         {
             // A Z-section is already centred on the bounding box; its flange extends
             // in opposite directions at the two ends of the web.
-            double width = parent.GetReal(4) ?? double.NaN;
-            double flange = parent.GetReal(6) ?? double.NaN;
+            double width = parent.GetTokenReal(4) ?? double.NaN;
+            double flange = parent.GetTokenReal(6) ?? double.NaN;
             if (parent.Arguments.Count != 9 || !IsZeroOrOmitted(7) || !IsZeroOrOmitted(8) ||
                 !double.IsFinite(width) || width <= thickness ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= depth * 0.5)
@@ -112,13 +133,13 @@ public sealed partial class IfcModel
         else if (parent.Type.Equals("IFCISHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             double width = firstDimension;
-            double overallDepth = parent.GetReal(4) ?? double.NaN;
-            double flange = parent.GetReal(6) ?? double.NaN;
+            double overallDepth = parent.GetTokenReal(4) ?? double.NaN;
+            double flange = parent.GetTokenReal(6) ?? double.NaN;
             if (parent.Arguments.Count != 10 || !IsZeroOrOmitted(8) ||
                 !IsZeroOrOmitted(9) || width <= thickness || !double.IsFinite(overallDepth) ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= overallDepth * 0.5)
                 return null;
-            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetTokenReal(7) ?? double.NaN;
             double flangeClearance = (width - thickness) * 0.5;
             double webClearance = overallDepth * 0.5 - flange;
             double radiusRoundoff = 2e-15 * Math.Max(width, overallDepth);
@@ -138,14 +159,14 @@ public sealed partial class IfcModel
         else if (parent.Type.Equals("IFCTSHAPEPROFILEDEF", StringComparison.OrdinalIgnoreCase))
         {
             // A T-section is centred on its bounding box, with the flange at +Y.
-            double width = parent.GetReal(4) ?? double.NaN;
-            double flange = parent.GetReal(6) ?? double.NaN;
+            double width = parent.GetTokenReal(4) ?? double.NaN;
+            double flange = parent.GetTokenReal(6) ?? double.NaN;
             if (parent.Arguments.Count != 12 || !IsZeroOrOmitted(8) ||
                 !IsZeroOrOmitted(9) || !IsZeroOrOmitted(10) || !IsZeroOrOmitted(11) ||
                 !double.IsFinite(width) || width <= thickness ||
                 !double.IsFinite(flange) || flange <= 0 || flange >= depth)
                 return null;
-            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetTokenReal(7) ?? double.NaN;
             var section = new IfcTShapeProfileDef(depth, width, thickness, flange) { FilletRadius = radius };
             if (!section.HasValidFillet) return null;
             outer = section.GetUnplacedBoundaryPoints(128).ToArray();
@@ -165,12 +186,12 @@ public sealed partial class IfcModel
             // An omitted radius is sharp; an explicit zero retains the outer bends.
             if (parent.Arguments.Count != 8)
                 return null;
-            double width = parent.GetReal(4) ?? double.NaN;
-            double girth = parent.GetReal(6) ?? double.NaN;
+            double width = parent.GetTokenReal(4) ?? double.NaN;
+            double girth = parent.GetTokenReal(6) ?? double.NaN;
             if (!double.IsFinite(width) || thickness >= width * 0.5 ||
                 !double.IsFinite(girth) || girth <= thickness || girth >= depth * 0.5)
                 return null;
-            double? radius = parent.IsNullParameter(7) ? null : parent.GetReal(7) ?? double.NaN;
+            double? radius = parent.IsNullParameter(7) ? null : parent.GetTokenReal(7) ?? double.NaN;
             double maxRadius = Math.Min(Math.Min(width * 0.5, depth * 0.5), girth) - thickness;
             double tolerance = 1e-12 * Math.Min(width, depth);
             if (radius is double r && (!double.IsFinite(r) || r < 0 || r - maxRadius > tolerance))
@@ -217,7 +238,7 @@ public sealed partial class IfcModel
             : null;
         return (outer, frame, bounds);
 
-        bool IsZeroOrOmitted(int index) => parent.IsNullParameter(index) || parent.GetReal(index) == 0;
+        bool IsZeroOrOmitted(int index) => parent.IsNullParameter(index) || parent.GetTokenReal(index) == 0;
     }
 
     private static bool IsValidMirroredRing(IfcVector3[] ring) =>
@@ -275,7 +296,7 @@ public sealed partial class IfcModel
             // IFC4+ derives Operator rather than serializing a transformation reference.
             // Reflect X after applying the parent's own 2D position and rotation.
             if (ctx.Schema == IfcSchema.Ifc2x3 || derived.Arguments.Count != 5 ||
-                derived.Arguments[3] != "*" || parent.Arguments.Count != 10 ||
+                !HasToken(derived, 3, "*") || parent.Arguments.Count != 10 ||
                 ReadChannel() is not { } mirroredChannel)
                 return null;
             return (mirroredChannel, IfcVector3.Zero, IfcVector3.UnitX * -1, IfcVector3.UnitY, 1, 1, true);
@@ -312,7 +333,7 @@ public sealed partial class IfcModel
             if (derived.Arguments.Count != 5 || parent.Arguments.Count != (ifc2x3 ? 11 : 10) ||
                 op.Arguments.Count != (nonUniform ? 5 : 4) ||
                 (ifc2x3 && (!parent.IsNullParameter(7) || !parent.IsNullParameter(8) ||
-                    (!parent.IsNullParameter(10) && !IsPositive(parent.GetReal(10) ?? double.NaN)))))
+                    (!parent.IsNullParameter(10) && !IsPositive(parent.GetTokenReal(10) ?? double.NaN)))))
                 return null;
         }
         return (channel, origin, x, y, sx, sy, mirror);
@@ -324,12 +345,11 @@ public sealed partial class IfcModel
             IsPositive(channel.FlangeThickness) && channel.FlangeThickness < channel.Depth / 2
                 ? channel : null;
 
-        static bool IsArea(StepEntity entity) =>
-            string.Equals(entity.GetRaw(0), ".AREA.", StringComparison.OrdinalIgnoreCase);
+        static bool IsArea(StepEntity entity) => HasToken(entity, 0, ".AREA.");
 
         static bool IsPositive(double value) => double.IsFinite(value) && value > 0;
 
         static bool IsZeroOrOmitted(StepEntity entity, int index) =>
-            entity.IsNullParameter(index) || entity.GetReal(index) == 0;
+            entity.IsNullParameter(index) || entity.GetTokenReal(index) == 0;
     }
 }

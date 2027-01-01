@@ -52,10 +52,14 @@ internal static class GeometryItemFile
     public static IfcModel OpenPlaced(string schema, StepBody body, string representationType, int placement, params int[] items)
         => OpenCore(schema, body, representationType, null, placement, items);
 
+    /// <summary>Opens the item with a product placement that is itself an IfcLocalPlacement chain in <paramref name="body"/>.</summary>
+    public static IfcModel OpenWithPlacementChain(string schema, StepBody body, string representationType, int localPlacement, params int[] items)
+        => OpenCore(schema, body, representationType, null, 6, items, localPlacement: localPlacement);
+
     public static IfcModel OpenWithDegreeUnit(string schema, StepBody body, string representationType, params int[] items)
         => OpenCore(schema, body, representationType, null, 6, items, useDegrees: true);
 
-    private static IfcModel OpenCore(string schema, StepBody body, string representationType, int? fallback, int placement, int[] items, bool useDegrees = false)
+    private static IfcModel OpenCore(string schema, StepBody body, string representationType, int? fallback, int placement, int[] items, bool useDegrees = false, int? localPlacement = null)
     {
         string angleUnits = useDegrees ? """
             #12=IFCDIMENSIONALEXPONENTS(0,0,0,0,0,0,0);
@@ -78,7 +82,7 @@ internal static class GeometryItemFile
             #8=IFCLOCALPLACEMENT($,#{{placement}});
             #9=IFCSHAPEREPRESENTATION(#7,'Body','{{representationType}}',({{string.Join(",", items.Select(id => "#" + id))}}));
             #10=IFCPRODUCTDEFINITIONSHAPE($,$,(#9{{(fallback is int id ? $",#{id}" : "")}}));
-            #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#8,#10,$,$);
+            #11=IFCBUILDINGELEMENTPROXY('1YvctVUKr0kugbFTf53O9L',$,'Item',$,$,#{{(localPlacement ?? 8)}},#10,$,$);
             {{angleUnits}}
             {{body}}
             ENDSEC;

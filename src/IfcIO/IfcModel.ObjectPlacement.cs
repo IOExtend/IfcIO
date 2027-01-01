@@ -19,6 +19,53 @@ public sealed partial class IfcModel
             : FirstProjAxis(z, null);
     }
 
+    // The rounding residual of the product origin, accumulated along the local placement chain that
+    // ResolveObjectPlacement composes. Zero for any chain that is not purely IfcLocalPlacement.
+    private static IfcVector3 LocalPlacementOriginError(GeometryReadContext ctx, int? placementId) =>
+        LocalPlacementFrame(ctx, placementId)?.OriginError ?? IfcVector3.Zero;
+
+    // Each local placement is composed once and memoised with its ancestors, so products that share a
+    // chain do not reparse it. Null when the chain holds a non-local placement or a cycle.
+    private static GeometryFrame? LocalPlacementFrame(GeometryReadContext ctx, int? placementId)
+    {
+        if (placementId is not int leaf) return new GeometryFrame(ctx.Root);
+        if (ctx.LocalPlacementFrames.TryGetValue(leaf, out var memo)) return memo;
+
+        var chain = new List<(int Id, int? Axis)>();
+        var visited = new HashSet<int>();
+        var frame = new GeometryFrame(ctx.Root);
+        bool valid = true;
+        for (int? id = placementId; id is int current;)
+        {
+            if (ctx.LocalPlacementFrames.TryGetValue(current, out var known))
+            {
+                valid = known is not null;
+                frame = known ?? frame;
+                break;
+            }
+            if (!visited.Add(current) || ctx.Step.Find(current) is not { Type: "IFCLOCALPLACEMENT" } placement)
+            {
+                valid = false;
+                break;
+            }
+            chain.Add((current, placement.GetTokenRef(1)));
+            id = placement.GetTokenRef(0);
+        }
+        if (!valid)
+        {
+            // Every placement collected so far has the invalid ancestor, so none of them is local.
+            foreach (var (node, _) in chain) ctx.LocalPlacementFrames[node] = null;
+            return null;
+        }
+
+        for (int i = chain.Count - 1; i >= 0; i--)
+        {
+            frame = frame.Append(ParseAxis2Placement(ctx.Step, chain[i].Axis, preserveExplicitReference: true));
+            ctx.LocalPlacementFrames[chain[i].Id] = frame;
+        }
+        return frame;
+    }
+
     private static IfcVector3? ReadPlacementCross(StepEntity? axisEntity, StepEntity referenceEntity)
     {
         if (ReadPlacementRatios(axisEntity) is not { } a || ReadPlacementRatios(referenceEntity) is not { } b ||

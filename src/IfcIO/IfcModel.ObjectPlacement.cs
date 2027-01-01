@@ -19,7 +19,7 @@ public sealed partial class IfcModel
             : FirstProjAxis(z, null);
     }
 
-    // The product placement with its origin in two parts, for composed frames. Each local placement is composed
+    // The product placement with its rounding residuals, for composed frames. Each local placement is composed
     // once and memoised with its ancestors, so products that share a chain do not reparse it.
     // Null when the chain holds a non-local placement or a cycle.
     private static GeometryFrame? LocalPlacementFrame(GeometryReadContext ctx, int? placementId)

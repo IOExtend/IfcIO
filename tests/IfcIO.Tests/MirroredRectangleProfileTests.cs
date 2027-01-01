@@ -111,21 +111,34 @@ public class MirroredRectangleProfileTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void Import_KeepsCentredCornersThroughCancellingPlacementChain(bool composite, bool splitOrigin)
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 3)]
+    [InlineData(true, 3)]
+    public void Import_KeepsCentredCornersThroughCancellingPlacementChain(bool composite, int chainCase)
     {
-        double P(int power) => Math.Pow(2, power);
+        static double P(int power) => Math.ScaleB(1, power);
         // First chain: 2^108 - 2^54 - 2^108 = -2^54 and the sweep adds +2^54, so the centred section lands
         // on the world origin.
         // Split origin: the chain sums to 2^54 - 1 while plain addition gives 2^53 - 1, and the sweep adds
         // -2^54, so the section is centred at X = -1. No single double holds 2^54 - 1.
-        double[] chain = splitOrigin ? [P(53), P(106), -P(106), P(53), -1] : [P(108), -P(54), -P(108)];
-        double sweepX = splitOrigin ? -P(54) : P(54), centreX = splitOrigin ? -1 : 0;
+        // The last two chains need three distinct magnitudes before cancellation exposes the smallest.
+        (double[] chain, double sweepX, double centreX) offsets = chainCase switch
+        {
+            0 => ([P(108), -P(54), -P(108)], P(54), 0),
+            1 => ([P(53), P(106), -P(106), P(53), -1], -P(54), -1),
+            2 => ([P(54), 1, P(106), P(106), -P(108), -1], P(107) - P(54), 0),
+            _ => ([P(54), -P(162), P(216), -P(162), -P(54)], P(163) - P(216), 0),
+        };
+        var (chain, sweepX, centreX) = offsets;
+        bool trapezium = chainCase == 3;
         var body = new StepBody();
-        int parent = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.)");
+        int parent = body.Add(trapezium ? "IFCTRAPEZIUMPROFILEDEF(.AREA.,$,$,2.,1.,2.,0.5)"
+            : "IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.)");
         int profile = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
         if (composite)
         {
@@ -155,7 +168,12 @@ public class MirroredRectangleProfileTests
             GeometryItemFile.AssertClosed(mesh);
             GeometryItemFile.AssertBox(mesh, new IfcVector3(centreX + (composite ? -5.5 : -1), -1, 0),
                 new IfcVector3(centreX + 1, 1, 4));
-            Assert.Equal(composite ? 20 : 16, GeometryItemFile.SignedVolume(mesh), 8);
+            Assert.Equal(composite ? 16 : 8, mesh.Vertices.Count);
+            foreach (double y in new[] { -1.0, 1.0 })
+            foreach (double sign in new[] { -1.0, 1.0 })
+            foreach (double z in new[] { 0.0, 4.0 })
+                Assert.Contains(new IfcVector3(centreX + sign * (trapezium && y > 0 ? 0.5 : 1), y, z), mesh.Vertices);
+            Assert.Equal((trapezium ? 12 : 16) + (composite ? 4 : 0), GeometryItemFile.SignedVolume(mesh), 8);
         }
     }
 

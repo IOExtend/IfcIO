@@ -6457,6 +6457,8 @@ public sealed partial class IfcModel
         public Dictionary<int, (IfcMesh? Mesh, IfcMaterial? Material, bool Incomplete, ItemImportLog Log, IfcMesh? HiddenArea)> MappedRepresentations { get; } = [];
         public Dictionary<int, Dictionary<int, (IfcMesh Mesh, IfcMaterial? Material, bool Incomplete, IfcMesh? HiddenArea)>> PlacementDependentMapStaticItems { get; } = [];
         /// <summary>The void triangles of each terrain network that hides any triangle; empty when it only has holes.</summary>
+        /// <summary>Composed frame of each local placement, including its rounding residual; null for a chain that is not purely local.</summary>
+        public Dictionary<int, GeometryFrame?> LocalPlacementFrames { get; } = [];
         public Dictionary<int, IfcMesh> HiddenTerrainAreas { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];

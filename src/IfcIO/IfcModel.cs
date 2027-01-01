@@ -7167,6 +7167,7 @@ public sealed partial class IfcModel
                     : IsMirroredZedDefinition(step, profileEntity!) ? "mirrored Z-section extrusion"
                     : IsMirroredLippedChannelDefinition(step, profileEntity!) ? "mirrored C-section extrusion"
                     : IsMirroredTeeDefinition(step, profileEntity!) ? "mirrored T-section extrusion"
+                    : IsMirroredTrapeziumDefinition(step, profileEntity!) ? "mirrored trapezium extrusion"
                     : IsMirroredISectionDefinition(step, profileEntity!) ? "mirrored I-section extrusion" : "mirrored channel extrusion"
                 : "asymmetric I-section extrusion";
             uncomposedPlacement?.RejectPlacedOperand(ent.Id, kind);

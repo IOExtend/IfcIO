@@ -421,7 +421,8 @@ Warning: 2 representation item(s) skipped (IFCCSGSOLID: 2) on 2 element(s); 2 it
 - Version 0.12.0 is a preview. The API can evolve before 1.0.
 - IFC5 (USD/JSON) is not yet supported.
 - Boolean mesh evaluation works on tessellated closed meshes; curved operands are cut as their tessellation, and
-  `UNION` with a half-space is not evaluated.
+  `UNION` with a half-space is not evaluated. In a union of multiple closed shells, an exact bounding-box edge or
+  point contact alone does not group shells for welding. Overlapping shells are still evaluated together.
 
 When a tapered Boolean can be saved as an evaluated mesh, repeated bounded half-space clips preserve an
 already empty result only if the source cutters are valid. The boundary uses the cutter's projected reference

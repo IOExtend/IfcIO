@@ -8,6 +8,7 @@ namespace IfcIO.Geometry;
 /// <remarks>
 /// Both operands must be closed and consistently oriented: every edge is shared by exactly two triangles that run
 /// along it in opposite directions. Vertices closer than a small fraction of the operands' extent are merged first.
+/// A union of closed outward shells sets this tolerance separately for each group of nearby shells.
 /// Shells with opposite winding are normalized separately when their groups have disjoint bounds.
 /// The result is a closed volume whose faces are split along the other operand's planes. Vertices that end on an edge
 /// of a neighbouring face are inserted into that edge, so the result is closed by shared edges and can be an operand
@@ -17,6 +18,9 @@ internal static class IfcMeshBoolean
 {
     /// <summary>The largest number of polygons one operation may create before it is abandoned.</summary>
     internal const int PolygonBudget = 250_000;
+    // Bound active interval pairs separately from the BSP split budget. A regular 256 x 256 shell grid
+    // needs about eight million checks on its sparsest axis even when only one pair meets in 3D.
+    private const int ShellPairBudget = 16_000_000;
 
     // Tolerances relative to the diagonal of the operands' bounding box.
     private const double WeldTolerance = 1e-7;
@@ -89,7 +93,7 @@ internal static class IfcMeshBoolean
     /// <param name="op">The operation: <paramref name="first"/> minus, united with, or intersected with <paramref name="second"/>.</param>
     /// <returns>
     /// The resulting mesh, which is empty when nothing remains, or null when an operand that overlaps the other is not a
-    /// closed and consistently oriented mesh or the work limit is exceeded.
+    /// closed and consistently oriented mesh, a mixed union group cannot be closed, or the work limit is exceeded.
     /// </returns>
     public static IfcMesh? Combine(IfcMesh first, IfcMesh second, IfcBooleanOperator op)
     {
@@ -107,10 +111,13 @@ internal static class IfcMeshBoolean
 
         var firstBox = IfcBoundingBox.FromPoints(first.Vertices);
         var secondBox = IfcBoundingBox.FromPoints(second.Vertices);
+        List<IfcMeshTopology.MeshPart>? firstParts = null, secondParts = null;
+        bool firstClosed = false, secondClosed = false;
         bool separated = op == IfcBooleanOperator.Union
             ? HasGap(firstBox, secondBox) ||
                 ((MissesSlab(first, secondBox) || MissesSlab(second, firstBox)) &&
-                 HasClosedOutwardShells(first) && HasClosedOutwardShells(second))
+                 (firstClosed = HasClosedOutwardShells(first, out firstParts)) &&
+                 (secondClosed = HasClosedOutwardShells(second, out secondParts)))
             : !Overlaps(firstBox, secondBox);
         if (separated)
         {
@@ -122,13 +129,33 @@ internal static class IfcMeshBoolean
             };
         }
 
+        var budget = new Budget(PolygonBudget);
+        if (op == IfcBooleanOperator.Union &&
+            (firstParts is null ? HasClosedOutwardShells(first, out firstParts) : firstClosed) &&
+            (secondParts is null ? HasClosedOutwardShells(second, out secondParts) : secondClosed) &&
+            firstParts.Count + secondParts.Count > 2)
+        {
+            var shells = firstParts.Select(part => new UnionShell(first, part))
+                .Concat(secondParts.Select(part => new UnionShell(second, part))).ToArray();
+            var groups = GroupNearbyShells(shells);
+            if (groups is null) return null;
+            if (groups.Length > 1) return CombineUnionGroups(first, shells, firstParts.Count, groups, budget);
+        }
+
+        return CombineBsp(first, second, op, firstBox, secondBox, budget);
+    }
+
+    private static IfcMesh? CombineBsp(IfcMesh first, IfcMesh second, IfcBooleanOperator op,
+        IfcBoundingBox firstBox, IfcBoundingBox secondBox, Budget budget, double toleranceScale = 1)
+    {
         // A difference or an intersection lies within the first operand, so its size sets the tolerances; a much larger
         // second operand (such as the stand-in for a half-space) must not coarsen them.
         var extent = op == IfcBooleanOperator.Union ? Union(firstBox, secondBox) : firstBox;
         double diagonal = extent.Size.Length;
         if (!double.IsFinite(diagonal) || diagonal <= 0) return null;
 
-        var tolerances = new Tolerances(diagonal * WeldTolerance, diagonal * PlaneTolerance, diagonal * diagonal * 1e-18);
+        double size = diagonal * toleranceScale;
+        var tolerances = new Tolerances(size * WeldTolerance, size * PlaneTolerance, size * size * 1e-18);
         // Keep plane distances and vertex welding independent of the model's world coordinates.
         var origin = firstBox.Min;
         var a = ToPolygons(first, origin, tolerances);
@@ -137,9 +164,9 @@ internal static class IfcMeshBoolean
 
         var result = op switch
         {
-            IfcBooleanOperator.Union => Run(a, b, tolerances.Plane, UnionOf),
-            IfcBooleanOperator.Intersection => Run(a, b, tolerances.Plane, IntersectionOf),
-            _ => Run(a, b, tolerances.Plane, DifferenceOf),
+            IfcBooleanOperator.Union => Run(a, b, tolerances.Plane, UnionOf, budget),
+            IfcBooleanOperator.Intersection => Run(a, b, tolerances.Plane, IntersectionOf, budget),
+            _ => Run(a, b, tolerances.Plane, DifferenceOf, budget),
         };
         if (result is null) return null;
         var snapper = new CoordinateSnapper(tolerances.Weld);
@@ -148,14 +175,203 @@ internal static class IfcMeshBoolean
         return ToMesh(result, first.Id, first.Name, origin, tolerances, snapper);
     }
 
+    private readonly record struct UnionShell(IfcMesh Mesh, IfcMeshTopology.MeshPart Part)
+    {
+        public IfcBoundingBox Box { get; } = Bounds(Mesh, Part);
+
+        private static IfcBoundingBox Bounds(IfcMesh mesh, IfcMeshTopology.MeshPart part)
+        {
+            var bounds = IfcBoundingBox.Empty;
+            foreach (int index in part.Indices)
+            {
+                var point = mesh.Vertices[index];
+                bounds = Union(bounds, new IfcBoundingBox(point, point));
+            }
+            return bounds;
+        }
+    }
+
+    private static IGrouping<int, int>[]? GroupNearbyShells(UnionShell[] shells)
+    {
+        var diagonals = shells.Select(shell => shell.Box.Size.Length).ToArray();
+        var sweep = ChooseShellSweep(shells, diagonals);
+        if (sweep is null) return null;
+
+        var indices = Enumerable.Range(0, shells.Length).ToArray();
+        var parents = (int[])indices.Clone();
+        var sizes = new int[shells.Length];
+        Array.Fill(sizes, 1);
+        var active = new List<(int Index, double End)>();
+
+        foreach (var (index, start, end) in sweep)
+        {
+            var a = shells[index].Box;
+            for (int i = active.Count - 1; i >= 0; i--)
+            {
+                var (other, last) = active[i];
+                if (last < start)
+                {
+                    active[i] = active[^1];
+                    active.RemoveAt(active.Count - 1);
+                    continue;
+                }
+
+                var b = shells[other].Box;
+                double gap = WeldTolerance * (diagonals[index] + diagonals[other]);
+                if (a.Min.X - b.Max.X > gap || b.Min.X - a.Max.X > gap ||
+                    a.Min.Y - b.Max.Y > gap || b.Min.Y - a.Max.Y > gap ||
+                    a.Min.Z - b.Max.Z > gap || b.Min.Z - a.Max.Z > gap) continue;
+
+                // Exact bounds can meet only along an edge or at a point. This pair cannot
+                // share a face or cut away material, so don't group it just to weld the contact.
+                int contactAxes = (a.Max.X == b.Min.X || b.Max.X == a.Min.X ? 1 : 0)
+                    + (a.Max.Y == b.Min.Y || b.Max.Y == a.Min.Y ? 1 : 0)
+                    + (a.Max.Z == b.Min.Z || b.Max.Z == a.Min.Z ? 1 : 0);
+                if (contactAxes >= 2) continue;
+                int x = Find(index), y = Find(other);
+                if (x == y) continue;
+                if (sizes[x] < sizes[y]) (x, y) = (y, x);
+                parents[y] = x;
+                sizes[x] += sizes[y];
+            }
+            active.Add((index, end));
+        }
+
+        // GroupBy preserves the order of the first occurrence and the order within each group.
+        return indices.GroupBy(Find).ToArray();
+
+        int Find(int i)
+        {
+            while (parents[i] != i)
+            {
+                parents[i] = parents[parents[i]];
+                i = parents[i];
+            }
+            return i;
+        }
+    }
+
+    private static (int Index, double Start, double End)[]? ChooseShellSweep(UnionShell[] shells, double[] diagonals)
+    {
+        var intervals = new (int Index, double Start, double End)[shells.Length];
+        var best = new (int Index, double Start, double End)[shells.Length];
+        var ends = new double[shells.Length];
+        long fewest = ShellPairBudget + 1;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            for (int i = 0; i < shells.Length; i++)
+            {
+                var box = shells[i].Box;
+                // Broad-phase padding only. Leave room for rounding; grouping tests the actual pair tolerance.
+                double padding = 2 * WeldTolerance * diagonals[i];
+                double start = Math.BitDecrement(Coordinate(box.Min, axis) - padding);
+                double end = Math.BitIncrement(Coordinate(box.Max, axis) + padding);
+                intervals[i] = (i, start, end);
+                ends[i] = end;
+            }
+            Array.Sort(intervals, static (a, b) => a.Start.CompareTo(b.Start));
+            Array.Sort(ends);
+
+            // Counting with sorted endpoints is linear after sorting. Every unexpired predecessor will
+            // incur a pair check in the sweep, whether or not its other two intervals overlap.
+            int expired = 0;
+            long pairs = 0;
+            for (int i = 0; i < intervals.Length && pairs < fewest; i++)
+            {
+                while (expired < i && ends[expired] < intervals[i].Start) expired++;
+                pairs += i - expired;
+            }
+            if (pairs >= fewest) continue;
+            (best, intervals) = (intervals, best);
+            fewest = pairs;
+            if (pairs == 0) break;
+        }
+        return fewest <= ShellPairBudget ? best : null;
+
+        static double Coordinate(IfcVector3 value, int axis) => axis switch { 0 => value.X, 1 => value.Y, _ => value.Z };
+    }
+
+    private static IfcMesh? CombineUnionGroups(IfcMesh first, UnionShell[] shells, int firstCount,
+        IGrouping<int, int>[] groups, Budget budget)
+    {
+        var vertices = new List<IfcVector3>();
+        var indices = new List<int>();
+        var map = new Dictionary<int, int>();
+        foreach (var group in groups)
+        {
+            if (group.First() >= firstCount || group.Last() < firstCount)
+            {
+                CopyShells(group, vertices, indices);
+                continue;
+            }
+
+            var a = MakeOperand(group.TakeWhile(i => i < firstCount));
+            var b = MakeOperand(group.SkipWhile(i => i < firstCount));
+            // Do not apply the strict gap shortcuts to a group: the BSP must still see nearly touching shells.
+            var result = CombineBsp(a, b, IfcBooleanOperator.Union, a.BoundingBox, b.BoundingBox, budget);
+            if (result is null) return null;
+            // A plane can classify a shallow overlap as coplanar even when the matching vertices
+            // fall in separate weld buckets. Resolve the overlap as a cut instead, using finer
+            // tolerances for both classification and welding, and charge the same split budget.
+            for (double scale = 1.0 / 16; !IsClosed(result); scale /= 16)
+            {
+                if (scale < 1.0 / 4096) return null;
+                result = CombineBsp(a, b, IfcBooleanOperator.Union, a.BoundingBox, b.BoundingBox, budget, scale);
+                if (result is null) return null;
+            }
+            int offset = vertices.Count;
+            vertices.AddRange(result.Vertices);
+            foreach (int index in result.Indices) indices.Add(offset + index);
+        }
+        return IfcMesh.Create(first.Id, first.Name, vertices, indices);
+
+        static bool IsClosed(IfcMesh mesh)
+        {
+            int covered = 0;
+            foreach (var part in IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices))
+            {
+                if (!part.Closed) return false;
+                covered += part.Indices.Count;
+            }
+            return covered > 0 && covered == mesh.Indices.Count;
+        }
+
+        IfcMesh MakeOperand(IEnumerable<int> selected)
+        {
+            var points = new List<IfcVector3>();
+            var faces = new List<int>();
+            CopyShells(selected, points, faces);
+            return IfcMesh.Create(first.Id, first.Name, points, faces);
+        }
+
+        void CopyShells(IEnumerable<int> selected, List<IfcVector3> points, List<int> faces)
+        {
+            map.Clear();
+            foreach (int shellIndex in selected)
+            {
+                var shell = shells[shellIndex];
+                foreach (int source in shell.Part.Indices)
+                {
+                    if (!map.TryGetValue(source, out int index))
+                    {
+                        map.Add(source, index = points.Count);
+                        points.Add(shell.Mesh.Vertices[source]);
+                    }
+                    faces.Add(index);
+                }
+            }
+        }
+    }
+
     // Concatenation does not repair winding. Require paired, opposing edges
     // and positive volume per shell without welding away a narrow feature.
     // Leave seams, inward shells and invalid operands to the normal BSP checks.
-    private static bool HasClosedOutwardShells(IfcMesh mesh)
+    private static bool HasClosedOutwardShells(IfcMesh mesh, out List<IfcMeshTopology.MeshPart> parts)
     {
         var vertices = mesh.Vertices;
         int covered = 0;
-        foreach (var part in IfcMeshTopology.GetParts(vertices.Count, mesh.Indices))
+        parts = IfcMeshTopology.GetParts(vertices.Count, mesh.Indices);
+        foreach (var part in parts)
         {
             if (!part.Closed) return false;
             var indices = part.Indices;
@@ -463,9 +679,10 @@ internal static class IfcMeshBoolean
 
     // Builds trees over copies of both operands and applies the operation to them. Null when the work limit is reached.
     private static List<Polygon>? Run(
-        List<Polygon> first, List<Polygon> second, double epsilon, Func<Node, Node, double, Budget, List<Polygon>> operation)
+        List<Polygon> first, List<Polygon> second, double epsilon, Func<Node, Node, double, Budget, List<Polygon>> operation,
+        Budget? sharedBudget = null)
     {
-        var budget = new Budget(PolygonBudget);
+        var budget = sharedBudget ?? new Budget(PolygonBudget);
         try
         {
             // The trees flip and split their polygons, so work on copies and keep the operands for a failed operation.

@@ -6,9 +6,10 @@ namespace IfcIO;
 
 public sealed partial class IfcModel
 {
-    private static IfcVector3? FindBooleanLocalSectionOrigin(GeometryReadContext ctx, StepEntity item, HashSet<int> active)
+    private static IfcVector3? FindBooleanLocalSectionOrigin(GeometryReadContext ctx, StepEntity item,
+        GeometryPlacementPath path, HashSet<int> active, Dictionary<int, IfcVector3?> origins)
     {
-        if (ctx.BooleanMirroredSectionOrigins.TryGetValue(item.Id, out var cached)) return cached;
+        if (origins.TryGetValue(item.Id, out var cached)) return cached;
         if (active.Contains(item.Id))
             throw new InvalidDataException($"Boolean operand cycle at #{item.Id}.");
         if (active.Count >= MaxBooleanDepth)
@@ -35,6 +36,30 @@ public sealed partial class IfcModel
             var seen = new HashSet<int>();
             var shared = datum;
             CheckUnion(item, 0);
+            if (shared != datum)
+            {
+                // A remote sibling can prefer zero even when that would round a
+                // clipped web before its product or mapping translation cancels.
+                // Keep cancelling axes and let the normal operand precision checks
+                // validate the translation. Cache this choice only within this placement.
+                path.MarkInstanceDependent();
+                var frame = path.ComposedFrame.Transform;
+                shared = new IfcVector3(
+                    SelectAxis(frame.X, datum.X, shared.X),
+                    SelectAxis(frame.Y, datum.Y, shared.Y),
+                    SelectAxis(frame.Z, datum.Z, shared.Z));
+
+                double SelectAxis(IfcVector3 axis, double candidate, double filtered)
+                {
+                    if (candidate == filtered) return filtered;
+                    double scale = AbsMax(axis);
+                    if (!(scale > 0) || !double.IsFinite(scale)) return filtered;
+                    var direction = axis * (1 / scale);
+                    double before = IfcVector3.Dot(frame.Origin, direction);
+                    double after = IfcVector3.Dot(frame.Origin + axis * candidate, direction);
+                    return Math.Abs(after) < Math.Abs(before) ? candidate : filtered;
+                }
+            }
             origin = shared == IfcVector3.Zero ? null : shared;
 
             void CheckUnion(StepEntity node, int depth)
@@ -56,10 +81,10 @@ public sealed partial class IfcModel
             }
         }
         active.Remove(item.Id);
-        return ctx.BooleanMirroredSectionOrigins[item.Id] = origin;
+        return origins[item.Id] = origin;
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
-            : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, active)
+            : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, path, active, origins)
             : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 

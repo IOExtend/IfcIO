@@ -6556,7 +6556,6 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcMesh> HiddenTerrainAreas { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
-        public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
         public Dictionary<int, bool> BooleanContainsTaper { get; } = [];
         public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];
         // A revolved operand built for source bounds is consumed by its first actual use.
@@ -6970,7 +6969,7 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, []);
+            var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, placementPath, [], []);
             // A disjoint union can drop every datum component. Tapered
             // results still need an explicit final placement and validation.
             bool containsTaper = BooleanContainsTaper(ctx, itemEnt);

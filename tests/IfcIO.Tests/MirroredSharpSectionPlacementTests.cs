@@ -113,4 +113,47 @@ public class MirroredSharpSectionPlacementTests
             body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#{body.Axis(new(px, py, 0), IfcVector3.UnitZ)},#{axis},3.)");
         int Join(int first, int second) => body.Add($"IFCBOOLEANRESULT(.UNION.,#{first},#{second})");
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2251799813685248)]
+    [InlineData(4503599627370496)]
+    public void Intersection_CancelsProductTranslationBeforeClippingWeb(double x)
+    {
+        var body = new StepBody();
+        int axis = body.Direction(0, 0, 1);
+        int product = body.Axis(new(-x, 0, 0), IfcVector3.UnitZ);
+        int parent = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,4.,0.5,1.,$,$,$,$,$)");
+        int tee = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int box = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,6.)");
+        int first = body.Add($"IFCEXTRUDEDAREASOLID(#{tee},#{body.Axis(new(x, 0, 0), IfcVector3.UnitZ)},#{axis},3.)");
+        int second = body.Add($"IFCEXTRUDEDAREASOLID(#{box},#{body.Axis(new(x, -2, -1), IfcVector3.UnitZ)},#{axis},5.)");
+        int intersection = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{first},#{second})");
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", product, intersection);
+        Assert.Empty(model.BooleanImportWarnings);
+        CheckVolume(model, 4.5);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Union_StraddlingPatchesRequireClosedShells(bool closed)
+    {
+        var body = new StepBody();
+        int profile = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,4.)");
+        int box = body.Add($"IFCEXTRUDEDAREASOLID(#{profile},#6,#{body.Direction(0, 0, 1)},3.)");
+        int points = body.Add("IFCCARTESIANPOINTLIST3D(((0.,-10.,0.),(1.,-10.,0.),(0.,-9.,0.),(0.,-10.,1.)," +
+            "(0.,10.,0.),(1.,10.,0.),(0.,11.,0.),(0.,10.,1.)))");
+        string faces = "(1,3,2),(1,2,4),(2,3,4),(5,7,6),(5,6,8),(6,7,8)";
+        if (closed) faces += ",(3,1,4),(7,5,8)";
+        int patches = body.Add($"IFCTRIANGULATEDFACESET(#{points},$,{(closed ? ".T." : ".F.")},({faces}),$)");
+        int union = body.Add($"IFCBOOLEANRESULT(.UNION.,#{box},#{patches})");
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", union);
+        if (closed) Assert.Empty(model.BooleanImportWarnings);
+        else Assert.NotEmpty(model.BooleanImportWarnings);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(closed ? 20 : 12, mesh.Indices.Count / 3);
+        Assert.Equal(closed ? 48 + 1.0 / 3 : 48, GeometryItemFile.SignedVolume(mesh), 8);
+    }
 }

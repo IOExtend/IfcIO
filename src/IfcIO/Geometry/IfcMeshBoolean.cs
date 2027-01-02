@@ -18,6 +18,9 @@ internal static class IfcMeshBoolean
 {
     /// <summary>The largest number of polygons one operation may create before it is abandoned.</summary>
     internal const int PolygonBudget = 250_000;
+    // Bound active interval pairs separately from the BSP split budget. A regular 256 x 256 shell grid
+    // needs about eight million checks on its sparsest axis even when only one pair meets in 3D.
+    private const int ShellPairBudget = 16_000_000;
 
     // Tolerances relative to the diagonal of the operands' bounding box.
     private const double WeldTolerance = 1e-7;
@@ -135,6 +138,7 @@ internal static class IfcMeshBoolean
             var shells = firstParts.Select(part => new UnionShell(first, part))
                 .Concat(secondParts.Select(part => new UnionShell(second, part))).ToArray();
             var groups = GroupNearbyShells(shells);
+            if (groups is null) return null;
             if (groups.Length > 1) return CombineUnionGroups(first, shells, firstParts.Count, groups, budget);
         }
 
@@ -187,23 +191,19 @@ internal static class IfcMeshBoolean
         }
     }
 
-    private static IGrouping<int, int>[] GroupNearbyShells(UnionShell[] shells)
+    private static IGrouping<int, int>[]? GroupNearbyShells(UnionShell[] shells)
     {
+        var diagonals = shells.Select(shell => shell.Box.Size.Length).ToArray();
+        var sweep = ChooseShellSweep(shells, diagonals);
+        if (sweep is null) return null;
+
         var indices = Enumerable.Range(0, shells.Length).ToArray();
         var parents = (int[])indices.Clone();
         var sizes = new int[shells.Length];
         Array.Fill(sizes, 1);
-        var diagonals = shells.Select(shell => shell.Box.Size.Length).ToArray();
         var active = new List<(int Index, double End)>();
 
-        // The expanded intervals are only a broad phase. Leave room for rounding in their endpoints;
-        // the per-axis gap test below uses the actual pair tolerance.
-        foreach (var (index, start, end) in indices.Select(i =>
-        {
-            var box = shells[i].Box;
-            double padding = 2 * WeldTolerance * diagonals[i];
-            return (Index: i, Start: Math.BitDecrement(box.Min.X - padding), End: Math.BitIncrement(box.Max.X + padding));
-        }).OrderBy(interval => interval.Start))
+        foreach (var (index, start, end) in sweep)
         {
             var a = shells[index].Box;
             for (int i = active.Count - 1; i >= 0; i--)
@@ -243,6 +243,46 @@ internal static class IfcMeshBoolean
             }
             return i;
         }
+    }
+
+    private static (int Index, double Start, double End)[]? ChooseShellSweep(UnionShell[] shells, double[] diagonals)
+    {
+        var intervals = new (int Index, double Start, double End)[shells.Length];
+        var best = new (int Index, double Start, double End)[shells.Length];
+        var ends = new double[shells.Length];
+        long fewest = ShellPairBudget + 1;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            for (int i = 0; i < shells.Length; i++)
+            {
+                var box = shells[i].Box;
+                // Broad-phase padding only. Leave room for rounding; grouping tests the actual pair tolerance.
+                double padding = 2 * WeldTolerance * diagonals[i];
+                double start = Math.BitDecrement(Coordinate(box.Min, axis) - padding);
+                double end = Math.BitIncrement(Coordinate(box.Max, axis) + padding);
+                intervals[i] = (i, start, end);
+                ends[i] = end;
+            }
+            Array.Sort(intervals, static (a, b) => a.Start.CompareTo(b.Start));
+            Array.Sort(ends);
+
+            // Counting with sorted endpoints is linear after sorting. Every unexpired predecessor will
+            // incur a pair check in the sweep, whether or not its other two intervals overlap.
+            int expired = 0;
+            long pairs = 0;
+            for (int i = 0; i < intervals.Length && pairs < fewest; i++)
+            {
+                while (expired < i && ends[expired] < intervals[i].Start) expired++;
+                pairs += i - expired;
+            }
+            if (pairs >= fewest) continue;
+            (best, intervals) = (intervals, best);
+            fewest = pairs;
+            if (pairs == 0) break;
+        }
+        return fewest <= ShellPairBudget ? best : null;
+
+        static double Coordinate(IfcVector3 value, int axis) => axis switch { 0 => value.X, 1 => value.Y, _ => value.Z };
     }
 
     private static IfcMesh? CombineUnionGroups(IfcMesh first, UnionShell[] shells, int firstCount,

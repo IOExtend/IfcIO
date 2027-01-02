@@ -150,6 +150,60 @@ public class BooleanUnionShellGroupTests
             [.. first.Indices, .. second.Indices.Select(i => i + first.Vertices.Count)]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Union_SparseShellGridFitsBroadPhaseBudgetInEitherOrientation(bool rotate)
+    {
+        const int side = 96;
+        // A sweep along the common axis would check every pair despite the clear gaps in the grid.
+        IfcVector3 Orient(IfcVector3 v) => rotate ? new(v.Y, v.Z, v.X) : v;
+        var unit = StripedBox(0, 0, 1);
+        var grid = RepeatShell(unit, side * side,
+            (i, v) => Orient(new(v.X / 2, v.Y / 2 + 2 * (i % side), v.Z + 2 * (i / side))));
+        var cutter = RepeatShell(unit, 1, (_, v) => Orient(new(0.5 + v.X / 2, 0.5 + v.Y / 2, v.Z)));
+
+        var result = Assert.IsType<IfcMesh>(IfcMeshBoolean.Combine(grid, cutter, IfcBooleanOperator.Union));
+        GeometryItemFile.AssertClosed(result);
+        var parts = IfcMeshTopology.GetParts(result.Vertices.Count, result.Indices);
+        Assert.Equal(side * side, parts.Count);
+        Assert.Equal(side * side + 0.75, parts.Sum(part => MeasureShell(result, part.Indices).Volume), 7);
+    }
+
+    [Fact]
+    public void Union_RejectsShellsThatExhaustTheBroadPhaseBudgetOnEveryAxis()
+    {
+        // Thin disjoint sheared boxes whose bounds all overlap. The other operand does not reach this cluster,
+        // but it overlaps a remote box of the same input so the union cannot skip the grouping pass.
+        const double spacing = 1.0 / 8192;
+        var unit = StripedBox(0, 0, 1);
+        var first = RepeatShell(unit, 6000, (i, v) => new(v.X, v.X + (i + v.Y / 4) * spacing, v.Z),
+            StripedBox(0, 32, 1));
+        var second = StripedBox(0.5, 32.5, 1);
+
+        Assert.Null(IfcMeshBoolean.Combine(first, second, IfcBooleanOperator.Union));
+    }
+
+    private static IfcMesh RepeatShell(IfcMesh source, int count, Func<int, IfcVector3, IfcVector3> transform,
+        IfcMesh? last = null)
+    {
+        var vertices = new List<IfcVector3>(source.Vertices.Count * count + (last?.Vertices.Count ?? 0));
+        var indices = new List<int>(source.Indices.Count * count + (last?.Indices.Count ?? 0));
+        for (int i = 0; i < count; i++)
+        {
+            int offset = vertices.Count;
+            foreach (var vertex in source.Vertices) vertices.Add(transform(i, vertex));
+            foreach (int index in source.Indices) indices.Add(offset + index);
+        }
+        if (last is not null)
+        {
+            int offset = vertices.Count;
+            vertices.AddRange(last.Vertices);
+            foreach (int index in last.Indices) indices.Add(offset + index);
+        }
+        return IfcMesh.Create(0, "Shells", vertices, indices);
+    }
+
     private static IfcMesh StripedBox(double x, double y, int bands)
     {
         var vertices = new List<IfcVector3>(4 * (bands + 1));

@@ -24,6 +24,8 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
+- Evaluate Boolean unions of closed shells with a separate weld tolerance for each nearby group. A distant solid no longer coarsens the tolerance enough to erase or open unrelated small solids on import or reopen.
+
 - Keep sharp mirrored L- and T-section corners local until the parent and sweep placements are combined. Large cancelling offsets could otherwise distort or drop the extrusion. As with filleted sections, the result is retained as a mesh.
 
 - IDS property facets check enumerated, list, bounded and table properties: a value matches when it equals one of the enumerated or list values, a bound or the set point, or a value of the table column whose type is the facet's `dataType`, as IfcTester checks them. A complex property, which IDS 1.0 does not cover, fails a required facet. These properties were not found before.

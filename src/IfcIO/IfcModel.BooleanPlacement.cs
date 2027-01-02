@@ -7,7 +7,7 @@ namespace IfcIO;
 public sealed partial class IfcModel
 {
     private static IfcVector3? FindBooleanLocalSectionOrigin(GeometryReadContext ctx, StepEntity item,
-        GeometryPlacementPath path, HashSet<int> active, Dictionary<int, IfcVector3?> origins)
+        GeometryPlacementPath path, HashSet<int> active, Dictionary<int, IfcVector3?> origins, HashSet<int> cuts)
     {
         if (origins.TryGetValue(item.Id, out var cached)) return cached;
         if (active.Contains(item.Id))
@@ -16,7 +16,22 @@ public sealed partial class IfcModel
             throw new InvalidDataException($"Boolean operands at #{item.Id} exceed the depth limit ({MaxBooleanDepth}).");
         active.Add(item.Id);
         var origin = ReadOrigin(1);
-        if (origin is null && ReadOrigin(2) is { } cutterOrigin)
+        bool union = string.Equals(item.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase);
+        if (union && origin is { } left && ReadOrigin(2) is { } right && left != right)
+        {
+            // A standalone sweep must not take precedence over a cut merely
+            // because it occurs first. Break ties in the placed frame.
+            path.MarkInstanceDependent();
+            bool firstCut = cuts.Contains(item.GetRef(1) ?? -1);
+            bool secondCut = cuts.Contains(item.GetRef(2) ?? -1);
+            var frame = path.ComposedFrame.Transform;
+            origin = firstCut != secondCut ? (firstCut ? left : right)
+                : Rank(left).CompareTo(Rank(right)) <= 0 ? left : right;
+
+            (double, double, double, double) Rank(IfcVector3 point) =>
+                (AbsMax(frame.Apply(point)), point.X, point.Y, point.Z);
+        }
+        else if (origin is null && ReadOrigin(2) is { } cutterOrigin)
         {
             // An overlapping cutter needs its local datum as much as the host does. Only
             // exclude it from datum selection if source bounds prove it cannot affect the host.
@@ -27,14 +42,16 @@ public sealed partial class IfcModel
             else
                 origin = cutterOrigin;
         }
-        if (origin is { } datum && datum != IfcVector3.Zero &&
-            string.Equals(item.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
+        if (origin is not null && (!union || cuts.Contains(item.GetRef(1) ?? -1) || cuts.Contains(item.GetRef(2) ?? -1)))
+            cuts.Add(item.Id);
+        if (origin is { } datum && datum != IfcVector3.Zero && union)
         {
             // A subtree's aggregate bounds can hide a small leaf near zero. Check
             // disjoint siblings throughout the union, even if the root boxes overlap.
             // Keep cuts and intersections intact: their operands need a common datum.
             var seen = new HashSet<int>();
             var shared = datum;
+            var safe = datum;
             CheckUnion(item, 0);
             if (shared != datum)
             {
@@ -45,9 +62,9 @@ public sealed partial class IfcModel
                 path.MarkInstanceDependent();
                 var frame = path.ComposedFrame.Transform;
                 shared = new IfcVector3(
-                    SelectAxis(frame.X, datum.X, shared.X),
-                    SelectAxis(frame.Y, datum.Y, shared.Y),
-                    SelectAxis(frame.Z, datum.Z, shared.Z));
+                    SelectAxis(frame.X, safe.X, shared.X),
+                    SelectAxis(frame.Y, safe.Y, shared.Y),
+                    SelectAxis(frame.Z, safe.Z, shared.Z));
 
                 double SelectAxis(IfcVector3 axis, double candidate, double filtered)
                 {
@@ -64,7 +81,7 @@ public sealed partial class IfcModel
 
             void CheckUnion(StepEntity node, int depth)
             {
-                if (shared == IfcVector3.Zero || depth >= MaxBooleanDepth || !seen.Add(node.Id)) return;
+                if (depth >= MaxBooleanDepth || !seen.Add(node.Id)) return;
                 var first = ReadBooleanSourceBounds(ctx, node.GetRef(1), []);
                 var second = ReadBooleanSourceBounds(ctx, node.GetRef(2), []);
                 if (AreSeparated(first, second, IfcVector3.Zero))
@@ -75,16 +92,38 @@ public sealed partial class IfcModel
                         KeepDatumComponent(first.Min.Z, first.Max.Z, second.Min.Z, second.Max.Z, shared.Z));
                 }
                 for (int i = 1; i <= 2; i++)
-                    if (ctx.Step.Find(node.GetRef(i)) is { } child && IsBooleanEntity(child) &&
-                        string.Equals(child.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.Step.Find(node.GetRef(i)) is not { } child) continue;
+                    if (IsBooleanEntity(child) && string.Equals(child.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
+                    {
                         CheckUnion(child, depth + 1);
+                        continue;
+                    }
+                    var bounds = i == 1 ? first : second;
+                    var grid = ctx.BooleanSourceGrid.GetValueOrDefault(child.Id);
+                    safe = new IfcVector3(
+                        SafeShift(bounds.Min.X, bounds.Max.X, grid.X, safe.X),
+                        SafeShift(bounds.Min.Y, bounds.Max.Y, grid.Y, safe.Y),
+                        SafeShift(bounds.Min.Z, bounds.Max.Z, grid.Z, safe.Z));
+                }
+            }
+
+            // Restoring a filtered axis is optional. Where a leaf moves farther
+            // from zero, require its coordinate grid and the shift to fit exactly.
+            static double SafeShift(double min, double max, double grid, double shift)
+            {
+                if (shift == 0) return 0;
+                double distance = Math.Max(Math.Abs(min - shift), Math.Abs(max - shift));
+                if (distance <= Math.Max(Math.Abs(min), Math.Abs(max))) return shift;
+                double spacing = Math.BitIncrement(distance) - distance;
+                return grid >= spacing && GridStep(shift) >= spacing ? shift : 0;
             }
         }
         active.Remove(item.Id);
         return origins[item.Id] = origin;
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
-            : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, path, active, origins)
+            : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, path, active, origins, cuts)
             : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 
@@ -137,6 +176,18 @@ public sealed partial class IfcModel
         return double.IsFinite(AbsMax(centre)) ? centre : null;
     }
 
+    // Largest power of two dividing a coordinate. Zero lies on every grid.
+    private static double GridStep(double value)
+    {
+        if (value == 0) return double.PositiveInfinity;
+        if (!double.IsFinite(value)) return 0;
+        ulong bits = BitConverter.DoubleToUInt64Bits(value);
+        int exponent = (int)((bits >> 52) & 2047);
+        ulong significand = bits & ((1UL << 52) - 1);
+        if (exponent != 0) significand |= 1UL << 52;
+        return Math.ScaleB(1, Math.Max(1, exponent) - 1075 + BitOperations.TrailingZeroCount(significand));
+    }
+
     private static IfcBoundingBox ReadBooleanSourceBounds(GeometryReadContext ctx, int? id, HashSet<int> active)
     {
         if (ctx.Step.Find(id) is not { } item) return IfcBoundingBox.Empty;
@@ -184,6 +235,18 @@ public sealed partial class IfcModel
                 bounds = IfcBoundingBox.Empty;
             else
             {
+                // Retain three scalars, not another copy of the bounds probe mesh.
+                if ((operand.EvaluationMesh ?? operand.Mesh) is { } probe)
+                {
+                    double x = GridStep(anchor.X), y = GridStep(anchor.Y), z = GridStep(anchor.Z);
+                    foreach (var point in probe.Vertices)
+                    {
+                        x = Math.Min(x, GridStep(point.X));
+                        y = Math.Min(y, GridStep(point.Y));
+                        z = Math.Min(z, GridStep(point.Z));
+                    }
+                    ctx.BooleanSourceGrid[item.Id] = new(x, y, z);
+                }
                 double scale = Math.Max(AbsMax(anchor), Math.Max(AbsMax(bounds.Min), AbsMax(bounds.Max)));
                 if (item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase))
                     scale = Math.Max(scale, AbsMax(ParseAxis2Placement(ctx.Step, item.GetRef(1)).Origin));

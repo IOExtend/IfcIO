@@ -6556,8 +6556,8 @@ public sealed partial class IfcModel
         public Dictionary<int, IfcMesh> HiddenTerrainAreas { get; } = [];
         public Dictionary<int, IfcMesh> SweptDiskSources { get; } = [];
         public HashSet<int> MapsInProgress { get; } = [];
-        public Dictionary<int, IfcVector3?> BooleanMirroredSectionOrigins { get; } = [];
         public Dictionary<int, bool> BooleanContainsTaper { get; } = [];
+        public Dictionary<int, IfcVector3> BooleanSourceGrid { get; } = [];
         public Dictionary<int, IfcBoundingBox> BooleanSourceBounds { get; } = [];
         // A revolved operand built for source bounds is consumed by its first actual use.
         public Dictionary<int, (IfcMesh Mesh, IfcRevolvedAreaSolid? Solid)> BooleanRevolvedSources { get; } = [];
@@ -6970,7 +6970,7 @@ public sealed partial class IfcModel
         // E. IFCBOOLEANRESULT / IFCBOOLEANCLIPPINGRESULT
         if (IsBooleanEntity(itemEnt))
         {
-            var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, []);
+            var anchor = FindBooleanLocalSectionOrigin(ctx, itemEnt, placementPath, [], [], []);
             // A disjoint union can drop every datum component. Tapered
             // results still need an explicit final placement and validation.
             bool containsTaper = BooleanContainsTaper(ctx, itemEnt);
@@ -7126,6 +7126,22 @@ public sealed partial class IfcModel
     private static bool IsMirroredProfileExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && IsMirroredProfileDefinition(profile);
+
+    private static bool IsSharpMirroredAngleOrTeeSweep(StepFile step, StepEntity item)
+    {
+        if (!item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) ||
+            step.Find(item.GetRef(0)) is not { } profile || !IsMirroredProfileDefinition(profile) ||
+            step.Find(profile.GetRef(2)) is not { } parent)
+            return false;
+
+        int radius = parent.Type.ToUpperInvariant() switch
+        {
+            "IFCTSHAPEPROFILEDEF" => 7,
+            "IFCLSHAPEPROFILEDEF" => 6,
+            _ => -1,
+        };
+        return radius >= 0 && (parent.IsNullParameter(radius) || parent.GetTokenReal(radius) == 0);
+    }
 
     private static bool UsesComposedMirroredSectionExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
@@ -8052,6 +8068,8 @@ public sealed partial class IfcModel
             operand.Type.ToUpperInvariant() switch
             {
                 "IFCREVOLVEDAREASOLID" => true,
+                // The reflected frame requires a mesh, but its flat faces are exact.
+                "IFCEXTRUDEDAREASOLID" when IsSharpMirroredAngleOrTeeSweep(step, operand) => false,
                 "IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED" =>
                     step.Find(operand.GetRef(0))?.Type.ToUpperInvariant() is not ("IFCRECTANGLEPROFILEDEF" or
                         "IFCTRAPEZIUMPROFILEDEF" or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS" or

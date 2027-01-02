@@ -482,7 +482,7 @@ remain unsupported in this path.
 IFC4 and IFC4X3 `IfcMirroredProfileDef` also support sharp rectangles, trapezia, sharp U- and Z-section parents, sharp or root-filleted
 L-, I- and T-sections, and sharp or rounded lipped C-sections, in ordinary extrusions (including disjoint composite children). The implicit Y-axis mirror is applied after the
 parent profile's placement; the STEP operator is derived, not an explicit reference. Invalid or
-collapsed sections reject the sweep. Mirrored rectangles, trapezia, I-sections and root-filleted mirrored L- and T-sections
+collapsed sections reject the sweep. Mirrored rectangles, trapezia, I-, L- and T-sections
 are meshed after composing enclosing placements, keeping their section corners local until final placement. Other operands remain subject to ordinary double-precision limits. An explicitly parallel sweep axis and
 reference direction are invalid; a nonzero projection determines the section orientation even if it is small.
 For lipped C-sections an omitted radius remains sharp; explicit zero

@@ -296,7 +296,7 @@ IFC4 and IFC4.3 import `IfcMirroredProfileDef` with a sharp rectangle, a trapezi
 a sharp or root-filleted L-, T- or symmetric I-section parent, or a sharp or rounded lipped C-section parent, in ordinary extrusions,
 including separated children of `IfcCompositeProfileDef`. The implicit mirror follows the parent's rotation
 and translation. Single profiles can be retained as equivalent closed polygons, not as new public parametric
-profile types. Mirrored rectangle, trapezium, I-section and root-filleted mirrored L- and T-section sweeps compose the reflected
+profile types. Mirrored rectangle, trapezium, I-, L- and T-section sweeps compose the reflected
 parent and sweep placements before forming vertices and retain the resulting mesh, as do composite sweeps. A C-section with omitted radius remains sharp;
 explicit zero retains its outer bends, and fitting positive radii retain both inner and outer bends (128 chords/full turn).
 Mirrored L-, T- and I-sections retain their one, two and four fitting root fillets respectively, at the same chord count.

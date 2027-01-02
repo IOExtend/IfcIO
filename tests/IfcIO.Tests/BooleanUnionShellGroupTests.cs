@@ -76,6 +76,7 @@ public class BooleanUnionShellGroupTests
     [InlineData(0, false)]
     [InlineData(1e-7, false)]
     [InlineData(1e-5, false)]
+    [InlineData(1.25e-8, false)]
     [InlineData(1e-7, true)]
     public void Union_OffsetBoxesKeepClosedShellsOnReopen(double overlap, bool swap)
     {
@@ -96,22 +97,18 @@ public class BooleanUnionShellGroupTests
     }
 
     [Fact]
-    public void Union_NonManifoldMixedGroupWarnsAndKeepsFirstOperand()
+    public void Union_TouchingOnlyMixedGroupKeepsClosedShells()
     {
+        // The right cube touches the left one only along an edge; the remote box stands apart.
         var body = new StepBody();
         int left = Box(body, 0.5, 0.5, 0, 1, 1, 1);
         int right = Box(body, 1.5, 1.5, 0, 1, 1, 1);
         int remote = Box(body, 1.5, 32.5, 0, 3, 1, 1);
         int pair = Union(body, left, remote);
         var model = GeometryItemFile.Open("IFC4", body, "CSG", Union(body, pair, right));
-        var control = GeometryItemFile.Open("IFC4", body, "CSG", pair);
 
-        Assert.Contains("union", Assert.Single(model.BooleanImportWarnings), StringComparison.OrdinalIgnoreCase);
-        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
-        var expected = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(control));
-        GeometryItemFile.AssertClosed(mesh);
-        Assert.Equal(expected.Vertices, mesh.Vertices);
-        Assert.Equal(expected.Indices, mesh.Indices);
+        CheckShells(model, "import", 1, 1, 3);
+        CheckShells(Reopen(model), "reopen", 1, 1, 3);
     }
 
     [Fact]

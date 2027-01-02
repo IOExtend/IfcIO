@@ -47,6 +47,9 @@ public sealed partial class IfcModel
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
             : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, active)
+            // Sharp L/T sweeps compose their own offsets, but must not introduce a
+            // translation for unrelated leaves (even inside overlapping union bounds).
+            : IsSharpMirroredAngleOrTeeSweep(ctx.Step, operand) ? null
             : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 

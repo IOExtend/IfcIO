@@ -7127,6 +7127,22 @@ public sealed partial class IfcModel
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && IsMirroredProfileDefinition(profile);
 
+    private static bool IsSharpMirroredAngleOrTeeSweep(StepFile step, StepEntity item)
+    {
+        if (!item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) ||
+            step.Find(item.GetRef(0)) is not { } profile || !IsMirroredProfileDefinition(profile) ||
+            step.Find(profile.GetRef(2)) is not { } parent)
+            return false;
+
+        int radius = parent.Type.ToUpperInvariant() switch
+        {
+            "IFCTSHAPEPROFILEDEF" => 7,
+            "IFCLSHAPEPROFILEDEF" => 6,
+            _ => -1,
+        };
+        return radius >= 0 && (parent.IsNullParameter(radius) || parent.GetTokenReal(radius) == 0);
+    }
+
     private static bool UsesComposedMirroredSectionExtrusion(StepFile step, StepEntity item) =>
         item.Type.Equals("IFCEXTRUDEDAREASOLID", StringComparison.OrdinalIgnoreCase) &&
         step.Find(item.GetRef(0)) is { } profile && UsesComposedMirroredSectionFrame(step, profile);
@@ -8052,6 +8068,8 @@ public sealed partial class IfcModel
             operand.Type.ToUpperInvariant() switch
             {
                 "IFCREVOLVEDAREASOLID" => true,
+                // The reflected frame requires a mesh, but its flat faces are exact.
+                "IFCEXTRUDEDAREASOLID" when IsSharpMirroredAngleOrTeeSweep(step, operand) => false,
                 "IFCEXTRUDEDAREASOLID" or "IFCEXTRUDEDAREASOLIDTAPERED" =>
                     step.Find(operand.GetRef(0))?.Type.ToUpperInvariant() is not ("IFCRECTANGLEPROFILEDEF" or
                         "IFCTRAPEZIUMPROFILEDEF" or "IFCARBITRARYCLOSEDPROFILEDEF" or "IFCARBITRARYPROFILEDEFWITHVOIDS" or

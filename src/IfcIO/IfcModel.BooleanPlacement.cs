@@ -29,17 +29,30 @@ public sealed partial class IfcModel
         if (origin is { } datum && datum != IfcVector3.Zero &&
             string.Equals(item.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
         {
-            var first = ReadBooleanSourceBounds(ctx, item.GetRef(1), []);
-            var second = ReadBooleanSourceBounds(ctx, item.GetRef(2), []);
-            if (AreSeparated(first, second, IfcVector3.Zero))
+            // A subtree's aggregate bounds can hide a small leaf near zero. Check
+            // disjoint siblings throughout the union, even if the root boxes overlap.
+            // Keep cuts and intersections intact: their operands need a common datum.
+            var seen = new HashSet<int>();
+            var shared = datum;
+            CheckUnion(item, 0);
+            origin = shared == IfcVector3.Zero ? null : shared;
+
+            void CheckUnion(StepEntity node, int depth)
             {
-                // Drop only the axes on which rebasing can cost an operand precision.
-                // An orthogonal offset must not discard the datum that cancels a large placement.
-                var shared = new IfcVector3(
-                    KeepDatumComponent(first.Min.X, first.Max.X, second.Min.X, second.Max.X, datum.X),
-                    KeepDatumComponent(first.Min.Y, first.Max.Y, second.Min.Y, second.Max.Y, datum.Y),
-                    KeepDatumComponent(first.Min.Z, first.Max.Z, second.Min.Z, second.Max.Z, datum.Z));
-                origin = shared == IfcVector3.Zero ? null : shared;
+                if (shared == IfcVector3.Zero || depth >= MaxBooleanDepth || !seen.Add(node.Id)) return;
+                var first = ReadBooleanSourceBounds(ctx, node.GetRef(1), []);
+                var second = ReadBooleanSourceBounds(ctx, node.GetRef(2), []);
+                if (AreSeparated(first, second, IfcVector3.Zero))
+                {
+                    shared = new IfcVector3(
+                        KeepDatumComponent(first.Min.X, first.Max.X, second.Min.X, second.Max.X, shared.X),
+                        KeepDatumComponent(first.Min.Y, first.Max.Y, second.Min.Y, second.Max.Y, shared.Y),
+                        KeepDatumComponent(first.Min.Z, first.Max.Z, second.Min.Z, second.Max.Z, shared.Z));
+                }
+                for (int i = 1; i <= 2; i++)
+                    if (ctx.Step.Find(node.GetRef(i)) is { } child && IsBooleanEntity(child) &&
+                        string.Equals(child.GetRaw(0), ".UNION.", StringComparison.OrdinalIgnoreCase))
+                        CheckUnion(child, depth + 1);
             }
         }
         active.Remove(item.Id);
@@ -47,9 +60,6 @@ public sealed partial class IfcModel
 
         IfcVector3? ReadOrigin(int index) => ctx.Step.Find(item.GetRef(index)) is not { } operand ? null
             : IsBooleanEntity(operand) ? FindBooleanLocalSectionOrigin(ctx, operand, active)
-            // Sharp L/T sweeps compose their own offsets, but must not introduce a
-            // translation for unrelated leaves (even inside overlapping union bounds).
-            : IsSharpMirroredAngleOrTeeSweep(ctx.Step, operand) ? null
             : ReadBooleanLocalSectionOrigin(ctx, operand);
     }
 

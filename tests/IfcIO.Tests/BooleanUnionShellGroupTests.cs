@@ -72,6 +72,48 @@ public class BooleanUnionShellGroupTests
         CheckShells(Reopen(model), "reopen", 1, 1, 2);
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1e-7, false)]
+    [InlineData(1e-5, false)]
+    [InlineData(1e-7, true)]
+    public void Union_OffsetBoxesKeepClosedShellsOnReopen(double overlap, bool swap)
+    {
+        var body = new StepBody();
+        int left = Box(body, 0.5, 0.5, 0, 1, 1, 1);
+        int right = Box(body, 1.5 - overlap, 1, 0, 1, 1, 1);
+        int remote = Box(body, 1.5, 32.5, 0, 3, 1, 1);
+        int pair = Union(body, left, remote);
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", Union(body, pair, right, swap));
+
+        double expected = 2 - overlap / 2;
+        var imported = CheckShells(model, "import", expected, 3);
+        var reopened = CheckShells(Reopen(model), "reopen", expected, 3);
+        // The reversed BSP may close without retrying and approximate the near-coplanar face.
+        double tolerance = swap ? 2e-8 : 1e-9;
+        Assert.InRange(Math.Abs(imported[0].Volume - expected), 0, tolerance);
+        Assert.InRange(Math.Abs(reopened[0].Volume - expected), 0, tolerance);
+    }
+
+    [Fact]
+    public void Union_NonManifoldMixedGroupWarnsAndKeepsFirstOperand()
+    {
+        var body = new StepBody();
+        int left = Box(body, 0.5, 0.5, 0, 1, 1, 1);
+        int right = Box(body, 1.5, 1.5, 0, 1, 1, 1);
+        int remote = Box(body, 1.5, 32.5, 0, 3, 1, 1);
+        int pair = Union(body, left, remote);
+        var model = GeometryItemFile.Open("IFC4", body, "CSG", Union(body, pair, right));
+        var control = GeometryItemFile.Open("IFC4", body, "CSG", pair);
+
+        Assert.Contains("union", Assert.Single(model.BooleanImportWarnings), StringComparison.OrdinalIgnoreCase);
+        var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(model));
+        var expected = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(control));
+        GeometryItemFile.AssertClosed(mesh);
+        Assert.Equal(expected.Vertices, mesh.Vertices);
+        Assert.Equal(expected.Indices, mesh.Indices);
+    }
+
     [Fact]
     public void Union_OpenShellWarnsAndKeepsFirstOperand()
     {

@@ -24,7 +24,7 @@ All notable changes to the `IfcIO` library are documented in this file.
 
 ### Fixed
 
-- Evaluate Boolean unions of closed shells with a separate weld tolerance for each nearby group. A distant solid no longer coarsens the tolerance enough to erase or open unrelated small solids on import or reopen.
+- Evaluate Boolean unions of closed shells with a separate weld tolerance for each nearby group. A distant solid no longer coarsens the tolerance enough to erase or open unrelated small solids on import or reopen. Mixed groups that produce open edges are retried at finer tolerances and reported in `BooleanImportWarnings` if they still cannot be closed.
 
 - Keep sharp mirrored L- and T-section corners local until the parent and sweep placements are combined. Large cancelling offsets could otherwise distort or drop the extrusion. As with filleted sections, the result is retained as a mesh.
 

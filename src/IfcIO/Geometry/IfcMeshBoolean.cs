@@ -90,7 +90,7 @@ internal static class IfcMeshBoolean
     /// <param name="op">The operation: <paramref name="first"/> minus, united with, or intersected with <paramref name="second"/>.</param>
     /// <returns>
     /// The resulting mesh, which is empty when nothing remains, or null when an operand that overlaps the other is not a
-    /// closed and consistently oriented mesh or the work limit is exceeded.
+    /// closed and consistently oriented mesh, a mixed union group cannot be closed, or the work limit is exceeded.
     /// </returns>
     public static IfcMesh? Combine(IfcMesh first, IfcMesh second, IfcBooleanOperator op)
     {
@@ -142,7 +142,7 @@ internal static class IfcMeshBoolean
     }
 
     private static IfcMesh? CombineBsp(IfcMesh first, IfcMesh second, IfcBooleanOperator op,
-        IfcBoundingBox firstBox, IfcBoundingBox secondBox, Budget budget)
+        IfcBoundingBox firstBox, IfcBoundingBox secondBox, Budget budget, double toleranceScale = 1)
     {
         // A difference or an intersection lies within the first operand, so its size sets the tolerances; a much larger
         // second operand (such as the stand-in for a half-space) must not coarsen them.
@@ -150,7 +150,8 @@ internal static class IfcMeshBoolean
         double diagonal = extent.Size.Length;
         if (!double.IsFinite(diagonal) || diagonal <= 0) return null;
 
-        var tolerances = new Tolerances(diagonal * WeldTolerance, diagonal * PlaneTolerance, diagonal * diagonal * 1e-18);
+        double size = diagonal * toleranceScale;
+        var tolerances = new Tolerances(size * WeldTolerance, size * PlaneTolerance, size * size * 1e-18);
         // Keep plane distances and vertex welding independent of the model's world coordinates.
         var origin = firstBox.Min;
         var a = ToPolygons(first, origin, tolerances);
@@ -263,11 +264,30 @@ internal static class IfcMeshBoolean
             // Do not apply the strict gap shortcuts to a group: the BSP must still see nearly touching shells.
             var result = CombineBsp(a, b, IfcBooleanOperator.Union, a.BoundingBox, b.BoundingBox, budget);
             if (result is null) return null;
+            if (!IsClosed(result))
+            {
+                // A plane can classify a shallow overlap as coplanar even when the matching vertices
+                // fall in separate weld buckets. Resolve the overlap as a cut instead, using finer
+                // tolerances for both classification and welding, and charge the same split budget.
+                result = CombineBsp(a, b, IfcBooleanOperator.Union, a.BoundingBox, b.BoundingBox, budget, 1.0 / 16);
+                if (result is null || !IsClosed(result)) return null;
+            }
             int offset = vertices.Count;
             vertices.AddRange(result.Vertices);
             foreach (int index in result.Indices) indices.Add(offset + index);
         }
         return IfcMesh.Create(first.Id, first.Name, vertices, indices);
+
+        static bool IsClosed(IfcMesh mesh)
+        {
+            int covered = 0;
+            foreach (var part in IfcMeshTopology.GetParts(mesh.Vertices.Count, mesh.Indices))
+            {
+                if (!part.Closed) return false;
+                covered += part.Indices.Count;
+            }
+            return covered > 0 && covered == mesh.Indices.Count;
+        }
 
         IfcMesh MakeOperand(IEnumerable<int> selected)
         {

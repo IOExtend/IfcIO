@@ -57,8 +57,7 @@ public sealed partial class IfcModel
     private static bool UsesComposedMirroredSectionFrame(StepFile step, StepEntity profile) =>
         IsMirroredRectangleDefinition(step, profile) || IsMirroredISectionDefinition(step, profile) ||
         IsMirroredTrapeziumDefinition(step, profile) ||
-        (IsMirroredTeeDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(7) is > 0) ||
-        (IsMirroredAngleDefinition(step, profile) && step.Find(profile.GetRef(2))?.GetTokenReal(6) is > 0);
+        IsMirroredTeeDefinition(step, profile) || IsMirroredAngleDefinition(step, profile);
 
     // Compares a whole argument token, so print separators around it do not change the meaning.
     private static bool HasToken(StepEntity entity, int index, string value) =>

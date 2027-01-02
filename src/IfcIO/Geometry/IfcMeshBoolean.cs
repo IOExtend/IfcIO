@@ -108,7 +108,7 @@ internal static class IfcMeshBoolean
         var firstBox = IfcBoundingBox.FromPoints(first.Vertices);
         var secondBox = IfcBoundingBox.FromPoints(second.Vertices);
         bool separated = op == IfcBooleanOperator.Union
-            ? HasGap(firstBox, secondBox)
+            ? HasGap(firstBox, secondBox) || MissesSlab(first, secondBox) || MissesSlab(second, firstBox)
             : !Overlaps(firstBox, secondBox);
         if (separated)
         {
@@ -144,6 +144,33 @@ internal static class IfcMeshBoolean
         snapper.Add(a);
         snapper.Add(b);
         return ToMesh(result, first.Id, first.Name, origin, tolerances, snapper);
+    }
+
+    // A nested union can straddle the other operand without entering its slab.
+    // Prove separation on one common axis before a large BSP tolerance can weld
+    // away a distant thin shell. Checking vertices alone would miss spanning faces.
+    private static bool MissesSlab(IfcMesh mesh, IfcBoundingBox box)
+    {
+        var indices = mesh.Indices;
+        var vertices = mesh.Vertices;
+        if (indices.Count % 3 != 0) return false;
+        bool x = true, y = true, z = true;
+        for (int i = 0; i < indices.Count; i += 3)
+        {
+            if ((uint)indices[i] >= (uint)vertices.Count || (uint)indices[i + 1] >= (uint)vertices.Count ||
+                (uint)indices[i + 2] >= (uint)vertices.Count) return false;
+            var a = vertices[indices[i]];
+            var b = vertices[indices[i + 1]];
+            var c = vertices[indices[i + 2]];
+            x &= Outside(a.X, b.X, c.X, box.Min.X, box.Max.X);
+            y &= Outside(a.Y, b.Y, c.Y, box.Min.Y, box.Max.Y);
+            z &= Outside(a.Z, b.Z, c.Z, box.Min.Z, box.Max.Z);
+            if (!x && !y && !z) return false;
+        }
+        return true;
+
+        static bool Outside(double a, double b, double c, double min, double max) =>
+            (a < min && b < min && c < min) || (a > max && b > max && c > max);
     }
 
     private static IfcMesh Empty(IfcMesh like) =>

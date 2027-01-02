@@ -222,6 +222,12 @@ internal static class IfcMeshBoolean
                     a.Min.Y - b.Max.Y > gap || b.Min.Y - a.Max.Y > gap ||
                     a.Min.Z - b.Max.Z > gap || b.Min.Z - a.Max.Z > gap) continue;
 
+                // Exact bounds can meet only along an edge or at a point. This pair cannot
+                // share a face or cut away material, so don't group it just to weld the contact.
+                int contactAxes = (a.Max.X == b.Min.X || b.Max.X == a.Min.X ? 1 : 0)
+                    + (a.Max.Y == b.Min.Y || b.Max.Y == a.Min.Y ? 1 : 0)
+                    + (a.Max.Z == b.Min.Z || b.Max.Z == a.Min.Z ? 1 : 0);
+                if (contactAxes >= 2) continue;
                 int x = Find(index), y = Find(other);
                 if (x == y) continue;
                 if (sizes[x] < sizes[y]) (x, y) = (y, x);
@@ -304,9 +310,6 @@ internal static class IfcMeshBoolean
             // Do not apply the strict gap shortcuts to a group: the BSP must still see nearly touching shells.
             var result = CombineBsp(a, b, IfcBooleanOperator.Union, a.BoundingBox, b.BoundingBox, budget);
             if (result is null) return null;
-            // Two solids that touch only along an edge keep all their faces, so the BSP leaves four faces on that
-            // edge. Keep them as separate closed shells instead of retrying.
-            if (!IsClosed(result) && TouchOnly(a, b, result)) result = Concatenate(a, b);
             // A plane can classify a shallow overlap as coplanar even when the matching vertices
             // fall in separate weld buckets. Resolve the overlap as a cut instead, using finer
             // tolerances for both classification and welding, and charge the same split budget.
@@ -414,36 +417,6 @@ internal static class IfcMeshBoolean
 
         static bool Outside(double a, double b, double c, double min, double max) =>
             (a < min && b < min && c < min) || (a > max && b > max && c > max);
-    }
-
-    // When the operands only touch, the result keeps every face of both, so area and volume are the sums.
-    private static bool TouchOnly(IfcMesh a, IfcMesh b, IfcMesh result)
-    {
-        var (areaA, volumeA) = Measure(a);
-        var (areaB, volumeB) = Measure(b);
-        var (areaR, volumeR) = Measure(result);
-        return Near(areaR, areaA + areaB) && Near(volumeR, volumeA + volumeB);
-
-        static bool Near(double value, double expected) => Math.Abs(value - expected) <= 1e-9 * Math.Abs(expected);
-
-        // Volume is measured from a vertex of the mesh, as for the shell checks, to limit cancellation.
-        static (double Area, double Volume) Measure(IfcMesh mesh)
-        {
-            var vertices = mesh.Vertices;
-            var indices = mesh.Indices;
-            if (vertices.Count == 0 || indices.Count % 3 != 0) return (double.NaN, double.NaN);
-            var origin = vertices[0];
-            double area = 0, volume = 0;
-            for (int i = 0; i < indices.Count; i += 3)
-            {
-                var a = vertices[indices[i]] - origin;
-                var b = vertices[indices[i + 1]] - origin;
-                var c = vertices[indices[i + 2]] - origin;
-                area += IfcVector3.Cross(b - a, c - a).Length / 2;
-                volume += IfcVector3.Dot(a, IfcVector3.Cross(b, c)) / 6;
-            }
-            return (area, volume);
-        }
     }
 
     private static IfcMesh Empty(IfcMesh like) =>

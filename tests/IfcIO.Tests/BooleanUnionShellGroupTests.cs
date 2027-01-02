@@ -111,6 +111,37 @@ public class BooleanUnionShellGroupTests
         CheckShells(Reopen(model), "reopen", 1, 1, 3);
     }
 
+    [Theory]
+    [InlineData("IFC4", 1, 0, false)]
+    [InlineData("IFC4", 1, 0, true)]
+    [InlineData("IFC4", 100000, 0, false)]
+    [InlineData("IFC4", 100000, 0, true)]
+    [InlineData("IFC4", 100000, 0.25, false)]
+    [InlineData("IFC2X3", 1, 0, false)]
+    [InlineData("IFC2X3", 100000, 0, false)]
+    public void Union_EdgeContactDoesNotPreventOverlapFromMerging(string schema, double size, double gap, bool swap)
+    {
+        var body = new StepBody();
+        int touching = Box(body, -size / 2 - gap, -size / 2, 0, size, size, 1);
+        int overlapping = Box(body, 1, 1, 0, 1, 1, 1);
+        int remote = Box(body, 1.5, 32.5, 0, 3, 1, 1);
+        int first = Union(body, Union(body, touching, overlapping), remote);
+        int second = Box(body, 0.5, 0.5, 0, 1, 1, 1);
+        var model = GeometryItemFile.Open(schema, body, "CSG", Union(body, first, second, swap));
+
+        Check(model, "import");
+        Check(Reopen(model), "reopen");
+
+        void Check(IfcModel candidate, string stage)
+        {
+            double[] volumes = [size * size, 1.75, 3];
+            Array.Sort(volumes);
+            var shells = CheckShells(candidate, stage, volumes);
+            var merged = Assert.Single(shells, shell => shell.MinX == 0 && shell.MaxX == 1.5);
+            Assert.Equal(1.75, merged.Volume, 6);
+        }
+    }
+
     [Fact]
     public void Union_OpenShellWarnsAndKeepsFirstOperand()
     {

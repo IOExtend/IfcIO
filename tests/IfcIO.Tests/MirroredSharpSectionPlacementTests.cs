@@ -158,9 +158,10 @@ public class MirroredSharpSectionPlacementTests
     }
 
     [Theory]
-    [InlineData(2251799813685248)]
-    [InlineData(4503599627370496)]
-    public void Union_RegroupingDisjointBoxesPreservesClippedWeb(double x)
+    [InlineData(2251799813685248, false)]
+    [InlineData(4503599627370496, false)]
+    [InlineData(2251799813685248, true)]
+    public void Union_RegroupingDisjointBoxesPreservesClippedWeb(double x, bool remoteTee)
     {
         for (int group = 0; group < 3; group++)
         {
@@ -177,7 +178,13 @@ public class MirroredSharpSectionPlacementTests
                 int cutter = Sweep(clip, x, 0, -1, 5);
                 int web = body.Add($"IFCBOOLEANRESULT(.INTERSECTION.,#{host},#{cutter})");
                 int a = Sweep(box, x + 32, 100, 0, 3);
-                int b = Sweep(box, 0, 200, 0, 3);
+                int remote = box;
+                if (remoteTee)
+                {
+                    int tee = body.Add("IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,4.,1.,1.,$,$,$,$,$)");
+                    remote = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{tee},*,$)");
+                }
+                int b = Sweep(remote, 0, 200, 0, 3);
                 var (left, right) = group switch
                 {
                     0 => (web, Join(a, b)),
@@ -207,7 +214,40 @@ public class MirroredSharpSectionPlacementTests
             Assert.Equal(12, GeometryItemFile.SignedVolume(mesh, v => v.Y > 50 && v.Y < 150), 8);
             // Sum the remote box around its own origin rather than subtracting huge volumes.
             var local = IfcTransform.Translation(new(x, -200, 0)).ApplyTo(mesh);
-            Assert.Equal(12, GeometryItemFile.SignedVolume(local, v => v.Y > -50), 8);
+            Assert.Equal(remoteTee ? 21 : 12, GeometryItemFile.SignedVolume(local, v => v.Y > -50), 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Union_PartialCancellationPreservesNarrowSibling(bool tee, bool swap)
+    {
+        var body = new StepBody();
+        int product = body.Axis(new(-3000000, 0, 0), IfcVector3.UnitZ);
+        int axis = body.Direction(0, 0, 1);
+        int parent = body.Add(tee
+            ? "IFCTSHAPEPROFILEDEF(.AREA.,$,$,4.,4.,1.,1.,$,$,$,$,$)"
+            : "IFCISHAPEPROFILEDEF(.AREA.,$,$,4.,4.,1.,1.,$,$,$)");
+        int section = body.Add($"IFCMIRROREDPROFILEDEF(.AREA.,$,#{parent},*,$)");
+        int box = body.Add("IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.0001,2.)");
+        int a = body.Add($"IFCEXTRUDEDAREASOLID(#{section},#{body.Axis(new(5512345.678, 0, 0), IfcVector3.UnitZ)},#{axis},3.)");
+        int b = body.Add($"IFCEXTRUDEDAREASOLID(#{box},#{body.Axis(new(40, 100, 0), IfcVector3.UnitZ)},#{axis},3.)");
+        int root = body.Add($"IFCBOOLEANRESULT(.UNION.,#{(swap ? b : a)},#{(swap ? a : b)})");
+        var model = GeometryItemFile.OpenPlaced("IFC4", body, "CSG", product, root);
+        Check(model);
+        Check(IfcModel.Open(new StringReader(model.ToStepString())));
+
+        void Check(IfcModel result)
+        {
+            Assert.Empty(result.BooleanImportWarnings);
+            var mesh = Assert.IsType<IfcMesh>(GeometryItemFile.Mesh(result));
+            GeometryItemFile.AssertClosed(mesh);
+            var local = IfcTransform.Translation(new(2999960, -100, 0)).ApplyTo(mesh);
+            Assert.Equal(0.0006, GeometryItemFile.SignedVolume(local, v => v.Y > -50), 8);
+            Assert.Equal(tee ? 21 : 30, GeometryItemFile.SignedVolume(mesh, v => v.Y < 50), 6);
         }
     }
 }
